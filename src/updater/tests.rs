@@ -40,6 +40,14 @@ pub(super) fn pe(label: &str) -> Vec<u8> {
 #[test]
 fn checks_numeric_stable_versions_and_never_downgrades_or_uses_prereleases() {
     assert!(parse(&release_json("0.1.10"), "0.1.9").unwrap().is_some());
+    // Minor versions compare as numbers too: 0.10.0 follows 0.9.6.
+    let next = parse(&release_json("0.10.0"), "0.9.6").unwrap().unwrap();
+    assert_eq!(next.version, Version::new(0, 10, 0));
+    assert_eq!(
+        next.asset_url.as_str(),
+        format!("{RELEASES_URL}/download/v0.10.0/VK-Fast-0.10.0-windows-x86_64.zip")
+    );
+    assert!(parse(&release_json("0.9.6"), "0.10.0").unwrap().is_none());
     for current in ["0.1.10", "0.2.0", "1.0.0", "0.1.10+local"] {
         assert!(parse(&release_json("0.1.10"), current).unwrap().is_none());
     }
