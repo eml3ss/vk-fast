@@ -47,6 +47,11 @@ skrifa = "=0.44.0"
 sys-locale = "0.3.2"
 # Theme files added, edited or removed by hand show at once (src/themes.rs).
 notify = { version = "9.0.0", default-features = false }
+# The saved VK session is sealed with a key kept in the system keyring
+# (src/music_session_store.rs): Secret Service on Linux (GNOME Keyring,
+# KWallet, KeePassXC), Credential Manager on Windows.
+keyring-core = "1.1"
+aes-gcm = "0.11.1"
 
 [build-dependencies]
 static_vcruntime = "3.0.0"
@@ -56,6 +61,7 @@ embed-resource = "3.0.12"
 ksni = { version = "0.3.7", default-features = false, features = ["async-io", "blocking"] }
 pipewire = { version = "0.10", features = ["v0_3_49"] }
 global-hotkey = "0.10.0"
+zbus-secret-service-keyring-store = { version = "1.0.1", features = ["crypto-rust"] }
 
 [target.'cfg(unix)'.dependencies]
 socket2 = "0.6"
@@ -66,6 +72,7 @@ tray-icon = { version = "0.26.1", default-features = false }
 interprocess = { version = "=2.4.4", default-features = false }
 winreg = "0.56"
 global-hotkey = "0.10.0"
+windows-native-keyring-store = "1.1"
 
 [features]
 screenshot = []

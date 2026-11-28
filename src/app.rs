@@ -926,6 +926,7 @@ impl SettingsSection {
 enum UiError {
     Music(WebAudioError),
     MusicStorage,
+    SessionLocked,
     Qr(qr_auth::Error),
     QrCode(qr_auth::Error),
     QrImage,
@@ -968,6 +969,12 @@ impl UiError {
                 .text(
                     "Не удалось прочитать сохранённый вход. Войдите по QR-коду заново.",
                     "Could not read the saved session. Sign in with the QR code again.",
+                )
+                .into(),
+            Self::SessionLocked => language
+                .text(
+                    "Сохранённый вход зашифрован ключом из хранилища паролей системы, а оно недоступно или заблокировано. Разблокируйте его и перезапустите VK Fast или войдите по QR-коду заново.",
+                    "The saved session is sealed with a key from the system's password store, which is unavailable or locked. Unlock it and restart VK Fast, or sign in with the QR code again.",
                 )
                 .into(),
             Self::WorkerStart => language
@@ -2531,6 +2538,9 @@ impl MusicApp {
             .spawn(move || {
                 let result = (|| {
                     let signed_in = qr_auth::start(control, events_sender).map_err(UiError::Qr)?;
+                    // The UI thread saves the session with this key, from
+                    // memory: the keyring is D-Bus and may ask to be unlocked.
+                    music_session_store::prepare_key();
                     let music =
                         WebAudioClient::new(signed_in.cookies.clone()).map_err(UiError::Music)?;
                     music
@@ -3949,7 +3959,13 @@ impl MusicApp {
         self.restoring = true;
         self.start_job(ctx, move || {
             music_session_store::remove_retired_logins();
-            match music_session_store::restore_profile().map_err(|_| UiError::MusicStorage)? {
+            match music_session_store::restore_profile().map_err(|error| {
+                if music_session_store::is_key_unavailable(&error) {
+                    UiError::SessionLocked
+                } else {
+                    UiError::MusicStorage
+                }
+            })? {
                 Some((profile, cookies)) => {
                     let cached = library_cache::load(profile.id)
                         .ok()

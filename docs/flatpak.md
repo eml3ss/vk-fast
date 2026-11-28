@@ -48,6 +48,7 @@ flatpak run io.github.eml3ss.VkFast
 | `--filesystem=xdg-download` | скачанные треки в «Загрузки»; другую папку выбирают через портал |
 | `--own-name=org.mpris.MediaPlayer2.vk-fast` | медиаклавиши и управление плеером из системы (MPRIS) |
 | `--talk-name=org.kde.StatusNotifierWatcher` | значок в трее |
+| `--talk-name=org.freedesktop.secrets` | ключ сохранённого входа в хранилище паролей (Secret Service: GNOME Keyring, KWallet, KeePassXC) |
 | `--filesystem=xdg-run/discord-ipc-0`, `xdg-run/app/com.discordapp.Discord:create` | статус в Discord (обычный и Flatpak Discord) |
 
 Внутри песочницы (`flatpak::active`, по файлу `/.flatpak-info`) приложение:

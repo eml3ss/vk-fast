@@ -26,6 +26,9 @@ finish-args:
   - --own-name=org.mpris.MediaPlayer2.vk-fast
   # Tray icon.
   - --talk-name=org.kde.StatusNotifierWatcher
+  # The key that seals the saved VK session, in the desktop's keyring
+  # (Secret Service: GNOME Keyring, KWallet, KeePassXC).
+  - --talk-name=org.freedesktop.secrets
   # Discord status, for native and Flatpak Discord.
   - --filesystem=xdg-run/discord-ipc-0
   - --filesystem=xdg-run/app/com.discordapp.Discord:create
