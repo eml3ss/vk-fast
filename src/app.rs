@@ -1531,6 +1531,9 @@ pub struct MusicApp {
     /// A click on the player's cover opens fullscreen lyrics, not the album.
     cover_opens_fullscreen: bool,
     cover_opens_fullscreen_save_failed: bool,
+    /// Fullscreen lyrics fill the window as it is, without resizing it.
+    fullscreen_in_window: bool,
+    fullscreen_in_window_save_failed: bool,
     theme: theme::Theme,
     accent: Color32,
     accent_save_at: Option<Instant>,
@@ -2048,6 +2051,8 @@ impl MusicApp {
             animated_backdrop: preferences::load_animated_backdrop(),
             cover_opens_fullscreen: !cfg!(test) && preferences::load_cover_opens_fullscreen(),
             cover_opens_fullscreen_save_failed: false,
+            fullscreen_in_window: !cfg!(test) && preferences::load_fullscreen_in_window(),
+            fullscreen_in_window_save_failed: false,
             theme: appearance,
             accent,
             accent_save_at: None,
@@ -12017,6 +12022,7 @@ impl MusicApp {
                 Setting::Bitrate,
                 Setting::AnimatedBackdrop,
                 Setting::CoverFullscreen,
+                Setting::FullscreenInWindow,
                 Setting::TrackButtons,
             ],
             SettingsSection::Playback => &[
@@ -12301,6 +12307,7 @@ impl MusicApp {
                         || query.matches(Setting::Bitrate)
                         || query.matches(Setting::AnimatedBackdrop)
                         || query.matches(Setting::CoverFullscreen)
+                        || query.matches(Setting::FullscreenInWindow)
                         || query.matches(Setting::TrackButtons)
                     {
                         ui.add_space(16.0);
@@ -12339,6 +12346,7 @@ impl MusicApp {
                         || query.matches(Setting::Bitrate)
                         || query.matches(Setting::AnimatedBackdrop)
                         || query.matches(Setting::CoverFullscreen)
+                        || query.matches(Setting::FullscreenInWindow)
                         || query.matches(Setting::TrackButtons)
                     {
                         ui.add_space(16.0);
@@ -12374,6 +12382,7 @@ impl MusicApp {
                         || query.matches(Setting::Bitrate)
                         || query.matches(Setting::AnimatedBackdrop)
                         || query.matches(Setting::CoverFullscreen)
+                        || query.matches(Setting::FullscreenInWindow)
                         || query.matches(Setting::TrackButtons)
                     {
                         ui.add_space(16.0);
@@ -12435,6 +12444,7 @@ impl MusicApp {
                         || query.matches(Setting::Bitrate)
                         || query.matches(Setting::AnimatedBackdrop)
                         || query.matches(Setting::CoverFullscreen)
+                        || query.matches(Setting::FullscreenInWindow)
                         || query.matches(Setting::TrackButtons)
                     {
                         ui.add_space(16.0);
@@ -12485,6 +12495,7 @@ impl MusicApp {
                         || query.matches(Setting::Bitrate)
                         || query.matches(Setting::AnimatedBackdrop)
                         || query.matches(Setting::CoverFullscreen)
+                        || query.matches(Setting::FullscreenInWindow)
                         || query.matches(Setting::TrackButtons)
                     {
                         ui.add_space(16.0);
@@ -12546,6 +12557,7 @@ impl MusicApp {
                     if query.matches(Setting::Bitrate)
                         || query.matches(Setting::AnimatedBackdrop)
                         || query.matches(Setting::CoverFullscreen)
+                        || query.matches(Setting::FullscreenInWindow)
                         || query.matches(Setting::TrackButtons)
                     {
                         ui.add_space(16.0);
@@ -12607,6 +12619,7 @@ impl MusicApp {
                         );
                     }
                     if query.matches(Setting::CoverFullscreen)
+                        || query.matches(Setting::FullscreenInWindow)
                         || query.matches(Setting::TrackButtons)
                     {
                         ui.add_space(16.0);
@@ -12633,6 +12646,39 @@ impl MusicApp {
                         .color(theme::muted()),
                     );
                     if self.cover_opens_fullscreen_save_failed {
+                        ui.colored_label(
+                            theme::error(),
+                            t(
+                                "Не удалось сохранить настройку.",
+                                "Could not save the setting.",
+                            ),
+                        );
+                    }
+                    if query.matches(Setting::FullscreenInWindow)
+                        || query.matches(Setting::TrackButtons)
+                    {
+                        ui.add_space(16.0);
+                    }
+                }
+                if query.matches(Setting::FullscreenInWindow) {
+                    let label = t(
+                        "Полноэкранный текст в пределах окна",
+                        "Fullscreen lyrics within the window",
+                    );
+                    if theme::switch(ui, &mut self.fullscreen_in_window, label).changed() {
+                        self.fullscreen_in_window_save_failed = !cfg!(test)
+                            && preferences::save_fullscreen_in_window(self.fullscreen_in_window)
+                                .is_err();
+                    }
+                    ui.label(
+                        RichText::new(t(
+                            "Текст занимает окно приложения, а само окно не разворачивается на весь экран.",
+                            "The lyrics fill the app's window; the window itself doesn't expand to the whole screen.",
+                        ))
+                        .small()
+                        .color(theme::muted()),
+                    );
+                    if self.fullscreen_in_window_save_failed {
                         ui.colored_label(
                             theme::error(),
                             t(
@@ -12994,9 +13040,9 @@ impl MusicApp {
         {
             self.set_lyrics_fullscreen(ui.ctx(), false);
         }
-        // Fullscreen lyrics included: on Windows they fill a maximized
-        // window that is dragged by its top like any other; in a real
-        // fullscreen window the region itself does nothing.
+        // Fullscreen lyrics included: they fill the window as it is, and it
+        // is dragged by its top like any other; in a real fullscreen window
+        // the region itself does nothing.
         if !self.system_titlebar {
             let window = ui.ctx().viewport_rect();
             let caption = egui::Rect::from_min_max(
@@ -13055,6 +13101,11 @@ impl MusicApp {
                 .show(ui, |ui| {
                     theme::dark_scene(ui, |ui| self.lyrics_fullscreen(ui))
                 });
+            // The window keeps its size under the lyrics, so its edges
+            // still resize it.
+            if !self.system_titlebar && !egui::Popup::is_any_open(ui.ctx()) {
+                titlebar::resize(ui.ctx());
+            }
             self.render_overlays_and_shortcuts(ui);
             return;
         }
@@ -14190,6 +14241,8 @@ mod tests {
             animated_backdrop: true,
             cover_opens_fullscreen: false,
             cover_opens_fullscreen_save_failed: false,
+            fullscreen_in_window: false,
+            fullscreen_in_window_save_failed: false,
             theme: theme::Theme::default(),
             accent: theme::Accent::default().color(),
             accent_save_at: None,

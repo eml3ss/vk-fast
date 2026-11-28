@@ -1081,6 +1081,13 @@ fn the_cover_fullscreen_switch_is_off_by_default_and_turns_on_from_settings() {
     let point = content_text(&settings, "Open fullscreen from the cover").center();
     account_ui_click(&ctx, &mut app, size, &mut tick, point);
     assert!(app.cover_opens_fullscreen && !app.cover_opens_fullscreen_save_failed);
+    // Fullscreen lyrics within the window: off by default too.
+    assert!(!app.fullscreen_in_window);
+    app.settings_query = "lyrics within window".into();
+    let settings = warm(&ctx, &mut app, size, &mut tick);
+    let point = content_text(&settings, "Fullscreen lyrics within the window").center();
+    account_ui_click(&ctx, &mut app, size, &mut tick, point);
+    assert!(app.fullscreen_in_window && !app.fullscreen_in_window_save_failed);
 }
 
 #[test]

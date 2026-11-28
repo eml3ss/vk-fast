@@ -36,6 +36,8 @@ pub struct View<'a> {
     /// The cover, title and artists above the lines. Hidden under the
     /// queue, which already shows the playing track.
     pub show_track: bool,
+    /// Room the window's own buttons take at the header's right end.
+    pub window_buttons: f32,
 }
 struct Row {
     galley: Arc<egui::Galley>,
@@ -295,7 +297,7 @@ pub fn show(
     let header = Rect::from_min_max(
         rect.min + egui::vec2(inset, if view.fullscreen { 20.0 } else { 0.0 }),
         egui::pos2(
-            rect.right() - inset,
+            rect.right() - inset - view.window_buttons,
             rect.top() + if view.fullscreen { 54.0 } else { 32.0 },
         ),
     );
@@ -1680,6 +1682,7 @@ mod tests {
                             fullscreen: true,
                             retry_allowed: true,
                             show_track: true,
+                            window_buttons: 0.0,
                         },
                     );
                 },
@@ -1738,6 +1741,7 @@ mod tests {
                             fullscreen: true,
                             retry_allowed: true,
                             show_track: true,
+                            window_buttons: 0.0,
                         },
                     );
                 },
@@ -1860,6 +1864,7 @@ mod tests {
                                 fullscreen: true,
                                 retry_allowed: true,
                                 show_track: true,
+                                window_buttons: 0.0,
                             },
                         );
                     },
@@ -2056,6 +2061,7 @@ mod tests {
                                 fullscreen,
                                 retry_allowed: true,
                                 show_track: true,
+                                window_buttons: 0.0,
                             },
                         );
                     },

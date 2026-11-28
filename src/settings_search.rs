@@ -23,6 +23,7 @@ pub enum Setting {
     Bitrate,
     AnimatedBackdrop,
     CoverFullscreen,
+    FullscreenInWindow,
     TrackButtons,
     VolumeKeys,
     MixAfterQueue,
@@ -110,6 +111,9 @@ impl Query {
             }
             Setting::CoverFullscreen => {
                 "интерфейс обложка трека клик щелчок нажатие плеер полноэкранный полный экран на весь экран текст альбом interface track cover artwork click player fullscreen full screen lyrics album"
+            }
+            Setting::FullscreenInWindow => {
+                "интерфейс полноэкранный полный экран на весь экран текст в пределах окна окно размер развернуть разворачивать монитор interface fullscreen full screen lyrics within window size maximize expand monitor"
             }
             Setting::TrackButtons => {
                 "интерфейс кнопки у трека справа плеер списки сердечко лайк нравится не нравится дизлайк микс по треку скачать загрузить показывать скрыть interface track buttons player lists heart like dislike mix download show hide"

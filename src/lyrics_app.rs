@@ -14,6 +14,9 @@ pub(super) struct State {
     pub(super) active: bool,
     pub(super) open: bool,
     pub(super) fullscreen: bool,
+    /// Whether opening fullscreen lyrics made the window fullscreen (or
+    /// maximized it): only then does leaving them restore it.
+    resized_window: bool,
     previous_fullscreen: bool,
     previous_maximized: bool,
     service: Option<Service>,
@@ -231,31 +234,30 @@ impl MusicApp {
             return;
         }
         if fullscreen {
+            self.lyrics.open = true;
+            self.lyrics.active = true;
+            // "Within the window": the lyrics fill the window as it is, and
+            // leaving them changes nothing either.
+            self.lyrics.resized_window = !self.fullscreen_in_window;
             self.lyrics.previous_fullscreen =
                 ctx.input(|input| input.viewport().fullscreen.unwrap_or(false));
             self.lyrics.previous_maximized =
                 ctx.input(|input| input.viewport().maximized.unwrap_or(false));
-            self.lyrics.open = true;
-            self.lyrics.active = true;
         }
         self.lyrics.fullscreen = fullscreen;
         // Each opening fetches the playing track's metadata afresh (the large
         // album cover); the frame loop does it for every later track too.
         self.fullscreen_metadata = None;
         self.lyrics.view.reset();
-        if cfg!(windows) && !self.lyrics.previous_fullscreen {
-            // Windows' borderless fullscreen breaks the custom title bar:
-            // the taskbar vanishes and the classic frame shows through.
-            // The lyrics fill a maximized window there instead.
-            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(
-                fullscreen || self.lyrics.previous_maximized,
-            ));
-        } else {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(if fullscreen {
-                true
+        if self.lyrics.resized_window {
+            ctx.send_viewport_cmd(if cfg!(windows) && !self.lyrics.previous_fullscreen {
+                // Windows' borderless fullscreen breaks the custom title bar:
+                // the taskbar vanishes and the classic frame shows through.
+                // The lyrics fill a maximized window there instead.
+                egui::ViewportCommand::Maximized(fullscreen || self.lyrics.previous_maximized)
             } else {
-                self.lyrics.previous_fullscreen
-            }));
+                egui::ViewportCommand::Fullscreen(fullscreen || self.lyrics.previous_fullscreen)
+            });
         }
         ctx.request_repaint();
     }
@@ -277,7 +279,7 @@ impl MusicApp {
             .right_side_panel(ui)
             .show_collapsible(ui, &mut open, |ui| {
                 ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
-                action = self.lyrics_contents(ui, false, true);
+                action = self.lyrics_contents(ui, false, true, 0.0);
             });
         if let Some(shown) = shown {
             self.remember_panel_width(
@@ -360,7 +362,7 @@ impl MusicApp {
                             .max_rect(bottom),
                         |ui| {
                             ui.set_clip_rect(clip.intersect(bottom));
-                            self.lyrics_contents(ui, false, false)
+                            self.lyrics_contents(ui, false, false, 0.0)
                         },
                     )
                     .inner;
@@ -385,6 +387,7 @@ impl MusicApp {
         ui: &mut egui::Ui,
         fullscreen: bool,
         show_track: bool,
+        window_buttons: f32,
     ) -> Option<lyrics_ui::Action> {
         let snapshot = self.playback_snapshot();
         let retry_allowed = self
@@ -407,13 +410,41 @@ impl MusicApp {
                 fullscreen,
                 retry_allowed,
                 show_track,
+                window_buttons,
             },
         )
     }
 
+    /// The lyrics over the whole window. A window that is not fullscreen
+    /// keeps VK Fast's own buttons at the top right.
     pub(super) fn lyrics_fullscreen(&mut self, ui: &mut egui::Ui) {
-        if let Some(action) = self.lyrics_contents(ui, true, true) {
+        let page = ui.available_rect_before_wrap();
+        let buttons = if self.system_titlebar {
+            0.0
+        } else {
+            titlebar::controls_width(ui.ctx())
+        };
+        let room = if buttons > 0.0 { buttons + 12.0 } else { 0.0 };
+        if let Some(action) = self.lyrics_contents(ui, true, true, room) {
             self.handle_lyrics_action(ui.ctx(), action);
+        }
+        if buttons > 0.0 {
+            // Level with the header's buttons: its middle is 37 points down.
+            let rect = egui::Rect::from_min_size(
+                egui::pos2(
+                    page.right() - 32.0 - buttons,
+                    page.top() + 37.0 - titlebar::CONTROL_HEIGHT * 0.5,
+                ),
+                egui::vec2(buttons, titlebar::CONTROL_HEIGHT),
+            );
+            let language = self.language;
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .id_salt("fullscreen-window-buttons")
+                    .max_rect(rect)
+                    .layout(Layout::left_to_right(Align::Center)),
+                |ui| titlebar::controls(ui, language),
+            );
         }
     }
 

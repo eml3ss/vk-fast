@@ -52,6 +52,18 @@ fn right_panel_layout_survives_reopening_and_restoring_the_last_track() {
     }
 }
 
+fn resizes_the_window(output: &egui::FullOutput) -> bool {
+    output.viewport_output[&egui::ViewportId::ROOT]
+        .commands
+        .iter()
+        .any(|command| {
+            matches!(
+                command,
+                egui::ViewportCommand::Fullscreen(_) | egui::ViewportCommand::Maximized(_)
+            )
+        })
+}
+
 #[test]
 fn lyrics_open_below_the_queue_and_fullscreen_restores_the_drawer_on_escape() {
     for language in [Language::Russian, Language::English] {
@@ -73,6 +85,7 @@ fn lyrics_open_below_the_queue_and_fullscreen_restores_the_drawer_on_escape() {
         assert!(queue.left() > size.x * 0.5 && queue.bottom() < heading.top());
         app.set_lyrics_fullscreen(&ctx, true);
         let command = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        // By default the window goes fullscreen (maximized on Windows).
         assert!(
             command.viewport_output[&egui::ViewportId::ROOT]
                 .commands
@@ -120,6 +133,70 @@ fn lyrics_open_below_the_queue_and_fullscreen_restores_the_drawer_on_escape() {
         app.toggle_queue(&ctx);
         assert!(!app.queue_ui.open && app.lyrics.open && app.lyrics.active);
     }
+}
+
+#[test]
+fn fullscreen_lyrics_within_the_window_keep_it_and_its_buttons_beside_their_exit() {
+    let ctx = egui::Context::default();
+    let mut app = prepared(&ctx, Language::English);
+    app.system_titlebar = false;
+    app.fullscreen_in_window = true;
+    let size = egui::vec2(1200.0, 760.0);
+    let mut frame = 0;
+    app.set_lyrics_fullscreen(&ctx, true);
+    let mut output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    for _ in 0..3 {
+        assert!(!resizes_the_window(&output));
+        output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    }
+    let click = |app: &mut MusicApp, frame: &mut u32, point: egui::Pos2| {
+        let mut last = None;
+        for events in [
+            vec![egui::Event::PointerMoved(point)],
+            vec![egui::Event::PointerButton {
+                pos: point,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![egui::Event::PointerButton {
+                pos: point,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ] {
+            last = Some(account_ui_frame(&ctx, app, size, frame, events));
+        }
+        last.unwrap()
+    };
+    // Close, the last of the window's buttons, at the top right corner.
+    let close = egui::pos2(size.x - 32.0 - titlebar::CONTROLS_WIDTH / 6.0, 37.0);
+    let output = click(&mut app, &mut frame, close);
+    assert!(
+        output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .iter()
+            .any(|command| matches!(command, egui::ViewportCommand::Close))
+    );
+    assert!(
+        app.lyrics.fullscreen,
+        "Close is the window's, not the lyrics'"
+    );
+    // The lyrics' own exit stands left of the window's buttons.
+    let exit = egui::pos2(size.x - 32.0 - titlebar::CONTROLS_WIDTH - 12.0 - 14.0, 37.0);
+    let output = click(&mut app, &mut frame, exit);
+    assert!(!app.lyrics.fullscreen);
+    assert!(!resizes_the_window(&output));
+    // Turned off while the lyrics fill the window: leaving them still
+    // restores nothing they did not change.
+    app.set_lyrics_fullscreen(&ctx, true);
+    app.fullscreen_in_window = false;
+    let output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    assert!(!resizes_the_window(&output));
+    app.set_lyrics_fullscreen(&ctx, false);
+    let output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    assert!(!resizes_the_window(&output));
 }
 
 #[test]
