@@ -1261,8 +1261,17 @@ fn create_theme_draws_the_window_in_its_draft_and_keeps_it_only_on_save() {
         warm(&ctx, app, size, tick)
     };
 
+    // «Открыть папку с темами» closes the section, under the accent colour. Tests
+    // never click it: it would open a real file manager.
+    let output = warm(&ctx, &mut app, size, &mut tick);
+    let folder = account_ui_text_rect(&output, "Open themes folder").expect("themes folder");
+    let accent = account_ui_text_rect(&output, "Accent colour").unwrap();
+    let create = account_ui_text_rect(&output, "Create theme").unwrap();
+    assert!(folder.top() > accent.bottom() + 40.0 && folder.top() > create.bottom());
+
     // The editor starts from the window as it is, and draws it in its draft.
     let output = open(&mut app, &mut tick);
+    assert!(account_ui_text_rect(&output, "Open themes folder").is_none());
     let original = crate::palette::current();
     assert_eq!(
         crate::palette::draft().map(|draft| draft.background),

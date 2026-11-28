@@ -12487,6 +12487,29 @@ impl MusicApp {
                         );
                     }
                 }
+                if query.matches(Setting::Theme) {
+                    ui.add_space(16.0);
+                    let open = ui.add_enabled(
+                        crate::app_paths::config_dir().is_ok(),
+                        egui::Button::new(t("Открыть папку с темами", "Open themes folder")),
+                    );
+                    if open.clicked()
+                        && let Ok(config) = crate::app_paths::config_dir()
+                    {
+                        let folder = config.join("themes");
+                        // The path itself never reaches the log.
+                        let opened =
+                            std::fs::create_dir_all(&folder).is_ok() && open::that(&folder).is_ok();
+                        crate::diagnostics::event(
+                            "appearance",
+                            if opened {
+                                "themes folder opened"
+                            } else {
+                                "themes folder not opened"
+                            },
+                        );
+                    }
+                }
             }
             SettingsSection::Interface => {
                 if query.matches(Setting::UiScale) {

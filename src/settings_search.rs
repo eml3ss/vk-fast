@@ -75,7 +75,7 @@ impl Query {
                 "общие язык языки интерфейса русский английский перевод локализация general interface language languages russian english translation localization"
             }
             Setting::Theme => {
-                "интерфейс тема темы оформление цвет цвета цветовая схема тёмная темная чёрная черная oled олед графит серая полночь синяя фон палитра внешний вид создать тему новая своя редактор изменить interface theme themes appearance colour color colors scheme dark black oled amoled graphite grey gray midnight blue background palette look create new custom own editor edit"
+                "интерфейс тема темы оформление цвет цвета цветовая схема тёмная темная чёрная черная oled олед графит серая полночь синяя фон палитра внешний вид создать тему новая своя редактор изменить удалить папка тем файлы interface theme themes appearance colour color colors scheme dark black oled amoled graphite grey gray midnight blue background palette look create new custom own editor edit delete folder files"
             }
             Setting::Accent => {
                 "интерфейс цвет акцента акцент основной оттенок синий фиолетовый розовый красный оранжевый зелёный зеленый бирюзовый кнопки ссылки выделение тема оформление interface accent colour color main tint hue blue violet purple pink red orange green teal buttons links highlight theme appearance"
