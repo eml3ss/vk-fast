@@ -1341,3 +1341,31 @@ fn create_theme_draws_the_window_in_its_draft_and_keeps_it_only_on_save() {
     assert_eq!(saved.palette.accent, violet);
     assert_eq!(saved.palette.background, original.background);
 }
+
+#[test]
+fn the_themes_folder_is_read_again_each_time_appearance_is_opened() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::search_test_app(&ctx);
+    app.language = Language::English;
+    app.settings_open = true;
+    app.settings_section = SettingsSection::Interface;
+    let size = egui::vec2(1120.0, 850.0);
+    let mut tick = 0;
+    warm(&ctx, &mut app, size, &mut tick);
+    assert_eq!(app.theme_reloads, 0);
+    app.settings_section = SettingsSection::Appearance;
+    warm(&ctx, &mut app, size, &mut tick);
+    warm(&ctx, &mut app, size, &mut tick);
+    assert_eq!(app.theme_reloads, 1, "once per opening, not every frame");
+    app.settings_section = SettingsSection::Interface;
+    warm(&ctx, &mut app, size, &mut tick);
+    app.settings_section = SettingsSection::Appearance;
+    warm(&ctx, &mut app, size, &mut tick);
+    assert_eq!(app.theme_reloads, 2);
+    // Closing and opening the settings on «Оформление» reads it again too.
+    app.settings_open = false;
+    warm(&ctx, &mut app, size, &mut tick);
+    app.settings_open = true;
+    warm(&ctx, &mut app, size, &mut tick);
+    assert_eq!(app.theme_reloads, 3);
+}

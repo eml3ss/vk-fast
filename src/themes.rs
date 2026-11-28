@@ -45,7 +45,7 @@ const TEMPLATES: [(&str, &str); 9] = [
     ),
 ];
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Definition {
     pub id: String,
@@ -53,7 +53,7 @@ pub struct Definition {
     pub palette: Palette,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Names {
     ru: String,
@@ -180,6 +180,56 @@ fn insert_into(catalog: &mut Vec<&'static Definition>, theme: &'static Definitio
             .count();
     catalog.insert(index, theme);
     index
+}
+
+/// Read the themes folder again in the background, as at startup, so themes
+/// added, changed or removed by hand show without a restart. `done` gets the
+/// new catalog for [`replace`]; nothing if the folder could not be read.
+#[cfg_attr(test, allow(dead_code))]
+pub fn reload(done: impl FnOnce(Vec<Definition>) + Send + 'static) {
+    let spawned = std::thread::Builder::new()
+        .name("vk-fast-theme-reload".into())
+        .spawn(move || {
+            // After any theme file still being written or deleted.
+            let loaded = {
+                let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+                crate::app_paths::config_dir().and_then(|config| load_at(&config))
+            };
+            match loaded {
+                Ok(catalog) => done(catalog),
+                Err(_) => crate::diagnostics::event("appearance", "themes not reloaded"),
+            }
+        });
+    if spawned.is_err() {
+        crate::diagnostics::event("appearance", "themes not reloaded");
+    }
+}
+
+/// Put a catalog read by [`reload`] in place of the current one. Themes that
+/// did not change keep their place in memory; only new or changed ones are
+/// leaked. Indexes may move: look a kept `Theme` up again by its id.
+#[cfg_attr(test, allow(dead_code))]
+pub fn replace(loaded: Vec<Definition>) {
+    let mut catalog = CATALOG.write().unwrap_or_else(PoisonError::into_inner);
+    let current = if catalog.is_empty() {
+        BUNDLED_CATALOG.clone()
+    } else {
+        catalog.clone()
+    };
+    *catalog = merge(&current, loaded);
+}
+
+fn merge(current: &[&'static Definition], loaded: Vec<Definition>) -> Vec<&'static Definition> {
+    loaded
+        .into_iter()
+        .map(|theme| {
+            current
+                .iter()
+                .copied()
+                .find(|old| **old == theme)
+                .unwrap_or_else(|| Box::leak(Box::new(theme)))
+        })
+        .collect()
 }
 
 /// Take the user's theme `id` out of the catalog; the shipped ones stay.
@@ -447,10 +497,12 @@ fn load_at(config: &Path) -> io::Result<Vec<Definition>> {
             install_failed += 1;
         }
     }
-    PATHS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .extend(files);
+    // What was read now is where this folder's themes live: a file removed
+    // by hand no longer has a path.
+    let mut known = PATHS.lock().unwrap_or_else(PoisonError::into_inner);
+    known.retain(|_, path| path.parent() != Some(directory.as_path()));
+    known.extend(files);
+    drop(known);
     if skipped != 0 || install_failed != 0 {
         crate::diagnostics::event(
             "appearance",
@@ -594,6 +646,47 @@ mod tests {
         assert!(!path.exists());
         assert!(delete_file("editor-deleted-dawn").is_err());
         assert!(delete_file("dark").is_err());
+    }
+
+    #[test]
+    fn a_reread_folder_shows_added_changed_and_removed_themes_and_reuses_the_rest() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("themes");
+        let first = load_at(root.path()).unwrap();
+        let current = merge(&BUNDLED.iter().collect::<Vec<_>>(), first);
+        assert!(
+            current
+                .iter()
+                .zip(BUNDLED.iter())
+                .all(|(kept, bundled)| std::ptr::eq(*kept, bundled))
+        );
+        // A theme added and another edited by hand, without a restart.
+        fs::write(
+            directory.join("by-hand.json"),
+            edited_dark("by-hand", "Вручную", "By hand").to_string(),
+        )
+        .unwrap();
+        let mut oled: serde_json::Value = serde_json::from_str(TEMPLATES[1].1).unwrap();
+        oled["palette"]["accent"] = "#e0559a".into();
+        fs::write(directory.join("oled.json"), oled.to_string()).unwrap();
+        let reread = merge(&current, load_at(root.path()).unwrap());
+        assert_eq!(reread.len(), TEMPLATES.len() + 1);
+        assert_eq!(reread.last().unwrap().id, "by-hand");
+        assert_eq!(
+            reread[1].palette.accent,
+            Color32::from_rgb(0xe0, 0x55, 0x9a)
+        );
+        assert!(!std::ptr::eq(reread[1], current[1]));
+        assert!(
+            std::ptr::eq(reread[0], current[0]),
+            "unchanged themes are reused"
+        );
+        // Removed by hand: gone at the next read, and so is its path.
+        fs::remove_file(directory.join("by-hand.json")).unwrap();
+        let reread = merge(&reread, load_at(root.path()).unwrap());
+        assert_eq!(reread.len(), TEMPLATES.len());
+        assert!(reread.iter().all(|theme| theme.id != "by-hand"));
+        assert!(!PATHS.lock().unwrap().contains_key("by-hand"));
     }
 
     #[test]

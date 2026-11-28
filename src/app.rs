@@ -1552,6 +1552,14 @@ pub struct MusicApp {
     theme_file_failed: Arc<AtomicBool>,
     /// «Удалить тему?» is asked for this theme of the user's.
     theme_delete: Option<theme::Theme>,
+    /// The themes folder being read again for «Оформление».
+    theme_reload: Option<std::sync::mpsc::Receiver<Vec<crate::themes::Definition>>>,
+    /// The last frame «Оформление» was drawn in: one after a gap means it
+    /// was just opened.
+    appearance_frame: Option<u64>,
+    /// How often tests would have read the themes folder again.
+    #[cfg(test)]
+    theme_reloads: u32,
     /// Tests keep what the editor saved here instead of the catalog.
     #[cfg(test)]
     saved_theme: Option<crate::themes::Definition>,
@@ -2082,6 +2090,10 @@ impl MusicApp {
             theme_editor: None,
             theme_file_failed: Arc::default(),
             theme_delete: None,
+            theme_reload: None,
+            appearance_frame: None,
+            #[cfg(test)]
+            theme_reloads: 0,
             #[cfg(test)]
             saved_theme: None,
             #[cfg(test)]
@@ -12046,6 +12058,66 @@ impl MusicApp {
         self.theme_editor = Some(editor);
     }
 
+    /// Read the themes folder again whenever «Оформление» is opened, so themes
+    /// added or changed by hand show without a restart, and take the result.
+    fn follow_theme_files(&mut self, ctx: &egui::Context) {
+        let frame = ctx.cumulative_frame_nr();
+        let opened = self
+            .appearance_frame
+            .is_none_or(|last| last.saturating_add(1) < frame);
+        self.appearance_frame = Some(frame);
+        // «Удалить тему?» holds a theme by its place: the new catalog waits.
+        if let Some(reload) = &self.theme_reload
+            && self.theme_delete.is_none()
+        {
+            match reload.try_recv() {
+                Ok(catalog) => {
+                    self.theme_reload = None;
+                    self.take_theme_catalog(ctx, catalog);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.theme_reload = None,
+            }
+        }
+        if !opened || self.theme_reload.is_some() {
+            return;
+        }
+        // Tests never read the user's themes folder.
+        #[cfg(test)]
+        {
+            self.theme_reloads += 1;
+        }
+        #[cfg(not(test))]
+        {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let repaint = ctx.clone();
+            crate::themes::reload(move |catalog| {
+                let _ = sender.send(catalog);
+                repaint.request_repaint();
+            });
+            self.theme_reload = Some(receiver);
+        }
+    }
+
+    /// Use the themes just read from disk, keeping the chosen theme (its
+    /// colours as the file has them now), or the dark one if it is gone.
+    #[cfg_attr(test, allow(dead_code))]
+    fn take_theme_catalog(&mut self, ctx: &egui::Context, catalog: Vec<crate::themes::Definition>) {
+        let chosen = self.theme.code().to_owned();
+        crate::themes::replace(catalog);
+        crate::diagnostics::event(
+            "appearance",
+            &format!("themes reloaded count={}", crate::themes::count()),
+        );
+        match theme::Theme::from_code(&chosen) {
+            Some(kept) => {
+                self.theme = kept;
+                theme::apply(ctx, self.theme, self.accent);
+            }
+            None => self.choose_theme(ctx, theme::Theme::default()),
+        }
+    }
+
     /// Delete the user's `deleted` theme, its file in the background. The
     /// chosen theme stays, or the dark one takes the place of a deleted one.
     fn delete_theme(&mut self, ctx: &egui::Context, deleted: theme::Theme) {
@@ -12389,6 +12461,7 @@ impl MusicApp {
                 }
             }
             SettingsSection::Appearance => {
+                self.follow_theme_files(&ctx);
                 if query.matches(Setting::Theme)
                     && let Some(editor) = &mut self.theme_editor
                 {
@@ -14522,6 +14595,9 @@ mod tests {
             theme_editor: None,
             theme_file_failed: Arc::default(),
             theme_delete: None,
+            theme_reload: None,
+            appearance_frame: None,
+            theme_reloads: 0,
             saved_theme: None,
             deleted_theme: None,
             ui_scale: preferences::DEFAULT_UI_SCALE,
