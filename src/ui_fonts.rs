@@ -73,12 +73,10 @@ fn em_metrics(face: &skrifa::FontRef) -> Option<(f32, f32)> {
         skrifa::instance::LocationRef::default(),
     );
     let em = f32::from(metrics.units_per_em);
-    (em > 0.0).then(|| {
-        (
-            metrics.ascent / em,
-            (metrics.ascent - metrics.descent + metrics.leading) / em,
-        )
-    })
+    (em > 0.0).then_some((
+        metrics.ascent / em,
+        (metrics.ascent - metrics.descent + metrics.leading) / em,
+    ))
 }
 
 /// egui puts a fallback glyph's baseline at that font's own ascent plus half
