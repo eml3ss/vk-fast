@@ -45,6 +45,8 @@ futures-util = { version = "0.3.34", default-features = false }
 serde_urlencoded = "0.7.1"
 skrifa = "=0.44.0"
 sys-locale = "0.3.2"
+# Theme files added, edited or removed by hand show at once (src/themes.rs).
+notify = { version = "9.0.0", default-features = false }
 
 [build-dependencies]
 static_vcruntime = "3.0.0"

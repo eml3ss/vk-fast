@@ -109,6 +109,9 @@ pub(crate) const DEFAULT_PANEL_WIDTHS: [f32; 2] = [252.0, 340.0];
 pub(crate) const LEFT_PANEL_WIDTHS: (f32, f32) = (238.0, 420.0);
 pub(crate) const RIGHT_PANEL_WIDTHS: (f32, f32) = (260.0, 560.0);
 const MIN_CONTENT_WIDTH: f32 = 380.0;
+/// A save is several changes to the themes folder in a row: read it once
+/// they settle.
+const THEME_FILES_SETTLE: Duration = Duration::from_millis(300);
 const LEFT_PANEL_ID: &str = "account";
 pub(crate) const RIGHT_PANEL_ID: &str = "playback-queue-panel";
 const PLAYER_TIME_GAP: f32 = 2.0;
@@ -1554,12 +1557,24 @@ pub struct MusicApp {
     theme_delete: Option<theme::Theme>,
     /// The themes folder being read again for «Оформление».
     theme_reload: Option<std::sync::mpsc::Receiver<Vec<crate::themes::Definition>>>,
+    /// Kept for as long as the app runs: it reports changes to theme files.
+    #[allow(dead_code)]
+    theme_watcher: Option<notify::RecommendedWatcher>,
+    /// A theme file changed since the last frame.
+    theme_files_changed: Arc<AtomicBool>,
+    /// When to read the themes after the last change: a save is several
+    /// changes in a row, read once they settle.
+    theme_files_due: Option<Instant>,
     /// The last frame «Оформление» was drawn in: one after a gap means it
     /// was just opened.
     appearance_frame: Option<u64>,
     /// How often tests would have read the themes folder again.
     #[cfg(test)]
     theme_reloads: u32,
+    /// Audio cache jobs started: tests count them rather than look for a
+    /// live worker, which may already be done and dropped.
+    #[cfg(test)]
+    cache_jobs: u32,
     /// Tests keep what the editor saved here instead of the catalog.
     #[cfg(test)]
     saved_theme: Option<crate::themes::Definition>,
@@ -1847,6 +1862,19 @@ impl MusicApp {
         crate::palette::set_active(appearance);
         crate::palette::set_accent(accent);
         theme::install(ctx);
+        // Theme files changed by hand show at once; tests never watch the
+        // user's themes folder.
+        let theme_files_changed = Arc::new(AtomicBool::new(false));
+        let theme_watcher = if cfg!(test) {
+            None
+        } else {
+            let changed = Arc::clone(&theme_files_changed);
+            let repaint = ctx.clone();
+            crate::themes::watch(move || {
+                changed.store(true, Ordering::Relaxed);
+                repaint.request_repaint_after(THEME_FILES_SETTLE);
+            })
+        };
         let ui_scale = if cfg!(test) {
             preferences::DEFAULT_UI_SCALE
         } else {
@@ -2091,9 +2119,14 @@ impl MusicApp {
             theme_file_failed: Arc::default(),
             theme_delete: None,
             theme_reload: None,
+            theme_watcher,
+            theme_files_changed,
+            theme_files_due: None,
             appearance_frame: None,
             #[cfg(test)]
             theme_reloads: 0,
+            #[cfg(test)]
+            cache_jobs: 0,
             #[cfg(test)]
             saved_theme: None,
             #[cfg(test)]
@@ -11149,6 +11182,10 @@ impl MusicApp {
             Ok(worker) => {
                 self.workers.push(worker);
                 self.cache_pending = Some(receiver);
+                #[cfg(test)]
+                {
+                    self.cache_jobs += 1;
+                }
             }
             Err(_) => self.cache_error = true,
         }
@@ -12058,14 +12095,25 @@ impl MusicApp {
         self.theme_editor = Some(editor);
     }
 
-    /// Read the themes folder again whenever «Оформление» is opened, so themes
-    /// added or changed by hand show without a restart, and take the result.
+    /// Read the themes folder again whenever «Оформление» is opened: a
+    /// fallback for folders the system cannot watch.
     fn follow_theme_files(&mut self, ctx: &egui::Context) {
         let frame = ctx.cumulative_frame_nr();
         let opened = self
             .appearance_frame
             .is_none_or(|last| last.saturating_add(1) < frame);
         self.appearance_frame = Some(frame);
+        if opened && self.theme_reload.is_none() {
+            self.reload_themes(ctx);
+        }
+    }
+
+    /// On every frame: read the themes again once changes to their files
+    /// settle, and take a catalog read in the background.
+    fn poll_theme_files(&mut self, ctx: &egui::Context) {
+        if self.theme_files_changed.swap(false, Ordering::Relaxed) {
+            self.theme_files_due = Some(Instant::now() + THEME_FILES_SETTLE);
+        }
         // «Удалить тему?» holds a theme by its place: the new catalog waits.
         if let Some(reload) = &self.theme_reload
             && self.theme_delete.is_none()
@@ -12079,12 +12127,22 @@ impl MusicApp {
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => self.theme_reload = None,
             }
         }
-        if !opened || self.theme_reload.is_some() {
-            return;
+        if let Some(due) = self.theme_files_due {
+            let now = Instant::now();
+            if now < due {
+                ctx.request_repaint_after(due - now);
+            } else if self.theme_reload.is_none() {
+                self.theme_files_due = None;
+                self.reload_themes(ctx);
+            }
         }
+    }
+
+    fn reload_themes(&mut self, ctx: &egui::Context) {
         // Tests never read the user's themes folder.
         #[cfg(test)]
         {
+            let _ = ctx;
             self.theme_reloads += 1;
         }
         #[cfg(not(test))]
@@ -13865,6 +13923,7 @@ impl MusicApp {
         self.poll_mix_settings();
         self.poll_recommendation_settings(ctx);
         self.poll_cache(ctx);
+        self.poll_theme_files(ctx);
         self.publish_system_media();
         self.publish_discord_rpc();
         if self.qr_open {
@@ -14596,8 +14655,12 @@ mod tests {
             theme_file_failed: Arc::default(),
             theme_delete: None,
             theme_reload: None,
+            theme_watcher: None,
+            theme_files_changed: Arc::default(),
+            theme_files_due: None,
             appearance_frame: None,
             theme_reloads: 0,
+            cache_jobs: 0,
             saved_theme: None,
             deleted_theme: None,
             ui_scale: preferences::DEFAULT_UI_SCALE,
@@ -16704,16 +16767,6 @@ mod tests {
         assert!(app.volume_save_at.is_none());
     }
 
-    /// Settings also start a storage measurement; these tests follow only
-    /// the audio cache's own worker.
-    fn cache_workers(app: &MusicApp) -> Vec<std::thread::ThreadId> {
-        app.workers
-            .iter()
-            .filter(|worker| worker.thread().name() == Some("vk-audio-cache"))
-            .map(|worker| worker.thread().id())
-            .collect()
-    }
-
     #[test]
     fn cache_settings_snapshot_is_requested_once_per_open_and_refreshed_on_reopen() {
         let (_directory, ctx, mut app, cache) = cache_schedule_app();
@@ -16725,11 +16778,9 @@ mod tests {
         app.open_settings(&ctx);
         assert!(app.settings_open);
         assert!(app.cache_pending.is_some());
-        assert_eq!(cache_workers(&app).len(), 1);
-        let first_worker = cache_workers(&app)[0];
+        assert_eq!(app.cache_jobs, 1);
         app.open_settings(&ctx);
-        assert_eq!(cache_workers(&app).len(), 1);
-        assert_eq!(cache_workers(&app)[0], first_worker);
+        assert_eq!(app.cache_jobs, 1);
         finish_cache_schedule_job(&mut app, &ctx);
         assert_eq!(
             app.cache_stats.as_ref().unwrap().used_bytes,
@@ -16775,8 +16826,7 @@ mod tests {
             app.poll_cache(&ctx);
         }
         assert!(app.cache_pending.is_none());
-        assert_eq!(cache_workers(&app).len(), 1);
-        assert_eq!(cache_workers(&app)[0], first_worker);
+        assert_eq!(app.cache_jobs, 1);
         assert_eq!(
             app.cache_stats.as_ref().unwrap().used_bytes,
             initial.used_bytes
@@ -16785,7 +16835,7 @@ mod tests {
         app.settings_open = false;
         app.open_settings(&ctx);
         assert!(app.cache_pending.is_some());
-        assert_ne!(app.workers.last().unwrap().thread().id(), first_worker);
+        assert_eq!(app.cache_jobs, 2);
         finish_cache_schedule_job(&mut app, &ctx);
         let snapshot = app.cache_stats.as_ref().unwrap();
         assert_eq!(snapshot.used_bytes, updated.used_bytes);
@@ -16805,11 +16855,10 @@ mod tests {
                 .unwrap();
             app.cache_error = true;
             app.start_cache_job(&ctx, action);
-            let operation_worker = cache_workers(&app)[0];
+            assert_eq!(app.cache_jobs, 1);
             app.open_settings(&ctx);
             assert!(app.settings_open);
-            assert_eq!(cache_workers(&app).len(), 1);
-            assert_eq!(cache_workers(&app)[0], operation_worker);
+            assert_eq!(app.cache_jobs, 1, "the pending job's result is reused");
             finish_cache_schedule_job(&mut app, &ctx);
             assert!(!app.cache_error);
             let snapshot = app.cache_stats.as_ref().unwrap();
@@ -16822,7 +16871,7 @@ mod tests {
             app.poll_cache(&ctx);
             app.open_settings(&ctx);
             assert!(app.cache_pending.is_none());
-            assert_eq!(cache_workers(&app)[0], operation_worker);
+            assert_eq!(app.cache_jobs, 1);
             drop(app);
         }
     }
@@ -16834,7 +16883,7 @@ mod tests {
             let (sender, receiver) = mpsc::sync_channel(1);
             app.cache_pending = Some(receiver);
             app.open_settings(&ctx);
-            assert!(cache_workers(&app).is_empty());
+            assert_eq!(app.cache_jobs, 0);
             if !disconnected {
                 sender.send(Err(())).unwrap();
             }
@@ -16848,7 +16897,7 @@ mod tests {
                 app.poll_cache(&ctx);
                 assert!(app.cache_pending.is_none());
             }
-            assert!(cache_workers(&app).is_empty());
+            assert_eq!(app.cache_jobs, 0);
             app.settings_open = false;
             app.open_settings(&ctx);
             assert!(app.cache_pending.is_some());

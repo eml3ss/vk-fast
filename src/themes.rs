@@ -205,6 +205,55 @@ pub fn reload(done: impl FnOnce(Vec<Definition>) + Send + 'static) {
     }
 }
 
+/// Watch the themes folder: `changed` hears of every theme file added,
+/// changed, renamed or removed there, by hand or by the editor, as the
+/// system reports it (no polling). Dropping the watcher stops it.
+#[cfg_attr(test, allow(dead_code))]
+pub fn watch(changed: impl Fn() + Send + 'static) -> Option<notify::RecommendedWatcher> {
+    let watcher = crate::app_paths::config_dir()
+        .map_err(notify::Error::io)
+        .and_then(|config| watch_at(&config.join("themes"), changed));
+    if watcher.is_err() {
+        crate::diagnostics::event("appearance", "themes folder not watched");
+    }
+    watcher.ok()
+}
+
+fn watch_at(
+    directory: &Path,
+    changed: impl Fn() + Send + 'static,
+) -> notify::Result<notify::RecommendedWatcher> {
+    use notify::Watcher;
+    fs::create_dir_all(directory).map_err(notify::Error::io)?;
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        if event.is_ok_and(|event| touches_theme(&event)) {
+            changed();
+        }
+    })?;
+    watcher.watch(directory, notify::RecursiveMode::NonRecursive)?;
+    Ok(watcher)
+}
+
+/// A change to a theme file. Reading the themes (opening, access times) is
+/// not one, or every reload would start the next; the editor's temporary
+/// files count only once renamed to their `.json`.
+fn touches_theme(event: &notify::Event) -> bool {
+    use notify::{EventKind, event::ModifyKind};
+    if event.need_rescan() {
+        return true;
+    }
+    matches!(
+        event.kind,
+        EventKind::Any
+            | EventKind::Create(_)
+            | EventKind::Remove(_)
+            | EventKind::Modify(ModifyKind::Any | ModifyKind::Data(_) | ModifyKind::Name(_))
+    ) && event.paths.iter().any(|path| {
+        path.extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+    })
+}
+
 /// Put a catalog read by [`reload`] in place of the current one. Themes that
 /// did not change keep their place in memory; only new or changed ones are
 /// leaked. Indexes may move: look a kept `Theme` up again by its id.
@@ -687,6 +736,81 @@ mod tests {
         assert_eq!(reread.len(), TEMPLATES.len());
         assert!(reread.iter().all(|theme| theme.id != "by-hand"));
         assert!(!PATHS.lock().unwrap().contains_key("by-hand"));
+    }
+
+    #[test]
+    fn only_changes_to_theme_files_count_and_reading_them_does_not() {
+        use notify::event::{
+            AccessKind, CreateKind, DataChange, EventKind, MetadataKind, ModifyKind, RemoveKind,
+            RenameMode,
+        };
+        let event = |kind, path: &str| notify::Event::new(kind).add_path(PathBuf::from(path));
+        for kind in [
+            EventKind::Create(CreateKind::File),
+            EventKind::Remove(RemoveKind::File),
+            EventKind::Modify(ModifyKind::Data(DataChange::Content)),
+            EventKind::Modify(ModifyKind::Name(RenameMode::To)),
+            EventKind::Any,
+        ] {
+            assert!(touches_theme(&event(kind, "/themes/dusk.JSON")), "{kind:?}");
+            assert!(
+                !touches_theme(&event(kind, "/themes/.tmpA1b2C3")),
+                "{kind:?}"
+            );
+        }
+        for kind in [
+            EventKind::Access(AccessKind::Any),
+            EventKind::Modify(ModifyKind::Metadata(MetadataKind::AccessTime)),
+        ] {
+            assert!(
+                !touches_theme(&event(kind, "/themes/dusk.json")),
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_watcher_hears_a_theme_file_added_and_removed_by_hand() {
+        use std::sync::mpsc;
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("themes");
+        let (sender, receiver) = mpsc::channel();
+        let sender = Mutex::new(sender);
+        let _watcher = watch_at(&directory, move || {
+            let _ = sender.lock().unwrap().send(());
+        })
+        .unwrap();
+        let path = directory.join("by-hand.json");
+        let heard = |what: &str| {
+            receiver
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap_or_else(|_| panic!("{what} was not heard"));
+            while receiver.try_recv().is_ok() {}
+        };
+        fs::write(
+            &path,
+            edited_dark("by-hand", "Вручную", "By hand").to_string(),
+        )
+        .unwrap();
+        heard("adding");
+        // Reading the folder again is not a change.
+        load_at(root.path()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let mut extra = 0;
+        while receiver.try_recv().is_ok() {
+            extra += 1;
+        }
+        // load_at writes the missing templates: those are changes, reading is not.
+        let templates = TEMPLATES.len();
+        assert!(extra <= templates * 4, "{extra} events after a read");
+        load_at(root.path()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(
+            receiver.try_recv().is_err(),
+            "reading the themes is not a change"
+        );
+        fs::remove_file(&path).unwrap();
+        heard("removing");
     }
 
     #[test]

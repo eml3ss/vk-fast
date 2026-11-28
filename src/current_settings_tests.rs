@@ -1369,3 +1369,28 @@ fn the_themes_folder_is_read_again_each_time_appearance_is_opened() {
     warm(&ctx, &mut app, size, &mut tick);
     assert_eq!(app.theme_reloads, 3);
 }
+
+#[test]
+fn changed_theme_files_are_read_once_they_settle_on_any_page() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::search_test_app(&ctx);
+    let changed = |app: &MusicApp| {
+        app.theme_files_changed
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    };
+    // A save is a few changes in a row: read once, after the last one.
+    changed(&app);
+    app.poll_theme_files(&ctx);
+    std::thread::sleep(Duration::from_millis(200));
+    changed(&app);
+    app.poll_theme_files(&ctx);
+    std::thread::sleep(Duration::from_millis(200));
+    app.poll_theme_files(&ctx);
+    assert_eq!(app.theme_reloads, 0, "still settling");
+    std::thread::sleep(Duration::from_millis(150));
+    app.poll_theme_files(&ctx);
+    assert_eq!(app.theme_reloads, 1);
+    app.poll_theme_files(&ctx);
+    assert_eq!(app.theme_reloads, 1);
+    assert!(!app.settings_open, "no need to open «Оформление»");
+}
