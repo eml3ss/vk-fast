@@ -200,6 +200,40 @@ fn fullscreen_lyrics_within_the_window_keep_it_and_its_buttons_beside_their_exit
 }
 
 #[test]
+fn the_player_hides_under_fullscreen_lyrics_only_once_its_setting_is_on() {
+    let ctx = egui::Context::default();
+    let mut app = prepared(&ctx, Language::English);
+    let size = egui::vec2(1200.0, 760.0);
+    let mut frame = 0;
+    // The seek bar and volume capsules: drawn only by the player.
+    let capsules = |output: &egui::FullOutput| {
+        account_ui_shapes(output)
+            .iter()
+            .filter(|shape| crate::seek_bar::painted_capsule(shape).is_some())
+            .count()
+    };
+    let mut warm = |app: &mut MusicApp, frame: &mut u32| {
+        let mut output = account_ui_frame(&ctx, app, size, frame, Vec::new());
+        for _ in 0..3 {
+            output = account_ui_frame(&ctx, app, size, frame, Vec::new());
+        }
+        output
+    };
+    app.set_lyrics_fullscreen(&ctx, true);
+    assert!(!app.hide_player_in_fullscreen);
+    assert!(capsules(&warm(&mut app, &mut frame)) > 0, "off by default");
+    app.hide_player_in_fullscreen = true;
+    let output = warm(&mut app, &mut frame);
+    assert_eq!(capsules(&output), 0);
+    // The lyrics take the room the player left.
+    let text = account_ui_text_rect(&output, "Synthetic lyric line 2").unwrap();
+    assert!(text.bottom() < size.y);
+    // Outside fullscreen lyrics the player stays.
+    app.set_lyrics_fullscreen(&ctx, false);
+    assert!(capsules(&warm(&mut app, &mut frame)) > 0);
+}
+
+#[test]
 fn late_lyrics_replies_never_replace_the_current_track_or_restart_after_close() {
     let ctx = egui::Context::default();
     let mut app = prepared(&ctx, Language::English);

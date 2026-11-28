@@ -1088,6 +1088,13 @@ fn the_cover_fullscreen_switch_is_off_by_default_and_turns_on_from_settings() {
     let point = content_text(&settings, "Fullscreen lyrics within the window").center();
     account_ui_click(&ctx, &mut app, size, &mut tick, point);
     assert!(app.fullscreen_in_window && !app.fullscreen_in_window_save_failed);
+    // Hiding the player in fullscreen lyrics: off by default too.
+    assert!(!app.hide_player_in_fullscreen);
+    app.settings_query = "hide player".into();
+    let settings = warm(&ctx, &mut app, size, &mut tick);
+    let point = content_text(&settings, "Hide the player in fullscreen lyrics").center();
+    account_ui_click(&ctx, &mut app, size, &mut tick, point);
+    assert!(app.hide_player_in_fullscreen && !app.hide_player_in_fullscreen_save_failed);
 }
 
 #[test]

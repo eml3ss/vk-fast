@@ -1534,6 +1534,9 @@ pub struct MusicApp {
     /// Fullscreen lyrics fill the window as it is, without resizing it.
     fullscreen_in_window: bool,
     fullscreen_in_window_save_failed: bool,
+    /// Fullscreen lyrics without the player bar below them.
+    hide_player_in_fullscreen: bool,
+    hide_player_in_fullscreen_save_failed: bool,
     theme: theme::Theme,
     accent: Color32,
     accent_save_at: Option<Instant>,
@@ -2053,6 +2056,8 @@ impl MusicApp {
             cover_opens_fullscreen_save_failed: false,
             fullscreen_in_window: !cfg!(test) && preferences::load_fullscreen_in_window(),
             fullscreen_in_window_save_failed: false,
+            hide_player_in_fullscreen: !cfg!(test) && preferences::load_hide_player_in_fullscreen(),
+            hide_player_in_fullscreen_save_failed: false,
             theme: appearance,
             accent,
             accent_save_at: None,
@@ -12023,6 +12028,7 @@ impl MusicApp {
                 Setting::AnimatedBackdrop,
                 Setting::CoverFullscreen,
                 Setting::FullscreenInWindow,
+                Setting::HidePlayerInFullscreen,
                 Setting::TrackButtons,
             ],
             SettingsSection::Playback => &[
@@ -12308,6 +12314,7 @@ impl MusicApp {
                         || query.matches(Setting::AnimatedBackdrop)
                         || query.matches(Setting::CoverFullscreen)
                         || query.matches(Setting::FullscreenInWindow)
+                        || query.matches(Setting::HidePlayerInFullscreen)
                         || query.matches(Setting::TrackButtons)
                     {
                         ui.add_space(16.0);
@@ -12347,6 +12354,7 @@ impl MusicApp {
                         || query.matches(Setting::AnimatedBackdrop)
                         || query.matches(Setting::CoverFullscreen)
                         || query.matches(Setting::FullscreenInWindow)
+                        || query.matches(Setting::HidePlayerInFullscreen)
                         || query.matches(Setting::TrackButtons)
                     {
                         ui.add_space(16.0);
@@ -12383,6 +12391,7 @@ impl MusicApp {
                         || query.matches(Setting::AnimatedBackdrop)
                         || query.matches(Setting::CoverFullscreen)
                         || query.matches(Setting::FullscreenInWindow)
+                        || query.matches(Setting::HidePlayerInFullscreen)
                         || query.matches(Setting::TrackButtons)
                     {
                         ui.add_space(16.0);
@@ -12445,6 +12454,7 @@ impl MusicApp {
                         || query.matches(Setting::AnimatedBackdrop)
                         || query.matches(Setting::CoverFullscreen)
                         || query.matches(Setting::FullscreenInWindow)
+                        || query.matches(Setting::HidePlayerInFullscreen)
                         || query.matches(Setting::TrackButtons)
                     {
                         ui.add_space(16.0);
@@ -12496,6 +12506,7 @@ impl MusicApp {
                         || query.matches(Setting::AnimatedBackdrop)
                         || query.matches(Setting::CoverFullscreen)
                         || query.matches(Setting::FullscreenInWindow)
+                        || query.matches(Setting::HidePlayerInFullscreen)
                         || query.matches(Setting::TrackButtons)
                     {
                         ui.add_space(16.0);
@@ -12558,6 +12569,7 @@ impl MusicApp {
                         || query.matches(Setting::AnimatedBackdrop)
                         || query.matches(Setting::CoverFullscreen)
                         || query.matches(Setting::FullscreenInWindow)
+                        || query.matches(Setting::HidePlayerInFullscreen)
                         || query.matches(Setting::TrackButtons)
                     {
                         ui.add_space(16.0);
@@ -12620,6 +12632,7 @@ impl MusicApp {
                     }
                     if query.matches(Setting::CoverFullscreen)
                         || query.matches(Setting::FullscreenInWindow)
+                        || query.matches(Setting::HidePlayerInFullscreen)
                         || query.matches(Setting::TrackButtons)
                     {
                         ui.add_space(16.0);
@@ -12655,6 +12668,7 @@ impl MusicApp {
                         );
                     }
                     if query.matches(Setting::FullscreenInWindow)
+                        || query.matches(Setting::HidePlayerInFullscreen)
                         || query.matches(Setting::TrackButtons)
                     {
                         ui.add_space(16.0);
@@ -12679,6 +12693,41 @@ impl MusicApp {
                         .color(theme::muted()),
                     );
                     if self.fullscreen_in_window_save_failed {
+                        ui.colored_label(
+                            theme::error(),
+                            t(
+                                "Не удалось сохранить настройку.",
+                                "Could not save the setting.",
+                            ),
+                        );
+                    }
+                    if query.matches(Setting::HidePlayerInFullscreen)
+                        || query.matches(Setting::TrackButtons)
+                    {
+                        ui.add_space(16.0);
+                    }
+                }
+                if query.matches(Setting::HidePlayerInFullscreen) {
+                    let label = t(
+                        "Скрывать плеер в полноэкранном режиме",
+                        "Hide the player in fullscreen lyrics",
+                    );
+                    if theme::switch(ui, &mut self.hide_player_in_fullscreen, label).changed() {
+                        self.hide_player_in_fullscreen_save_failed = !cfg!(test)
+                            && preferences::save_hide_player_in_fullscreen(
+                                self.hide_player_in_fullscreen,
+                            )
+                            .is_err();
+                    }
+                    ui.label(
+                        RichText::new(t(
+                            "Под полноэкранным текстом не будет панели плеера. Управлять воспроизведением можно клавишами и медиакнопками.",
+                            "Fullscreen lyrics show no player bar below them. Playback still follows the keyboard and the media keys.",
+                        ))
+                        .small()
+                        .color(theme::muted()),
+                    );
+                    if self.hide_player_in_fullscreen_save_failed {
                         ui.colored_label(
                             theme::error(),
                             t(
@@ -13073,6 +13122,9 @@ impl MusicApp {
         // Under fullscreen lyrics, a light theme's player bar turns dark with
         // the scene above it.
         let dark_bar = self.lyrics.fullscreen && theme::is_light();
+        // The setting hides the player under fullscreen lyrics: playback
+        // still follows the keyboard and the media keys.
+        let show_player = !(self.lyrics.fullscreen && self.hide_player_in_fullscreen);
         let mut player = |ui: &mut egui::Ui| {
             egui::Panel::bottom("player")
                 // The page's light separator would glare over the dark scene.
@@ -13089,10 +13141,10 @@ impl MusicApp {
                     self.player_bar(ui);
                 });
         };
-        if dark_bar {
-            crate::palette::dark_scene(|| player(ui));
-        } else {
-            player(ui);
+        match (show_player, dark_bar) {
+            (false, _) => {}
+            (true, true) => crate::palette::dark_scene(|| player(ui)),
+            (true, false) => player(ui),
         }
         if self.lyrics.fullscreen {
             egui::CentralPanel::default()
@@ -14243,6 +14295,8 @@ mod tests {
             cover_opens_fullscreen_save_failed: false,
             fullscreen_in_window: false,
             fullscreen_in_window_save_failed: false,
+            hide_player_in_fullscreen: false,
+            hide_player_in_fullscreen_save_failed: false,
             theme: theme::Theme::default(),
             accent: theme::Accent::default().color(),
             accent_save_at: None,

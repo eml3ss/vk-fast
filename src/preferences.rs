@@ -130,6 +130,9 @@ struct Preferences {
     /// instead of making it fullscreen.
     #[serde(deserialize_with = "deserialize_off")]
     fullscreen_in_window: bool,
+    /// Off unless turned on: fullscreen lyrics without the player bar.
+    #[serde(deserialize_with = "deserialize_off")]
+    hide_player_in_fullscreen: bool,
     /// Off unless turned on: it takes Ctrl + volume keys from the system.
     #[serde(deserialize_with = "deserialize_volume_keys")]
     volume_keys: bool,
@@ -182,6 +185,7 @@ impl Default for Preferences {
             animated_backdrop: DEFAULT_ANIMATED_BACKDROP,
             cover_opens_fullscreen: false,
             fullscreen_in_window: false,
+            hide_player_in_fullscreen: false,
             volume_keys: false,
             broadcast: false,
             link_browser: String::new(),
@@ -1265,6 +1269,20 @@ pub fn save_fullscreen_in_window(enabled: bool) -> io::Result<()> {
     })
 }
 
+/// Fullscreen lyrics without the player bar; off by default.
+pub fn load_hide_player_in_fullscreen() -> bool {
+    preferences_path()
+        .ok()
+        .and_then(|path| load_preferences_at(&path).ok().flatten())
+        .is_some_and(|preferences| preferences.hide_player_in_fullscreen)
+}
+
+pub fn save_hide_player_in_fullscreen(enabled: bool) -> io::Result<()> {
+    update_at(&preferences_path()?, |preferences| {
+        preferences.hide_player_in_fullscreen = enabled
+    })
+}
+
 pub fn load_broadcast() -> bool {
     preferences_path()
         .ok()
@@ -1492,20 +1510,26 @@ mod tests {
         let path = directory.0.join("preferences.json");
         for json in [
             r#"{}"#,
-            r#"{"cover_opens_fullscreen":"invalid","fullscreen_in_window":"invalid"}"#,
+            r#"{"cover_opens_fullscreen":"invalid","fullscreen_in_window":"invalid","hide_player_in_fullscreen":"invalid"}"#,
         ] {
             let preferences: Preferences = serde_json::from_str(json).unwrap();
             assert!(!preferences.cover_opens_fullscreen);
             assert!(!preferences.fullscreen_in_window);
+            assert!(!preferences.hide_player_in_fullscreen);
         }
         update_at(&path, |preferences| {
             preferences.cover_opens_fullscreen = true;
             preferences.fullscreen_in_window = true;
+            preferences.hide_player_in_fullscreen = true;
         })
         .unwrap();
         save_at(&path, 0.375).unwrap();
         let restored = load_preferences_at(&path).unwrap().unwrap();
-        assert!(restored.cover_opens_fullscreen && restored.fullscreen_in_window);
+        assert!(
+            restored.cover_opens_fullscreen
+                && restored.fullscreen_in_window
+                && restored.hide_player_in_fullscreen
+        );
         assert_eq!(restored.volume, 0.375);
     }
 
