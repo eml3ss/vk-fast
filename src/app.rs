@@ -1555,6 +1555,8 @@ pub struct MusicApp {
     theme_file_failed: Arc<AtomicBool>,
     /// «Удалить тему?» is asked for this theme of the user's.
     theme_delete: Option<theme::Theme>,
+    /// «Выйти без сохранения?» is asked before leaving an edited theme.
+    theme_leave: bool,
     /// The themes folder being read again for «Оформление».
     theme_reload: Option<std::sync::mpsc::Receiver<Vec<crate::themes::Definition>>>,
     /// Kept for as long as the app runs: it reports changes to theme files.
@@ -2118,6 +2120,7 @@ impl MusicApp {
             theme_editor: None,
             theme_file_failed: Arc::default(),
             theme_delete: None,
+            theme_leave: false,
             theme_reload: None,
             theme_watcher,
             theme_files_changed,
@@ -12211,7 +12214,18 @@ impl MusicApp {
         }
     }
 
+    /// Cancel or the mouse's Back button: leave at once, or ask first when
+    /// something was changed.
+    fn leave_theme_editor(&mut self, ctx: &egui::Context) {
+        match &self.theme_editor {
+            Some(editor) if editor.changed() => self.theme_leave = true,
+            Some(_) => self.close_theme_editor(ctx, false),
+            None => {}
+        }
+    }
+
     fn close_theme_editor(&mut self, ctx: &egui::Context, save: bool) {
+        self.theme_leave = false;
         let Some(editor) = self.theme_editor.take() else {
             return;
         };
@@ -12527,9 +12541,23 @@ impl MusicApp {
                     if outcome.changed {
                         theme::preview(&ctx, Some(editor.palette));
                     }
-                    if let Some(action) = outcome.action {
-                        let save = action == crate::theme_editor::Action::Save;
-                        self.close_theme_editor(&ctx, save);
+                    match outcome.action {
+                        Some(crate::theme_editor::Action::Save) => {
+                            self.close_theme_editor(&ctx, true);
+                        }
+                        Some(crate::theme_editor::Action::Cancel) => self.leave_theme_editor(&ctx),
+                        None => {}
+                    }
+                    if self.theme_leave
+                        && let Some(editor) = &self.theme_editor
+                        && let Some(leave) =
+                            crate::theme_editor::confirm_leave(&ctx, editor, language)
+                    {
+                        if leave {
+                            self.close_theme_editor(&ctx, false);
+                        } else {
+                            self.theme_leave = false;
+                        }
                     }
                     return;
                 }
@@ -13449,6 +13477,7 @@ impl MusicApp {
             && !self.playlist_controls.has_modal()
             && !self.audio_upload.has_modal()
             && self.theme_delete.is_none()
+            && !self.theme_leave
         {
             if ui.input(|input| input.pointer.button_pressed(egui::PointerButton::Extra1)) {
                 if self.lyrics.fullscreen {
@@ -13457,8 +13486,9 @@ impl MusicApp {
                     && self.settings_section == SettingsSection::Appearance
                     && self.theme_editor.is_some()
                 {
-                    // Back from the theme editor is back to the theme cards.
-                    self.close_theme_editor(ui.ctx(), false);
+                    // Back from the theme editor is back to the theme cards,
+                    // after asking if something was changed.
+                    self.leave_theme_editor(ui.ctx());
                 } else {
                     self.go_back(ui.ctx());
                 }
@@ -14654,6 +14684,7 @@ mod tests {
             theme_editor: None,
             theme_file_failed: Arc::default(),
             theme_delete: None,
+            theme_leave: false,
             theme_reload: None,
             theme_watcher: None,
             theme_files_changed: Arc::default(),

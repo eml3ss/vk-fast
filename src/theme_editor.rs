@@ -18,31 +18,43 @@ pub struct Editor {
     pub name: String,
     pub palette: Palette,
     focus_name: bool,
+    /// The name and colours as the editor opened with them.
+    opened: (String, Palette),
 }
 
 impl Editor {
     /// A new theme that starts as `base`, the look the window has now.
     pub fn new(base: Palette) -> Self {
+        let palette = base.as_theme();
         Self {
             editing: None,
             name: String::new(),
-            palette: base.as_theme(),
+            palette,
             focus_name: true,
+            opened: (String::new(), palette),
         }
     }
 
     /// The user's theme `id`, named `name` and drawn in `palette`.
     pub fn edit(id: &str, name: &str, palette: &Palette) -> Self {
+        let palette = palette.as_theme();
         Self {
             editing: Some(id.to_owned()),
             name: name.to_owned(),
-            palette: palette.as_theme(),
+            palette,
             focus_name: false,
+            opened: (name.to_owned(), palette),
         }
     }
 
     pub fn valid(&self) -> bool {
         crate::themes::valid_name(&self.name)
+    }
+
+    /// Something was changed since the editor opened: leaving without
+    /// saving loses it. A colour picked and then set back is no change.
+    pub fn changed(&self) -> bool {
+        self.name.trim() != self.opened.0.trim() || self.palette != self.opened.1
     }
 }
 
@@ -298,9 +310,57 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, language: Language) -> Outco
 /// «Удалить тему?» for the user's theme `title`: `Some(true)` deletes it,
 /// `Some(false)` keeps it.
 pub fn confirm_delete(ctx: &egui::Context, title: &str, language: Language) -> Option<bool> {
+    confirm(
+        ctx,
+        Question {
+            id: "delete-theme-dialog",
+            heading: language.text("Удалить тему?", "Delete theme?"),
+            subject: Some(title),
+            text: language.text(
+                "Файл темы удалится из папки тем, вернуть его будет нельзя.",
+                "Its file is removed from the themes folder for good.",
+            ),
+            confirm: language.text("Удалить", "Delete"),
+            keep: language.text("Отмена", "Cancel"),
+        },
+    )
+}
+
+/// «Выйти без сохранения?» when leaving an edited theme: `Some(true)`
+/// leaves it, `Some(false)` stays in the editor.
+pub fn confirm_leave(ctx: &egui::Context, editor: &Editor, language: Language) -> Option<bool> {
+    let name = editor.name.trim();
+    confirm(
+        ctx,
+        Question {
+            id: "leave-theme-editor-dialog",
+            heading: language.text("Выйти без сохранения?", "Leave without saving?"),
+            subject: (!name.is_empty()).then_some(name),
+            text: language.text(
+                "Изменения темы не сохранятся.",
+                "Your changes to the theme will be lost.",
+            ),
+            confirm: language.text("Выйти", "Leave"),
+            keep: language.text("Остаться", "Stay"),
+        },
+    )
+}
+
+struct Question<'a> {
+    id: &'static str,
+    heading: &'a str,
+    subject: Option<&'a str>,
+    text: &'a str,
+    confirm: &'a str,
+    keep: &'a str,
+}
+
+/// A question in a dialog: `Some(true)` for its confirm button, `Some(false)`
+/// for its keep button, Escape or a click beside it.
+fn confirm(ctx: &egui::Context, question: Question<'_>) -> Option<bool> {
     let width = (ctx.content_rect().width() - 80.0).clamp(216.0, 400.0);
     let mut answer = None;
-    let modal = egui::Modal::new(egui::Id::new("delete-theme-dialog"))
+    let modal = egui::Modal::new(egui::Id::new(question.id))
         .frame(
             egui::Frame::popup(&ctx.global_style())
                 .fill(theme::surface())
@@ -314,36 +374,30 @@ pub fn confirm_delete(ctx: &egui::Context, title: &str, language: Language) -> O
             ui.spacing_mut().item_spacing.y = 12.0;
             ui.style_mut().interaction.selectable_labels = false;
             ui.label(
-                RichText::new(language.text("Удалить тему?", "Delete theme?"))
+                RichText::new(question.heading)
                     .size(22.0)
                     .family(theme::semibold()),
             );
+            if let Some(subject) = question.subject {
+                ui.add(
+                    egui::Label::new(RichText::new(subject).family(theme::semibold()))
+                        .wrap()
+                        .selectable(false),
+                );
+            }
             ui.add(
-                egui::Label::new(RichText::new(title).family(theme::semibold()))
+                egui::Label::new(RichText::new(question.text).color(theme::muted()))
                     .wrap()
                     .selectable(false),
-            );
-            ui.add(
-                egui::Label::new(
-                    RichText::new(language.text(
-                        "Файл темы удалится из папки тем, вернуть его будет нельзя.",
-                        "Its file is removed from the themes folder for good.",
-                    ))
-                    .color(theme::muted()),
-                )
-                .wrap()
-                .selectable(false),
             );
             ui.add_space(4.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .add_sized(
                         egui::vec2(104.0, 34.0),
-                        egui::Button::new(theme::on_primary_text(
-                            language.text("Удалить", "Delete"),
-                        ))
-                        .fill(theme::primary())
-                        .corner_radius(8),
+                        egui::Button::new(theme::on_primary_text(question.confirm))
+                            .fill(theme::primary())
+                            .corner_radius(8),
                     )
                     .clicked()
                 {
@@ -351,8 +405,8 @@ pub fn confirm_delete(ctx: &egui::Context, title: &str, language: Language) -> O
                 }
                 if ui
                     .add_sized(
-                        egui::vec2(96.0, 34.0),
-                        egui::Button::new(language.text("Отмена", "Cancel")).corner_radius(8),
+                        egui::vec2(104.0, 34.0),
+                        egui::Button::new(question.keep).corner_radius(8),
                     )
                     .clicked()
                 {
@@ -493,6 +547,27 @@ fn color_row(ui: &mut egui::Ui, palette: &mut Palette, field: Field, language: L
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_real_change_counts_as_one() {
+        let dark = *crate::themes::original_dark();
+        let mut editor = Editor::edit("dusk", "Dusk", &dark);
+        assert!(!editor.changed());
+        editor.name = " Dusk ".into();
+        assert!(!editor.changed(), "spaces around the name are not kept");
+        editor.name = "Dawn".into();
+        assert!(editor.changed());
+        editor.name = "Dusk".into();
+        let page = editor.palette.background;
+        editor.palette.background = Color32::from_rgb(1, 2, 3);
+        assert!(editor.changed());
+        editor.palette.background = page;
+        assert!(!editor.changed(), "a colour set back is no change");
+        let mut new = Editor::new(dark);
+        assert!(!new.changed());
+        new.name = "Dawn".into();
+        assert!(new.changed());
+    }
 
     #[test]
     fn deleting_a_theme_waits_for_an_answer_and_escape_keeps_it() {

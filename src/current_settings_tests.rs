@@ -1285,10 +1285,24 @@ fn create_theme_draws_the_window_in_its_draft_and_keeps_it_only_on_save() {
     editor.palette.background = page;
     theme::preview(&ctx, Some(editor.palette));
     assert_eq!(ctx.global_style().visuals.panel_fill, page);
-    // Cancel leaves nothing behind.
+    // Cancel after a change asks first: Stay keeps the editor and the draft.
     let output = warm(&ctx, &mut app, size, &mut tick);
     let cancel = account_ui_text_rect(&output, "Cancel").unwrap();
     account_ui_click(&ctx, &mut app, size, &mut tick, cancel.center());
+    let output = warm(&ctx, &mut app, size, &mut tick);
+    assert!(app.theme_editor.is_some());
+    assert!(account_ui_text_rect(&output, "Leave without saving?").is_some());
+    let stay = account_ui_text_rect(&output, "Stay").unwrap();
+    account_ui_click(&ctx, &mut app, size, &mut tick, stay.center());
+    let output = warm(&ctx, &mut app, size, &mut tick);
+    assert!(app.theme_editor.is_some());
+    assert!(account_ui_text_rect(&output, "Leave without saving?").is_none());
+    assert_eq!(ctx.global_style().visuals.panel_fill, page);
+    // Leave leaves nothing behind.
+    account_ui_click(&ctx, &mut app, size, &mut tick, cancel.center());
+    let output = warm(&ctx, &mut app, size, &mut tick);
+    let leave = account_ui_text_rect(&output, "Leave").unwrap();
+    account_ui_click(&ctx, &mut app, size, &mut tick, leave.center());
     assert!(app.theme_editor.is_none());
     assert_eq!(crate::palette::draft(), None);
     assert_eq!(ctx.global_style().visuals.panel_fill, original.background);
@@ -1310,6 +1324,19 @@ fn create_theme_draws_the_window_in_its_draft_and_keeps_it_only_on_save() {
     assert_eq!(crate::palette::draft(), None);
     let output = warm(&ctx, &mut app, size, &mut tick);
     assert!(account_ui_text_rect(&output, "Create theme").is_some());
+    // After a change it asks first, and Back again does not slip past it.
+    open(&mut app, &mut tick);
+    app.theme_editor.as_mut().unwrap().name = "Dusk".into();
+    account_ui_frame(&ctx, &mut app, size, &mut tick, vec![back(true)]);
+    account_ui_frame(&ctx, &mut app, size, &mut tick, vec![back(false)]);
+    account_ui_frame(&ctx, &mut app, size, &mut tick, vec![back(true)]);
+    let output = account_ui_frame(&ctx, &mut app, size, &mut tick, vec![back(false)]);
+    assert!(app.theme_editor.is_some() && app.settings_open);
+    assert!(account_ui_text_rect(&output, "Leave without saving?").is_some());
+    assert!(account_ui_text_rect(&output, "Dusk").is_some());
+    let leave = account_ui_text_rect(&output, "Leave").unwrap();
+    account_ui_click(&ctx, &mut app, size, &mut tick, leave.center());
+    assert!(app.theme_editor.is_none() && app.settings_open);
 
     // Save needs a name, then keeps the draft under an id made from it.
     open(&mut app, &mut tick);
