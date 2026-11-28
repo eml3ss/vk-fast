@@ -165,6 +165,14 @@ pub fn apply(ctx: &egui::Context, theme: Theme, accent: Color32) {
     ctx.request_repaint();
 }
 
+/// Draw the whole window in `draft`, the theme being made in the theme
+/// editor, or in the chosen theme again with `None`.
+pub fn preview(ctx: &egui::Context, draft: Option<crate::palette::Palette>) {
+    crate::palette::set_draft(draft);
+    install_style(ctx);
+    ctx.request_repaint();
+}
+
 pub fn wrapped_body(
     ui: &egui::Ui,
     text: &str,

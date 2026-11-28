@@ -1237,3 +1237,98 @@ fn a_search_in_my_music_loads_the_rest_of_it() {
         let _ = worker.join();
     }
 }
+
+#[test]
+fn create_theme_draws_the_window_in_its_draft_and_keeps_it_only_on_save() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::search_test_app(&ctx);
+    app.language = Language::English;
+    app.settings_open = true;
+    app.settings_section = SettingsSection::Appearance;
+    let size = egui::vec2(1120.0, 1400.0);
+    let mut tick = 0;
+    let open = |app: &mut MusicApp, tick: &mut u32| {
+        let output = warm(&ctx, app, size, tick);
+        let create = account_ui_text_rect(&output, "Create theme").expect("Create theme card");
+        account_ui_click(
+            &ctx,
+            app,
+            size,
+            tick,
+            create.center() - egui::vec2(0.0, 40.0),
+        );
+        assert!(app.theme_editor.is_some());
+        warm(&ctx, app, size, tick)
+    };
+
+    // The editor starts from the window as it is, and draws it in its draft.
+    let output = open(&mut app, &mut tick);
+    let original = crate::palette::current();
+    assert_eq!(
+        crate::palette::draft().map(|draft| draft.background),
+        Some(original.background)
+    );
+    assert!(account_ui_text_rect(&output, "Accent colour").is_none());
+    assert!(account_ui_text_rect(&output, "Light theme").is_none());
+    // A change shows in egui's own widgets too.
+    let page = egui::Color32::from_rgb(0xf4, 0xf1, 0xea);
+    let editor = app.theme_editor.as_mut().unwrap();
+    editor.palette.background = page;
+    theme::preview(&ctx, Some(editor.palette));
+    assert_eq!(ctx.global_style().visuals.panel_fill, page);
+    // Cancel leaves nothing behind.
+    let output = warm(&ctx, &mut app, size, &mut tick);
+    let cancel = account_ui_text_rect(&output, "Cancel").unwrap();
+    account_ui_click(&ctx, &mut app, size, &mut tick, cancel.center());
+    assert!(app.theme_editor.is_none());
+    assert_eq!(crate::palette::draft(), None);
+    assert_eq!(ctx.global_style().visuals.panel_fill, original.background);
+    assert!(app.saved_theme.is_none());
+
+    // The mouse's Back button leaves the editor, not the settings.
+    open(&mut app, &mut tick);
+    let back = |pressed| egui::Event::PointerButton {
+        pos: egui::pos2(700.0, 600.0),
+        button: egui::PointerButton::Extra1,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    account_ui_frame(&ctx, &mut app, size, &mut tick, vec![back(true)]);
+    account_ui_frame(&ctx, &mut app, size, &mut tick, vec![back(false)]);
+    assert!(app.theme_editor.is_none());
+    assert!(app.settings_open);
+    assert!(app.settings_section == SettingsSection::Appearance);
+    assert_eq!(crate::palette::draft(), None);
+    let output = warm(&ctx, &mut app, size, &mut tick);
+    assert!(account_ui_text_rect(&output, "Create theme").is_some());
+
+    // Save needs a name, then keeps the draft under an id made from it.
+    open(&mut app, &mut tick);
+    let output = warm(&ctx, &mut app, size, &mut tick);
+    let save = account_ui_text_rect(&output, "Save").unwrap();
+    account_ui_click(&ctx, &mut app, size, &mut tick, save.center());
+    assert!(app.theme_editor.is_some(), "no theme without a name");
+    let output = warm(&ctx, &mut app, size, &mut tick);
+    let name = account_ui_text_rect(&output, "My theme").unwrap();
+    account_ui_click(&ctx, &mut app, size, &mut tick, name.center());
+    account_ui_frame(
+        &ctx,
+        &mut app,
+        size,
+        &mut tick,
+        vec![egui::Event::Text("Ночная дорога".into())],
+    );
+    let violet = egui::Color32::from_rgb(0x6f, 0x2f, 0xdb);
+    app.theme_editor.as_mut().unwrap().palette.accent = violet;
+    let output = warm(&ctx, &mut app, size, &mut tick);
+    let save = account_ui_text_rect(&output, "Save").unwrap();
+    account_ui_click(&ctx, &mut app, size, &mut tick, save.center());
+    assert!(app.theme_editor.is_none());
+    assert_eq!(crate::palette::draft(), None);
+    let saved = app.saved_theme.take().expect("saved theme");
+    assert_eq!(saved.id, "nochnaya-doroga");
+    assert_eq!(saved.title(Language::Russian), "Ночная дорога");
+    assert_eq!(saved.title(Language::English), "Ночная дорога");
+    assert_eq!(saved.palette.accent, violet);
+    assert_eq!(saved.palette.background, original.background);
+}

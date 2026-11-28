@@ -1,14 +1,16 @@
 //! Read the theme catalog once, before opening the first window. Keep the
 //! shipped JSON as a fallback for read-only installs and invalid local files.
+//! Themes made in the theme editor join the catalog at once and are written
+//! to their own files in the background.
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs::{self, File},
     io::{self, Read, Write},
-    path::Path,
-    sync::{LazyLock, OnceLock},
+    path::{Path, PathBuf},
+    sync::{LazyLock, Mutex, PoisonError, RwLock},
 };
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{i18n::Language, palette::Palette};
 
@@ -43,7 +45,7 @@ const TEMPLATES: [(&str, &str); 9] = [
     ),
 ];
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Definition {
     pub id: String,
@@ -51,7 +53,7 @@ pub struct Definition {
     pub palette: Palette,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Names {
     ru: String,
@@ -59,6 +61,32 @@ struct Names {
 }
 
 impl Definition {
+    /// A theme named `name` in both languages.
+    pub fn new(id: String, name: &str, palette: Palette) -> Self {
+        let name = name.trim().to_owned();
+        Self {
+            id,
+            name: Names {
+                ru: name.clone(),
+                en: name,
+            },
+            palette: palette.as_theme(),
+        }
+    }
+
+    /// This theme renamed to `name` in both languages, unless that is
+    /// already its name in `language` (then both names are kept).
+    pub fn renamed(mut self, name: &str, language: Language) -> Self {
+        let name = name.trim();
+        if self.title(language) != name {
+            self.name = Names {
+                ru: name.to_owned(),
+                en: name.to_owned(),
+            };
+        }
+        self
+    }
+
     pub fn title(&self, language: Language) -> &str {
         // These names are user data, not UI strings to register in diagnostics.
         match language {
@@ -71,14 +99,17 @@ impl Definition {
         let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
         let theme: Self = serde_json::from_slice(bytes).ok()?;
         (valid_id(&theme.id)
-            && [&theme.name.ru, &theme.name.en].into_iter().all(|name| {
-                !name.trim().is_empty()
-                    && name.chars().count() <= 80
-                    && !name.chars().any(char::is_control)
-            })
+            && [&theme.name.ru, &theme.name.en]
+                .into_iter()
+                .all(|name| valid_name(name))
             && theme.palette.valid_tones())
         .then_some(theme)
     }
+}
+
+/// A theme name that reads in a card: not empty, at most 80 characters.
+pub fn valid_name(name: &str) -> bool {
+    !name.trim().is_empty() && name.chars().count() <= 80 && !name.chars().any(char::is_control)
 }
 
 pub fn valid_id(id: &str) -> bool {
@@ -92,10 +123,262 @@ pub fn valid_id(id: &str) -> bool {
 static BUNDLED: LazyLock<[Definition; TEMPLATES.len()]> = LazyLock::new(|| {
     TEMPLATES.map(|(_, json)| Definition::parse(json.as_bytes()).expect("Valid bundled theme"))
 });
-static CATALOG: OnceLock<Vec<Definition>> = OnceLock::new();
+static BUNDLED_CATALOG: LazyLock<Vec<&'static Definition>> =
+    LazyLock::new(|| BUNDLED.iter().collect());
+/// Empty until [`initialize`]: the shipped themes stand in. A theme saved in
+/// the editor is leaked into it (a few hundred bytes a save), so every
+/// `&'static` handed out stays valid and a `Theme` keeps its index.
+static CATALOG: RwLock<Vec<&'static Definition>> = RwLock::new(Vec::new());
+/// The file each theme read from disk or saved in the editor lives in.
+static PATHS: LazyLock<Mutex<HashMap<String, PathBuf>>> = LazyLock::new(Default::default);
+/// One theme file written at a time, in the order they were saved.
+static WRITING: Mutex<()> = Mutex::new(());
 
-pub fn available() -> &'static [Definition] {
-    CATALOG.get().map_or(&BUNDLED[..], Vec::as_slice)
+fn with_catalog<R>(read: impl FnOnce(&[&'static Definition]) -> R) -> R {
+    let catalog = CATALOG.read().unwrap_or_else(PoisonError::into_inner);
+    if catalog.is_empty() {
+        read(&BUNDLED_CATALOG)
+    } else {
+        read(&catalog)
+    }
+}
+
+pub fn count() -> usize {
+    with_catalog(<[_]>::len)
+}
+
+pub fn get(index: usize) -> &'static Definition {
+    with_catalog(|catalog| catalog.get(index).copied().unwrap_or(&BUNDLED[0]))
+}
+
+pub fn position(id: &str) -> Option<usize> {
+    with_catalog(|catalog| catalog.iter().position(|theme| theme.id == id))
+}
+
+/// Put `theme` in the catalog: in place of the theme with its id, or among
+/// the other added themes in the order of their ids. Returns its index; the
+/// indexes after a new theme move up by one.
+#[cfg_attr(test, allow(dead_code))]
+pub fn upsert(theme: Definition) -> usize {
+    let mut catalog = CATALOG.write().unwrap_or_else(PoisonError::into_inner);
+    if catalog.is_empty() {
+        catalog.clone_from(&BUNDLED_CATALOG);
+    }
+    insert_into(&mut catalog, Box::leak(Box::new(theme)))
+}
+
+fn insert_into(catalog: &mut Vec<&'static Definition>, theme: &'static Definition) -> usize {
+    if let Some(index) = catalog.iter().position(|old| old.id == theme.id) {
+        catalog[index] = theme;
+        return index;
+    }
+    let index = BUNDLED.len().min(catalog.len())
+        + catalog
+            .iter()
+            .skip(BUNDLED.len())
+            .take_while(|old| old.id < theme.id)
+            .count();
+    catalog.insert(index, theme);
+    index
+}
+
+/// Take the user's theme `id` out of the catalog; the shipped ones stay.
+/// The indexes after it move down by one.
+#[cfg_attr(test, allow(dead_code))]
+pub fn remove(id: &str) -> bool {
+    let mut catalog = CATALOG.write().unwrap_or_else(PoisonError::into_inner);
+    if catalog.is_empty() {
+        catalog.clone_from(&BUNDLED_CATALOG);
+    }
+    remove_from(&mut catalog, id)
+}
+
+fn remove_from(catalog: &mut Vec<&'static Definition>, id: &str) -> bool {
+    if builtin_id(id) {
+        return false;
+    }
+    let before = catalog.len();
+    catalog.retain(|theme| theme.id != id);
+    catalog.len() != before
+}
+
+/// Delete the file of the user's theme `id` in the background. `done` hears
+/// whether it is gone.
+#[cfg_attr(test, allow(dead_code))]
+pub fn delete(id: &str, done: impl FnOnce(bool) + Send + 'static) {
+    let id = id.to_owned();
+    let spawned = std::thread::Builder::new()
+        .name("vk-fast-theme-delete".into())
+        .spawn(move || {
+            let deleted = delete_file(&id).is_ok();
+            crate::diagnostics::event(
+                "appearance",
+                if deleted {
+                    "theme file deleted"
+                } else {
+                    "theme file not deleted"
+                },
+            );
+            done(deleted);
+        });
+    if spawned.is_err() {
+        crate::diagnostics::event("appearance", "theme file not deleted");
+    }
+}
+
+fn delete_file(id: &str) -> io::Result<()> {
+    if builtin_id(id) {
+        return Err(io::Error::other("A shipped theme"));
+    }
+    let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    let path = PATHS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(id)
+        .ok_or_else(|| io::Error::other("Unknown theme file"))?;
+    match fs::remove_file(&path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            // Still there: an edit can write it again.
+            PATHS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(id.to_owned(), path);
+            Err(error)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// A new theme's id from its `name`: Latin letters and digits (Cyrillic
+/// spelled out in Latin), words joined by hyphens, not taken by any theme.
+pub fn new_id(name: &str) -> String {
+    let mut base = String::new();
+    for character in name.trim().chars().flat_map(char::to_lowercase) {
+        let latin = match character {
+            'a'..='z' | '0'..='9' => {
+                base.push(character);
+                continue;
+            }
+            'а' => "a",
+            'б' => "b",
+            'в' => "v",
+            'г' => "g",
+            'д' => "d",
+            'е' | 'ё' | 'э' => "e",
+            'ж' => "zh",
+            'з' => "z",
+            'и' => "i",
+            'й' | 'ы' => "y",
+            'к' => "k",
+            'л' => "l",
+            'м' => "m",
+            'н' => "n",
+            'о' => "o",
+            'п' => "p",
+            'р' => "r",
+            'с' => "s",
+            'т' => "t",
+            'у' => "u",
+            'ф' => "f",
+            'х' => "kh",
+            'ц' => "ts",
+            'ч' => "ch",
+            'ш' => "sh",
+            'щ' => "shch",
+            'ъ' | 'ь' => "",
+            'ю' => "yu",
+            'я' => "ya",
+            _ => "-",
+        };
+        if latin != "-" || !base.is_empty() && !base.ends_with('-') {
+            base.push_str(latin);
+        }
+    }
+    base.truncate(48);
+    let base = base.trim_end_matches('-');
+    let base = if base.is_empty() { "theme" } else { base };
+    let taken = |id: &str| position(id).is_some() || builtin_id(id);
+    if !taken(base) {
+        return base.to_owned();
+    }
+    (2..)
+        .map(|number| format!("{base}-{number}"))
+        .find(|id| !taken(id))
+        .unwrap_or_default()
+}
+
+/// Write `theme` to its file in the background: the one it was read from or
+/// last saved to, or a new `<id>.json` next to the other themes. `done`
+/// hears whether it was written.
+#[cfg_attr(test, allow(dead_code))]
+pub fn save(theme: &Definition, done: impl FnOnce(bool) + Send + 'static) {
+    let theme = theme.clone();
+    let spawned = std::thread::Builder::new()
+        .name("vk-fast-theme-save".into())
+        .spawn(move || {
+            let saved = crate::app_paths::config_dir()
+                .and_then(|config| save_at(&config.join("themes"), &theme))
+                .is_ok();
+            crate::diagnostics::event(
+                "appearance",
+                if saved {
+                    "theme file saved"
+                } else {
+                    "theme file not saved"
+                },
+            );
+            done(saved);
+        });
+    if spawned.is_err() {
+        crate::diagnostics::event("appearance", "theme file not saved");
+    }
+}
+
+fn save_at(directory: &Path, theme: &Definition) -> io::Result<()> {
+    let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut json = serde_json::to_vec_pretty(theme).map_err(io::Error::other)?;
+    json.push(b'\n');
+    fs::create_dir_all(directory)?;
+    let known = PATHS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&theme.id)
+        .cloned()
+        .filter(|path| path.parent() == Some(directory));
+    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    file.write_all(&json)?;
+    file.as_file().sync_all()?;
+    let path = if let Some(path) = known {
+        // An edit replaces the whole file at once.
+        file.persist(&path).map_err(|error| error.error)?;
+        path
+    } else {
+        // A new theme never takes another file's place.
+        let mut number = 1;
+        loop {
+            let name = if number == 1 {
+                format!("{}.json", theme.id)
+            } else {
+                format!("{}-{number}.json", theme.id)
+            };
+            let path = directory.join(name);
+            match file.persist_noclobber(&path) {
+                Ok(_) => break path,
+                Err(error)
+                    if error.error.kind() == io::ErrorKind::AlreadyExists && number < 100 =>
+                {
+                    file = error.file;
+                    number += 1;
+                }
+                Err(error) => return Err(error.error),
+            }
+        }
+    };
+    PATHS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(theme.id.clone(), path);
+    Ok(())
 }
 
 pub fn original_dark() -> &'static Palette {
@@ -107,17 +390,20 @@ pub fn builtin_id(id: &str) -> bool {
 }
 
 pub fn initialize() {
-    let _ = CATALOG.get_or_init(|| {
-        crate::app_paths::config_dir()
-            .and_then(|config| load_at(&config))
-            .unwrap_or_else(|_| {
-                crate::diagnostics::event(
-                    "appearance",
-                    "theme catalog unavailable; using defaults",
-                );
-                BUNDLED.to_vec()
-            })
-    });
+    let mut catalog = CATALOG.write().unwrap_or_else(PoisonError::into_inner);
+    if !catalog.is_empty() {
+        return;
+    }
+    let loaded = crate::app_paths::config_dir()
+        .and_then(|config| load_at(&config))
+        .unwrap_or_else(|_| {
+            crate::diagnostics::event("appearance", "theme catalog unavailable; using defaults");
+            BUNDLED.to_vec()
+        });
+    *catalog = loaded
+        .into_iter()
+        .map(|theme| &*Box::leak(Box::new(theme)))
+        .collect();
 }
 
 fn load_at(config: &Path) -> io::Result<Vec<Definition>> {
@@ -139,11 +425,13 @@ fn load_at(config: &Path) -> io::Result<Vec<Definition>> {
     let mut catalog = BUNDLED.to_vec();
     let mut seen = HashSet::new();
     let mut skipped = 0;
+    let mut files = HashMap::new();
     for path in paths {
         let Some(theme) = read_theme(&path).filter(|theme| seen.insert(theme.id.clone())) else {
             skipped += 1;
             continue;
         };
+        files.insert(theme.id.clone(), path);
         if let Some(index) = BUNDLED.iter().position(|builtin| builtin.id == theme.id) {
             catalog[index] = theme;
         } else {
@@ -159,6 +447,10 @@ fn load_at(config: &Path) -> io::Result<Vec<Definition>> {
             install_failed += 1;
         }
     }
+    PATHS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .extend(files);
     if skipped != 0 || install_failed != 0 {
         crate::diagnostics::event(
             "appearance",
@@ -214,6 +506,94 @@ mod tests {
         theme["name"] = serde_json::json!({ "ru": ru, "en": en });
         theme["palette"]["background"] = "#172538".into();
         theme
+    }
+
+    #[test]
+    fn new_ids_spell_names_in_latin_and_never_take_an_existing_one() {
+        assert_eq!(new_id("Ночная дорога"), "nochnaya-doroga");
+        assert_eq!(new_id("  Щука и Ёж!  "), "shchuka-i-ezh");
+        assert_eq!(new_id("Rosé  Pine 2"), "ros-pine-2");
+        assert_eq!(new_id("Dark"), "dark-2");
+        assert_eq!(new_id("…"), "theme");
+        assert!(valid_id(&new_id(&"Очень длинное название ".repeat(10))));
+    }
+
+    #[test]
+    fn a_new_theme_goes_among_the_added_ones_by_id_and_an_edit_keeps_its_place() {
+        let theme =
+            |id: &str| &*Box::leak(Box::new(Definition::new(id.into(), id, *original_dark())));
+        let mut catalog: Vec<&'static Definition> = BUNDLED.iter().collect();
+        catalog.push(theme("alpha"));
+        catalog.push(theme("gamma"));
+        assert_eq!(insert_into(&mut catalog, theme("beta")), BUNDLED.len() + 1);
+        assert_eq!(insert_into(&mut catalog, theme("aaa")), BUNDLED.len());
+        assert_eq!(insert_into(&mut catalog, theme("zeta")), BUNDLED.len() + 4);
+        let edited = theme("gamma");
+        assert_eq!(insert_into(&mut catalog, edited), BUNDLED.len() + 3);
+        assert!(std::ptr::eq(catalog[BUNDLED.len() + 3], edited));
+        let ids: Vec<&str> = catalog[BUNDLED.len()..]
+            .iter()
+            .map(|theme| theme.id.as_str())
+            .collect();
+        assert_eq!(ids, ["aaa", "alpha", "beta", "gamma", "zeta"]);
+        assert_eq!(catalog[0].id, "dark");
+    }
+
+    #[test]
+    fn a_saved_theme_reads_back_whole_and_never_replaces_another_file() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("themes");
+        fs::create_dir(&directory).unwrap();
+        // Another file already has the name the new theme would take.
+        let other = directory.join("editor-saved-dusk.json");
+        fs::write(&other, b"{not a theme").unwrap();
+        let mut palette = *original_dark();
+        palette.background = Color32::from_rgb(0x2a, 0x15, 0x20);
+        palette.on_primary = Some(Color32::from_rgb(1, 2, 3));
+        let theme = Definition::new("editor-saved-dusk".into(), " Сумерки ", palette);
+        save_at(&directory, &theme).unwrap();
+        assert_eq!(fs::read(&other).unwrap(), b"{not a theme");
+        let path = directory.join("editor-saved-dusk-2.json");
+        let saved = read_theme(&path).unwrap();
+        assert_eq!(saved.id, "editor-saved-dusk");
+        assert_eq!(saved.title(Language::Russian), "Сумерки");
+        assert_eq!(saved.title(Language::English), "Сумерки");
+        assert_eq!(saved.palette, theme.palette);
+
+        // Saving it again (an edit) replaces its own file.
+        let mut edited = saved.renamed("Dusk", Language::English);
+        edited.palette.on_primary = None;
+        save_at(&directory, &edited).unwrap();
+        let files = fs::read_dir(&directory).unwrap().count();
+        assert_eq!(files, 2);
+        let saved = read_theme(&path).unwrap();
+        assert_eq!(saved.title(Language::English), "Dusk");
+        assert_eq!(saved.palette.on_primary, None);
+        // The same name in a language keeps both translations.
+        let kept = BUNDLED[0].clone().renamed("Dark", Language::English);
+        assert_eq!(kept.title(Language::Russian), "Тёмная");
+        let renamed = BUNDLED[0].clone().renamed("Night", Language::English);
+        assert_eq!(renamed.title(Language::Russian), "Night");
+    }
+
+    #[test]
+    fn a_users_theme_is_deleted_with_its_file_but_shipped_ones_never_are() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("themes");
+        fs::create_dir(&directory).unwrap();
+        let theme = Definition::new("editor-deleted-dawn".into(), "Рассвет", *original_dark());
+        save_at(&directory, &theme).unwrap();
+        let path = directory.join("editor-deleted-dawn.json");
+        assert!(path.exists());
+        let mut catalog: Vec<&'static Definition> = BUNDLED.iter().collect();
+        catalog.push(Box::leak(Box::new(theme)));
+        assert!(!remove_from(&mut catalog, "dark"));
+        assert!(remove_from(&mut catalog, "editor-deleted-dawn"));
+        assert_eq!(catalog.len(), BUNDLED.len());
+        delete_file("editor-deleted-dawn").unwrap();
+        assert!(!path.exists());
+        assert!(delete_file("editor-deleted-dawn").is_err());
+        assert!(delete_file("dark").is_err());
     }
 
     #[test]

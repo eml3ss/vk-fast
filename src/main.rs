@@ -72,6 +72,7 @@ mod single_instance;
 mod system_media;
 mod system_tray;
 mod theme;
+mod theme_editor;
 mod themes;
 mod titlebar;
 mod track_buttons;

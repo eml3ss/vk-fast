@@ -11,7 +11,7 @@ use std::{
 };
 
 use eframe::egui::Color32;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{i18n::Language, themes};
 use themes::original_dark;
@@ -22,18 +22,27 @@ pub struct Theme(usize);
 
 impl Theme {
     pub fn all() -> impl ExactSizeIterator<Item = Self> {
-        (0..themes::available().len()).map(Self)
+        (0..themes::count()).map(Self)
     }
 
     pub fn from_code(code: &str) -> Option<Self> {
-        themes::available()
-            .iter()
-            .position(|theme| theme.id == code)
-            .map(Self)
+        themes::position(code).map(Self)
     }
 
-    fn definition(self) -> &'static themes::Definition {
-        &themes::available()[self.0]
+    /// The theme at `index` of the catalog, as [`themes::upsert`] returns it.
+    // Tests never add themes to the shared catalog.
+    #[cfg_attr(test, allow(dead_code))]
+    pub fn at(index: usize) -> Self {
+        Self(index)
+    }
+
+    pub fn definition(self) -> &'static themes::Definition {
+        themes::get(self.0)
+    }
+
+    /// One of the shipped themes rather than one added by the user.
+    pub fn builtin(self) -> bool {
+        themes::builtin_id(self.code())
     }
 
     pub fn code(self) -> &'static str {
@@ -42,11 +51,7 @@ impl Theme {
 
     pub fn diagnostic_code(self) -> &'static str {
         let code = self.code();
-        if themes::builtin_id(code) {
-            code
-        } else {
-            "custom"
-        }
+        if self.builtin() { code } else { "custom" }
     }
 
     pub fn title(self, language: Language) -> &'static str {
@@ -152,84 +157,157 @@ pub fn accent_code(accent: Color32) -> String {
     if accent == THEME_ACCENT {
         return String::new();
     }
-    Accent::of(accent).map_or_else(
-        || format!("#{:02x}{:02x}{:02x}", accent.r(), accent.g(), accent.b()),
-        |accent| accent.code().to_owned(),
-    )
+    Accent::of(accent).map_or_else(|| color_code(accent), |accent| accent.code().to_owned())
 }
 
 /// The named colours of a theme. Greys drawn by individual widgets that
 /// have no name here follow the theme through [`Palette::tone`].
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Palette {
     /// Links, the playing row, the passed part of sliders.
-    #[serde(deserialize_with = "deserialize_color")]
+    #[serde(
+        deserialize_with = "deserialize_color",
+        serialize_with = "serialize_color"
+    )]
     pub accent: Color32,
     /// Secondary text and icons.
-    #[serde(deserialize_with = "deserialize_color")]
+    #[serde(
+        deserialize_with = "deserialize_color",
+        serialize_with = "serialize_color"
+    )]
     pub muted: Color32,
     /// Main text.
-    #[serde(deserialize_with = "deserialize_color")]
+    #[serde(
+        deserialize_with = "deserialize_color",
+        serialize_with = "serialize_color"
+    )]
     pub text: Color32,
     /// The brightest text and icons: white in dark themes.
-    #[serde(deserialize_with = "deserialize_color")]
+    #[serde(
+        deserialize_with = "deserialize_color",
+        serialize_with = "serialize_color"
+    )]
     pub strong: Color32,
     /// Error and warning text.
-    #[serde(deserialize_with = "deserialize_color")]
+    #[serde(
+        deserialize_with = "deserialize_color",
+        serialize_with = "serialize_color"
+    )]
     pub error: Color32,
-    #[serde(deserialize_with = "deserialize_color")]
+    #[serde(
+        deserialize_with = "deserialize_color",
+        serialize_with = "serialize_color"
+    )]
     pub warning: Color32,
     /// Light themes draw dark text on light surfaces.
     pub light: bool,
     /// The page behind everything.
-    #[serde(deserialize_with = "deserialize_color")]
+    #[serde(
+        deserialize_with = "deserialize_color",
+        serialize_with = "serialize_color"
+    )]
     pub background: Color32,
     /// The sidebar, player bar and the lyrics/queue panel.
-    #[serde(deserialize_with = "deserialize_color")]
+    #[serde(
+        deserialize_with = "deserialize_color",
+        serialize_with = "serialize_color"
+    )]
     pub panel: Color32,
     /// The line between panels and the page; none where their fills differ.
-    #[serde(default, deserialize_with = "deserialize_optional_color")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_color",
+        serialize_with = "serialize_optional_color"
+    )]
     pub panel_line: Option<Color32>,
     /// Cards, fields, menus and dialogs.
-    #[serde(deserialize_with = "deserialize_color")]
+    #[serde(
+        deserialize_with = "deserialize_color",
+        serialize_with = "serialize_color"
+    )]
     pub surface: Color32,
     /// Filled buttons: Play, switches that are on.
-    #[serde(deserialize_with = "deserialize_color")]
+    #[serde(
+        deserialize_with = "deserialize_color",
+        serialize_with = "serialize_color"
+    )]
     pub primary: Color32,
     /// The selected sidebar item, pressed controls, hovered caption buttons.
-    #[serde(deserialize_with = "deserialize_color")]
+    #[serde(
+        deserialize_with = "deserialize_color",
+        serialize_with = "serialize_color"
+    )]
     pub selected: Color32,
     /// The chosen item of a navigation list (sidebar pages, settings
     /// sections, the open collection); none fills it with `selected`.
-    #[serde(default, deserialize_with = "deserialize_optional_color")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_color",
+        serialize_with = "serialize_optional_color"
+    )]
     pub active: Option<Color32>,
     /// Text and icons on `active`; none keeps the usual text and accent icon.
-    #[serde(default, deserialize_with = "deserialize_optional_color")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_color",
+        serialize_with = "serialize_optional_color"
+    )]
     pub on_active: Option<Color32>,
     /// Text and icons on `primary` and accent fills (filled buttons, Play);
     /// none keeps the usual light text unless only dark text reads there.
-    #[serde(default, deserialize_with = "deserialize_optional_color")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_color",
+        serialize_with = "serialize_optional_color"
+    )]
     pub on_primary: Option<Color32>,
-    #[serde(deserialize_with = "deserialize_color")]
+    #[serde(
+        deserialize_with = "deserialize_color",
+        serialize_with = "serialize_color"
+    )]
     pub scroll_handle: Color32,
-    #[serde(deserialize_with = "deserialize_color")]
+    #[serde(
+        deserialize_with = "deserialize_color",
+        serialize_with = "serialize_color"
+    )]
     pub scroll_hovered: Color32,
-    #[serde(deserialize_with = "deserialize_color")]
+    #[serde(
+        deserialize_with = "deserialize_color",
+        serialize_with = "serialize_color"
+    )]
     pub scroll_active: Color32,
     /// Text fields.
-    #[serde(deserialize_with = "deserialize_color")]
+    #[serde(
+        deserialize_with = "deserialize_color",
+        serialize_with = "serialize_color"
+    )]
     pub field: Color32,
-    #[serde(deserialize_with = "deserialize_color")]
+    #[serde(
+        deserialize_with = "deserialize_color",
+        serialize_with = "serialize_color"
+    )]
     pub link: Color32,
     /// Buttons and other controls at rest, their outline, and when hovered.
-    #[serde(deserialize_with = "deserialize_color")]
+    #[serde(
+        deserialize_with = "deserialize_color",
+        serialize_with = "serialize_color"
+    )]
     pub control: Color32,
-    #[serde(deserialize_with = "deserialize_color")]
+    #[serde(
+        deserialize_with = "deserialize_color",
+        serialize_with = "serialize_color"
+    )]
     pub control_stroke: Color32,
-    #[serde(deserialize_with = "deserialize_color")]
+    #[serde(
+        deserialize_with = "deserialize_color",
+        serialize_with = "serialize_color"
+    )]
     pub control_hovered: Color32,
-    #[serde(deserialize_with = "deserialize_color")]
+    #[serde(
+        deserialize_with = "deserialize_color",
+        serialize_with = "serialize_color"
+    )]
     pub control_hovered_stroke: Color32,
     /// How much of the original greys' blue cast is kept (1 = all of it).
     chroma: f32,
@@ -289,6 +367,24 @@ fn deserialize_optional_color<'de, D: Deserializer<'de>>(
         .transpose()
 }
 
+fn color_code(color: Color32) -> String {
+    format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b())
+}
+
+fn serialize_color<S: Serializer>(color: &Color32, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&color_code(*color))
+}
+
+fn serialize_optional_color<S: Serializer>(
+    color: &Option<Color32>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match color {
+        Some(color) => serializer.serialize_str(&color_code(*color)),
+        None => serializer.serialize_none(),
+    }
+}
+
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 /// The accent as `0xaarrggbb`; [`THEME_ACCENT`] (all zero) by default.
 static ACCENT: AtomicU32 = AtomicU32::new(0);
@@ -301,6 +397,24 @@ thread_local! {
     /// Scenes over covers can use the original dark palette regardless of the
     /// current theme or changes to its on-disk definition.
     static SCENE: Cell<Option<&'static Palette>> = const { Cell::new(None) };
+}
+
+thread_local! {
+    /// The theme being made in the theme editor: the whole window is drawn
+    /// in it until it is saved or cancelled. The UI thread's own, so tests
+    /// running side by side never see each other's.
+    static DRAFT: Cell<Option<Palette>> = const { Cell::new(None) };
+}
+
+/// Draw everything in `draft` (with its own accent) instead of the active
+/// theme, or stop with `None`. `theme::preview` also rebuilds egui's own
+/// widget colours.
+pub fn set_draft(draft: Option<Palette>) {
+    DRAFT.with(|cell| cell.set(draft));
+}
+
+pub fn draft() -> Option<Palette> {
+    DRAFT.with(Cell::get)
 }
 
 fn scene<R>(palette: &'static Palette, contents: impl FnOnce() -> R) -> R {
@@ -351,10 +465,13 @@ pub fn set_accent(accent: Color32) {
 
 /// The colours of the active theme with the active accent.
 pub fn current() -> Palette {
-    SCENE
-        .with(Cell::get)
-        .unwrap_or_else(|| active().palette())
-        .with_accent(active_accent())
+    if let Some(scene) = SCENE.with(Cell::get) {
+        return scene.with_accent(active_accent());
+    }
+    if let Some(draft) = draft() {
+        return draft.with_accent(THEME_ACCENT);
+    }
+    active().palette().with_accent(active_accent())
 }
 
 /// Hue (0..1), saturation and lightness of `color`.
@@ -426,6 +543,20 @@ fn shift(color: Color32, from: Color32, to: Color32) -> Color32 {
 }
 
 impl Palette {
+    /// These colours as a theme of their own, as they would be read back
+    /// from its file: the accent they were drawn with becomes the theme's.
+    pub fn as_theme(&self) -> Self {
+        let mut palette = *self;
+        palette.accent_color = BLUE;
+        palette
+    }
+
+    /// Whether these colours make a light theme: a page brighter than the
+    /// text on it.
+    pub fn looks_light(&self) -> bool {
+        luminance(self.background) > luminance(self.text)
+    }
+
     pub fn valid_tones(&self) -> bool {
         (0.0..=4.0).contains(&self.chroma)
             && self
@@ -899,6 +1030,14 @@ mod tests {
                 .with_accent(Accent::default().color()),
             *original_dark()
         );
+    }
+
+    #[test]
+    fn every_shipped_theme_is_light_exactly_when_its_page_is_brighter_than_its_text() {
+        for theme in Theme::all() {
+            let palette = theme.palette();
+            assert_eq!(palette.looks_light(), palette.light, "{}", theme.code());
+        }
     }
 
     #[test]

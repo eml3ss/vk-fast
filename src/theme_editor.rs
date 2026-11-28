@@ -1,0 +1,589 @@
+//! The theme editor behind «Создать тему»: a name and every colour of a theme,
+//! each on a plate that opens the colour picker. While it is open the whole
+//! window is drawn in the theme being made (`palette::set_draft`), so every
+//! change shows at once everywhere; nothing is written until «Сохранить».
+
+use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Stroke};
+
+use crate::{i18n::Language, icons::Icon, palette::Palette, theme};
+
+/// One colour row: the plate, its name and room for the reset button.
+const ITEM: egui::Vec2 = egui::vec2(260.0, 30.0);
+const PLATE: egui::Vec2 = egui::vec2(42.0, 28.0);
+const GAP: f32 = 12.0;
+
+pub struct Editor {
+    /// The id of the user's own theme being changed; none for a new one.
+    pub editing: Option<String>,
+    pub name: String,
+    pub palette: Palette,
+    focus_name: bool,
+}
+
+impl Editor {
+    /// A new theme that starts as `base`, the look the window has now.
+    pub fn new(base: Palette) -> Self {
+        Self {
+            editing: None,
+            name: String::new(),
+            palette: base.as_theme(),
+            focus_name: true,
+        }
+    }
+
+    /// The user's theme `id`, named `name` and drawn in `palette`.
+    pub fn edit(id: &str, name: &str, palette: &Palette) -> Self {
+        Self {
+            editing: Some(id.to_owned()),
+            name: name.to_owned(),
+            palette: palette.as_theme(),
+            focus_name: false,
+        }
+    }
+
+    pub fn valid(&self) -> bool {
+        crate::themes::valid_name(&self.name)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Cancel,
+    Save,
+}
+
+#[derive(Default)]
+pub struct Outcome {
+    /// A colour or the light switch changed: the draft is drawn anew.
+    pub changed: bool,
+    pub action: Option<Action>,
+}
+
+/// Every colour a theme names, in the editor's groups.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    Background,
+    Panel,
+    Surface,
+    Inputs,
+    PanelLine,
+    Text,
+    Strong,
+    Muted,
+    Link,
+    Error,
+    Warning,
+    Accent,
+    Primary,
+    OnPrimary,
+    Selected,
+    Active,
+    OnActive,
+    Control,
+    ControlStroke,
+    ControlHovered,
+    ControlHoveredStroke,
+    ScrollHandle,
+    ScrollHovered,
+    ScrollActive,
+}
+
+/// A field's colour: always set, or one the app picks itself when unset.
+pub enum Slot<'a> {
+    Set(&'a mut Color32),
+    Auto(&'a mut Option<Color32>, Color32),
+}
+
+const GROUPS: [(&str, &str, &[Field]); 5] = [
+    (
+        "Фон",
+        "Background",
+        &[
+            Field::Background,
+            Field::Panel,
+            Field::Surface,
+            Field::Inputs,
+            Field::PanelLine,
+        ],
+    ),
+    (
+        "Текст",
+        "Text",
+        &[
+            Field::Text,
+            Field::Strong,
+            Field::Muted,
+            Field::Link,
+            Field::Error,
+            Field::Warning,
+        ],
+    ),
+    (
+        "Акцент",
+        "Accent",
+        &[
+            Field::Accent,
+            Field::Primary,
+            Field::OnPrimary,
+            Field::Selected,
+            Field::Active,
+            Field::OnActive,
+        ],
+    ),
+    (
+        "Кнопки",
+        "Buttons",
+        &[
+            Field::Control,
+            Field::ControlStroke,
+            Field::ControlHovered,
+            Field::ControlHoveredStroke,
+        ],
+    ),
+    (
+        "Полоса прокрутки",
+        "Scroll bar",
+        &[
+            Field::ScrollHandle,
+            Field::ScrollHovered,
+            Field::ScrollActive,
+        ],
+    ),
+];
+
+impl Field {
+    pub fn title(self, language: Language) -> &'static str {
+        let (ru, en) = match self {
+            Self::Background => ("Страница", "Page"),
+            Self::Panel => ("Панели и плеер", "Panels and player"),
+            Self::Surface => ("Карточки и меню", "Cards and menus"),
+            Self::Inputs => ("Поля ввода", "Text fields"),
+            Self::PanelLine => ("Линия у панелей", "Panel border"),
+            Self::Text => ("Основной текст", "Main text"),
+            Self::Strong => ("Яркий текст", "Bright text"),
+            Self::Muted => ("Второстепенный", "Secondary text"),
+            Self::Link => ("Ссылки", "Links"),
+            Self::Error => ("Ошибки", "Errors"),
+            Self::Warning => ("Предупреждения", "Warnings"),
+            Self::Accent => ("Акцент", "Accent"),
+            Self::Primary => ("Залитые кнопки", "Filled buttons"),
+            Self::OnPrimary => ("Текст на залитых кнопках", "Text on filled buttons"),
+            Self::Selected => ("Выделение", "Selection"),
+            Self::Active => ("Выбранный пункт", "Chosen item"),
+            Self::OnActive => ("Текст пункта", "Its text"),
+            Self::Control => ("Кнопки", "Buttons"),
+            Self::ControlStroke => ("Обводка", "Outline"),
+            Self::ControlHovered => ("При наведении", "When hovered"),
+            Self::ControlHoveredStroke => ("Обводка при наведении", "Hovered outline"),
+            Self::ScrollHandle => ("Ползунок", "Handle"),
+            Self::ScrollHovered => ("При наведении", "When hovered"),
+            Self::ScrollActive => ("При перетаскивании", "When dragged"),
+        };
+        language.text(ru, en)
+    }
+
+    pub fn slot(self, palette: &mut Palette) -> Slot<'_> {
+        // What the app draws where a theme leaves a colour out.
+        let on_primary = palette.readable_on(palette.primary, Color32::WHITE);
+        let (selected, text, control_stroke) =
+            (palette.selected, palette.text, palette.control_stroke);
+        match self {
+            Self::Background => Slot::Set(&mut palette.background),
+            Self::Panel => Slot::Set(&mut palette.panel),
+            Self::Surface => Slot::Set(&mut palette.surface),
+            Self::Inputs => Slot::Set(&mut palette.field),
+            Self::PanelLine => Slot::Auto(&mut palette.panel_line, control_stroke),
+            Self::Text => Slot::Set(&mut palette.text),
+            Self::Strong => Slot::Set(&mut palette.strong),
+            Self::Muted => Slot::Set(&mut palette.muted),
+            Self::Link => Slot::Set(&mut palette.link),
+            Self::Error => Slot::Set(&mut palette.error),
+            Self::Warning => Slot::Set(&mut palette.warning),
+            Self::Accent => Slot::Set(&mut palette.accent),
+            Self::Primary => Slot::Set(&mut palette.primary),
+            Self::OnPrimary => Slot::Auto(&mut palette.on_primary, on_primary),
+            Self::Selected => Slot::Set(&mut palette.selected),
+            Self::Active => Slot::Auto(&mut palette.active, selected),
+            Self::OnActive => Slot::Auto(&mut palette.on_active, text),
+            Self::Control => Slot::Set(&mut palette.control),
+            Self::ControlStroke => Slot::Set(&mut palette.control_stroke),
+            Self::ControlHovered => Slot::Set(&mut palette.control_hovered),
+            Self::ControlHoveredStroke => Slot::Set(&mut palette.control_hovered_stroke),
+            Self::ScrollHandle => Slot::Set(&mut palette.scroll_handle),
+            Self::ScrollHovered => Slot::Set(&mut palette.scroll_hovered),
+            Self::ScrollActive => Slot::Set(&mut palette.scroll_active),
+        }
+    }
+}
+
+pub fn show(ui: &mut egui::Ui, editor: &mut Editor, language: Language) -> Outcome {
+    let t = |ru, en| language.text(ru, en);
+    let mut outcome = Outcome::default();
+    ui.label(
+        RichText::new(if editor.editing.is_some() {
+            t("Изменение темы", "Edit theme")
+        } else {
+            t("Новая тема", "New theme")
+        })
+        .size(18.0)
+        .family(theme::semibold()),
+    );
+    ui.label(
+        RichText::new(t(
+            "Цвета сразу видны во всём окне, и на других страницах тоже. Тема сохранится, когда вы нажмёте «Сохранить».",
+            "Colours show at once across the whole window, on other pages too. The theme is kept once you press Save.",
+        ))
+        .small()
+        .color(theme::muted()),
+    );
+    ui.add_space(8.0);
+    ui.label(t("Название", "Name"));
+    let field = ui.add_sized(
+        egui::vec2(ui.available_width().min(320.0), 34.0),
+        egui::TextEdit::singleline(&mut editor.name)
+            .id_salt("theme-editor-name")
+            .hint_text(t("Моя тема", "My theme"))
+            .char_limit(80)
+            .margin(egui::vec2(10.0, 8.0))
+            .vertical_align(Align::Center),
+    );
+    if std::mem::take(&mut editor.focus_name) {
+        field.request_focus();
+    }
+    // Save and Cancel right under the name.
+    ui.add_space(2.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        let save = ui
+            .add_enabled_ui(editor.valid(), |ui| {
+                ui.add_sized(
+                    egui::vec2(120.0, 34.0),
+                    egui::Button::new(theme::on_primary_text(t("Сохранить", "Save")))
+                        .fill(theme::primary())
+                        .corner_radius(8),
+                )
+            })
+            .inner;
+        let enter = editor.valid()
+            && field.lost_focus()
+            && ui.input(|input| input.key_pressed(egui::Key::Enter));
+        if save.clicked() || enter {
+            outcome.action = Some(Action::Save);
+        }
+        if ui
+            .add_sized(
+                egui::vec2(104.0, 34.0),
+                egui::Button::new(t("Отмена", "Cancel")).corner_radius(8),
+            )
+            .clicked()
+        {
+            outcome.action = Some(Action::Cancel);
+        }
+    });
+    for (ru, en, fields) in GROUPS {
+        ui.add_space(10.0);
+        ui.label(RichText::new(t(ru, en)).family(theme::semibold()));
+        if color_grid(ui, &mut editor.palette, fields, language) {
+            outcome.changed = true;
+        }
+    }
+    if outcome.changed {
+        // A page brighter than its text is a light theme: shades with no
+        // colour of their own and shadows follow.
+        editor.palette.light = editor.palette.looks_light();
+    }
+    outcome
+}
+
+/// «Удалить тему?» for the user's theme `title`: `Some(true)` deletes it,
+/// `Some(false)` keeps it.
+pub fn confirm_delete(ctx: &egui::Context, title: &str, language: Language) -> Option<bool> {
+    let width = (ctx.content_rect().width() - 80.0).clamp(216.0, 400.0);
+    let mut answer = None;
+    let modal = egui::Modal::new(egui::Id::new("delete-theme-dialog"))
+        .frame(
+            egui::Frame::popup(&ctx.global_style())
+                .fill(theme::surface())
+                .inner_margin(20)
+                .corner_radius(14)
+                .stroke(Stroke::new(1.0, theme::tone(Color32::from_rgb(44, 51, 62)))),
+        )
+        .backdrop_color(Color32::from_black_alpha(150))
+        .show(ctx, |ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing.y = 12.0;
+            ui.style_mut().interaction.selectable_labels = false;
+            ui.label(
+                RichText::new(language.text("Удалить тему?", "Delete theme?"))
+                    .size(22.0)
+                    .family(theme::semibold()),
+            );
+            ui.add(
+                egui::Label::new(RichText::new(title).family(theme::semibold()))
+                    .wrap()
+                    .selectable(false),
+            );
+            ui.add(
+                egui::Label::new(
+                    RichText::new(language.text(
+                        "Файл темы удалится из папки тем, вернуть его будет нельзя.",
+                        "Its file is removed from the themes folder for good.",
+                    ))
+                    .color(theme::muted()),
+                )
+                .wrap()
+                .selectable(false),
+            );
+            ui.add_space(4.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add_sized(
+                        egui::vec2(104.0, 34.0),
+                        egui::Button::new(theme::on_primary_text(
+                            language.text("Удалить", "Delete"),
+                        ))
+                        .fill(theme::primary())
+                        .corner_radius(8),
+                    )
+                    .clicked()
+                {
+                    answer = Some(true);
+                }
+                if ui
+                    .add_sized(
+                        egui::vec2(96.0, 34.0),
+                        egui::Button::new(language.text("Отмена", "Cancel")).corner_radius(8),
+                    )
+                    .clicked()
+                {
+                    answer = Some(false);
+                }
+            });
+        });
+    if answer.is_none() && modal.should_close() {
+        answer = Some(false);
+    }
+    answer
+}
+
+/// `fields` as rows of plates, as many to a row as fit in the width.
+fn color_grid(
+    ui: &mut egui::Ui,
+    palette: &mut Palette,
+    fields: &[Field],
+    language: Language,
+) -> bool {
+    let mut changed = false;
+    let per_row = (((ui.available_width() + GAP) / (ITEM.x + GAP)).floor() as usize).max(1);
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        for row in fields.chunks(per_row) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = GAP;
+                for &field in row {
+                    ui.allocate_ui_with_layout(ITEM, Layout::left_to_right(Align::Center), |ui| {
+                        ui.set_min_size(ITEM);
+                        ui.push_id(("theme-colour", field as u8), |ui| {
+                            changed |= color_row(ui, palette, field, language);
+                        });
+                    });
+                }
+            });
+        }
+    });
+    changed
+}
+
+fn color_row(ui: &mut egui::Ui, palette: &mut Palette, field: Field, language: Language) -> bool {
+    let mut changed = false;
+    let title = field.title(language);
+    ui.spacing_mut().item_spacing.x = 8.0;
+    let (rect, response) = ui.allocate_exact_size(PLATE, Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ColorButton, true, title));
+    let popup = ui.id().with("picker");
+    let open = egui::Popup::is_id_open(ui.ctx(), popup);
+    let (shown, set) = match field.slot(palette) {
+        Slot::Set(color) => (*color, true),
+        Slot::Auto(color, auto) => (color.unwrap_or(auto), color.is_some()),
+    };
+    if ui.is_rect_visible(rect) {
+        let hovered = response.hovered() || open;
+        let plate = rect.shrink(if hovered { 1.0 } else { 2.0 });
+        let radius = plate.height() * 0.5;
+        // The outline keeps a plate as dark as the page in sight.
+        let outline = if hovered {
+            theme::muted()
+        } else {
+            theme::tone(Color32::from_rgb(69, 87, 112))
+        };
+        if set {
+            crate::appearance_ui::outlined(ui.painter(), plate, radius, shown, outline);
+        } else {
+            // An unset colour is the app's to pick: an empty plate saying so.
+            let text = ui.painter().layout_no_wrap(
+                language.text("авто", "auto").to_owned(),
+                egui::FontId::proportional(11.0),
+                theme::muted(),
+            );
+            ui.painter().galley(
+                plate.center() - text.size() * 0.5,
+                text,
+                Color32::PLACEHOLDER,
+            );
+            ui.painter().rect_stroke(
+                plate,
+                radius,
+                Stroke::new(1.0, outline),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+    egui::Popup::menu(&response)
+        .id(popup)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            let mut picked = shown;
+            if crate::appearance_ui::color_picker(ui, &mut picked) {
+                match field.slot(palette) {
+                    Slot::Set(color) => *color = picked,
+                    Slot::Auto(color, _) => *color = Some(picked),
+                }
+                changed = true;
+            }
+        });
+    let auto = matches!(field.slot(palette), Slot::Auto(..));
+    let label = ui.add(
+        egui::Label::new(RichText::new(title).color(if set {
+            ui.visuals().text_color()
+        } else {
+            theme::muted()
+        }))
+        .truncate()
+        .selectable(false),
+    );
+    if auto && !set {
+        label.on_hover_text(language.text(
+            "Подбирается сам. Выберите цвет, чтобы задать свой.",
+            "Picked by the app. Choose a colour to set your own.",
+        ));
+    } else if auto {
+        let reset = language.text("Подбирать самому", "Let the app pick");
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), Sense::click());
+        let response = response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(reset);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, reset));
+        let color = if response.hovered() {
+            theme::strong()
+        } else {
+            theme::muted()
+        };
+        crate::icons::paint(ui.painter(), rect.shrink(4.0), Icon::Close, color);
+        if response.clicked() {
+            if let Slot::Auto(color, _) = field.slot(palette) {
+                *color = None;
+            }
+            changed = true;
+        }
+    }
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deleting_a_theme_waits_for_an_answer_and_escape_keeps_it() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut tick = 0;
+        let mut frame = |events: Vec<egui::Event>| {
+            tick += 1;
+            let mut answer = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 600.0),
+                    )),
+                    time: Some(f64::from(tick) * 0.1),
+                    events,
+                    ..Default::default()
+                },
+                |ui| answer = confirm_delete(ui.ctx(), "Dusk", Language::English),
+            );
+            output.textures_delta.clear();
+            (answer, output)
+        };
+        let text = |output: &egui::FullOutput, label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        Some(text.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{label} is shown"))
+        };
+        let click = |at: egui::Pos2, pressed| {
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        frame(Vec::new());
+        let (answer, output) = frame(Vec::new());
+        assert_eq!(answer, None);
+        text(&output, "Delete theme?");
+        text(&output, "Dusk");
+        let delete = text(&output, "Delete").center();
+        let cancel = text(&output, "Cancel").center();
+        frame(click(delete, true));
+        assert_eq!(frame(click(delete, false)).0, Some(true));
+        frame(click(cancel, true));
+        assert_eq!(frame(click(cancel, false)).0, Some(false));
+        let escape = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        assert_eq!(frame(vec![escape]).0, Some(false));
+    }
+
+    #[test]
+    fn every_field_is_in_exactly_one_group_and_auto_fields_start_from_the_apps_choice() {
+        let fields: Vec<Field> = GROUPS
+            .iter()
+            .flat_map(|(_, _, fields)| fields.iter().copied())
+            .collect();
+        assert_eq!(fields.len(), 24);
+        for (index, field) in fields.iter().enumerate() {
+            assert!(!fields[index + 1..].contains(field), "{field:?} twice");
+        }
+        let mut palette = *crate::themes::original_dark();
+        let (selected, text) = (palette.selected, palette.text);
+        assert!(matches!(
+            Field::Active.slot(&mut palette),
+            Slot::Auto(None, color) if color == selected
+        ));
+        assert!(matches!(
+            Field::OnActive.slot(&mut palette),
+            Slot::Auto(None, color) if color == text
+        ));
+        assert!(matches!(
+            Field::OnPrimary.slot(&mut palette),
+            Slot::Auto(None, Color32::WHITE)
+        ));
+    }
+}

@@ -14,26 +14,44 @@ const SWATCH: f32 = 28.0;
 /// The custom accent's colour picker popup.
 pub const PICKER: &str = "vk-fast-accent-picker";
 
-/// The theme cards; returns whether another theme was chosen. The current
-/// one is drawn in `accent`, the others in their own accents, as picking
-/// them shows them.
+/// What the theme cards were asked for this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardAction {
+    /// Another theme was chosen; it is in `current` already.
+    Picked,
+    /// «Создать тему».
+    Create,
+    /// «Изменить тему» in the menu of one of the user's own themes.
+    Edit(Theme),
+    /// «Удалить тему» in the same menu.
+    Delete(Theme),
+}
+
+/// The theme cards, then «Создать тему». The current theme is drawn in
+/// `accent`, the others in their own accents, as picking them shows them.
 pub fn theme_cards(
     ui: &mut egui::Ui,
     current: &mut Theme,
     accent: Color32,
     language: Language,
-) -> bool {
-    let mut changed = false;
+) -> Option<CardAction> {
+    let mut action = None;
     let gap = 12.0;
     // Rows of whole cards: as many as fit in the width, the rest below.
     let per_row = (((ui.available_width() + gap) / (CARD.x + gap)).floor() as usize).max(1);
-    let mut choices = Theme::all().peekable();
+    let mut choices = Theme::all().map(Some).chain([None]).peekable();
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = gap;
         while choices.peek().is_some() {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 for choice in choices.by_ref().take(per_row) {
+                    let Some(choice) = choice else {
+                        if create_card(ui, language).clicked() {
+                            action = Some(CardAction::Create);
+                        }
+                        continue;
+                    };
                     let title = choice.title(language);
                     let response = ui
                         .push_id(("theme-card", choice.code()), |ui| {
@@ -48,13 +66,102 @@ pub fn theme_cards(
                         .inner;
                     if response.clicked() && *current != choice {
                         *current = choice;
-                        changed = true;
+                        action = Some(CardAction::Picked);
+                    }
+                    if !choice.builtin() {
+                        egui::Popup::context_menu(&response)
+                            .id(response.id.with("menu"))
+                            .show(|ui| {
+                                ui.set_width(220.0);
+                                ui.style_mut().interaction.selectable_labels = false;
+                                let edit = language.text("Изменить тему", "Edit theme");
+                                if crate::track_menu::row(
+                                    ui,
+                                    crate::icons::Icon::Edit,
+                                    edit,
+                                    true,
+                                    false,
+                                    false,
+                                )
+                                .clicked()
+                                {
+                                    action = Some(CardAction::Edit(choice));
+                                    ui.close();
+                                }
+                                let delete = language.text("Удалить тему", "Delete theme");
+                                if crate::track_menu::row(
+                                    ui,
+                                    crate::icons::Icon::Trash,
+                                    delete,
+                                    true,
+                                    false,
+                                    false,
+                                )
+                                .clicked()
+                                {
+                                    action = Some(CardAction::Delete(choice));
+                                    ui.close();
+                                }
+                            });
                     }
                 }
             });
         }
     });
-    changed
+    action
+}
+
+/// The last card: a plus where the picture of a theme would be.
+fn create_card(ui: &mut egui::Ui, language: Language) -> egui::Response {
+    let title = language.text("Создать тему", "Create theme");
+    let label_height = 22.0;
+    let (rect, response) =
+        ui.allocate_exact_size(CARD + egui::vec2(0.0, label_height), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title));
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let preview = egui::Rect::from_min_size(rect.min, CARD);
+    let hovered = response.hovered() || response.has_focus();
+    ui.painter().rect_filled(preview, 10.0, theme::surface());
+    ui.painter().rect_stroke(
+        preview,
+        10.0,
+        Stroke::new(
+            1.0,
+            theme::tone(if hovered {
+                Color32::from_rgb(69, 87, 112)
+            } else {
+                Color32::from_rgb(43, 50, 61)
+            }),
+        ),
+        egui::StrokeKind::Outside,
+    );
+    crate::icons::paint(
+        ui.painter(),
+        egui::Rect::from_center_size(preview.center(), egui::Vec2::splat(40.0)),
+        crate::icons::Icon::Plus,
+        if hovered {
+            theme::strong()
+        } else {
+            theme::muted()
+        },
+    );
+    let text = ui.painter().layout_no_wrap(
+        title.to_owned(),
+        egui::FontId::proportional(13.0),
+        ui.visuals().text_color(),
+    );
+    ui.painter().galley(
+        egui::pos2(
+            rect.center().x - text.size().x * 0.5,
+            preview.bottom() + (label_height - text.size().y) * 0.5 + 2.0,
+        ),
+        text,
+        Color32::PLACEHOLDER,
+    );
+    response
 }
 
 fn theme_card(
@@ -505,7 +612,7 @@ fn inserted<'a>(old: &str, new: &'a str) -> &'a str {
 /// keeps square corners): R, G and B fields, the colour, the saturation and
 /// value square and the hue bar. A whole colour pasted into any field fills
 /// all three.
-fn color_picker(ui: &mut egui::Ui, color: &mut Color32) -> bool {
+pub(crate) fn color_picker(ui: &mut egui::Ui, color: &mut Color32) -> bool {
     let id = egui::Id::new(PICKER).with("state");
     let saved = ui.data(|data| data.get_temp::<PickerState>(id));
     let mut state = match saved {
@@ -584,7 +691,15 @@ fn color_picker(ui: &mut egui::Ui, color: &mut Color32) -> bool {
     }
 
     let (preview, _) = ui.allocate_exact_size(egui::vec2(PICKER_WIDTH, 28.0), Sense::hover());
-    ui.painter().rect_filled(preview, 8.0, *color);
+    // A colour as dark as the picker itself still shows where it is, in the
+    // outline of the theme editor's colour plates.
+    outlined(
+        ui.painter(),
+        preview,
+        8.0,
+        *color,
+        theme::tone(Color32::from_rgb(69, 87, 112)),
+    );
 
     // Saturation from left to right, value from top to bottom.
     let (plane, response) = ui.allocate_exact_size(
@@ -649,6 +764,27 @@ fn color_picker(ui: &mut egui::Ui, color: &mut Color32) -> bool {
     *color != before
 }
 
+/// `rect` filled with `fill` inside a 1-point `outline`. The fill stops
+/// where the outline starts, so its soft edge stays under the outline
+/// rather than showing past it around the corners.
+pub(crate) fn outlined(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    radius: f32,
+    fill: Color32,
+    outline: Color32,
+) {
+    let inner = rect.shrink(1.0);
+    let radius = (radius - 1.0).max(0.0);
+    painter.rect_filled(inner, radius, fill);
+    painter.rect_stroke(
+        inner,
+        radius,
+        Stroke::new(1.0, outline),
+        egui::StrokeKind::Outside,
+    );
+}
+
 /// Removes this frame's pasted text if it is a whole colour, and returns it.
 fn take_pasted_color(ui: &egui::Ui) -> Option<Color32> {
     ui.input_mut(|input| {
@@ -709,6 +845,7 @@ mod tests {
         ctx: egui::Context,
         theme: Theme,
         accent: Color32,
+        cards: Option<CardAction>,
     }
 
     impl Page {
@@ -719,6 +856,7 @@ mod tests {
                 ctx,
                 theme: Theme::default(),
                 accent: Accent::Blue.color(),
+                cards: None,
             }
         }
 
@@ -735,7 +873,8 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    theme_cards(ui, &mut self.theme, self.accent, Language::English);
+                    let cards = theme_cards(ui, &mut self.theme, self.accent, Language::English);
+                    self.cards = self.cards.or(cards);
                     accent_picker(ui, &mut self.accent, None, Language::English);
                 },
             );
@@ -753,6 +892,38 @@ mod tests {
             self.frame(vec![egui::Event::PointerMoved(point), press(true)]);
             self.frame(vec![press(false)]);
         }
+    }
+
+    #[test]
+    fn an_outlined_colour_never_shows_its_soft_edge_past_the_outline() {
+        let ctx = egui::Context::default();
+        let rect = egui::Rect::from_min_size(egui::pos2(20.5, 30.25), egui::vec2(260.0, 28.0));
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400.0, 200.0),
+                )),
+                ..Default::default()
+            },
+            |ui| outlined(ui.painter(), rect, 8.0, Color32::WHITE, Color32::BLACK),
+        );
+        output.textures_delta.clear();
+        let mut white = 0;
+        for primitive in ctx.tessellate(output.shapes, 1.0) {
+            let egui::epaint::Primitive::Mesh(mesh) = primitive.primitive else {
+                continue;
+            };
+            for vertex in mesh.vertices.iter().filter(|vertex| vertex.color.r() > 0) {
+                white += 1;
+                assert!(
+                    rect.shrink(0.4).contains(vertex.pos),
+                    "the fill reaches {:?} outside {rect:?}",
+                    vertex.pos
+                );
+            }
+        }
+        assert!(white > 0, "the fill is drawn");
     }
 
     #[test]
@@ -776,7 +947,35 @@ mod tests {
         let light = egui::pos2(CARD.x * 0.5, CARD.y * 1.5 + 22.0 + 12.0);
         page.click(light);
         assert_eq!(page.theme.code(), "light");
+        assert_eq!(page.cards, Some(CardAction::Picked));
         assert_eq!(crate::palette::active(), Theme::default());
+    }
+
+    #[test]
+    fn create_theme_is_the_last_card_and_asks_for_the_editor() {
+        let mut page = Page::new();
+        let output = page.frame(Vec::new());
+        let label = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "Create theme" => {
+                    Some(text.visual_bounding_rect())
+                }
+                _ => None,
+            })
+            .expect("Create theme is shown");
+        // Nine shipped themes, four to a row: it is the second of the third.
+        let gap = 12.0;
+        let row = CARD.y + 22.0 + gap;
+        assert!(
+            (label.center().x - (CARD.x * 1.5 + gap)).abs() < 1.0,
+            "{label:?}"
+        );
+        assert!(label.top() > row * 2.0 + CARD.y && label.bottom() < row * 3.0);
+        page.click(egui::pos2(CARD.x * 1.5 + gap, row * 2.0 + CARD.y * 0.5));
+        assert_eq!(page.cards, Some(CardAction::Create));
+        assert_eq!(page.theme, Theme::default());
     }
 
     #[test]

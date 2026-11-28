@@ -1545,6 +1545,19 @@ pub struct MusicApp {
     accent: Color32,
     accent_save_at: Option<Instant>,
     theme_save_failed: bool,
+    /// «Создать тему» or «Изменить тему» is open: the window is drawn in its
+    /// draft until it is saved or cancelled.
+    theme_editor: Option<crate::theme_editor::Editor>,
+    /// The last theme file written in the background could not be.
+    theme_file_failed: Arc<AtomicBool>,
+    /// «Удалить тему?» is asked for this theme of the user's.
+    theme_delete: Option<theme::Theme>,
+    /// Tests keep what the editor saved here instead of the catalog.
+    #[cfg(test)]
+    saved_theme: Option<crate::themes::Definition>,
+    /// The theme tests deleted, instead of taking it out of the catalog.
+    #[cfg(test)]
+    deleted_theme: Option<String>,
     /// The interface scale in percent as set in Settings (while its slider
     /// is dragged it runs ahead of `ui_scale_applied`, the zoom in effect).
     ui_scale: u16,
@@ -2066,6 +2079,13 @@ impl MusicApp {
             accent,
             accent_save_at: None,
             theme_save_failed: false,
+            theme_editor: None,
+            theme_file_failed: Arc::default(),
+            theme_delete: None,
+            #[cfg(test)]
+            saved_theme: None,
+            #[cfg(test)]
+            deleted_theme: None,
             ui_scale,
             ui_scale_applied: ui_scale,
             ui_scale_save_at: None,
@@ -2242,6 +2262,14 @@ impl MusicApp {
         }
         if has("--recommendations") {
             self.recommendations.demo();
+        }
+        if has("--theme-editor") {
+            self.settings_section = SettingsSection::Appearance;
+            self.open_theme_editor(ctx, None);
+        }
+        if has("--theme-delete") {
+            self.settings_section = SettingsSection::Appearance;
+            self.theme_delete = theme::Theme::all().last().filter(|theme| !theme.builtin());
         }
         if has("--accent-picker") {
             egui::Popup::open_id(ctx, egui::Id::new(crate::appearance_ui::PICKER));
@@ -11981,6 +12009,133 @@ impl MusicApp {
         self.theme_save_failed = !cfg!(test) && preferences::save_accent(self.accent).is_err();
     }
 
+    /// Make `theme` the app's theme, with its own accent, and remember it.
+    fn choose_theme(&mut self, ctx: &egui::Context, theme: theme::Theme) {
+        self.theme = theme;
+        // Another theme comes with its own accent (blue for the built-in
+        // ones); only the current theme's accent is kept, across restarts,
+        // until the theme changes.
+        if self.accent != crate::palette::THEME_ACCENT {
+            self.accent = crate::palette::THEME_ACCENT;
+            self.save_accent_now();
+        }
+        theme::apply(ctx, self.theme, self.accent);
+        self.theme_save_failed =
+            self.theme_save_failed || (!cfg!(test) && preferences::save_theme(self.theme).is_err());
+    }
+
+    fn open_theme_editor(&mut self, ctx: &egui::Context, editing: Option<theme::Theme>) {
+        let editor = match editing {
+            Some(theme) => crate::theme_editor::Editor::edit(
+                theme.code(),
+                theme.title(self.language),
+                theme.palette(),
+            ),
+            // A new theme starts as the window looks now, accent included.
+            None => crate::theme_editor::Editor::new(crate::palette::current()),
+        };
+        crate::diagnostics::event(
+            "appearance",
+            if editing.is_some() {
+                "theme editor opened for a custom theme"
+            } else {
+                "theme editor opened for a new theme"
+            },
+        );
+        theme::preview(ctx, Some(editor.palette));
+        self.theme_editor = Some(editor);
+    }
+
+    /// Delete the user's `deleted` theme, its file in the background. The
+    /// chosen theme stays, or the dark one takes the place of a deleted one.
+    fn delete_theme(&mut self, ctx: &egui::Context, deleted: theme::Theme) {
+        if deleted.builtin() {
+            return;
+        }
+        let id = deleted.code().to_owned();
+        crate::diagnostics::event("appearance", "theme deleted");
+        #[cfg(test)]
+        {
+            // Tests never delete theme files or change the shared catalog.
+            let _ = ctx;
+            self.deleted_theme = Some(id);
+        }
+        #[cfg(not(test))]
+        {
+            let current = self.theme.code().to_owned();
+            let failed = Arc::clone(&self.theme_file_failed);
+            let repaint = ctx.clone();
+            crate::themes::delete(&id, move |deleted| {
+                failed.store(!deleted, Ordering::Relaxed);
+                repaint.request_repaint();
+            });
+            crate::themes::remove(&id);
+            // Indexes after the deleted theme moved down by one.
+            match theme::Theme::from_code(&current) {
+                Some(kept) if current != id => {
+                    self.theme = kept;
+                    theme::apply(ctx, self.theme, self.accent);
+                }
+                _ => self.choose_theme(ctx, theme::Theme::default()),
+            }
+        }
+    }
+
+    fn close_theme_editor(&mut self, ctx: &egui::Context, save: bool) {
+        let Some(editor) = self.theme_editor.take() else {
+            return;
+        };
+        theme::preview(ctx, None);
+        if !save || !editor.valid() {
+            crate::diagnostics::event("appearance", "theme editor cancelled");
+            return;
+        }
+        let existing = editor
+            .editing
+            .as_deref()
+            .and_then(theme::Theme::from_code)
+            .filter(|theme| !theme.builtin());
+        let definition = match existing {
+            Some(theme) => {
+                let mut definition = theme
+                    .definition()
+                    .clone()
+                    .renamed(&editor.name, self.language);
+                definition.palette = editor.palette.as_theme();
+                definition
+            }
+            None => crate::themes::Definition::new(
+                crate::themes::new_id(&editor.name),
+                &editor.name,
+                editor.palette,
+            ),
+        };
+        crate::diagnostics::event(
+            "appearance",
+            if existing.is_some() {
+                "theme edited"
+            } else {
+                "theme created"
+            },
+        );
+        #[cfg(test)]
+        {
+            // Tests never write theme files or change the shared catalog.
+            self.saved_theme = Some(definition);
+        }
+        #[cfg(not(test))]
+        {
+            let failed = Arc::clone(&self.theme_file_failed);
+            let repaint = ctx.clone();
+            crate::themes::save(&definition, move |saved| {
+                failed.store(!saved, Ordering::Relaxed);
+                repaint.request_repaint();
+            });
+            let theme = theme::Theme::at(crate::themes::upsert(definition));
+            self.choose_theme(ctx, theme);
+        }
+    }
+
     fn save_equalizer_now(&mut self) {
         let preset = self.equalizer.builtin().map_or(
             if self.equalizer.custom().is_some() {
@@ -12234,21 +12389,50 @@ impl MusicApp {
                 }
             }
             SettingsSection::Appearance => {
+                if query.matches(Setting::Theme)
+                    && let Some(editor) = &mut self.theme_editor
+                {
+                    let outcome = crate::theme_editor::show(ui, editor, language);
+                    if outcome.changed {
+                        theme::preview(&ctx, Some(editor.palette));
+                    }
+                    if let Some(action) = outcome.action {
+                        let save = action == crate::theme_editor::Action::Save;
+                        self.close_theme_editor(&ctx, save);
+                    }
+                    return;
+                }
                 if query.matches(Setting::Theme) {
                     ui.label(t("Тема оформления", "Theme"));
                     ui.add_space(4.0);
-                    if crate::appearance_ui::theme_cards(ui, &mut self.theme, self.accent, language)
+                    let mut chosen = self.theme;
+                    match crate::appearance_ui::theme_cards(ui, &mut chosen, self.accent, language)
                     {
-                        // Another theme comes with its own accent (blue for
-                        // the built-in ones); only the current theme's accent
-                        // is kept, across restarts, until the theme changes.
-                        if self.accent != crate::palette::THEME_ACCENT {
-                            self.accent = crate::palette::THEME_ACCENT;
-                            self.save_accent_now();
+                        Some(crate::appearance_ui::CardAction::Picked) => {
+                            self.choose_theme(&ctx, chosen);
                         }
-                        theme::apply(ui.ctx(), self.theme, self.accent);
-                        self.theme_save_failed = self.theme_save_failed
-                            || (!cfg!(test) && preferences::save_theme(self.theme).is_err());
+                        Some(crate::appearance_ui::CardAction::Create) => {
+                            self.open_theme_editor(&ctx, None);
+                        }
+                        Some(crate::appearance_ui::CardAction::Edit(theme)) => {
+                            self.open_theme_editor(&ctx, Some(theme));
+                        }
+                        Some(crate::appearance_ui::CardAction::Delete(theme)) => {
+                            self.theme_delete = Some(theme);
+                        }
+                        None => {}
+                    }
+                    if let Some(deleted) = self.theme_delete
+                        && let Some(delete) = crate::theme_editor::confirm_delete(
+                            &ctx,
+                            deleted.title(language),
+                            language,
+                        )
+                    {
+                        self.theme_delete = None;
+                        if delete {
+                            self.delete_theme(&ctx, deleted);
+                        }
                     }
                     ui.add_space(4.0);
                     ui.label(
@@ -12259,7 +12443,7 @@ impl MusicApp {
                         .small()
                         .color(theme::muted()),
                     );
-                    if self.theme_save_failed {
+                    if self.theme_save_failed || self.theme_file_failed.load(Ordering::Relaxed) {
                         ui.colored_label(
                             theme::error(),
                             t("Не удалось сохранить тему.", "Could not save the theme."),
@@ -13110,10 +13294,17 @@ impl MusicApp {
             && self.playlist_create_form.is_none()
             && !self.playlist_controls.has_modal()
             && !self.audio_upload.has_modal()
+            && self.theme_delete.is_none()
         {
             if ui.input(|input| input.pointer.button_pressed(egui::PointerButton::Extra1)) {
                 if self.lyrics.fullscreen {
                     self.set_lyrics_fullscreen(ui.ctx(), false);
+                } else if self.settings_open
+                    && self.settings_section == SettingsSection::Appearance
+                    && self.theme_editor.is_some()
+                {
+                    // Back from the theme editor is back to the theme cards.
+                    self.close_theme_editor(ui.ctx(), false);
                 } else {
                     self.go_back(ui.ctx());
                 }
@@ -14305,6 +14496,11 @@ mod tests {
             accent: theme::Accent::default().color(),
             accent_save_at: None,
             theme_save_failed: false,
+            theme_editor: None,
+            theme_file_failed: Arc::default(),
+            theme_delete: None,
+            saved_theme: None,
+            deleted_theme: None,
             ui_scale: preferences::DEFAULT_UI_SCALE,
             ui_scale_applied: preferences::DEFAULT_UI_SCALE,
             ui_scale_save_at: None,
