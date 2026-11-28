@@ -36,8 +36,9 @@ pub struct View<'a> {
     /// The cover, title and artists above the lines. Hidden under the
     /// queue, which already shows the playing track.
     pub show_track: bool,
-    /// Room the window's own buttons take at the header's right end.
-    pub window_buttons: f32,
+    /// The window's own buttons at the top right of fullscreen lyrics: the
+    /// lyrics' buttons stand in one row with them, on their left.
+    pub window_buttons: Option<Rect>,
 }
 struct Row {
     galley: Arc<egui::Galley>,
@@ -297,7 +298,10 @@ pub fn show(
     let header = Rect::from_min_max(
         rect.min + egui::vec2(inset, if view.fullscreen { 20.0 } else { 0.0 }),
         egui::pos2(
-            rect.right() - inset - view.window_buttons,
+            (rect.right() - inset).min(
+                view.window_buttons
+                    .map_or(f32::INFINITY, |buttons| buttons.left() - 2.0),
+            ),
             rect.top() + if view.fullscreen { 54.0 } else { 32.0 },
         ),
     );
@@ -347,7 +351,11 @@ pub fn show(
         ui.visuals().text_color(),
     );
     let end = Rect::from_center_size(
-        header.right_center() - egui::vec2(14.0, 0.0),
+        match view.window_buttons {
+            // Spaced from Minimize as Reload is from this one.
+            Some(buttons) => egui::pos2(buttons.left() - 16.0, buttons.center().y),
+            None => header.right_center() - egui::vec2(14.0, 0.0),
+        },
         egui::vec2(28.0, 28.0),
     );
     // Reload sits left of the close (or exit fullscreen) button.
@@ -1682,7 +1690,7 @@ mod tests {
                             fullscreen: true,
                             retry_allowed: true,
                             show_track: true,
-                            window_buttons: 0.0,
+                            window_buttons: None,
                         },
                     );
                 },
@@ -1741,7 +1749,7 @@ mod tests {
                             fullscreen: true,
                             retry_allowed: true,
                             show_track: true,
-                            window_buttons: 0.0,
+                            window_buttons: None,
                         },
                     );
                 },
@@ -1864,7 +1872,7 @@ mod tests {
                                 fullscreen: true,
                                 retry_allowed: true,
                                 show_track: true,
-                                window_buttons: 0.0,
+                                window_buttons: None,
                             },
                         );
                     },
@@ -2061,7 +2069,7 @@ mod tests {
                                 fullscreen,
                                 retry_allowed: true,
                                 show_track: true,
-                                window_buttons: 0.0,
+                                window_buttons: None,
                             },
                         );
                     },

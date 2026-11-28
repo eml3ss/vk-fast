@@ -128,6 +128,10 @@ fn write_profile_metadata(profile: &Profile) -> bool {
     }
 }
 
+/// The header's margins: the window's own buttons sit this far from the
+/// window's top right corner, under fullscreen lyrics too.
+pub(super) const HEADER_MARGIN: egui::Margin = egui::Margin::symmetric(8, 6);
+
 fn player_seek_rect(body: egui::Rect, compact: bool, time_width: f32) -> egui::Rect {
     let width = if compact {
         let minimum = PLAYER_TRANSPORT_WIDTH.max(time_width * 2.0 + PLAYER_TIME_GAP * 2.0 + 80.0);
@@ -13193,7 +13197,7 @@ impl MusicApp {
             .frame(
                 Frame::new()
                     .fill(theme::background())
-                    .inner_margin(egui::Margin::symmetric(8, 6)),
+                    .inner_margin(HEADER_MARGIN),
             )
             .show(ui, |ui| self.toolbar(ui));
         self.right_panel(ui);

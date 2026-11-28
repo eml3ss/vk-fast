@@ -279,7 +279,7 @@ impl MusicApp {
             .right_side_panel(ui)
             .show_collapsible(ui, &mut open, |ui| {
                 ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
-                action = self.lyrics_contents(ui, false, true, 0.0);
+                action = self.lyrics_contents(ui, false, true, None);
             });
         if let Some(shown) = shown {
             self.remember_panel_width(
@@ -362,7 +362,7 @@ impl MusicApp {
                             .max_rect(bottom),
                         |ui| {
                             ui.set_clip_rect(clip.intersect(bottom));
-                            self.lyrics_contents(ui, false, false, 0.0)
+                            self.lyrics_contents(ui, false, false, None)
                         },
                     )
                     .inner;
@@ -387,7 +387,7 @@ impl MusicApp {
         ui: &mut egui::Ui,
         fullscreen: bool,
         show_track: bool,
-        window_buttons: f32,
+        window_buttons: Option<egui::Rect>,
     ) -> Option<lyrics_ui::Action> {
         let snapshot = self.playback_snapshot();
         let retry_allowed = self
@@ -424,19 +424,21 @@ impl MusicApp {
         } else {
             titlebar::controls_width(ui.ctx())
         };
-        let room = if buttons > 0.0 { buttons + 12.0 } else { 0.0 };
-        if let Some(action) = self.lyrics_contents(ui, true, true, room) {
+        // Where the header has them in the window: its margin from the
+        // top right corner.
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(
+                page.right() - f32::from(HEADER_MARGIN.right) - buttons,
+                page.top() + f32::from(HEADER_MARGIN.top),
+            ),
+            egui::vec2(buttons, titlebar::CONTROL_HEIGHT),
+        );
+        // The lyrics' own buttons join them in one row, on their left.
+        let window_buttons = (buttons > 0.0).then_some(rect);
+        if let Some(action) = self.lyrics_contents(ui, true, true, window_buttons) {
             self.handle_lyrics_action(ui.ctx(), action);
         }
         if buttons > 0.0 {
-            // Level with the header's buttons: its middle is 37 points down.
-            let rect = egui::Rect::from_min_size(
-                egui::pos2(
-                    page.right() - 32.0 - buttons,
-                    page.top() + 37.0 - titlebar::CONTROL_HEIGHT * 0.5,
-                ),
-                egui::vec2(buttons, titlebar::CONTROL_HEIGHT),
-            );
             let language = self.language;
             ui.scope_builder(
                 egui::UiBuilder::new()
