@@ -96,11 +96,20 @@ struct State {
 struct Found {
     owner: i64,
     id: i64,
-    /// `None`: neither Deezer nor iTunes had a matching track.
+    /// `None`: no source had a matching track.
     #[serde(default)]
     url: Option<String>,
     at: u64,
+    /// The sources asked (`SOURCES`); answers saved before this field are 0.
+    #[serde(default)]
+    sources: u8,
 }
+
+/// The set of sources tracks are looked up on, raised whenever a source is
+/// added: a "not found" saved with fewer sources is asked again at the next
+/// start, rather than keeping the new ones from it for a month.
+/// 1: Deezer and iTunes. 2: also SoundCloud and NetEase.
+const SOURCES: u8 = 2;
 
 #[derive(Default, Serialize, Deserialize)]
 struct Stored {
@@ -238,6 +247,7 @@ impl State {
                 id: key.1,
                 url,
                 at,
+                sources: SOURCES,
             },
         );
         self.unsaved = true;
@@ -248,7 +258,7 @@ impl State {
         for found in stored.found {
             let valid = match &found.url {
                 Some(url) => allowed_cover(url).is_some(),
-                None => found.at >= oldest_missing,
+                None => found.at >= oldest_missing && found.sources >= SOURCES,
             };
             if valid && found.id > 0 {
                 self.found.entry((found.owner, found.id)).or_insert(found);
@@ -1066,6 +1076,7 @@ mod tests {
                     owner: -5,
                     id: 7,
                     url: Some(deezer.into()),
+                    sources: SOURCES,
                     at: now(),
                 },
             );
@@ -1127,24 +1138,44 @@ mod tests {
                     owner: 1,
                     id: 1,
                     url: None,
+                    sources: SOURCES,
                     at: fresh,
                 },
                 Found {
                     owner: 1,
                     id: 2,
                     url: None,
+                    sources: SOURCES,
                     at: fresh - MISSING_AGAIN - 10,
                 },
                 Found {
                     owner: 1,
                     id: 3,
                     url: Some("https://evil.example/cover.jpg".into()),
+                    sources: SOURCES,
                     at: fresh,
                 },
                 Found {
                     owner: 1,
                     id: 4,
                     url: Some("https://cdn-images.dzcdn.net/images/cover/c/1.jpg".into()),
+                    sources: SOURCES,
+                    at: fresh,
+                },
+                // Not found before the newer sources existed: asked again.
+                Found {
+                    owner: 1,
+                    id: 5,
+                    url: None,
+                    sources: SOURCES - 1,
+                    at: fresh,
+                },
+                // A cover found then is kept, whichever sources were asked.
+                Found {
+                    owner: 1,
+                    id: 6,
+                    url: Some("https://cdn-images.dzcdn.net/images/cover/d/1.jpg".into()),
+                    sources: 0,
                     at: fresh,
                 },
             ],
@@ -1155,8 +1186,11 @@ mod tests {
             keys.sort_unstable();
             (keys, state.placeholders.clone())
         });
-        assert_eq!(keys, vec![(1, 1), (1, 4)]);
+        assert_eq!(keys, vec![(1, 1), (1, 4), (1, 6)]);
         assert!(placeholders.contains(&image_id(STAND_IN)));
+        let saved_before: Found =
+            serde_json::from_str(r#"{"owner":1,"id":7,"url":null,"at":5}"#).unwrap();
+        assert_eq!(saved_before.sources, 0);
         reset_for_test();
     }
 
@@ -1233,6 +1267,7 @@ mod tests {
                     owner: -5,
                     id: 1,
                     url: None,
+                    sources: SOURCES,
                     at: now(),
                 },
             );
