@@ -4690,7 +4690,7 @@ impl MusicApp {
     }
 
     fn play_track_mix(&mut self, ctx: &egui::Context, key: (i64, i64)) {
-        if self.demo || !self.search_ready() || key.0 == 0 || key.1 <= 0 {
+        if self.demo || !self.vk_connected() || key.0 == 0 || key.1 <= 0 {
             return;
         }
         self.mix_request = None;
@@ -5234,10 +5234,17 @@ impl MusicApp {
     }
 
     fn search_ready(&self) -> bool {
+        self.vk_connected() && (self.library.offset > 0 || self.library.exhausted)
+    }
+
+    /// VK is connected, whether or not My music has loaded yet. The buttons
+    /// beside a track need no more: their requests wait for the account to be
+    /// verified themselves, and the heart confirms membership with VK before
+    /// adding. Waiting for My music's first page greyed them out at start.
+    fn vk_connected(&self) -> bool {
         self.session
             .as_ref()
             .is_some_and(|session| session.music.is_some())
-            && (self.library.offset > 0 || self.library.exhausted)
     }
 
     fn spawn_search<T: Send + 'static>(
@@ -6999,7 +7006,7 @@ impl MusicApp {
                 },
             ),
             !self.demo
-                && self.search_ready()
+                && self.vk_connected()
                 && self.like_request.is_none()
                 && self.playlist_add_request.is_none(),
             liked,
@@ -7025,7 +7032,7 @@ impl MusicApp {
                 self.language.text("Не нравится", "Dislike")
             },
             !self.demo
-                && self.search_ready()
+                && self.vk_connected()
                 && self.dislike_request.is_none()
                 && track.unavailable != Some(true),
             disliked,
@@ -7042,7 +7049,7 @@ impl MusicApp {
             ui,
             Icon::Radio,
             self.language.text("Микс по треку", "Go to track mix"),
-            !self.demo && self.search_ready(),
+            !self.demo && self.vk_connected(),
             false,
             false,
         );
@@ -7053,7 +7060,7 @@ impl MusicApp {
     /// Mark or unmark VK's "Не нравится" for a track. Like VK's player, a
     /// disliked track that is playing is skipped.
     fn toggle_dislike(&mut self, ctx: &egui::Context, track: &Track) {
-        if self.demo || self.dislike_request.is_some() || !self.search_ready() {
+        if self.demo || self.dislike_request.is_some() || !self.vk_connected() {
             return;
         }
         let Some((owner, client)) = self
@@ -7135,7 +7142,7 @@ impl MusicApp {
         if self.demo
             || self.like_request.is_some()
             || self.playlist_add_request.is_some()
-            || !self.search_ready()
+            || !self.vk_connected()
         {
             return;
         }
@@ -17388,6 +17395,43 @@ mod tests {
             cache_warning: false,
         });
         app
+    }
+
+    #[test]
+    fn track_buttons_work_before_my_music_has_loaded() {
+        let ctx = egui::Context::default();
+        let mut app = search_test_app(&ctx);
+        app.demo = false;
+        // Unverified, so nothing reaches VK: requests wait for verification.
+        app.session.as_mut().unwrap().music = Some(
+            WebAudioClient::new(vec![SessionCookie {
+                domain: ".vk.ru".into(),
+                path: "/".into(),
+                name: "remixsid".into(),
+                value: "synthetic-session".into(),
+                secure: true,
+                expires_unix: None,
+            }])
+            .unwrap(),
+        );
+        assert!(!app.search_ready(), "My music's first page has not come");
+        assert!(app.vk_connected());
+        let track = page(1, &[7]).items.remove(0);
+        let mut enabled = Vec::new();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            for button in crate::track_buttons::Button::ALL {
+                enabled.push(app.track_button(ui, &track, button).enabled());
+            }
+        })
+        .textures_delta
+        .clear();
+        assert_eq!(enabled, [true; 4], "heart, dislike, mix and download");
+        app.toggle_like(&ctx, track);
+        let request = app
+            .like_request
+            .take()
+            .expect("the heart sends its request");
+        request.canceled.store(true, Ordering::Release);
     }
 
     #[test]
