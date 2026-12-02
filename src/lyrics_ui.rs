@@ -461,7 +461,28 @@ pub fn show(
             egui::vec2(art_size, 22.0),
         );
         if let Some(track) = view.track {
-            if album_link(ui, artwork, "artwork", view.language)
+            let art = album_link_response(ui, artwork, "artwork", view.language);
+            // Right-clicked, the cover copies or saves the picture shown,
+            // like a cover opened large from an album page. The line saying
+            // how it went goes under the artists (and the reason, if any).
+            if let (Some(art), Some(url)) = (&art, cover_url) {
+                let below = if missing { 111.0 } else { 89.0 };
+                let notice = crate::image_menu::Notice {
+                    at: artwork.left_bottom() + egui::vec2(0.0, below),
+                    align: egui::Align2::LEFT_CENTER,
+                };
+                let title = format!("{} — {}", track.artist, track.display_title());
+                crate::image_menu::show_with_notice(
+                    ui,
+                    art,
+                    covers.disk(),
+                    url,
+                    &title,
+                    view.language,
+                    notice,
+                );
+            }
+            if art.is_some_and(|art| art.clicked())
                 || album_link(ui, title_rect, "title", view.language)
             {
                 action = Some(Action::Album);
@@ -702,16 +723,26 @@ fn caption_job(ui: &mut egui::Ui, rect: Rect, mut job: egui::text::LayoutJob) ->
 
 /// The cover and the title open the track's album or single, like the player.
 fn album_link(ui: &mut egui::Ui, rect: Rect, salt: &str, language: Language) -> bool {
+    album_link_response(ui, rect, salt, language).is_some_and(|link| link.clicked())
+}
+
+fn album_link_response(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    salt: &str,
+    language: Language,
+) -> Option<egui::Response> {
     if !rect.is_positive() {
-        return false;
+        return None;
     }
     let label = language.text("Открыть альбом / сингл", "Open album / single");
     let response = ui.interact(rect, ui.id().with(("lyrics-album", salt)), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, true, label));
-    response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(label)
-        .clicked()
+    Some(
+        response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(label),
+    )
 }
 
 /// Each artist name is its own link, vertically centred in `rect`.
@@ -2142,6 +2173,116 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_fullscreen_cover_offers_copy_and_save_on_a_right_click_and_still_opens_the_album() {
+        let track = Track {
+            explicit: false,
+            added: None,
+            id: 6,
+            owner_id: 4,
+            artist: "Synthetic artist".into(),
+            title: "Menu song".into(),
+            subtitle: None,
+            duration: 180,
+            url: None,
+            cover_url: Some("https://images.example.test/cover.jpg".into()),
+            artists: Vec::new(),
+            album: None,
+            library_liked: None,
+            release_key: None,
+            library_source_key: None,
+            unavailable: None,
+        };
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut covers = CoverCache::new();
+        let mut state = State::default();
+        let mut time = 0.0;
+        let mut frame = |events: Vec<egui::Event>| {
+            time += 0.1;
+            let mut action = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000.0, 600.0),
+                    )),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    action = show(
+                        ui,
+                        &mut state,
+                        &mut covers,
+                        None,
+                        View {
+                            language: Language::English,
+                            track: Some(&track),
+                            lyrics: None,
+                            error: None,
+                            loading: false,
+                            position: 0.0,
+                            playing: false,
+                            fullscreen: true,
+                            retry_allowed: true,
+                            show_track: true,
+                            window_buttons: None,
+                        },
+                    );
+                },
+            );
+            output.textures_delta.clear();
+            (output, action)
+        };
+        let press = |point: egui::Pos2, button: egui::PointerButton, pressed: bool| {
+            vec![
+                egui::Event::PointerMoved(point),
+                egui::Event::PointerButton {
+                    pos: point,
+                    button,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        let (output, _) = frame(Vec::new());
+        let title = texts(&output)
+            .into_iter()
+            .find(|(text, ..)| text == "Menu song")
+            .map(|(_, rect, ..)| rect)
+            .expect("the title");
+        let cover = title.left_top() - egui::vec2(-20.0, 40.0);
+        let menu = |output: &egui::FullOutput| {
+            let shown: Vec<String> = texts(output).into_iter().map(|(text, ..)| text).collect();
+            ["Copy image", "Save as…"]
+                .iter()
+                .all(|item| shown.iter().any(|text| text == item))
+        };
+        assert!(!menu(&output));
+        let secondary = egui::PointerButton::Secondary;
+        frame(press(cover, secondary, true));
+        let (_, action) = frame(press(cover, secondary, false));
+        let (output, _) = frame(Vec::new());
+        assert!(menu(&output), "a right click on the cover opens its menu");
+        assert_eq!(action, None, "a right click does not open the album");
+        // Escape closes the menu; a left click still opens the album.
+        frame(vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        let (output, _) = frame(Vec::new());
+        assert!(!menu(&output));
+        let primary = egui::PointerButton::Primary;
+        frame(press(cover, primary, true));
+        let (_, action) = frame(press(cover, primary, false));
+        assert_eq!(action, Some(Action::Album));
     }
 
     fn radii(output: &egui::FullOutput) -> Vec<f32> {

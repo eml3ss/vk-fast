@@ -1,5 +1,6 @@
 //! The context menu of a picture opened in the viewer (an album cover, a
-//! user's or community's avatar): Copy image and Save as, both on a worker
+//! user's or community's avatar) and of the fullscreen lyrics cover: Copy
+//! image and Save as, both on a worker
 //! thread. Copying takes the picture the viewer already stored on disk
 //! (from VK only when it is not there); saving writes VK's own file, not
 //! that re-encoded copy, falling back to it without the network. The save
@@ -206,6 +207,31 @@ pub fn show(
     title: &str,
     language: Language,
 ) {
+    let notice = Notice {
+        at: image.rect.center_bottom() + egui::vec2(0.0, 22.0),
+        align: egui::Align2::CENTER_CENTER,
+    };
+    show_with_notice(ui, image, disk, url, title, language, notice);
+}
+
+/// Where the line saying how the last copy or save went is drawn.
+#[derive(Clone, Copy, Debug)]
+pub struct Notice {
+    pub at: egui::Pos2,
+    pub align: egui::Align2,
+}
+
+/// [`show`] with the line at `notice`, for a picture with text right under
+/// it (the fullscreen lyrics cover, its title and artists).
+pub fn show_with_notice(
+    ui: &mut egui::Ui,
+    image: &egui::Response,
+    disk: Arc<DiskCache>,
+    url: &str,
+    title: &str,
+    language: Language,
+    notice: Notice,
+) {
     let id = egui::Id::new(("image-menu", url));
     let shared: Shared = ui.data_mut(|data| data.get_temp_mut_or_default::<Shared>(id).clone());
     let busy = shared.lock().is_ok_and(|mut task| {
@@ -294,8 +320,8 @@ pub fn show(
             egui::Color32::from_gray(225)
         };
         ui.painter().with_clip_rect(ui.ctx().content_rect()).text(
-            image.rect.center_bottom() + egui::vec2(0.0, 22.0),
-            egui::Align2::CENTER_CENTER,
+            notice.at,
+            notice.align,
             text,
             egui::FontId::proportional(14.0),
             color,
