@@ -66,6 +66,25 @@ fn sparse_library_pages_preserve_known_restrictions_in_both_fresh_prefix_and_cac
     );
 }
 
+#[test]
+fn rows_vk_no_longer_lists_leave_once_the_whole_library_was_seen() {
+    // Saved: 1–4, then 5 and 6, which VK no longer has.
+    let mut library = Library::from_cached(page(6, &[1, 2, 3, 4, 5, 6]).items);
+    library.refresh(page(4, &[1, 2]));
+    assert_eq!(library.tracks.len(), 6, "kept while the library loads");
+    library.append(page(4, &[3, 4]));
+    let ids: Vec<i64> = library.tracks.iter().map(|track| track.id).collect();
+    assert_eq!(ids, [1, 2, 3, 4], "not left at the end of the list");
+
+    // Fewer seen than VK counts (the library changed while loading): the
+    // saved rows stay rather than lose a track VK still has.
+    let mut library = Library::from_cached(page(6, &[1, 2, 3, 4, 5, 6]).items);
+    library.refresh(page(5, &[1, 2]));
+    library.append(page(5, &[3, 4, 4]));
+    assert!(library.exhausted);
+    assert_eq!(library.tracks.len(), 6);
+}
+
 fn metadata_reply(owner: i64, tracks: Vec<Track>) -> MetadataRequest {
     let (sender, receiver) = mpsc::sync_channel(1);
     sender.send(Ok(tracks)).ok().unwrap();

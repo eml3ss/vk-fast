@@ -1336,6 +1336,19 @@ impl Library {
         self.exhausted = page.exhausted.unwrap_or_else(|| {
             received == 0 || self.total.is_some_and(|total| self.offset >= total)
         });
+        // VK listed the whole library, and as many tracks as it counts were
+        // seen: rows kept from the saved list beyond them are no longer in
+        // it (removed elsewhere, or deleted by their uploader). Kept, they
+        // sat at the end of the list as if moved there. With fewer seen (the
+        // library changed while loading, or rows were hidden) nothing goes.
+        if self.exhausted
+            && self.total.is_some_and(|total| self.fresh_prefix >= total)
+            && self.tracks.len() > self.fresh_prefix
+        {
+            let stale = self.tracks.len() - self.fresh_prefix;
+            self.tracks.truncate(self.fresh_prefix);
+            crate::diagnostics::event("library", &format!("stale_rows_dropped count={stale}"));
+        }
     }
 }
 
