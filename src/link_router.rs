@@ -15,11 +15,19 @@ pub const MAX_URL: usize = 8192;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
-    /// A track page; the application opens its album or single.
-    Track((i64, i64)),
+    /// A track page; the application plays the track.
+    Track(TrackLink),
     Album(AlbumRef),
     Playlist(AlbumRef),
     Artist(ArtistRef),
+}
+
+/// A shared track: `<owner>_<id>` and the hash VK appends to it. VK gives
+/// a track of a closed profile only with that hash, as its site does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrackLink {
+    pub key: (i64, i64),
+    pub access_key: Option<String>,
 }
 
 /// Recognise a VK Music link. Anything else, including other VK pages, is
@@ -63,8 +71,8 @@ pub fn parse(text: &str) -> Option<Target> {
             {
                 return Some(target);
             }
-            if let Some(key) = value.strip_prefix("audio").and_then(track_key) {
-                return Some(Target::Track(key));
+            if let Some(track) = value.strip_prefix("audio").and_then(track_key) {
+                return Some(Target::Track(track));
             }
         }
     }
@@ -106,15 +114,19 @@ fn access_key(text: &str) -> Option<String> {
 }
 
 /// `<owner>_<id>` with an optional `_<hash>` VK appends to shared tracks.
-fn track_key(text: &str) -> Option<(i64, i64)> {
+fn track_key(text: &str) -> Option<TrackLink> {
     let mut parts = text.split('_');
     let owner = number(parts.next()?).filter(|owner| *owner != 0)?;
     let id = number(parts.next()?).filter(|id| *id > 0)?;
-    match (parts.next(), parts.next()) {
-        (None, _) => Some((owner, id)),
-        (Some(hash), None) if access_key(hash).is_some() => Some((owner, id)),
-        _ => None,
-    }
+    let access_key = match (parts.next(), parts.next()) {
+        (None, _) => None,
+        (Some(hash), None) => Some(access_key(hash)?),
+        _ => return None,
+    };
+    Some(TrackLink {
+        key: (owner, id),
+        access_key,
+    })
 }
 
 /// `<owner>_<id>` with an optional access key after `_` or `/`.
@@ -853,6 +865,13 @@ mod windows {
 mod tests {
     use super::*;
 
+    fn track(owner: i64, id: i64, key: Option<&str>) -> Target {
+        Target::Track(TrackLink {
+            key: (owner, id),
+            access_key: key.map(str::to_owned),
+        })
+    }
+
     fn album(owner: i64, id: i64, key: Option<&str>) -> AlbumRef {
         AlbumRef {
             id,
@@ -866,8 +885,8 @@ mod tests {
     #[test]
     fn vk_music_links_are_recognised_and_everything_else_goes_to_the_browser() {
         for (link, expected) in [
-            ("https://vk.ru/audio-2001_123", Target::Track((-2001, 123))),
-            ("https://vk.com/audio42_7_0a1b", Target::Track((42, 7))),
+            ("https://vk.ru/audio-2001_123", track(-2001, 123, None)),
+            ("https://vk.com/audio42_7_0a1b", track(42, 7, Some("0a1b"))),
             (
                 "https://vk.ru/music/album/-2000123_456_abc123",
                 Target::Album(album(-2000123, 456, Some("abc123"))),
@@ -897,7 +916,7 @@ mod tests {
             ),
             (
                 "vkfast://open?url=https%3A%2F%2Fvk.ru%2Faudio1_2",
-                Target::Track((1, 2)),
+                track(1, 2, None),
             ),
         ] {
             assert_eq!(parse(link), Some(expected), "{link}");

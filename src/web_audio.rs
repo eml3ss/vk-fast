@@ -2193,6 +2193,65 @@ impl WebAudioClient {
         )
     }
 
+    /// A track opened by its link. VK gives a track of a closed profile
+    /// only with the hash the link carries (as its site does), so the hash
+    /// is kept as the track's access key: it then goes with the metadata
+    /// request and with every later request for the track's audio.
+    pub fn linked_track(
+        &self,
+        expected_owner: i64,
+        key: (i64, i64),
+        access_key: Option<&str>,
+        canceled: &AtomicBool,
+    ) -> Result<Track, WebAudioError> {
+        self.linked_track_request(
+            expected_owner,
+            key,
+            access_key,
+            canceled,
+            |generation, method, params| {
+                self.detail_request(expected_owner, generation, method, params, canceled)
+            },
+        )
+    }
+
+    fn linked_track_request(
+        &self,
+        expected_owner: i64,
+        key: (i64, i64),
+        access_key: Option<&str>,
+        canceled: &AtomicBool,
+        request: impl FnOnce(
+            u64,
+            &'static str,
+            Vec<(&'static str, String)>,
+        ) -> Result<Value, WebAudioError>,
+    ) -> Result<Track, WebAudioError> {
+        if let Some(access_key) = access_key {
+            if access_key.is_empty()
+                || access_key.len() > 64
+                || !access_key.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            {
+                return Err(WebAudioError::Format);
+            }
+            let generation = self.home_owner(expected_owner, canceled)?;
+            let info = StreamInfo {
+                access_key: Some(Zeroizing::new(access_key.to_owned())),
+                ..StreamInfo::default()
+            };
+            self.commit_home_streams(
+                expected_owner,
+                generation,
+                HashMap::from([(key, info)]),
+                canceled,
+            )?;
+        }
+        self.tracks_metadata_request(expected_owner, &[key], canceled, request)?
+            .into_iter()
+            .next()
+            .ok_or(WebAudioError::NoStream)
+    }
+
     fn tracks_metadata_request(
         &self,
         expected_owner: i64,
@@ -10576,6 +10635,49 @@ mod page_verification_tests {
         }
         assert!(client.state.lock().unwrap().streams.is_empty());
         assert!(client.state.lock().unwrap().cursor.is_none());
+    }
+
+    #[test]
+    fn a_linked_track_is_asked_for_with_the_links_hash_and_keeps_it() {
+        let client = client();
+        let canceled = AtomicBool::new(false);
+        let track = client
+            .linked_track_request(
+                42,
+                (-200, 7),
+                Some("0a1b2c"),
+                &canceled,
+                |_, method, params| {
+                    assert_eq!(method, "audio.getById");
+                    assert_eq!(params, vec![("audios", "-200_7_0a1b2c".into())]);
+                    Ok(json!([{"owner_id":-200,"id":7,"artist":"A","title":"T","duration":180}]))
+                },
+            )
+            .unwrap();
+        assert_eq!(track.key(), (-200, 7));
+        // Later audio requests for the track carry the hash too.
+        let generation = client.state.lock().unwrap().generation;
+        assert_eq!(
+            client
+                .playlist_audio_id(42, generation, (-200, 7), &canceled)
+                .unwrap(),
+            "-200_7_0a1b2c"
+        );
+        // Without a hash: as before. A malformed one is refused.
+        client
+            .linked_track_request(42, (5, 6), None, &canceled, |_, _, params| {
+                assert_eq!(params, vec![("audios", "5_6".into())]);
+                Ok(json!([]))
+            })
+            .unwrap_err();
+        assert_eq!(
+            client
+                .linked_track_request(42, (5, 6), Some("a,b"), &canceled, |_, _, _| {
+                    panic!("a malformed hash is never sent")
+                })
+                .unwrap_err(),
+            WebAudioError::Format
+        );
     }
 
     #[test]

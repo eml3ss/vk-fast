@@ -626,7 +626,7 @@ impl Drop for DetailRequest {
 /// The page a VK Music link opens: a track opens its album or single.
 fn link_page(target: crate::link_router::Target) -> MusicPage {
     match target {
-        crate::link_router::Target::Track(key) => MusicPage::TrackAlbum(key, String::new()),
+        crate::link_router::Target::Track(track) => MusicPage::TrackAlbum(track.key, String::new()),
         crate::link_router::Target::Album(album) => MusicPage::Album(album),
         crate::link_router::Target::Playlist(playlist) => MusicPage::Playlist(playlist),
         crate::link_router::Target::Artist(artist) => MusicPage::Artist(artist),
@@ -11299,8 +11299,8 @@ impl MusicApp {
         let Some(target) = self.pending_link.take() else {
             return;
         };
-        if let crate::link_router::Target::Track(key) = target {
-            self.play_linked_track(ctx, key);
+        if let crate::link_router::Target::Track(track) = target {
+            self.play_linked_track(ctx, track);
             return;
         }
         if self.lyrics.fullscreen {
@@ -11310,7 +11310,7 @@ impl MusicApp {
     }
 
     /// A track link plays the track itself, as its own one-track queue.
-    fn play_linked_track(&mut self, ctx: &egui::Context, key: (i64, i64)) {
+    fn play_linked_track(&mut self, ctx: &egui::Context, link: crate::link_router::TrackLink) {
         if let Some(request) = self.link_track.take() {
             request.canceled.store(true, Ordering::Release);
         }
@@ -11327,9 +11327,12 @@ impl MusicApp {
         match thread::Builder::new()
             .name("vk-link-track".into())
             .spawn(move || {
-                let result = client
-                    .tracks_metadata(owner, &[key], &worker_cancel)
-                    .and_then(|tracks| tracks.into_iter().next().ok_or(WebAudioError::NoStream));
+                let result = client.linked_track(
+                    owner,
+                    link.key,
+                    link.access_key.as_deref(),
+                    &worker_cancel,
+                );
                 let _ = sender.send(result);
                 ctx.request_repaint();
             }) {
@@ -17425,8 +17428,12 @@ mod tests {
             link_page(crate::link_router::Target::Album(album.clone())) == MusicPage::Album(album)
         );
         assert!(
-            link_page(crate::link_router::Target::Track((1, 2)))
-                == MusicPage::TrackAlbum((1, 2), String::new())
+            link_page(crate::link_router::Target::Track(
+                crate::link_router::TrackLink {
+                    key: (1, 2),
+                    access_key: Some("0a1b".into()),
+                }
+            )) == MusicPage::TrackAlbum((1, 2), String::new())
         );
         let artist = ArtistRef {
             id: "synthetic".into(),
