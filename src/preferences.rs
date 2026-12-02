@@ -107,9 +107,6 @@ struct Preferences {
     /// On unless turned off: covers from Deezer for tracks VK has none for.
     #[serde(deserialize_with = "deserialize_on")]
     deezer_covers: bool,
-    /// On unless turned off: SoundCloud among those cover sources.
-    #[serde(deserialize_with = "deserialize_on")]
-    soundcloud_covers: bool,
     /// The buttons beside a track, as `track_buttons::Set` bits.
     #[serde(deserialize_with = "deserialize_player_buttons")]
     track_buttons_player: u8,
@@ -184,7 +181,6 @@ impl Default for Preferences {
             search_history: true,
             popular_searches: true,
             deezer_covers: true,
-            soundcloud_covers: true,
             track_buttons_player: crate::track_buttons::Set::PLAYER.bits(),
             track_buttons_lists: crate::track_buttons::Set::LISTS.bits(),
             download_dir: String::new(),
@@ -1230,20 +1226,6 @@ pub fn load_deezer_covers() -> bool {
 pub fn save_deezer_covers(enabled: bool) -> io::Result<()> {
     update_at(&preferences_path()?, |preferences| {
         preferences.deezer_covers = enabled
-    })
-}
-
-/// SoundCloud among the cover sources; on by default.
-pub fn load_soundcloud_covers() -> bool {
-    preferences_path()
-        .ok()
-        .and_then(|path| load_preferences_at(&path).ok().flatten())
-        .is_none_or(|preferences| preferences.soundcloud_covers)
-}
-
-pub fn save_soundcloud_covers(enabled: bool) -> io::Result<()> {
-    update_at(&preferences_path()?, |preferences| {
-        preferences.soundcloud_covers = enabled
     })
 }
 

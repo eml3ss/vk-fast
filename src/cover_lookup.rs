@@ -27,7 +27,6 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, Sender},
     },
     thread,
@@ -668,7 +667,6 @@ struct Shared {
     deezer: Turn,
     netease: Turn,
     soundcloud: soundcloud::SoundCloud,
-    use_soundcloud: AtomicBool,
     replies: Mutex<Sender<Reply>>,
     repaint: RepaintTarget,
 }
@@ -761,12 +759,7 @@ fn deezer_worker(shared: Arc<Shared>) {
             .or_else(|| queue.ahead.pop_front().map(|query| (query, false)))
     }) {
         if niche {
-            let soundcloud = if shared.use_soundcloud.load(Ordering::Relaxed) {
-                shared.soundcloud.find(&client, &query)
-            } else {
-                Lane::Missing
-            };
-            let (rank, lane) = match soundcloud {
+            let (rank, lane) = match shared.soundcloud.find(&client, &query) {
                 found @ Lane::Found(_) => (SOUNDCLOUD_RANK, found),
                 other => match netease(&client, &query, &shared.netease) {
                     Lane::Missing if other == Lane::Failed => (NETEASE_RANK, Lane::Failed),
@@ -857,7 +850,6 @@ impl Lookup {
                 deezer: Turn::new(DEEZER_GAP),
                 netease: Turn::new(NETEASE_GAP),
                 soundcloud: soundcloud::SoundCloud::new(),
-                use_soundcloud: AtomicBool::new(true),
                 replies: Mutex::new(reply_sender),
                 repaint,
             });
@@ -897,14 +889,13 @@ impl Lookup {
         due
     }
 
-    /// Once a frame (and on wakeups): the settings, answers, new lookups
+    /// Once a frame (and on wakeups): the setting, answers, new lookups
     /// and a save now and then.
-    pub(crate) fn poll(&mut self, enabled: bool, soundcloud: bool) {
+    pub(crate) fn poll(&mut self, enabled: bool) {
         let Some(shared) = &self.shared else {
             STATE.with_borrow_mut(|state| state.enabled = false);
             return;
         };
-        shared.use_soundcloud.store(soundcloud, Ordering::Relaxed);
         // Found by Deezer, iTunes, SoundCloud, NetEase; not found.
         let mut counts = [0; 5];
         let snapshot = STATE.with_borrow_mut(|state| {
@@ -1284,7 +1275,6 @@ mod tests {
             deezer: Turn::new(DEEZER_GAP),
             netease: Turn::new(NETEASE_GAP),
             soundcloud: soundcloud::SoundCloud::new(),
-            use_soundcloud: AtomicBool::new(true),
             replies: Mutex::new(sender),
             repaint: RepaintTarget::default(),
         };
@@ -1340,7 +1330,7 @@ mod tests {
     fn without_a_worker_nothing_is_enabled() {
         ready();
         let mut lookup = Lookup::new(RepaintTarget::default(), false);
-        lookup.poll(true, true);
+        lookup.poll(true);
         assert!(!STATE.with_borrow(|state| state.enabled));
         reset_for_test();
     }

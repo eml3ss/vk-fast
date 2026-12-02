@@ -81,19 +81,29 @@ impl SoundCloud {
         }
     }
 
+    /// Every outcome goes to the log, with its reason and without names.
     pub(super) fn find(&self, client: &Client, query: &Query) -> Lane {
+        let log = |what: &str| crate::diagnostics::event("cover", &format!("soundcloud {what}"));
         if self.turn.paused() {
+            log("skipped (paused)");
             return Lane::Failed;
         }
         let term = format!("{} {}", query.artist, query.title);
         let Some(tracks) = self.api(client, "search/tracks", &[("q", &term), ("limit", "20")])
         else {
+            log("failed (no answer)");
             return Lane::Failed;
         };
         let artist = self.artist_account(client, &query.artist);
         match select(&tracks, artist, query, |url| self.fingerprint(client, url)) {
-            Some(cover) => Lane::Found(cover),
-            None => Lane::Missing,
+            Ok((cover, how)) => {
+                log(&format!("found ({how})"));
+                Lane::Found(cover)
+            }
+            Err(why) => {
+                log(&format!("not found ({why})"));
+                Lane::Missing
+            }
         }
     }
 
@@ -317,16 +327,19 @@ fn names_song(track: &Value, query: &Query, artist_account: Option<u64>) -> bool
         || label.is_some_and(|name| same_artist(name, &query.artist))
 }
 
-/// A confirmed cover among the search results (see the module notes).
+/// A confirmed cover among the search results (see the module notes) and
+/// how it was confirmed, or why there is none.
 fn select(
     tracks: &Value,
     artist_account: Option<u64>,
     query: &Query,
     fingerprint: impl Fn(&str) -> Option<u64>,
-) -> Option<String> {
-    let mut matching: Vec<(&Value, String, u64)> = tracks
-        .get("collection")?
-        .as_array()?
+) -> Result<(String, &'static str), &'static str> {
+    let results = tracks
+        .get("collection")
+        .and_then(Value::as_array)
+        .ok_or("unreadable answer")?;
+    let mut matching: Vec<(&Value, String, u64)> = results
         .iter()
         .filter(|track| names_song(track, query, artist_account))
         .filter(|track| {
@@ -339,20 +352,29 @@ fn select(
             Some((track, artwork, plays.unwrap_or(0)))
         })
         .collect();
+    if matching.is_empty() {
+        return Err(if results.is_empty() {
+            "no results"
+        } else {
+            "no matching upload"
+        });
+    }
     matching.sort_by_key(|(_, _, plays)| std::cmp::Reverse(*plays));
     let large = |artwork: &str| allowed_cover(&artwork.replace("-large.", "-t500x500."));
     if let Some((_, artwork, _)) = matching.iter().find(|(track, _, _)| {
         artist_account.is_some()
             && track.pointer("/user/id").and_then(Value::as_u64) == artist_account
     }) {
-        return large(artwork);
+        return large(artwork)
+            .map(|cover| (cover, "artist account"))
+            .ok_or("unusable picture address");
     }
     let prints: Vec<(&str, Option<u64>)> = matching
         .iter()
         .take(COMPARED)
         .map(|(_, artwork, _)| (artwork.as_str(), fingerprint(artwork)))
         .collect();
-    prints
+    let shared = prints
         .iter()
         .enumerate()
         .find_map(|(index, (artwork, print))| {
@@ -362,7 +384,12 @@ fn select(
                     && second.is_some_and(|second| (print ^ second).count_ones() <= SAME_PICTURE)
             });
             confirmed.then(|| large(artwork)).flatten()
-        })
+        });
+    match shared {
+        Some(cover) => Ok((cover, "shared picture")),
+        None if matching.len() == 1 => Err("one upload, not confirmed"),
+        None => Err("uploads disagree, not confirmed"),
+    }
 }
 
 /// Which of a picture's 8×8 cells are brighter than its average.
@@ -461,8 +488,8 @@ mod tests {
             upload(2, "Some Artist / Other Name", "Bright Morning", 201, "real", 50_000),
         ]});
         assert_eq!(
-            select(&tracks, Some(2), &query(), |_| None).as_deref(),
-            Some(large("real").as_str())
+            select(&tracks, Some(2), &query(), |_| None),
+            Ok((large("real"), "artist account"))
         );
     }
 
@@ -483,14 +510,17 @@ mod tests {
             })
         };
         assert_eq!(
-            select(&tracks, None, &query(), prints).as_deref(),
-            Some(large("real-a").as_str())
+            select(&tracks, None, &query(), prints),
+            Ok((large("real-a"), "shared picture"))
         );
         // One upload alone, not confirmed by any other: no cover.
         let alone = json!({"collection": [
             upload(7, "Listener", "Some Artist - Bright Morning", 200, "only", 90_000),
         ]});
-        assert_eq!(select(&alone, None, &query(), prints), None);
+        assert_eq!(
+            select(&alone, None, &query(), prints),
+            Err("one upload, not confirmed")
+        );
     }
 
     #[test]
@@ -511,7 +541,10 @@ mod tests {
         let q = query();
         let long = upload(2, "Some Artist", "Bright Morning", 260, "x", 1);
         let tracks = json!({ "collection": [long] });
-        assert_eq!(select(&tracks, Some(2), &q, |_| None), None);
+        assert_eq!(
+            select(&tracks, Some(2), &q, |_| None),
+            Err("no matching upload")
+        );
     }
 
     #[test]
