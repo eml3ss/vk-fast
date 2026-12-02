@@ -2930,7 +2930,10 @@ impl MusicApp {
             ctx.request_repaint();
             return;
         }
-        match self.spawn_resolve(ctx, track, cache_key, cancel) {
+        // One more try after a failure (`playback_retry`) takes the other
+        // media server VK names for the track.
+        let retry = self.playback_retry.retried;
+        match self.spawn_resolve(ctx, track, cache_key, cancel, retry) {
             Some(receiver) => self.playback_pending = Some(receiver),
             None => self.playback_error = Some(UiError::WorkerStart),
         }
@@ -2962,6 +2965,7 @@ impl MusicApp {
         track: Track,
         cache_key: CacheKey,
         cancel: Arc<AtomicBool>,
+        retry: bool,
     ) -> Option<ResolveReceiver> {
         let key = track.key();
         let music = self
@@ -3008,7 +3012,12 @@ impl MusicApp {
                         None
                     } else if let Some(music) = music {
                         crate::diagnostics::event("playback", "resolve: vk_session");
-                        let url = match music.resolve_cached(key, &cancel) {
+                        let first = if retry {
+                            music.resolve_retry(key, &cancel)
+                        } else {
+                            music.resolve_cached(key, &cancel)
+                        };
+                        let url = match first {
                             // VK may want the sign-in renewed first: the
                             // viewer page renews it as a browser would, and
                             // a session confirmed alive gets one more try.
@@ -3870,7 +3879,7 @@ impl MusicApp {
             duration: next.duration,
         };
         let cancel = Arc::new(AtomicBool::new(false));
-        let Some(receiver) = self.spawn_resolve(ctx, next, cache_key, cancel.clone()) else {
+        let Some(receiver) = self.spawn_resolve(ctx, next, cache_key, cancel.clone(), false) else {
             return;
         };
         crate::diagnostics::event(

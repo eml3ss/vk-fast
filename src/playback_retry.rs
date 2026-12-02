@@ -20,8 +20,9 @@ pub(super) struct State {
     automatic: bool,
     /// Set right before an automatic advance; taken by the track it starts.
     next_automatic: bool,
-    /// The current track already had its one more try.
-    retried: bool,
+    /// The current track already had its one more try (that try takes the
+    /// other media server: `spawn_resolve`).
+    pub(super) retried: bool,
     /// Set right before that try starts; taken by it.
     retrying: bool,
     /// The current track's failure is dealt with: retried, skipped or shown.

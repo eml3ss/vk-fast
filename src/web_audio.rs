@@ -449,6 +449,27 @@ struct StreamInfo {
     original_url: Option<Zeroizing<String>>,
     access_key: Option<Zeroizing<String>>,
     track_code: Option<String>,
+    /// VK's current delivery (`audio_streams`): the MP3 on its main server
+    /// and a fallback one. VK's site plays these; the older link (row
+    /// index 2, `original_url`/`reload_id`) can point at a media proxy that
+    /// answers 504 for a track the site plays fine.
+    servers: Option<MediaServers>,
+}
+
+#[derive(Clone)]
+struct MediaServers {
+    main: Zeroizing<String>,
+    fallback: Option<Zeroizing<String>>,
+}
+
+/// Which link of a track to play.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Server {
+    /// The first try: `audio_streams`' main server, else the older link.
+    Main,
+    /// One more try after the first failed: the fallback server, else the
+    /// older link.
+    Fallback,
 }
 
 #[derive(Clone, Copy)]
@@ -3698,6 +3719,9 @@ impl WebAudioClient {
                 if info.track_code.is_some() {
                     existing.track_code = info.track_code;
                 }
+                if info.servers.is_some() {
+                    existing.servers = info.servers;
+                }
             } else {
                 state.streams.insert(key, info);
             }
@@ -3712,6 +3736,27 @@ impl WebAudioClient {
         &self,
         key: (i64, i64),
         canceled: &AtomicBool,
+    ) -> Result<String, WebAudioError> {
+        self.resolve_with(key, canceled, false)
+    }
+
+    /// The link for one more try after the media server failed the first:
+    /// `audio_streams`' fallback server. A track known without
+    /// `audio_streams` is asked of VK again (`reload_audios` gives them),
+    /// and its main server is tried. Without them, the older link once more.
+    pub fn resolve_retry(
+        &self,
+        key: (i64, i64),
+        canceled: &AtomicBool,
+    ) -> Result<String, WebAudioError> {
+        self.resolve_with(key, canceled, true)
+    }
+
+    fn resolve_with(
+        &self,
+        key: (i64, i64),
+        canceled: &AtomicBool,
+        retry: bool,
     ) -> Result<String, WebAudioError> {
         let lookup = CatalogLookup {
             key,
@@ -3737,7 +3782,24 @@ impl WebAudioClient {
             return Err(WebAudioError::NoStream);
         }
         if known {
-            let result = self.resolve(key);
+            let mut server = Server::Main;
+            if retry {
+                let has_servers = self
+                    .state
+                    .lock()
+                    .map_err(|_| WebAudioError::Unverified)?
+                    .streams
+                    .get(&key)
+                    .is_some_and(|info| info.servers.is_some());
+                if has_servers {
+                    server = Server::Fallback;
+                } else if let Err(WebAudioError::Canceled) =
+                    self.reload_metadata(owner, generation, key, &lookup)
+                {
+                    return Err(WebAudioError::Canceled);
+                }
+            }
+            let result = self.resolve_on(key, server);
             lookup.check()?;
             match result {
                 Ok(url) => return Ok(url),
@@ -3833,6 +3895,10 @@ impl WebAudioClient {
     /// Resolve one track already returned by this verified website session.
     /// The short-lived media URL is returned to the decoder, never logged.
     pub fn resolve(&self, key: (i64, i64)) -> Result<String, WebAudioError> {
+        self.resolve_on(key, Server::Main)
+    }
+
+    fn resolve_on(&self, key: (i64, i64), server: Server) -> Result<String, WebAudioError> {
         let (viewer, info) = {
             let state = self.state.lock().map_err(|_| WebAudioError::Unverified)?;
             let viewer = state.verified_owner.ok_or(WebAudioError::Unverified)?;
@@ -3843,6 +3909,21 @@ impl WebAudioClient {
                 .ok_or(WebAudioError::NoStream)?;
             (viewer, info)
         };
+        let chosen = info.servers.as_ref().and_then(|servers| match server {
+            Server::Main => Some(&servers.main),
+            Server::Fallback => servers.fallback.as_ref(),
+        });
+        if let Some(url) = chosen {
+            crate::diagnostics::event(
+                "stream",
+                match server {
+                    Server::Main => "link: audio_streams main server",
+                    Server::Fallback => "link: audio_streams fallback server",
+                },
+            );
+            return validate_stream(url);
+        }
+        crate::diagnostics::event("stream", "link: older link");
         let Some(ids) = info.reload_id else {
             return decode_stream(
                 info.original_url
@@ -5605,6 +5686,42 @@ fn parse_page(text: &str) -> Result<ParsedPage, WebAudioError> {
     })
 }
 
+/// The MP3 of VK's `audio_streams`: in a website row a JSON string (or
+/// object) at index 12, in an object its own field or `extra`.
+fn media_servers(raw: &Value) -> Option<MediaServers> {
+    let extra = if let Some(row) = raw.as_array() {
+        row.get(12)?
+    } else if raw.get("audio_streams").is_some() {
+        raw
+    } else {
+        raw.get("extra")?
+    };
+    let parsed;
+    let extra = match extra {
+        Value::String(text) if text.len() <= 65_536 => {
+            parsed = serde_json::from_str::<Value>(text).ok()?;
+            &parsed
+        }
+        other => other,
+    };
+    let mp3 = extra
+        .get("audio_streams")?
+        .as_array()?
+        .iter()
+        .find(|stream| stream.get("type").and_then(Value::as_str) == Some("mp3"))?;
+    let link = |field| {
+        mp3.get(field)
+            .and_then(Value::as_str)
+            .filter(|url| !url.is_empty() && url.len() <= 32_768)
+            .and_then(|url| validate_stream(url).ok())
+            .map(Zeroizing::new)
+    };
+    Some(MediaServers {
+        main: link("url")?,
+        fallback: link("fallback_url"),
+    })
+}
+
 fn stream_info(raw: &Value, key: (i64, i64)) -> StreamInfo {
     let (url, action_hash, url_hash) = if let Some(row) = raw.as_array() {
         let hashes: Vec<_> = row
@@ -5642,6 +5759,7 @@ fn stream_info(raw: &Value, key: (i64, i64)) -> StreamInfo {
     StreamInfo {
         reload_id,
         original_url,
+        servers: media_servers(raw),
         // These are request credentials/context, kept only in this verified
         // client's RAM. They are never serialized into Track or metadata caches.
         access_key: home_access(if let Some(row) = raw.as_array() {
@@ -10677,6 +10795,91 @@ mod page_verification_tests {
                 })
                 .unwrap_err(),
             WebAudioError::Format
+        );
+    }
+
+    #[test]
+    fn audio_streams_mp3_is_played_first_and_its_fallback_on_the_retry() {
+        let streams = json!({"audio_streams": [
+            {"type": "aac", "url": "https://vd1.okcdn.example/?type=1"},
+            {"type": "mp3", "url": "https://vd1.okcdn.example/?type=2",
+                "fallback_url": "https://vd2.okcdn.example/?type=2"},
+        ]});
+        // A website row carries them as a JSON string at index 12.
+        let mut row = vec![Value::Null; 14];
+        row[2] = json!("https://psv.example/old.mp3?siren=1");
+        row[12] = json!(streams.to_string());
+        let info = stream_info(&Value::Array(row), (-5, 7));
+        let servers = info.servers.clone().expect("read from the row");
+        assert_eq!(servers.main.as_str(), "https://vd1.okcdn.example/?type=2");
+        assert_eq!(
+            servers.fallback.as_deref().map(String::as_str),
+            Some("https://vd2.okcdn.example/?type=2")
+        );
+        // An object: its own field or `extra`; no MP3 or a bad link: none.
+        assert!(media_servers(&streams).is_some());
+        assert!(media_servers(&json!({"extra": streams})).is_some());
+        assert!(
+            media_servers(
+                &json!({"audio_streams": [{"type": "aac", "url": "https://a.example/"}]})
+            )
+            .is_none()
+        );
+        assert!(
+            media_servers(&json!({"audio_streams": [{"type": "mp3", "url": "http://a.example/"}]}))
+                .is_none()
+        );
+
+        let client = client();
+        let generation = client.state.lock().unwrap().generation;
+        let canceled = AtomicBool::new(false);
+        client
+            .commit_home_streams(42, generation, HashMap::from([((-5, 7), info)]), &canceled)
+            .unwrap();
+        assert_eq!(
+            client.resolve((-5, 7)).unwrap(),
+            "https://vd1.okcdn.example/?type=2",
+            "the site's own delivery first, not the older link"
+        );
+        assert_eq!(
+            client.resolve_retry((-5, 7), &canceled).unwrap(),
+            "https://vd2.okcdn.example/?type=2"
+        );
+        // A later row without them keeps what was learned.
+        client
+            .commit_home_streams(
+                42,
+                generation,
+                HashMap::from([(
+                    (-5, 7),
+                    StreamInfo {
+                        original_url: Some("https://psv.example/new.mp3".to_owned().into()),
+                        ..StreamInfo::default()
+                    },
+                )]),
+                &canceled,
+            )
+            .unwrap();
+        assert_eq!(
+            client.resolve((-5, 7)).unwrap(),
+            "https://vd1.okcdn.example/?type=2"
+        );
+        // No fallback server: the older link.
+        let mut lone = vec![Value::Null; 14];
+        lone[2] = json!("https://psv.example/old.mp3");
+        lone[12] =
+            json!({"audio_streams": [{"type": "mp3", "url": "https://vd1.okcdn.example/x"}]});
+        client
+            .commit_home_streams(
+                42,
+                generation,
+                HashMap::from([((-5, 8), stream_info(&Value::Array(lone), (-5, 8)))]),
+                &canceled,
+            )
+            .unwrap();
+        assert_eq!(
+            client.resolve_on((-5, 8), Server::Fallback).unwrap(),
+            "https://psv.example/old.mp3"
         );
     }
 
