@@ -316,8 +316,9 @@ pub fn show(
         view.track
             .and_then(|track| track.album.as_ref()?.cover_url.as_deref())
     };
+    let fullscreen_url = view.track.and_then(fullscreen_cover);
     let cover_url = if view.fullscreen {
-        album_cover.or(regular_cover)
+        fullscreen_url.as_deref()
     } else {
         regular_cover
     };
@@ -1167,6 +1168,15 @@ fn background(painter: &egui::Painter, rect: Rect, color: Option<Color32>) {
     mesh.add_triangle(0, 1, 2);
     mesh.add_triangle(0, 2, 3);
     painter.add(egui::Shape::mesh(mesh));
+}
+
+/// The cover fullscreen lyrics show for a track: a found cover in place of
+/// VK's stand-in, else the album's large cover, else the track row's own.
+/// The app preloads the same one (`CoverCache::preload`).
+pub(crate) fn fullscreen_cover(track: &Track) -> Option<String> {
+    crate::cover_lookup::replacement(track)
+        .or_else(|| track.album.as_ref()?.cover_url.clone())
+        .or_else(|| track.cover_url.clone())
 }
 
 #[cfg(test)]

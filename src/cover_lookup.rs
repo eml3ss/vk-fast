@@ -307,6 +307,42 @@ pub(crate) fn mark_placeholder(url: &str) {
     });
 }
 
+/// A found cover's address at about the size it is shown: the services
+/// name the size in the address, so lists fetch 250 pixels (15–30 KiB)
+/// rather than the 1000-pixel original (up to 640 KiB) only to shrink it.
+/// `edge` is `cover_art`'s texture edge, flag bits included. Other
+/// addresses (VK's own) are left as they are.
+pub(crate) fn sized(url: &str, edge: u32) -> Cow<'_, str> {
+    let edge = edge & !crate::cover_cache::KEEP_ASPECT;
+    let size = match edge {
+        0..=256 => 250,
+        257..=512 => 500,
+        _ => return Cow::Borrowed(url),
+    };
+    let swaps = [
+        ("/1000x1000-", format!("/{size}x{size}-")),
+        ("/1000x1000bb.", format!("/{size}x{size}bb.")),
+        ("param=1000y1000", format!("param={size}y{size}")),
+    ];
+    let host = reqwest::Url::parse(url)
+        .ok()
+        .and_then(|parsed| parsed.host_str().map(str::to_owned))
+        .unwrap_or_default();
+    let on = |domain: &str| host == domain || host.ends_with(&format!(".{domain}"));
+    if on("sndcdn.com") && size == 250 {
+        return Cow::Owned(url.replace("-t500x500.", "-t300x300."));
+    }
+    if !(on("dzcdn.net") || on("mzstatic.com") || on("music.126.net")) {
+        return Cow::Borrowed(url);
+    }
+    swaps
+        .iter()
+        .find(|(from, _)| url.contains(from))
+        .map_or(Cow::Borrowed(url), |(from, to)| {
+            Cow::Owned(url.replacen(from, to, 1))
+        })
+}
+
 /// The open list's tracks with VK's stand-in, looked up ahead of the view
 /// a bounded number at a time. The app calls it now and then, not every
 /// frame.
@@ -671,6 +707,10 @@ struct Pending {
 
 /// What the lookup threads share.
 struct Shared {
+    /// One HTTP client for every lookup thread: one runtime thread, one
+    /// connection pool (requests to a service reuse its connections) and one
+    /// set of root certificates, rather than one each.
+    client: Client,
     queue: Mutex<Queue>,
     ready: Condvar,
     pending: Mutex<HashMap<(i64, i64), Pending>>,
@@ -758,7 +798,7 @@ impl Shared {
 }
 
 fn deezer_worker(shared: Arc<Shared>) {
-    let Some(client) = client() else { return };
+    let client = shared.client.clone();
     // Drawn rows first, then tracks Deezer lacked, then the list ahead.
     while let Some((query, niche)) = shared.next(|queue| {
         queue
@@ -799,7 +839,7 @@ fn deezer_worker(shared: Arc<Shared>) {
 }
 
 fn itunes_worker(shared: Arc<Shared>) {
-    let Some(client) = client() else { return };
+    let client = shared.client.clone();
     while let Some(query) = shared.next(|queue| queue.itunes.pop_front()) {
         match itunes(&client, &query) {
             Ok(lane) => {
@@ -843,7 +883,7 @@ impl Drop for Lookup {
 impl Lookup {
     pub(crate) fn new(repaint: RepaintTarget, active: bool) -> Self {
         let (reply_sender, replies) = mpsc::channel();
-        let shared = active.then(|| {
+        let shared = active.then(client).flatten().map(|client| {
             let loaded = reply_sender.clone();
             let wake = repaint.clone();
             let _ = thread::Builder::new()
@@ -854,6 +894,7 @@ impl Lookup {
                     }
                 });
             let shared = Arc::new(Shared {
+                client,
                 queue: Mutex::new(Queue::default()),
                 ready: Condvar::new(),
                 pending: Mutex::new(HashMap::new()),
@@ -1285,6 +1326,42 @@ mod tests {
     }
 
     #[test]
+    fn lists_fetch_small_copies_of_found_covers_and_leave_vks_alone() {
+        let deezer = "https://cdn-images.dzcdn.net/images/cover/abc/1000x1000-000000-80-0-0.jpg";
+        assert_eq!(
+            sized(deezer, 96),
+            "https://cdn-images.dzcdn.net/images/cover/abc/250x250-000000-80-0-0.jpg"
+        );
+        assert_eq!(
+            sized(deezer, 512),
+            "https://cdn-images.dzcdn.net/images/cover/abc/500x500-000000-80-0-0.jpg"
+        );
+        assert_eq!(sized(deezer, 2048), deezer, "fullscreen takes the original");
+        assert_eq!(
+            sized(
+                "https://is1-ssl.mzstatic.com/image/thumb/a/b.jpg/1000x1000bb.jpg",
+                160
+            ),
+            "https://is1-ssl.mzstatic.com/image/thumb/a/b.jpg/250x250bb.jpg"
+        );
+        assert_eq!(
+            sized("https://p1.music.126.net/x.jpg?param=1000y1000", 256),
+            "https://p1.music.126.net/x.jpg?param=250y250"
+        );
+        assert_eq!(
+            sized("https://i1.sndcdn.com/artworks-x-t500x500.jpg", 96),
+            "https://i1.sndcdn.com/artworks-x-t300x300.jpg"
+        );
+        let vk = "https://sun9-1.vkuserphoto.ru/impg/1000x1000-x.jpg?size=1000x1000";
+        assert_eq!(sized(vk, 96), vk);
+        // A card painted to fill keeps its flag bit out of the size.
+        assert_eq!(
+            sized(deezer, 512 | crate::cover_cache::KEEP_ASPECT),
+            "https://cdn-images.dzcdn.net/images/cover/abc/500x500-000000-80-0-0.jpg"
+        );
+    }
+
+    #[test]
     fn a_netease_match_is_checked_the_same_way_over_https() {
         let song = |name: &str, artist: &str, millis: u32, picture: &str| {
             json!({"name": name, "ar": [{"name": "Friend"}, {"name": artist}], "dt": millis,
@@ -1304,6 +1381,7 @@ mod tests {
     fn shared() -> (Shared, Receiver<Reply>) {
         let (sender, receiver) = mpsc::channel();
         let shared = Shared {
+            client: client().unwrap(),
             queue: Mutex::new(Queue::default()),
             ready: Condvar::new(),
             pending: Mutex::new(HashMap::new()),

@@ -1557,6 +1557,8 @@ pub struct MusicApp {
     deezer_covers: bool,
     deezer_covers_save_failed: bool,
     cover_lookup: crate::cover_lookup::Lookup,
+    /// The fullscreen cover last fetched onto the disk ahead of time.
+    preloaded_cover: Option<String>,
     /// The fullscreen player's animated blurred backdrop.
     animated_backdrop: bool,
     /// A click on the player's cover opens fullscreen lyrics, not the album.
@@ -2136,6 +2138,7 @@ impl MusicApp {
                 RepaintTarget::new(ctx),
                 !cfg!(test) && !demo,
             ),
+            preloaded_cover: None,
             animated_backdrop: preferences::load_animated_backdrop(),
             cover_opens_fullscreen: !cfg!(test) && preferences::load_cover_opens_fullscreen(),
             cover_opens_fullscreen_save_failed: false,
@@ -5235,6 +5238,28 @@ impl MusicApp {
 
     fn search_ready(&self) -> bool {
         self.vk_connected() && (self.library.offset > 0 || self.library.exhausted)
+    }
+
+    /// The playing track's fullscreen cover goes onto the disk ahead of
+    /// time, so fullscreen lyrics show it sharp at once. Only while the
+    /// window has focus (no work in the background); a track that changed
+    /// meanwhile is fetched when focus returns. Open fullscreen lyrics are
+    /// the exception: their cover loads with or without focus.
+    fn preload_fullscreen_cover(&mut self, ctx: &egui::Context) {
+        if self.demo || !(ctx.input(|input| input.focused) || self.lyrics.fullscreen) {
+            return;
+        }
+        let Some(url) = self
+            .playing
+            .as_ref()
+            .and_then(crate::lyrics_ui::fullscreen_cover)
+        else {
+            return;
+        };
+        if self.preloaded_cover.as_deref() != Some(url.as_str()) {
+            self.covers.preload(ctx, &url);
+            self.preloaded_cover = Some(url);
+        }
     }
 
     /// VK is connected, whether or not My music has loaded yet. The buttons
@@ -13948,6 +13973,7 @@ impl MusicApp {
         if self.deezer_covers && self.cover_lookup.prefetch_due() {
             crate::cover_lookup::prefetch(self.view_tracks());
         }
+        self.preload_fullscreen_cover(ctx);
         self.poll_system_media(ctx, frame);
         self.poll_lyrics(ctx);
         self.poll(ctx);
@@ -14774,6 +14800,7 @@ mod tests {
             deezer_covers: true,
             deezer_covers_save_failed: false,
             cover_lookup: crate::cover_lookup::Lookup::new(RepaintTarget::default(), false),
+            preloaded_cover: None,
             animated_backdrop: true,
             cover_opens_fullscreen: false,
             cover_opens_fullscreen_save_failed: false,
@@ -17395,6 +17422,47 @@ mod tests {
             cache_warning: false,
         });
         app
+    }
+
+    #[test]
+    fn the_fullscreen_cover_preloads_only_with_focus_or_open_fullscreen() {
+        let ctx = egui::Context::default();
+        let mut app = search_test_app(&ctx);
+        app.demo = false;
+        let mut track = page(1, &[7]).items.remove(0);
+        track.cover_url = Some("https://sun9-1.vkuserphoto.ru/impg/a/b.jpg".into());
+        app.playing = Some(track);
+        let focus = |focused: bool| {
+            ctx.run_ui(
+                egui::RawInput {
+                    focused,
+                    ..Default::default()
+                },
+                |_| {},
+            )
+            .textures_delta
+            .clear();
+        };
+        focus(false);
+        app.preload_fullscreen_cover(&ctx);
+        assert_eq!(app.preloaded_cover, None, "nothing in the background");
+        focus(true);
+        app.preload_fullscreen_cover(&ctx);
+        assert_eq!(
+            app.preloaded_cover.as_deref(),
+            Some("https://sun9-1.vkuserphoto.ru/impg/a/b.jpg"),
+            "fetched once focus returns"
+        );
+        // Open fullscreen lyrics load their cover without focus too.
+        app.playing.as_mut().unwrap().cover_url =
+            Some("https://sun9-1.vkuserphoto.ru/impg/a/c.jpg".into());
+        focus(false);
+        app.lyrics.fullscreen = true;
+        app.preload_fullscreen_cover(&ctx);
+        assert_eq!(
+            app.preloaded_cover.as_deref(),
+            Some("https://sun9-1.vkuserphoto.ru/impg/a/c.jpg")
+        );
     }
 
     #[test]

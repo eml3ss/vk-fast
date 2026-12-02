@@ -53,6 +53,8 @@ struct Key {
 struct Job {
     key: Key,
     context: RepaintTarget,
+    /// Only to have the picture on disk (`preload`): no texture, no reply.
+    preload: bool,
 }
 
 struct Reply {
@@ -304,6 +306,7 @@ impl CoverCache {
                 .try_send(Job {
                     key: key.clone(),
                     context: self.repaint_target.with_context(context),
+                    preload: false,
                 })
                 .is_ok()
         {
@@ -324,6 +327,7 @@ impl CoverCache {
                 Some(jobs) => match jobs.try_send(Job {
                     key: key.clone(),
                     context: self.repaint_target.with_context(context),
+                    preload: false,
                 }) {
                     Ok(()) => {
                         self.pending += 1;
@@ -348,6 +352,30 @@ impl CoverCache {
 
     /// Allocates a hover-only square: the surrounding track row keeps its click
     /// behavior. Missing, pending and failed covers share a quiet placeholder.
+    /// Fetch a picture at the fullscreen size onto the disk ahead of time
+    /// (the playing track's cover), so fullscreen lyrics show it sharp at
+    /// once instead of a stretched thumbnail while it loads. Nothing goes to
+    /// the GPU or memory; a copy already on disk asks nothing.
+    pub fn preload(&mut self, context: &egui::Context, url: &str) {
+        let key = Key {
+            url: url.to_owned(),
+            edge: HIGH_RES_TEXTURE_SIZE,
+        };
+        let valid = url.len() <= 16_384 && Url::parse(url).is_ok_and(|url| valid_url(&url));
+        if !valid || self.entries.contains_key(&key) {
+            return;
+        }
+        if let Some(jobs) = &self.jobs {
+            // A full queue skips it: the cover then loads when fullscreen
+            // opens, as it did before.
+            let _ = jobs.try_send(Job {
+                key,
+                context: self.repaint_target.with_context(context),
+                preload: true,
+            });
+        }
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui, url: Option<&str>, size: f32) -> Response {
         self.show_rounded(ui, url, size, 6)
     }
@@ -769,6 +797,9 @@ fn disk_worker(
             }
             continue;
         };
+        if job.preload {
+            continue;
+        }
         let color = representative_color(&image);
         let vk_stand_in = crate::downloads::vk_placeholder_image(&image);
         if job.key.edge & KEEP_ASPECT == 0 && job.key.edge >= 1024 {
@@ -824,12 +855,25 @@ fn worker(
         let loaded = load_cover_traced(&disk, &job.key.url, job.key.edge, || {
             fetch_traced(
                 client.as_ref().ok_or("no HTTP client")?,
-                &job.key.url,
+                // A found cover is fetched at about the size it is shown;
+                // the cache still keys it by its own address.
+                &crate::cover_lookup::sized(&job.key.url, job.key.edge),
                 job.key.edge,
             )
         });
         let ms = started.elapsed().as_millis();
         let what = kind(job.key.edge);
+        if job.preload {
+            // On disk now (or not, if the network failed): nothing to show.
+            crate::diagnostics::event(
+                "cover",
+                &format!(
+                    "{what} preloaded for fullscreen: {} ms={ms}",
+                    if loaded.is_ok() { "ok" } else { "failed" }
+                ),
+            );
+            continue;
+        }
         let (image, stand_in) = match loaded {
             Ok((image, how)) => {
                 let [width, height] = image.size;
@@ -1403,6 +1447,22 @@ mod tests {
         cache.entries.get_mut(&key).unwrap().state = State::Failed(long_ago);
         cache.request(&context, key.clone());
         assert!(failed_at(&cache) > long_ago, "asked again");
+    }
+
+    #[test]
+    fn a_preload_asks_for_the_fullscreen_size_without_a_texture() {
+        let context = egui::Context::default();
+        let mut cache = CoverCache::new();
+        let (jobs, asked) = mpsc::sync_channel(4);
+        cache.jobs = Some(jobs);
+        cache.preload(&context, "https://images.example.test/cover.jpg");
+        let job = asked.try_recv().expect("sent to the loaders");
+        assert!(job.preload);
+        assert_eq!(job.key.edge, HIGH_RES_TEXTURE_SIZE);
+        assert!(cache.entries.is_empty(), "no texture, nothing shown");
+        assert_eq!(cache.pending, 0, "takes no place among shown covers");
+        cache.preload(&context, "file:///private/cover.jpg");
+        assert!(asked.try_recv().is_err(), "only public HTTPS");
     }
 
     #[test]
