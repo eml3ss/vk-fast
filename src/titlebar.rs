@@ -143,14 +143,28 @@ pub fn controls(ui: &mut egui::Ui, language: Language) -> Rect {
                         let stroke = Stroke::new(1.6, color);
                         let square = Rect::from_center_size(icon.center(), egui::vec2(11.0, 11.0));
                         if maximized {
-                            ui.painter().rect_stroke(
-                                square.translate(egui::vec2(1.5, -1.5)),
-                                3.0,
-                                stroke,
-                                egui::StrokeKind::Inside,
-                            );
+                            let back = square.translate(egui::vec2(1.5, -1.5));
                             let front = square.translate(egui::vec2(-1.5, 1.5));
-                            ui.painter().rect_filled(front, 3.0, background);
+                            // The front square stays hollow: the back one is
+                            // drawn only where the front does not cover it
+                            // (above it and to its right). Filled with the
+                            // page colour, it showed as a dark block over the
+                            // fullscreen lyrics' cover backdrop.
+                            let clip = ui.painter().clip_rect();
+                            for visible in [
+                                Rect::from_min_max(
+                                    back.min - egui::vec2(2.0, 2.0),
+                                    egui::pos2(back.right() + 2.0, front.top()),
+                                ),
+                                Rect::from_min_max(
+                                    egui::pos2(front.right(), back.top() - 2.0),
+                                    back.max + egui::vec2(2.0, 2.0),
+                                ),
+                            ] {
+                                ui.painter()
+                                    .with_clip_rect(clip.intersect(visible))
+                                    .rect_stroke(back, 3.0, stroke, egui::StrokeKind::Inside);
+                            }
                             ui.painter()
                                 .rect_stroke(front, 3.0, stroke, egui::StrokeKind::Inside);
                         } else {
@@ -365,6 +379,32 @@ mod tests {
             let output = frame(&ctx, 4, pointer(point, false), maximized, false, render);
             assert_eq!(commands(&output), [expected]);
         }
+    }
+
+    #[test]
+    fn the_restore_icon_is_hollow_over_any_background() {
+        let ctx = Context::default();
+        let render = |ui: &mut egui::Ui| {
+            controls(ui, Language::English);
+        };
+        frame(&ctx, 1, Vec::new(), true, false, render);
+        let output = frame(&ctx, 2, Vec::new(), true, false, render);
+        let icon = Rect::from_center_size(
+            egui::pos2(BUTTON_WIDTH * 1.5, CONTROL_HEIGHT * 0.5),
+            egui::vec2(16.0, 16.0),
+        );
+        let mut strokes = 0;
+        for clipped in &output.shapes {
+            if let egui::Shape::Rect(shape) = &clipped.shape
+                && icon.contains_rect(shape.rect)
+            {
+                assert_eq!(shape.fill, Color32::TRANSPARENT, "nothing is filled");
+                strokes += 1;
+                // The back square shows only above and right of the front.
+                assert!(clipped.clip_rect.height() > 0.0 && clipped.clip_rect.width() > 0.0);
+            }
+        }
+        assert_eq!(strokes, 3, "the back square in two parts and the front one");
     }
 
     #[test]
