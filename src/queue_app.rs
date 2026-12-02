@@ -676,7 +676,8 @@ impl MusicApp {
             egui::vec2(36.0, 36.0),
         );
         ui.scope_builder(egui::UiBuilder::new().max_rect(cover), |ui| {
-            self.covers.show(ui, track.cover_url.as_deref(), 36.0);
+            self.covers
+                .show(ui, crate::cover_lookup::cover(track).as_deref(), 36.0);
         });
         let play = ui.interact(cover, ui.id().with("queue-row-play"), Sense::click());
         if hovered || play.hovered() {

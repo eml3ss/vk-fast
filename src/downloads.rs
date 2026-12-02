@@ -249,19 +249,65 @@ const PLACEHOLDER_SHAPE: [f32; 64] = [
 ];
 
 /// VK's stand-in cover rather than a real one: its brightness follows the
-/// note's shape. VK's six stand-ins match it by 0.75 or more; two hundred
-/// real covers by at most about 0.62.
+/// note's shape (VK's six stand-ins match it by 0.78 or more), and it is
+/// one bright colour throughout. The shape alone also matches some real
+/// covers (a photo lit from one side, a dark one-colour picture), so all
+/// three must hold; checked on 2500 cached covers.
 pub fn vk_placeholder(bytes: &[u8]) -> bool {
-    let Ok(picture) = image::load_from_memory(bytes) else {
+    image::load_from_memory(bytes).is_ok_and(|picture| note_stand_in(&picture.into_rgba8()))
+}
+
+/// The same check on a picture already decoded for the screen.
+pub fn vk_placeholder_image(picture: &eframe::egui::ColorImage) -> bool {
+    let [width, height] = picture.size;
+    image::RgbaImage::from_raw(width as u32, height as u32, picture.as_raw().to_vec())
+        .is_some_and(|rgba| note_stand_in(&rgba))
+}
+
+fn note_stand_in(picture: &image::RgbaImage) -> bool {
+    use image::imageops::{FilterType, resize};
+    if picture.width() == 0 || picture.height() == 0 {
         return false;
-    };
-    let small = image::imageops::resize(
-        &picture.into_luma8(),
-        8,
-        8,
-        image::imageops::FilterType::Triangle,
-    );
+    }
+    let small = image::DynamicImage::ImageRgba8(resize(picture, 8, 8, FilterType::Triangle));
+    note_shaped(&small.into_luma8())
+        && one_bright_colour(&resize(picture, 16, 16, FilterType::Triangle))
+}
+
+/// Every pixel bright, nearly all of them coloured, and in one hue.
+fn one_bright_colour(picture: &image::RgbaImage) -> bool {
+    let (mut x, mut y, mut coloured) = (0.0_f32, 0.0_f32, 0_u32);
+    for pixel in picture.pixels() {
+        let [red, green, blue, _] = pixel.0.map(f32::from);
+        let max = red.max(green).max(blue);
+        let chroma = max - red.min(green).min(blue);
+        if max < 102.0 {
+            return false;
+        }
+        if chroma / max <= 0.15 {
+            continue;
+        }
+        let sector = if max == red {
+            ((green - blue) / chroma).rem_euclid(6.0)
+        } else if max == green {
+            (blue - red) / chroma + 2.0
+        } else {
+            (red - green) / chroma + 4.0
+        };
+        let hue = sector * std::f32::consts::FRAC_PI_3;
+        x += hue.cos();
+        y += hue.sin();
+        coloured += 1;
+    }
+    let pixels = picture.width() * picture.height();
+    coloured * 10 >= pixels * 9 && x.hypot(y) >= 0.97 * coloured as f32
+}
+
+fn note_shaped(small: &image::GrayImage) -> bool {
     let values: Vec<f32> = small.pixels().map(|pixel| f32::from(pixel.0[0])).collect();
+    if values.len() != 64 {
+        return false;
+    }
     let mean = values.iter().sum::<f32>() / 64.0;
     let spread = (values
         .iter()
@@ -278,7 +324,7 @@ pub fn vk_placeholder(bytes: &[u8]) -> bool {
         .map(|(value, shape)| (value - mean) / spread * shape)
         .sum::<f32>()
         / 64.0;
-    likeness >= 0.7
+    likeness >= 0.75
 }
 
 /// A cover every player shows: JPEG and PNG as they are, anything else
@@ -374,15 +420,45 @@ mod tests {
         for tint in [[230_u8, 130, 90], [60, 110, 240]] {
             let note = image::RgbImage::from_fn(240, 240, |x, y| {
                 let shade = PLACEHOLDER_SHAPE[(y / 30 * 8 + x / 30) as usize];
-                let light = (0.6 + shade * 0.15).clamp(0.0, 1.0);
+                let light = (0.8 + shade * 0.1).clamp(0.0, 1.0);
                 image::Rgb(tint.map(|channel| (f32::from(channel) * light) as u8))
             });
+            // Decoded for the screen (and made smaller), it is still told.
+            let screen =
+                image::imageops::resize(&note, 96, 96, image::imageops::FilterType::Triangle);
+            let decoded = eframe::egui::ColorImage::from_rgb([96, 96], screen.as_raw());
+            assert!(vk_placeholder_image(&decoded), "{tint:?}");
             assert!(vk_placeholder(&encode(note)), "{tint:?}");
         }
         // A real picture: a diagonal split and a flat one; and no picture.
         let split = image::RgbImage::from_fn(240, 240, |x, y| {
             image::Rgb(if x > y { [20, 20, 30] } else { [220, 200, 180] })
         });
+        // The note's shape, but dark, or in several hues: real pictures.
+        let note = |colour: &dyn Fn(u32, f32) -> [u8; 3]| {
+            image::RgbImage::from_fn(240, 240, |x, y| {
+                let cell = (y / 30 * 8 + x / 30) as usize;
+                image::Rgb(colour(x / 30, PLACEHOLDER_SHAPE[cell]))
+            })
+        };
+        let dark = note(&|_, shade| {
+            let light = (0.3 + shade * 0.1).clamp(0.0, 1.0);
+            [200, 40, 30].map(|channel: u8| (f32::from(channel) * light) as u8)
+        });
+        assert!(!vk_placeholder(&encode(dark)));
+        let hues = [
+            [230_u8, 60, 60],
+            [60, 230, 60],
+            [60, 60, 230],
+            [230, 230, 60],
+        ];
+        let many = note(&|column, shade| {
+            let light = (0.8 + shade * 0.1).clamp(0.0, 1.0);
+            hues[column as usize % 4].map(|channel| (f32::from(channel) * light) as u8)
+        });
+        assert!(!vk_placeholder(&encode(many)));
+        let decoded = eframe::egui::ColorImage::from_rgb([240, 240], split.as_raw());
+        assert!(!vk_placeholder_image(&decoded));
         assert!(!vk_placeholder(&encode(split)));
         let flat = image::RgbImage::from_pixel(64, 64, image::Rgb([90, 90, 90]));
         assert!(!vk_placeholder(&encode(flat)));

@@ -89,7 +89,15 @@ pub(crate) fn public_cover(value: &str) -> Option<String> {
         || !(host == "userapi.com"
             || host.ends_with(".userapi.com")
             || host == "vkuserphoto.ru"
-            || host.ends_with(".vkuserphoto.ru"))
+            || host.ends_with(".vkuserphoto.ru")
+            || host == "dzcdn.net"
+            || host.ends_with(".dzcdn.net")
+            || host == "mzstatic.com"
+            || host.ends_with(".mzstatic.com")
+            || host == "sndcdn.com"
+            || host.ends_with(".sndcdn.com")
+            || host == "music.126.net"
+            || host.ends_with(".music.126.net"))
     {
         return None;
     }

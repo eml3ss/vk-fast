@@ -305,10 +305,17 @@ pub fn show(
             rect.top() + if view.fullscreen { 54.0 } else { 32.0 },
         ),
     );
-    let regular_cover = view.track.and_then(|track| track.cover_url.as_deref());
-    let album_cover = view
-        .track
-        .and_then(|track| track.album.as_ref()?.cover_url.as_deref());
+    // Deezer's cover in place of VK's stand-in stands for the album's too.
+    let deezer_cover = view.track.and_then(crate::cover_lookup::replacement);
+    let regular_cover = deezer_cover
+        .as_deref()
+        .or_else(|| view.track.and_then(|track| track.cover_url.as_deref()));
+    let album_cover = if deezer_cover.is_some() {
+        None
+    } else {
+        view.track
+            .and_then(|track| track.album.as_ref()?.cover_url.as_deref())
+    };
     let cover_url = if view.fullscreen {
         album_cover.or(regular_cover)
     } else {

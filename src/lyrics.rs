@@ -637,7 +637,7 @@ fn normalized_name(name: &str) -> String {
     result.trim().to_owned()
 }
 
-fn same_title(left: &str, right: &str) -> bool {
+pub(crate) fn same_title(left: &str, right: &str) -> bool {
     let left = normalized_name(left);
     let right = normalized_name(right);
     if left.is_empty() || right.is_empty() {
@@ -676,7 +676,7 @@ fn same_title(left: &str, right: &str) -> bool {
         })
 }
 
-fn same_artist(left: &str, right: &str) -> bool {
+pub(crate) fn same_artist(left: &str, right: &str) -> bool {
     let left = normalized_name(left);
     let right = normalized_name(right);
     !left.is_empty()

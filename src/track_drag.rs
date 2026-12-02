@@ -174,7 +174,7 @@ fn paint_card(ui: &mut egui::Ui, covers: &mut CoverCache, track: &Track, rect: e
             .max_rect(cover)
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
-    covers.show(&mut art, track.cover_url.as_deref(), size);
+    covers.show(&mut art, crate::cover_lookup::cover(track).as_deref(), size);
     let left = cover.right() + 10.0;
     let width = (rect.right() - 10.0 - left).max(0.0);
     let line = |text: &str, font: egui::FontId, color: Color32| {

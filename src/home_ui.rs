@@ -564,7 +564,13 @@ fn friend_card(
                 .rect_filled(row, 8.0, theme::tone(Color32::from_rgb(36, 44, 57)));
         }
         let art = egui::Rect::from_min_size(row.min + egui::vec2(6.0, 6.0), egui::vec2(32.0, 32.0));
-        image(ui, covers, art, track.cover_url.as_deref(), index + 1);
+        image(
+            ui,
+            covers,
+            art,
+            crate::cover_lookup::cover(track).as_deref(),
+            index + 1,
+        );
         let state = track_state(
             view,
             track.key(),
@@ -939,7 +945,13 @@ fn collage(
         return;
     }
     if tracks.len() < 4 {
-        image(ui, covers, rect, tracks[0].cover_url.as_deref(), 0);
+        image(
+            ui,
+            covers,
+            rect,
+            crate::cover_lookup::cover(&tracks[0]).as_deref(),
+            0,
+        );
         return;
     }
     let size = (rect.width() - 2.0) * 0.5;
@@ -953,7 +965,7 @@ fn collage(
             ui,
             covers,
             egui::Rect::from_min_size(origin, egui::vec2(size, size)),
-            track.cover_url.as_deref(),
+            crate::cover_lookup::cover(track).as_deref(),
             index,
         );
     }
@@ -1196,7 +1208,13 @@ fn recent_card(
         );
     }
     let art = egui::Rect::from_min_size(rect.min + egui::vec2(12.0, 12.0), egui::vec2(48.0, 48.0));
-    image(ui, covers, art, track.cover_url.as_deref(), 0);
+    image(
+        ui,
+        covers,
+        art,
+        crate::cover_lookup::cover(track).as_deref(),
+        0,
+    );
     track_cover_state(ui.painter(), art, state, response.hovered());
     let badge = theme::explicit_badge(
         ui.ctx(),

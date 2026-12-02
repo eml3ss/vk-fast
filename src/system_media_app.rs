@@ -158,8 +158,7 @@ impl MusicApp {
                     title: track.display_title().into_owned(),
                     artist,
                     album: self.player_album(track),
-                    cover_url: track
-                        .cover_url
+                    cover_url: crate::cover_lookup::cover(track)
                         .as_deref()
                         .and_then(crate::model::valid_cover_url),
                     duration: (track.duration > 0)

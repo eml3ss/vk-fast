@@ -1540,6 +1540,12 @@ pub struct MusicApp {
     /// The playing track's measured bitrate after its title in the player.
     show_bitrate: bool,
     show_bitrate_save_failed: bool,
+    /// Covers from Deezer for tracks VK has none for (`cover_lookup`).
+    deezer_covers: bool,
+    /// The unofficial SoundCloud search among those sources.
+    soundcloud_covers: bool,
+    deezer_covers_save_failed: bool,
+    cover_lookup: crate::cover_lookup::Lookup,
     /// The fullscreen player's animated blurred backdrop.
     animated_backdrop: bool,
     /// A click on the player's cover opens fullscreen lyrics, not the album.
@@ -2113,6 +2119,13 @@ impl MusicApp {
             explicit_badge_save_failed: false,
             show_bitrate: !cfg!(test) && preferences::load_show_bitrate(),
             show_bitrate_save_failed: false,
+            deezer_covers: preferences::load_deezer_covers(),
+            soundcloud_covers: preferences::load_soundcloud_covers(),
+            deezer_covers_save_failed: false,
+            cover_lookup: crate::cover_lookup::Lookup::new(
+                RepaintTarget::new(ctx),
+                !cfg!(test) && !demo,
+            ),
             animated_backdrop: preferences::load_animated_backdrop(),
             cover_opens_fullscreen: !cfg!(test) && preferences::load_cover_opens_fullscreen(),
             cover_opens_fullscreen_save_failed: false,
@@ -10216,7 +10229,8 @@ impl MusicApp {
                         },
                     );
                 }
-                self.covers.show(ui, track.cover_url.as_deref(), 40.0);
+                self.covers
+                    .show(ui, crate::cover_lookup::cover(track).as_deref(), 40.0);
                 let columns = show_date.fit(
                     ui.available_width() - download_app::controls_width(self.track_buttons_lists),
                 );
@@ -10467,7 +10481,8 @@ impl MusicApp {
         let artists = track.map_or_else(Vec::new, |track| track.artists.clone());
         let album = track.and_then(|track| track.album.clone());
         let mut metadata_action = None;
-        let cover_url = track.and_then(|track| track.cover_url.clone());
+        let cover_url = track
+            .and_then(|track| crate::cover_lookup::cover(track).map(std::borrow::Cow::into_owned));
         let title = track.map_or_else(
             || t("Выберите трек", "Choose a track").to_owned(),
             |track| track.display_title().into_owned(),
@@ -12344,6 +12359,7 @@ impl MusicApp {
                 Setting::MiddleAutoscroll,
                 Setting::ExplicitBadge,
                 Setting::Bitrate,
+                Setting::DeezerCovers,
                 Setting::AnimatedBackdrop,
                 Setting::CoverFullscreen,
                 Setting::FullscreenInWindow,
@@ -12697,6 +12713,7 @@ impl MusicApp {
                         || query.matches(Setting::MiddleAutoscroll)
                         || query.matches(Setting::ExplicitBadge)
                         || query.matches(Setting::Bitrate)
+                        || query.matches(Setting::DeezerCovers)
                         || query.matches(Setting::AnimatedBackdrop)
                         || query.matches(Setting::CoverFullscreen)
                         || query.matches(Setting::FullscreenInWindow)
@@ -12737,6 +12754,7 @@ impl MusicApp {
                         || query.matches(Setting::MiddleAutoscroll)
                         || query.matches(Setting::ExplicitBadge)
                         || query.matches(Setting::Bitrate)
+                        || query.matches(Setting::DeezerCovers)
                         || query.matches(Setting::AnimatedBackdrop)
                         || query.matches(Setting::CoverFullscreen)
                         || query.matches(Setting::FullscreenInWindow)
@@ -12774,6 +12792,7 @@ impl MusicApp {
                         || query.matches(Setting::MiddleAutoscroll)
                         || query.matches(Setting::ExplicitBadge)
                         || query.matches(Setting::Bitrate)
+                        || query.matches(Setting::DeezerCovers)
                         || query.matches(Setting::AnimatedBackdrop)
                         || query.matches(Setting::CoverFullscreen)
                         || query.matches(Setting::FullscreenInWindow)
@@ -12837,6 +12856,7 @@ impl MusicApp {
                         || query.matches(Setting::MiddleAutoscroll)
                         || query.matches(Setting::ExplicitBadge)
                         || query.matches(Setting::Bitrate)
+                        || query.matches(Setting::DeezerCovers)
                         || query.matches(Setting::AnimatedBackdrop)
                         || query.matches(Setting::CoverFullscreen)
                         || query.matches(Setting::FullscreenInWindow)
@@ -12889,6 +12909,7 @@ impl MusicApp {
                     if query.matches(Setting::MiddleAutoscroll)
                         || query.matches(Setting::ExplicitBadge)
                         || query.matches(Setting::Bitrate)
+                        || query.matches(Setting::DeezerCovers)
                         || query.matches(Setting::AnimatedBackdrop)
                         || query.matches(Setting::CoverFullscreen)
                         || query.matches(Setting::FullscreenInWindow)
@@ -12924,7 +12945,10 @@ impl MusicApp {
                             ),
                         );
                     }
-                    if query.matches(Setting::ExplicitBadge) || query.matches(Setting::Bitrate) {
+                    if query.matches(Setting::ExplicitBadge)
+                        || query.matches(Setting::Bitrate)
+                        || query.matches(Setting::DeezerCovers)
+                    {
                         ui.add_space(16.0);
                     }
                 }
@@ -12952,6 +12976,7 @@ impl MusicApp {
                         );
                     }
                     if query.matches(Setting::Bitrate)
+                        || query.matches(Setting::DeezerCovers)
                         || query.matches(Setting::AnimatedBackdrop)
                         || query.matches(Setting::CoverFullscreen)
                         || query.matches(Setting::FullscreenInWindow)
@@ -12984,7 +13009,59 @@ impl MusicApp {
                             ),
                         );
                     }
+                    if query.matches(Setting::DeezerCovers)
+                        || query.matches(Setting::AnimatedBackdrop)
+                        || query.matches(Setting::TrackButtons)
+                    {
+                        ui.add_space(16.0);
+                    }
+                }
+                if query.matches(Setting::DeezerCovers) {
+                    let label = t(
+                        "Искать обложки, которых нет в VK",
+                        "Find covers VK does not have",
+                    );
+                    if theme::switch(ui, &mut self.deezer_covers, label).changed() {
+                        self.deezer_covers_save_failed = !cfg!(test)
+                            && preferences::save_deezer_covers(self.deezer_covers).is_err();
+                    }
+                    ui.label(
+                        RichText::new(t(
+                            "Если у трека в VK нет обложки, она ищется в Deezer, iTunes и NetEase по названию и исполнителю.",
+                            "When VK has no cover for a track, it is looked up on Deezer, iTunes and NetEase by title and artist.",
+                        ))
+                        .small()
+                        .color(theme::muted()),
+                    );
+                    ui.add_enabled_ui(self.deezer_covers, |ui| {
+                        let label = t("Искать и на SoundCloud", "Also search SoundCloud");
+                        if theme::check_row(ui, &mut self.soundcloud_covers, label).changed() {
+                            self.deezer_covers_save_failed = !cfg!(test)
+                                && preferences::save_soundcloud_covers(self.soundcloud_covers)
+                                    .is_err();
+                        }
+                        ui.label(
+                            RichText::new(t(
+                                "Там лежит большинство треков, залитых в VK без обложки. Открытого API у SoundCloud нет, поэтому поиск неофициальный; берутся только обложки с аккаунта исполнителя или совпавшие у нескольких загрузок.",
+                                "Most tracks uploaded to VK without a cover come from there. SoundCloud has no open API, so the search is unofficial; only covers from the artist's account or shared by several uploads are taken.",
+                            ))
+                            .small()
+                            .color(theme::muted()),
+                        );
+                    });
+                    if self.deezer_covers_save_failed {
+                        ui.colored_label(
+                            theme::error(),
+                            t(
+                                "Не удалось сохранить настройку.",
+                                "Could not save the setting.",
+                            ),
+                        );
+                    }
                     if query.matches(Setting::AnimatedBackdrop)
+                        || query.matches(Setting::CoverFullscreen)
+                        || query.matches(Setting::FullscreenInWindow)
+                        || query.matches(Setting::HidePlayerInFullscreen)
                         || query.matches(Setting::TrackButtons)
                     {
                         ui.add_space(16.0);
@@ -13863,6 +13940,11 @@ impl MusicApp {
         self.poll_links(ctx);
         self.poll_link_track(ctx);
         self.poll_link_handler();
+        self.cover_lookup
+            .poll(self.deezer_covers, self.soundcloud_covers);
+        if self.deezer_covers && self.cover_lookup.prefetch_due() {
+            crate::cover_lookup::prefetch(self.view_tracks());
+        }
         self.poll_system_media(ctx, frame);
         self.poll_lyrics(ctx);
         self.poll(ctx);
@@ -14686,6 +14768,10 @@ mod tests {
             explicit_badge_save_failed: false,
             show_bitrate: false,
             show_bitrate_save_failed: false,
+            deezer_covers: true,
+            soundcloud_covers: true,
+            deezer_covers_save_failed: false,
+            cover_lookup: crate::cover_lookup::Lookup::new(RepaintTarget::default(), false),
             animated_backdrop: true,
             cover_opens_fullscreen: false,
             cover_opens_fullscreen_save_failed: false,

@@ -67,7 +67,7 @@ impl MusicApp {
             .as_ref()
             .and_then(|album| album.cover_url.clone())
             .into_iter()
-            .chain(track.cover_url.clone())
+            .chain(crate::cover_lookup::cover(track).map(std::borrow::Cow::into_owned))
             .collect();
         let disk = self.covers.disk();
         let (sender, receiver) = mpsc::sync_channel(1);

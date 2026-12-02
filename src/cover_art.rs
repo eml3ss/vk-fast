@@ -62,6 +62,8 @@ struct Reply {
     /// A smaller kept copy standing in for a picture the network did not
     /// give: shown, and asked for again after `FAILED_RETRY`.
     stand_in: bool,
+    /// VK's own stand-in for a track without a cover (`cover_lookup`).
+    vk_stand_in: bool,
 }
 
 enum State {
@@ -178,6 +180,9 @@ impl CoverCache {
     fn receive(&mut self, context: &egui::Context) {
         while let Ok(reply) = self.replies.try_recv() {
             self.pending = self.pending.saturating_sub(1);
+            if reply.vk_stand_in {
+                crate::cover_lookup::mark_placeholder(&reply.key.url);
+            }
             let retried = self.stand_ins.get(&reply.key) == Some(&None);
             if !retried
                 && !self
@@ -765,6 +770,7 @@ fn disk_worker(
             continue;
         };
         let color = representative_color(&image);
+        let vk_stand_in = crate::downloads::vk_placeholder_image(&image);
         if job.key.edge & KEEP_ASPECT == 0 && job.key.edge >= 1024 {
             crate::diagnostics::event(
                 "cover",
@@ -783,6 +789,7 @@ fn disk_worker(
                     image: Some(image),
                     color,
                     stand_in: false,
+                    vk_stand_in,
                 })
                 .is_err()
         {
@@ -848,6 +855,9 @@ fn worker(
             }
         };
         let color = image.as_ref().and_then(representative_color);
+        let vk_stand_in = image
+            .as_ref()
+            .is_some_and(crate::downloads::vk_placeholder_image);
         if canceled.load(Ordering::Acquire) {
             break;
         }
@@ -857,6 +867,7 @@ fn worker(
                 image,
                 color,
                 stand_in,
+                vk_stand_in,
             })
             .is_err()
         {
@@ -1416,6 +1427,7 @@ mod tests {
             image: Some(ColorImage::filled([size, size], Color32::RED)),
             color: None,
             stand_in,
+            vk_stand_in: false,
         };
         cache.request(&context, key.clone());
         assert!(asked.try_recv().is_ok());
@@ -1521,6 +1533,7 @@ mod tests {
                 image: Some(ColorImage::filled([96, 96], Color32::BLUE)),
                 color: Some(Color32::BLUE),
                 stand_in: false,
+                vk_stand_in: false,
             })
             .unwrap();
         cache.rebind_context(&new_context);
@@ -1584,6 +1597,7 @@ mod tests {
                     image: Some(ColorImage::filled([8, 8], Color32::RED)),
                     color: Some(Color32::RED),
                     stand_in: false,
+                    vk_stand_in: false,
                 })
                 .unwrap();
             cache.receive(&context);
@@ -1922,6 +1936,7 @@ mod tests {
                     image: Some(ColorImage::filled([2, 2], Color32::RED)),
                     color: None,
                     stand_in: false,
+                    vk_stand_in: false,
                 })
                 .unwrap();
             cache.receive(&ctx);
@@ -2027,6 +2042,7 @@ mod tests {
                     image: Some(ColorImage::filled([4, 2], Color32::RED)),
                     color: None,
                     stand_in: false,
+                    vk_stand_in: false,
                 })
                 .unwrap();
             cache.receive(&ctx);

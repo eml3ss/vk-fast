@@ -21,6 +21,7 @@ pub enum Setting {
     MiddleAutoscroll,
     ExplicitBadge,
     Bitrate,
+    DeezerCovers,
     AnimatedBackdrop,
     CoverFullscreen,
     FullscreenInWindow,
@@ -106,6 +107,9 @@ impl Query {
             }
             Setting::Bitrate => {
                 "интерфейс битрейт качество звука кбит кбит/с килобит трек название плеер mp3 aac interface bitrate bit rate audio quality kbps kbit track title player"
+            }
+            Setting::DeezerCovers => {
+                "интерфейс обложки обложка трека нет обложки заглушка нота deezer дизер itunes айтюнс apple netease soundcloud саундклауд найти загрузить картинка interface covers cover art artwork missing placeholder note deezer find image"
             }
             Setting::AnimatedBackdrop => {
                 "интерфейс анимированный анимация фон размытый размытие обложка полноэкранный полный экран текст плеер interface animated animation background backdrop blur blurred cover fullscreen lyrics player"

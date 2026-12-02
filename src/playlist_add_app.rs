@@ -589,7 +589,9 @@ impl MusicApp {
                 .layout(Layout::left_to_right(Align::Center)),
             |ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
-                let cover = self.covers.show(ui, track.cover_url.as_deref(), 36.0);
+                let cover =
+                    self.covers
+                        .show(ui, crate::cover_lookup::cover(track).as_deref(), 36.0);
                 // Play or pause on the cover, as on Home's recent tracks: the
                 // cover dimmed under the sign while the row is hovered, and
                 // always on the current track.

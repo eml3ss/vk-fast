@@ -309,8 +309,7 @@ impl MusicApp {
                     .join(", ")
             },
             album: self.player_album(track),
-            cover_url: track
-                .cover_url
+            cover_url: crate::cover_lookup::cover(track)
                 .as_deref()
                 .and_then(crate::discord_rpc::public_cover)
                 .or_else(|| {
