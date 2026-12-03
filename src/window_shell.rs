@@ -110,11 +110,26 @@ impl WindowGeometry {
         // Keep the last restored size/position, rather than reopening a
         // maximized window with its screen-sized bounds as the restored size.
         if !self.maximized && !self.fullscreen {
-            if let Some(rect) = viewport.inner_rect.filter(|rect| usable_size(rect.size())) {
-                self.size = rect.size();
+            // egui reports the window in UI points, which include the
+            // interface scale (zoom), but every window is created before the
+            // application sets that scale, when it is still 1. Size and
+            // position are therefore kept unzoomed, in the system's own
+            // points; kept zoomed, a window at 150 % reopened at two thirds
+            // of its size each start until the minimum size stopped it.
+            let zoom = if zoom_factor.is_finite() && zoom_factor > 0.0 {
+                zoom_factor
+            } else {
+                1.0
+            };
+            if let Some(size) = viewport
+                .inner_rect
+                .map(|rect| rect.size() * zoom)
+                .filter(|size| usable_size(*size))
+            {
+                self.size = size;
             }
             if let Some(rect) = viewport.outer_rect.filter(|rect| rect.min.is_finite()) {
-                self.position = Some(rect.min);
+                self.position = Some(rect.min * zoom);
                 if let Some(scale) = viewport.native_pixels_per_point {
                     let position = rect.min * (scale * zoom_factor);
                     if position.is_finite()
@@ -663,7 +678,7 @@ mod tests {
                 1.25,
             );
             assert_eq!(geometry.position_pixels, Some([-1688, 113]));
-            assert_eq!(geometry.size, egui::vec2(900.0, 600.0));
+            assert_eq!(geometry.size, egui::vec2(1125.0, 750.0));
         }
         geometry.remember(
             &egui::ViewportInfo {
@@ -685,6 +700,52 @@ mod tests {
         {
             assert_eq!(options.window_position_pixels, restored.position_pixels);
             assert_eq!(options.viewport.position, None);
+        }
+    }
+
+    #[test]
+    fn the_saved_size_does_not_shrink_with_the_interface_scale() {
+        // The window opens before the interface scale is applied, so the
+        // size it is given is in unscaled points. What egui reports back at
+        // 150 % is two thirds of that; saved as is, every start shrank it.
+        let opened = egui::vec2(1300.0, 900.0);
+        let mut geometry = WindowGeometry::from_viewport(
+            &egui::ViewportBuilder::default().with_inner_size(opened),
+        );
+        for start in 0..3 {
+            let zoom = 1.5;
+            let builder = geometry.apply(egui::ViewportBuilder::default());
+            let created = builder.inner_size.expect("a size");
+            assert_eq!(created, opened, "start {start}");
+            geometry.remember(
+                &egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(
+                        egui::pos2(100.0, 80.0) / zoom,
+                        created / zoom,
+                    )),
+                    outer_rect: Some(egui::Rect::from_min_size(
+                        egui::pos2(92.0, 50.0) / zoom,
+                        (created + egui::vec2(16.0, 38.0)) / zoom,
+                    )),
+                    native_pixels_per_point: Some(1.0),
+                    maximized: Some(false),
+                    fullscreen: Some(false),
+                    ..Default::default()
+                },
+                zoom,
+            );
+            let mut reopened = WindowGeometry::from_viewport(&egui::ViewportBuilder::default());
+            reopened.restore(geometry.saved());
+            reopened.position = geometry.position;
+            geometry = reopened;
+            assert!((geometry.size - opened).length() < 0.01, "start {start}");
+            assert!(
+                geometry
+                    .position
+                    .is_some_and(|at| (at - egui::pos2(92.0, 50.0)).length() < 0.01),
+                "start {start}"
+            );
+            assert_eq!(geometry.position_pixels, Some([92, 50]));
         }
     }
 
