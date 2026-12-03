@@ -629,6 +629,34 @@ impl Track {
         (self.owner_id, self.id)
     }
 
+    /// Fills what this copy lacks from `known`, an earlier copy of the same
+    /// recording: a bare row (a link, a resolve started before metadata
+    /// came) must not drop the album, cover or artists already fetched.
+    pub fn keep_known_metadata(&mut self, known: &Track) {
+        if known.key() != self.key() {
+            return;
+        }
+        if self.cover_url.is_none() {
+            self.cover_url.clone_from(&known.cover_url);
+        }
+        match (&mut self.album, &known.album) {
+            (None, Some(album)) => self.album = Some(album.clone()),
+            (Some(album), Some(old)) if album.cover_url.is_none() && album.id == old.id => {
+                album.cover_url.clone_from(&old.cover_url);
+            }
+            _ => {}
+        }
+        if self.artists.is_empty() {
+            self.artists.clone_from(&known.artists);
+        }
+        if self.subtitle.is_none() {
+            self.subtitle.clone_from(&known.subtitle);
+        }
+        if self.release_key.is_none() {
+            self.release_key = known.release_key;
+        }
+    }
+
     pub fn matches(&self, query: &str) -> bool {
         query.is_empty()
             || self.title.to_lowercase().contains(query)
@@ -754,6 +782,49 @@ pub fn demo_tracks() -> Vec<Track> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bare_copy_keeps_the_album_cover_and_artists_already_known() {
+        let bare: Track = serde_json::from_value(serde_json::json!({
+            "id": 7, "owner_id": -5, "artist": "Some Artist",
+            "title": "Bright Morning", "duration": 200,
+        }))
+        .unwrap();
+        let mut known = bare.clone();
+        known.album = Some(AlbumRef {
+            id: 3,
+            owner_id: -5,
+            title: "Album".into(),
+            access_key: None,
+            cover_url: Some("https://sun9-1.vkuserphoto.ru/impg/DDDD/album.jpg".into()),
+        });
+        known.artists = vec![ArtistRef {
+            id: "some".into(),
+            name: "Some Artist".into(),
+        }];
+        known.subtitle = Some("Remastered".into());
+        let mut copy = bare.clone();
+        copy.keep_known_metadata(&known);
+        assert_eq!(copy.album, known.album);
+        assert_eq!(copy.artists, known.artists);
+        assert_eq!(copy.subtitle, known.subtitle);
+        // The album without its cover gets the known one; a fresh value stays.
+        let mut fresh = bare.clone();
+        fresh.album = known.album.clone().map(|album| AlbumRef {
+            cover_url: None,
+            ..album
+        });
+        fresh.subtitle = Some("Live".into());
+        fresh.keep_known_metadata(&known);
+        assert_eq!(fresh.album, known.album);
+        assert_eq!(fresh.subtitle.as_deref(), Some("Live"));
+        // Another recording lends nothing.
+        let mut other = bare;
+        other.id = 8;
+        other.keep_known_metadata(&known);
+        assert_eq!(other.album, None);
+        assert!(other.artists.is_empty());
+    }
 
     #[test]
     fn explicit_library_membership_accepts_native_and_website_shapes() {

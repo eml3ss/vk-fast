@@ -305,11 +305,11 @@ pub fn show(
             rect.top() + if view.fullscreen { 54.0 } else { 32.0 },
         ),
     );
-    // Deezer's cover in place of VK's stand-in stands for the album's too.
+    // The cover lists show (row, else album, else a found one); a found
+    // cover stands for the album's too.
     let deezer_cover = view.track.and_then(crate::cover_lookup::replacement);
-    let regular_cover = deezer_cover
-        .as_deref()
-        .or_else(|| view.track.and_then(|track| track.cover_url.as_deref()));
+    let shown_cover = view.track.and_then(crate::cover_lookup::cover);
+    let regular_cover = shown_cover.as_deref();
     let album_cover = if deezer_cover.is_some() {
         None
     } else {
@@ -1205,9 +1205,7 @@ fn background(painter: &egui::Painter, rect: Rect, color: Option<Color32>) {
 /// VK's stand-in, else the album's large cover, else the track row's own.
 /// The app preloads the same one (`CoverCache::preload`).
 pub(crate) fn fullscreen_cover(track: &Track) -> Option<String> {
-    crate::cover_lookup::replacement(track)
-        .or_else(|| track.album.as_ref()?.cover_url.clone())
-        .or_else(|| track.cover_url.clone())
+    crate::cover_lookup::large_cover(track)
 }
 
 #[cfg(test)]

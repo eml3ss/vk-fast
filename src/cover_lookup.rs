@@ -202,12 +202,21 @@ impl State {
         None
     }
 
-    /// VK's stand-in or no cover at all.
+    /// VK's stand-in or no cover at all, on the row and on its album: a
+    /// row without a picture whose album has one needs no lookup.
     fn stand_in(&self, track: &Track) -> bool {
-        track
-            .cover_url
-            .as_deref()
-            .is_none_or(|url| self.placeholders.contains(&image_id(url)))
+        !self.real(track.cover_url.as_deref())
+            && !self.real(
+                track
+                    .album
+                    .as_ref()
+                    .and_then(|album| album.cover_url.as_deref()),
+            )
+    }
+
+    /// A picture that is not one of VK's recognised stand-ins.
+    fn real(&self, url: Option<&str>) -> bool {
+        url.is_some_and(|url| !self.placeholders.contains(&image_id(url)))
     }
 
     /// A lookup for a track not asked about yet; marks it asked.
@@ -290,11 +299,41 @@ pub(crate) fn replacement(track: &Track) -> Option<String> {
     STATE.with_borrow_mut(|state| state.replacement(track))
 }
 
-/// The cover to draw for a track: a found one in place of VK's stand-in.
+/// The cover to draw for a track: its row's picture, else its album's (VK
+/// leaves some rows without one while the album has it), else a found one
+/// in place of VK's stand-in.
 pub(crate) fn cover(track: &Track) -> Option<Cow<'_, str>> {
-    replacement(track)
-        .map(Cow::Owned)
-        .or_else(|| track.cover_url.as_deref().map(Cow::Borrowed))
+    shown_cover(track, false)
+}
+
+/// The fullscreen cover: the album's own (it comes large) before the row's.
+pub(crate) fn large_cover(track: &Track) -> Option<String> {
+    shown_cover(track, true).map(Cow::into_owned)
+}
+
+fn shown_cover(track: &Track, album_first: bool) -> Option<Cow<'_, str>> {
+    let row = track.cover_url.as_deref();
+    let album = track
+        .album
+        .as_ref()
+        .and_then(|album| album.cover_url.as_deref());
+    let (first, second) = if album_first {
+        (album, row)
+    } else {
+        (row, album)
+    };
+    STATE.with_borrow_mut(|state| {
+        if let Some(found) = state.replacement(track) {
+            return Some(Cow::Owned(found));
+        }
+        [first, second]
+            .into_iter()
+            .find(|url| state.real(*url))
+            .flatten()
+            .or(first)
+            .or(second)
+            .map(Cow::Borrowed)
+    })
 }
 
 /// `cover_art` recognised VK's stand-in in a loaded picture.
@@ -1129,6 +1168,52 @@ mod tests {
         // Off: VK's own cover.
         STATE.with_borrow_mut(|state| state.enabled = false);
         assert_eq!(cover(&track(Some(STAND_IN))).as_deref(), Some(STAND_IN));
+        reset_for_test();
+    }
+
+    #[test]
+    fn a_row_without_a_picture_shows_its_albums_and_is_not_looked_up() {
+        ready();
+        let album_cover = "https://sun9-1.vkuserphoto.ru/impg/DDDD/album.jpg?size=1200x1200&sign=y";
+        let row_cover = "https://sun9-1.vkuserphoto.ru/impg/EEEE/row.jpg?size=300x300&sign=z";
+        let with_album = |row: Option<&str>, album: Option<&str>| {
+            let mut track = track(row);
+            track.album = Some(crate::model::AlbumRef {
+                id: 3,
+                owner_id: -5,
+                title: "Album".into(),
+                access_key: None,
+                cover_url: album.map(str::to_owned),
+            });
+            track
+        };
+        // The player and lists show the album's picture; fullscreen too.
+        let bare = with_album(None, Some(album_cover));
+        assert_eq!(cover(&bare).as_deref(), Some(album_cover));
+        assert_eq!(large_cover(&bare).as_deref(), Some(album_cover));
+        assert!(
+            STATE.with_borrow(|state| state.wanted.is_empty()),
+            "no lookup"
+        );
+        // A row's own picture stays in lists; fullscreen takes the album's.
+        let both = with_album(Some(row_cover), Some(album_cover));
+        assert_eq!(cover(&both).as_deref(), Some(row_cover));
+        assert_eq!(large_cover(&both).as_deref(), Some(album_cover));
+        // VK's stand-in on the row gives way to the album's real picture.
+        mark_placeholder(STAND_IN);
+        let stand_in = with_album(Some(STAND_IN), Some(album_cover));
+        assert_eq!(cover(&stand_in).as_deref(), Some(album_cover));
+        assert!(
+            STATE.with_borrow(|state| state.wanted.is_empty()),
+            "no lookup"
+        );
+        // And the stand-in on the album gives way to the row's picture.
+        let album_stand_in = with_album(Some(row_cover), Some(STAND_IN));
+        assert_eq!(large_cover(&album_stand_in).as_deref(), Some(row_cover));
+        // Stand-ins on both: looked up, the stand-in shown meanwhile.
+        let neither = with_album(Some(STAND_IN), Some(STAND_IN));
+        assert_eq!(cover(&neither).as_deref(), Some(STAND_IN));
+        assert_eq!(STATE.with_borrow(|state| state.wanted.len()), 1);
         reset_for_test();
     }
 

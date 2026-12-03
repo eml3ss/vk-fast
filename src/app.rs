@@ -2918,6 +2918,10 @@ impl MusicApp {
         self.playback_pending = None;
         self.playback_error = None;
         self.selected = Some(key);
+        let mut track = track.clone();
+        if let Some(known) = &self.playing {
+            track.keep_known_metadata(known);
+        }
         self.playing = Some(track.clone());
         self.seek_position = None;
         self.resume_position = Some(bounded_track_position(position, track.duration));
@@ -3722,7 +3726,13 @@ impl MusicApp {
                                 .play_cached(resolved.cache_key, resolved.url, position);
                         }
                         self.crossfade_until = None;
-                        self.playing = Some(resolved.track);
+                        // The resolve took the track as it was when it
+                        // started; metadata fetched meanwhile stays.
+                        let mut track = resolved.track;
+                        if let Some(known) = &self.playing {
+                            track.keep_known_metadata(known);
+                        }
+                        self.playing = Some(track);
                     }
                     Err(UiError::NoStream | UiError::Music(WebAudioError::NoStream)) => {
                         crate::diagnostics::event(
