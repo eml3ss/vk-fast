@@ -197,14 +197,6 @@ impl MusicApp {
     }
 
     pub(super) fn toggle_playlist_follow(&mut self, ctx: &egui::Context, target: AlbumRef) {
-        let Some(view) = self.playlist_follow_view(&target).filter(|view| !view.busy) else {
-            return;
-        };
-        let Some(session) = &self.session else { return };
-        let Some(client) = session.music.clone() else {
-            return;
-        };
-        let owner = session.profile.id;
         let kind = if matches!(self.page, MusicPage::Album(_) | MusicPage::TrackAlbum(_, _)) {
             crate::web_audio::CollectionKind::Album
         } else {
@@ -228,6 +220,26 @@ impl MusicApp {
                 _ => None,
             })
             .unwrap_or_default();
+        self.toggle_collection_follow(ctx, target, kind, byline);
+    }
+
+    /// Add a collection to My music or take it away; `kind` and `byline`
+    /// describe it for the sidebar until the next refresh.
+    pub(super) fn toggle_collection_follow(
+        &mut self,
+        ctx: &egui::Context,
+        target: AlbumRef,
+        kind: crate::web_audio::CollectionKind,
+        byline: String,
+    ) {
+        let Some(view) = self.playlist_follow_view(&target).filter(|view| !view.busy) else {
+            return;
+        };
+        let Some(session) = &self.session else { return };
+        let Some(client) = session.music.clone() else {
+            return;
+        };
+        let owner = session.profile.id;
         let canceled = Arc::new(AtomicBool::new(false));
         let worker_cancel = canceled.clone();
         let (sender, receiver) = mpsc::sync_channel(1);

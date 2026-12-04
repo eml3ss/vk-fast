@@ -73,6 +73,8 @@ pub enum Action {
     /// Add tracks to the account's own playlist.
     AddTracks,
     ReloadReleases,
+    /// "Open list" by "Latest releases": the artist's whole discography.
+    OpenDiscography,
 }
 
 /// The names remain separate click targets even when VK supplies one combined
@@ -276,7 +278,28 @@ pub fn album_header(
     view: AlbumView<'_>,
 ) -> Option<Action> {
     let label = view.language.text("АЛЬБОМ", "ALBUM");
-    collection_header(ui, covers, view, label, false)
+    collection_header(ui, covers, view, label, false, false)
+}
+
+/// An artist's release in their discography: the album page's header, its
+/// kicker naming the release's kind (album, single, EP).
+pub fn release_header(
+    ui: &mut egui::Ui,
+    covers: &mut CoverCache,
+    view: AlbumView<'_>,
+    kind: &str,
+) -> Option<Action> {
+    collection_header(ui, covers, view, kind, false, true)
+}
+
+/// How tall an album or playlist header is at this width; `compact` is a
+/// release in an artist's discography, with a smaller cover and title.
+pub fn collection_header_height(width: f32, compact: bool) -> f32 {
+    match (width >= 520.0, compact) {
+        (true, true) => 200.0,
+        (true, false) => 226.0,
+        (false, _) => 320.0,
+    }
 }
 
 pub fn playlist_header(
@@ -285,7 +308,7 @@ pub fn playlist_header(
     view: AlbumView<'_>,
 ) -> Option<Action> {
     let label = view.language.text("ПЛЕЙЛИСТ", "PLAYLIST");
-    collection_header(ui, covers, view, label, true)
+    collection_header(ui, covers, view, label, true, false)
 }
 
 /// VK descriptions stay plain text, with their paragraph breaks intact. The
@@ -371,14 +394,15 @@ fn collection_header(
     view: AlbumView<'_>,
     kind: &str,
     playlist: bool,
+    compact: bool,
 ) -> Option<Action> {
     let width = ui.available_width();
     let wide = width >= 520.0;
-    let height = if wide { 226.0 } else { 320.0 };
+    let height = collection_header_height(width, compact);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
     let inner = rect.shrink(20.0);
     let art_size = if wide {
-        180.0
+        if compact { 160.0 } else { 180.0 }
     } else {
         108.0_f32.min(inner.width())
     };
@@ -437,11 +461,22 @@ fn collection_header(
     kicker(&mut text, kind);
     // Wide, the title's letters sit midway between the kicker and the
     // artist line (29 px above and 23 below before).
-    text.add_space(if wide { 9.0 } else { 2.0 });
+    text.add_space(match (wide, compact) {
+        (true, false) => 9.0,
+        (true, true) => 4.0,
+        (false, _) => 2.0,
+    });
     // A large letter starts its ink further from the edge than small ones:
     // the title moves left by the difference, so its first letter lines up
     // with the kicker's and the artist's.
-    let title_font = FontId::new(if wide { 30.0 } else { 24.0 }, theme::semibold());
+    let title_font = FontId::new(
+        match (wide, compact) {
+            (true, false) => 30.0,
+            (true, true) => 26.0,
+            (false, _) => 24.0,
+        },
+        theme::semibold(),
+    );
     let shift = (ink_left(&text, view.title, title_font.clone())
         - ink_left(&text, kind, egui::TextStyle::Small.resolve(text.style())))
     .clamp(0.0, 6.0);
@@ -465,7 +500,11 @@ fn collection_header(
         .selectable(false),
     );
     text.allocate_exact_size(egui::vec2(0.0, title.min_rect().height()), Sense::hover());
-    text.add_space(if wide { 6.0 } else { 3.0 });
+    text.add_space(match (wide, compact) {
+        (true, false) => 6.0,
+        (true, true) => 4.0,
+        (false, _) => 3.0,
+    });
     let mut action = if playlist {
         view.creator
             .and_then(|creator| playlist_creator(&mut text, view.language, creator))
@@ -759,40 +798,48 @@ pub fn expand_button(ui: &mut egui::Ui, language: Language, expanded: bool) -> b
 /// a "Show all" link on the right (opening the full track list) when `show_all`
 /// is true. Returns true when "Show all" is clicked.
 pub fn popular_tracks_heading(ui: &mut egui::Ui, language: Language, show_all: bool) -> bool {
+    heading_with_link(
+        ui,
+        "popular-tracks-heading",
+        language.text("Популярное", "Popular"),
+        show_all.then(|| language.text("Показать все", "Show all")),
+    )
+}
+
+/// A section heading of an artist page with an optional accent link on the
+/// right, both inset 8 points from the page's edges like the other headings.
+/// Returns true when the link is clicked.
+pub fn heading_with_link(
+    ui: &mut egui::Ui,
+    id_salt: &'static str,
+    title: &str,
+    link: Option<&str>,
+) -> bool {
     let mut rect = ui.available_rect_before_wrap();
     rect.min.x = (rect.min.x + 8.0).min(rect.max.x);
     rect.max.x = (rect.max.x - 8.0).max(rect.min.x);
     ui.scope_builder(
         egui::UiBuilder::new()
-            .id_salt("popular-tracks-heading")
+            .id_salt(id_salt)
             .max_rect(rect)
             .layout(*ui.layout()),
         |ui| {
             ui.horizontal(|ui| {
                 ui.add(
-                    egui::Label::new(
-                        RichText::new(language.text("Популярное", "Popular"))
-                            .size(20.0)
-                            .family(theme::semibold()),
-                    )
-                    .selectable(false),
+                    egui::Label::new(RichText::new(title).size(20.0).family(theme::semibold()))
+                        .selectable(false),
                 );
-                if !show_all {
+                let Some(label) = link else {
                     return false;
-                }
+                };
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let label = language.text("Показать все", "Show all");
                     let response = ui.add(
                         egui::Label::new(RichText::new(label).color(theme::accent()))
                             .sense(Sense::click())
                             .selectable(false),
                     );
                     response.widget_info(|| {
-                        egui::WidgetInfo::labeled(
-                            egui::WidgetType::Button,
-                            ui.is_enabled(),
-                            label,
-                        )
+                        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
                     });
                     response
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -946,25 +993,28 @@ pub fn releases(
         return None;
     }
     ui.add_space(22.0);
-    theme::inset_heading(ui, |ui| {
-        ui.add(
-            egui::Label::new(
-                RichText::new(language.text("Последние релизы", "Latest releases"))
-                    .size(20.0)
-                    .family(theme::semibold()),
-            )
-            .selectable(false),
-        )
-    });
+    // "Open list" opens the whole discography, each release laid open.
+    let open_list = heading_with_link(
+        ui,
+        "latest-releases-heading",
+        language.text("Последние релизы", "Latest releases"),
+        Some(language.text("Открыть список", "Open list")),
+    );
     ui.add_space(8.0);
     let visible: Vec<_> = releases
         .iter()
         .take(release_columns(ui.available_width()))
         .collect();
-    ui.push_id("latest-releases", |ui| {
-        release_grid(ui, covers, language, &visible, playback, Caption::Kind)
-    })
-    .inner
+    let action = ui
+        .push_id("latest-releases", |ui| {
+            release_grid(ui, covers, language, &visible, playback, Caption::Kind)
+        })
+        .inner;
+    if open_list {
+        Some(Action::OpenDiscography)
+    } else {
+        action
+    }
 }
 
 fn release_columns(width: f32) -> usize {

@@ -214,6 +214,42 @@ pub(super) fn header(
     // What the rows keep on the right for their buttons and duration.
     controls: f32,
 ) -> Option<Column> {
+    columns_header(
+        ui,
+        language,
+        Some(sort),
+        extra,
+        index_width,
+        scrollbar,
+        controls,
+    )
+}
+
+/// The same header over a list that keeps its order (a release in an
+/// artist's discography): the columns are labels, not sort buttons.
+pub(super) fn plain_header(ui: &mut egui::Ui, language: Language, index_width: f32, controls: f32) {
+    columns_header(
+        ui,
+        language,
+        None,
+        Extra::default(),
+        index_width,
+        false,
+        controls,
+    );
+}
+
+fn columns_header(
+    ui: &mut egui::Ui,
+    language: Language,
+    sort: Option<Sort>,
+    extra: Extra,
+    index_width: f32,
+    scrollbar: bool,
+    controls: f32,
+) -> Option<Column> {
+    let sortable = sort.is_some();
+    let sort = sort.unwrap_or_default();
     let (full, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), Sense::hover());
     // Rows inside their own scroll area leave room for its bar on the right.
     let mut rect = full;
@@ -235,18 +271,25 @@ pub(super) fn header(
                     label: Option<&str>,
                     align: egui::Align2,
                     tooltip: &str| {
-        let response = ui
-            .interact(
+        let response = if sortable {
+            ui.interact(
                 area,
                 ui.id().with(("track-sort", column as u8)),
                 Sense::click(),
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(tooltip);
+            .on_hover_text(tooltip)
+        } else {
+            ui.interact(
+                area,
+                ui.id().with(("track-sort", column as u8)),
+                Sense::hover(),
+            )
+        };
         let selected = sort.column == column && sort.active();
         let color = if selected {
             theme::accent()
-        } else if response.hovered() {
+        } else if sortable && response.hovered() {
             ui.visuals().text_color()
         } else {
             theme::muted()

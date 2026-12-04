@@ -26,6 +26,7 @@ mod cover_lookup;
 mod cover_play;
 mod detail_ui;
 mod diagnostics;
+mod discography_ui;
 mod discord_rpc;
 mod downloads;
 mod equalizer;

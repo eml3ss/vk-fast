@@ -25,6 +25,8 @@ mod crossfade_tests;
 #[cfg(test)]
 #[path = "current_settings_tests.rs"]
 mod current_settings_tests;
+#[path = "discography_app.rs"]
+mod discography_app;
 #[path = "discord_rpc_app.rs"]
 mod discord_rpc_app;
 #[path = "download_app.rs"]
@@ -437,6 +439,9 @@ enum MusicPage {
     ArtistLibrary(ArtistRef),
     /// An artist's full list of popular tracks, opened from the artist's page.
     ArtistPopular(ArtistRef),
+    /// An artist's whole discography with every release laid open, opened
+    /// by "Open list" beside the artist page's latest releases.
+    ArtistDiscography(ArtistRef),
 }
 
 impl MusicPage {
@@ -455,6 +460,19 @@ impl MusicPage {
             Self::Owner(creator) => Some(format!("owner:{}", creator.owner_id)),
             _ => None,
         }
+    }
+
+    /// The detail page whose data this page shows: a discography is drawn
+    /// from its artist's page, so both share one load.
+    fn data_page(&self) -> Option<Self> {
+        match self {
+            Self::ArtistDiscography(artist) => Some(Self::Artist(artist.clone())),
+            page => page.detail_key().map(|_| page.clone()),
+        }
+    }
+
+    fn data_key(&self) -> Option<String> {
+        self.data_page().and_then(|page| page.detail_key())
     }
 }
 
@@ -1449,6 +1467,8 @@ pub struct MusicApp {
     artist_popular: HashMap<String, ArtistPopularCache>,
     artist_popular_request: Option<ArtistPopularRequest>,
     artist_popular_error: Option<WebAudioError>,
+    /// `MusicPage::ArtistDiscography`: its releases' tracks and layout.
+    discography: discography_app::State,
     /// What the diagnostic log last wrote about the interface.
     frame_log: app_diagnostics::FrameLog,
     mix_has_more: bool,
@@ -1661,6 +1681,9 @@ pub struct MusicApp {
     library_tail_request: Option<(i64, LibraryTailReceiver)>,
     /// Added to a row's index for its "#": the list's first real position.
     row_number_offset: usize,
+    /// The longest number the open list's rows show, when the rows are not
+    /// the view's own tracks (a release in a discography).
+    row_number_count: usize,
     broadcast: bool,
     broadcast_save_failed: bool,
     /// The status last sent and when: a track that starts again (a retry,
@@ -1721,10 +1744,13 @@ impl MusicApp {
         restore_pending: bool,
     ) {
         let opening_settings = location.settings && !self.settings_open;
-        if self.page.detail_key() != location.page.detail_key() {
+        // An artist page and its discography share one load: going between
+        // them keeps the discography still loading behind the latest releases.
+        if self.page.data_key() != location.page.data_key() {
             self.detail_request = None;
             self.detail_error = None;
         }
+        self.discography.leave(&location.page, location.settings);
         let next_popular_key = match &location.page {
             MusicPage::ArtistPopular(artist) if !location.settings => {
                 Some(artist_popular_key(artist))
@@ -2040,6 +2066,7 @@ impl MusicApp {
             artist_popular: HashMap::new(),
             artist_popular_request: None,
             artist_popular_error: None,
+            discography: discography_app::State::default(),
             frame_log: Default::default(),
             mix_has_more: false,
             mix_advance: false,
@@ -2199,6 +2226,7 @@ impl MusicApp {
             library_tail_start: None,
             library_tail_request: None,
             row_number_offset: 0,
+            row_number_count: 0,
             broadcast: preferences::load_broadcast(),
             broadcast_save_failed: false,
             broadcast_sent: None,
@@ -2343,6 +2371,9 @@ impl MusicApp {
         }
         if has("--recommendations") {
             self.recommendations.demo();
+        }
+        if has("--discography") {
+            self.discography_demo(ctx);
         }
         if has("--theme-editor") {
             self.settings_section = SettingsSection::Appearance;
@@ -3105,6 +3136,9 @@ impl MusicApp {
             MusicPage::Home | MusicPage::Library => "library".into(),
             MusicPage::ArtistLibrary(artist) => format!("artist-library:{}", artist.id),
             MusicPage::ArtistPopular(artist) => format!("artist-popular:{}", artist.id),
+            MusicPage::ArtistDiscography(artist) => {
+                format!("artist-discography:{}", artist.id)
+            }
         }
     }
 
@@ -3299,6 +3333,12 @@ impl MusicApp {
             MusicPage::ArtistPopular(_) => {
                 if self.artist_popular_request.is_none() {
                     self.ensure_artist_popular(ctx, true);
+                }
+            }
+            MusicPage::ArtistDiscography(_) => {
+                if self.detail_request.is_none() {
+                    self.discography = discography_app::State::default();
+                    self.ensure_detail(ctx, true);
                 }
             }
             MusicPage::Collection(id) => {
@@ -5008,6 +5048,8 @@ impl MusicApp {
                         .map_or(&[], |page| page.tracks())
                 }
             }
+            // Each release plays as its own queue; the page has no one list.
+            MusicPage::ArtistDiscography(_) => &[],
             MusicPage::Recent => &self.recent,
             MusicPage::Search(query) => self
                 .search
@@ -7846,7 +7888,7 @@ impl MusicApp {
     }
 
     fn ensure_detail(&mut self, ctx: &egui::Context, reload: bool) {
-        let Some(key) = self.page.detail_key() else {
+        let Some(key) = self.page.data_key() else {
             self.detail_request = None;
             self.detail_error = None;
             return;
@@ -7867,7 +7909,9 @@ impl MusicApp {
             return;
         };
         let owner = session.profile.id;
-        let page = self.page.clone();
+        let Some(page) = self.page.data_page() else {
+            return;
+        };
         let canceled = Arc::new(AtomicBool::new(false));
         let worker_cancel = canceled.clone();
         // Two slots: an artist page arrives first without its full discography.
@@ -7947,7 +7991,7 @@ impl MusicApp {
         {
             return;
         }
-        if self.page.detail_key().as_deref() != Some(key.as_str()) {
+        if self.page.data_key().as_deref() != Some(key.as_str()) {
             return;
         }
         // An artist opened by name becomes the artist VK matched, so its
@@ -8014,7 +8058,7 @@ impl MusicApp {
                         .iter()
                         .rev()
                         .take(8)
-                        .filter_map(|location| location.page.detail_key())
+                        .filter_map(|location| location.page.data_key())
                         .collect();
                     if let Some(key) = self
                         .details
@@ -8617,6 +8661,12 @@ impl MusicApp {
         }
         if open_popular && let Some(artist) = &artist {
             self.navigate_music(&ctx, MusicPage::ArtistPopular(artist.clone()));
+            return;
+        }
+        if action == Some(detail_ui::Action::OpenDiscography)
+            && let Some(artist) = &artist
+        {
+            self.navigate_music(&ctx, MusicPage::ArtistDiscography(artist.clone()));
             return;
         }
         if open_library && let Some(artist) = &artist {
@@ -10230,7 +10280,11 @@ impl MusicApp {
         );
         let index_width = track_index_width(
             ui,
-            self.view_tracks().len().max(index + 1) + self.row_number_offset,
+            self.view_tracks()
+                .len()
+                .max(index + 1)
+                .max(self.row_number_count)
+                + self.row_number_offset,
         );
         let unavailable = self.unplayable(track);
         let mut action = None;
@@ -13746,6 +13800,8 @@ impl MusicApp {
                     self.home_content(ui);
                 } else if matches!(self.page, MusicPage::Search(_)) {
                     self.search_content(ui);
+                } else if matches!(self.page, MusicPage::ArtistDiscography(_)) {
+                    self.discography_content(ui);
                 } else if self.page.detail_key().is_some() {
                     self.detail_content(ui);
                 } else {
@@ -14018,6 +14074,7 @@ impl MusicApp {
         self.poll_download_dir();
         self.poll_detail(ctx);
         self.poll_artist_popular(ctx);
+        self.poll_discography(ctx);
         self.poll_metadata(ctx);
         self.hydrate_library_dates(ctx);
         self.poll_like(ctx);
@@ -14733,6 +14790,7 @@ mod tests {
             artist_popular: HashMap::new(),
             artist_popular_request: None,
             artist_popular_error: None,
+            discography: discography_app::State::default(),
             frame_log: Default::default(),
             mix_has_more: false,
             mix_advance: false,
@@ -14878,6 +14936,7 @@ mod tests {
             library_tail_start: None,
             library_tail_request: None,
             row_number_offset: 0,
+            row_number_count: 0,
             broadcast: false,
             broadcast_save_failed: false,
             broadcast_sent: None,

@@ -400,6 +400,7 @@ fn page_kind(page: &MusicPage) -> &'static str {
         MusicPage::TrackAlbum(..) => "Release",
         MusicPage::ArtistLibrary(_) => "Artist in My music",
         MusicPage::ArtistPopular(_) => "Artist popular",
+        MusicPage::ArtistDiscography(_) => "Artist discography",
     }
 }
 
