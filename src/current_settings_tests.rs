@@ -126,7 +126,7 @@ fn discord_presence_switch_is_searchable_and_does_not_change_playback_or_start_u
 }
 
 #[test]
-fn playback_settings_no_longer_offer_volume_normalization() {
+fn playback_settings_offer_volume_normalization_off_by_default() {
     for language in [Language::Russian, Language::English] {
         let ctx = egui::Context::default();
         let mut app = account_ui_app(&ctx, language);
@@ -135,23 +135,13 @@ fn playback_settings_no_longer_offer_volume_normalization() {
         let size = egui::vec2(1120.0, 850.0);
         let mut tick = 0;
         let output = warm(&ctx, &mut app, size, &mut tick);
-        assert!(
-            account_ui_text_rect(
-                &output,
-                language.text("Нормализация громкости", "Normalize volume")
-            )
-            .is_none()
-        );
-        assert!(
-            account_ui_text_rect(
-                &output,
-                language.text(
-                    "Включать микс, когда очередь закончится",
-                    "Start a mix when the queue ends"
-                )
-            )
-            .is_some()
-        );
+        let label = language.text("Нормализация громкости", "Volume normalization");
+        let switch = account_ui_text_rect(&output, label).unwrap().center();
+        assert!(!app.loudness_normalization);
+        account_ui_click(&ctx, &mut app, size, &mut tick, switch);
+        assert!(app.loudness_normalization && !app.loudness_normalization_save_failed);
+        account_ui_click(&ctx, &mut app, size, &mut tick, switch);
+        assert!(!app.loudness_normalization);
     }
 }
 

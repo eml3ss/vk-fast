@@ -93,6 +93,10 @@ struct Preferences {
     crossfade: bool,
     #[serde(deserialize_with = "deserialize_crossfade_seconds")]
     crossfade_seconds: u8,
+    /// Off unless turned on: every track at about the same loudness. Not the
+    /// removed `normalize_volume`, which old files may still carry.
+    #[serde(deserialize_with = "deserialize_off")]
+    loudness_normalization: bool,
     #[serde(deserialize_with = "deserialize_explicit_badge")]
     explicit_badge: bool,
     /// The playing track's bitrate next to its title; off unless turned on.
@@ -176,6 +180,7 @@ impl Default for Preferences {
             mix_after_queue: DEFAULT_MIX_AFTER_QUEUE,
             crossfade: false,
             crossfade_seconds: DEFAULT_CROSSFADE_SECONDS,
+            loudness_normalization: false,
             explicit_badge: DEFAULT_EXPLICIT_BADGE,
             show_bitrate: false,
             search_history: true,
@@ -1079,6 +1084,20 @@ pub fn save_crossfade(enabled: bool, seconds: u8) -> io::Result<()> {
     update_at(&preferences_path()?, |preferences| {
         preferences.crossfade = enabled;
         preferences.crossfade_seconds = seconds.clamp(1, MAX_CROSSFADE_SECONDS);
+    })
+}
+
+/// Volume normalization; off by default.
+pub fn load_loudness_normalization() -> bool {
+    preferences_path()
+        .ok()
+        .and_then(|path| load_preferences_at(&path).ok().flatten())
+        .is_some_and(|preferences| preferences.loudness_normalization)
+}
+
+pub fn save_loudness_normalization(enabled: bool) -> io::Result<()> {
+    update_at(&preferences_path()?, |preferences| {
+        preferences.loudness_normalization = enabled
     })
 }
 

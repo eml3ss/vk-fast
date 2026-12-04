@@ -30,6 +30,7 @@ pub enum Setting {
     VolumeKeys,
     MixAfterQueue,
     Crossfade,
+    Normalization,
     Broadcast,
     Lyrics,
     Equalizer,
@@ -143,6 +144,9 @@ impl Query {
             }
             Setting::Crossfade => {
                 "воспроизведение кроссфейд плавный переход между треками затухание наложение смена следующий трек длительность секунды playback crossfade cross fade smooth transition between tracks fade overlap next track length seconds gapless"
+            }
+            Setting::Normalization => {
+                "воспроизведение нормализация громкости громкость одинаковая выравнивание уровень тихие громкие треки lufs playback volume normalization normalize loudness level equal quiet loud tracks replaygain"
             }
             Setting::Equalizer => {
                 "эквалайзер эквалайзера эквалайзер полосы частоты басы бас низкие высокие средние пресет пресеты звук тембр усиление дб гц equalizer eq bands frequencies bass treble mid preset presets sound tone boost gain db hz"

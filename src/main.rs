@@ -40,6 +40,7 @@ mod keybinds;
 mod library_cache;
 mod link_router;
 mod lyrics;
+mod loudness;
 mod lyrics_ui;
 mod media_decoder;
 mod mix_settings_ui;

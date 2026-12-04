@@ -1658,6 +1658,9 @@ pub struct MusicApp {
     mix_after_queue_save_failed: bool,
     /// Tracks crossfade over `crossfade_seconds` when one ends by itself.
     crossfade: bool,
+    /// Every track at about the same loudness (`loudness`).
+    loudness_normalization: bool,
+    loudness_normalization_save_failed: bool,
     crossfade_seconds: u8,
     crossfade_save_failed: bool,
     /// Until then, the track being resolved crossfades with the one still
@@ -1976,6 +1979,9 @@ impl MusicApp {
             crate::equalizer::Settings::default()
         };
         player.set_equalizer(equalizer.enabled, &equalizer.gains);
+        // UI tests never read the user's preferences for it.
+        let loudness_normalization = !cfg!(test) && preferences::load_loudness_normalization();
+        player.set_normalization(loudness_normalization);
         #[cfg(not(test))]
         let (crossfade, crossfade_seconds) = preferences::load_crossfade();
         // UI tests never read the user's preferences for it.
@@ -2213,6 +2219,8 @@ impl MusicApp {
             mix_after_queue_save_failed: false,
             crossfade,
             crossfade_seconds,
+            loudness_normalization,
+            loudness_normalization_save_failed: false,
             crossfade_save_failed: false,
             crossfade_until: None,
             crossfade_skipped: None,
@@ -12488,6 +12496,7 @@ impl MusicApp {
                 Setting::VolumeKeys,
                 Setting::MixAfterQueue,
                 Setting::Crossfade,
+                Setting::Normalization,
                 Setting::Broadcast,
                 Setting::Lyrics,
             ],
@@ -13401,10 +13410,45 @@ impl MusicApp {
                     }
                     self.crossfade_settings(ui);
                 }
+                if query.matches(Setting::Normalization) {
+                    if query.matches(Setting::VolumeKeys)
+                        || query.matches(Setting::MixAfterQueue)
+                        || query.matches(Setting::Crossfade)
+                    {
+                        ui.add_space(16.0);
+                    }
+                    let label = t("Нормализация громкости", "Volume normalization");
+                    if theme::switch(ui, &mut self.loudness_normalization, label).changed() {
+                        self.player.set_normalization(self.loudness_normalization);
+                        self.loudness_normalization_save_failed = !cfg!(test)
+                            && preferences::save_loudness_normalization(
+                                self.loudness_normalization,
+                            )
+                            .is_err();
+                    }
+                    ui.label(
+                        RichText::new(t(
+                            "Все треки звучат примерно одинаково громко. Громкость трека определяется в первые секунды и дальше не меняется; включается со следующего трека.",
+                            "Every track plays at about the same loudness. A track's level is settled in its first seconds and then stays put; it starts with the next track.",
+                        ))
+                        .small()
+                        .color(theme::muted()),
+                    );
+                    if self.loudness_normalization_save_failed {
+                        ui.colored_label(
+                            theme::error(),
+                            t(
+                                "Не удалось сохранить настройку.",
+                                "Could not save the setting.",
+                            ),
+                        );
+                    }
+                }
                 if query.matches(Setting::Broadcast) {
                     if query.matches(Setting::VolumeKeys)
                         || query.matches(Setting::MixAfterQueue)
                         || query.matches(Setting::Crossfade)
+                        || query.matches(Setting::Normalization)
                     {
                         ui.add_space(16.0);
                     }
@@ -14923,6 +14967,8 @@ mod tests {
             mix_after_queue_save_failed: false,
             crossfade: false,
             crossfade_seconds: preferences::DEFAULT_CROSSFADE_SECONDS,
+            loudness_normalization: false,
+            loudness_normalization_save_failed: false,
             crossfade_save_failed: false,
             crossfade_until: None,
             crossfade_skipped: None,

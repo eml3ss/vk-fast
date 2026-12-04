@@ -50,6 +50,10 @@ impl CacheKey {
     fn media_name(self) -> io::Result<String> {
         self.hashed(b"vk-fast-media-v1-chunks-256k")
     }
+    /// The track's name among the measured loudness levels.
+    pub(crate) fn loudness_id(self) -> io::Result<String> {
+        Ok(self.hashed(b"vk-fast-loudness-v1")?[..16].to_owned())
+    }
     fn hashed(self, domain: &[u8]) -> io::Result<String> {
         if self.account_id <= 0 || self.owner_id == 0 || self.track_id <= 0 {
             return Err(invalid());

@@ -115,6 +115,99 @@ pub fn download(
     }
     source::download(net::Net::new(cancellation.0.clone())?, url, store)
 }
+/// Reads chunks of a track's file for measuring it: from the cache when
+/// stored, otherwise from VK, keeping each one as it arrives (the same
+/// chunks the player stores). One connection, opened on the first miss.
+pub struct ChunkReader {
+    url: Option<reqwest::Url>,
+    net: Option<net::Net>,
+    canceled: Arc<AtomicBool>,
+}
+impl ChunkReader {
+    pub fn new(url: Option<&str>, cancellation: &Cancellation) -> io::Result<Self> {
+        let url = url
+            .map(|url| reqwest::Url::parse(url).map_err(|_| invalid()))
+            .transpose()?;
+        if url.as_ref().is_some_and(|url| !net::valid_url(url)) {
+            return Err(invalid());
+        }
+        Ok(Self {
+            url,
+            net: None,
+            canceled: cancellation.0.clone(),
+        })
+    }
+    pub fn read(
+        &mut self,
+        store: &crate::audio_cache::MediaStore,
+        total: u64,
+        index: u64,
+    ) -> io::Result<Vec<u8>> {
+        if let Some(bytes) = store.read(total, index) {
+            return Ok(bytes);
+        }
+        let url = self.url.as_ref().ok_or_else(|| invalid())?;
+        if self.net.is_none() {
+            self.net = Some(net::Net::new(self.canceled.clone())?);
+        }
+        let net = self.net.as_ref().ok_or_else(|| invalid())?;
+        source::fetch_chunk(net, url, total, index, store)
+    }
+}
+/// Decodes a piece cut from the middle of an MP3 file, from its first whole
+/// frame, into 48 kHz stereo PCM, without logging it as playback.
+pub fn decode_part(bytes: &[u8], cancellation: &Cancellation) -> io::Result<Vec<f32>> {
+    let start = crate::loudness::first_frame(bytes).ok_or_else(|| invalid())?;
+    let input = Box::new(Cursor::new(bytes[start..].to_vec()));
+    let mut pipeline = Pipeline::quiet(input, cancellation.0.clone(), Some("mp3"))?;
+    let mut pcm = Vec::new();
+    drain(&mut pipeline, &mut |samples| pcm.extend_from_slice(samples))?;
+    Ok(pcm)
+}
+/// Decodes a file the cache keeps whole into 48 kHz stereo PCM, handing it
+/// to `each` piece by piece, without logging it as playback.
+pub fn decode_stored(
+    store: &crate::audio_cache::MediaStore,
+    cancellation: &Cancellation,
+    mut each: impl FnMut(&[f32]),
+) -> io::Result<()> {
+    let input = source::stored_quietly(store.clone()).ok_or_else(|| invalid())?;
+    let mut pipeline = Pipeline::quiet(input, cancellation.0.clone(), None)?;
+    drain(&mut pipeline, &mut each)
+}
+/// Reads a quiet decode to its end (at most an hour of audio).
+fn drain(pipeline: &mut Pipeline, each: &mut dyn FnMut(&[f32])) -> io::Result<()> {
+    const MOST: usize = 3600 * 48_000 * 2;
+    let mut bytes = vec![0u8; 64 * 1024];
+    let mut carry = 0;
+    let mut samples = Vec::with_capacity(bytes.len() / 4);
+    let mut decoded = 0;
+    loop {
+        let read = match pipeline.read(&mut bytes[carry..]) {
+            Ok(0) => return Ok(()),
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        let filled = carry + read;
+        let whole = filled / 8 * 8;
+        samples.clear();
+        samples.extend(
+            bytes[..whole]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|raw| f32::from_le_bytes(*raw)),
+        );
+        decoded += samples.len();
+        if decoded > MOST {
+            return Err(invalid());
+        }
+        each(&samples);
+        bytes.copy_within(whole..filled, 0);
+        carry = filled - whole;
+    }
+}
 /// The most a saved track may weigh.
 const MAX_SAVED_BYTES: u64 = 512 * 1024 * 1024;
 
@@ -239,6 +332,8 @@ struct Pipeline {
     bitrate: Bitrate,
     /// Compressed bytes and the seconds they play, measured so far.
     measured: (u64, f64),
+    /// A decode for measuring, not playback: it writes nothing to the log.
+    quiet: bool,
 }
 impl Pipeline {
     fn new(
@@ -247,11 +342,33 @@ impl Pipeline {
         offset: f64,
         canceled: Arc<AtomicBool>,
     ) -> io::Result<Self> {
+        Self::open(input, origin, offset, canceled, None)
+    }
+    /// A quiet decode for measuring, from the start; `extension` hints the
+    /// format of a piece cut from a file.
+    fn quiet(
+        input: Box<dyn MediaSource>,
+        canceled: Arc<AtomicBool>,
+        extension: Option<&str>,
+    ) -> io::Result<Self> {
+        Self::open(input, 0.0, 0.0, canceled, Some(extension.unwrap_or("")))
+    }
+    fn open(
+        input: Box<dyn MediaSource>,
+        origin: f64,
+        offset: f64,
+        canceled: Arc<AtomicBool>,
+        quiet: Option<&str>,
+    ) -> io::Result<Self> {
         let seekable = input.is_seekable();
         let mss = MediaSourceStream::new(input, Default::default());
         let options = FormatOptions::default();
+        let mut hint = Hint::new();
+        if let Some(extension) = quiet.filter(|extension| !extension.is_empty()) {
+            hint.with_extension(extension);
+        }
         let mut format = symphonia::default::get_probe()
-            .probe(&Hint::new(), mss, options, MetadataOptions::default())
+            .probe(&hint, mss, options, MetadataOptions::default())
             .map_err(map_error)?;
         let track = format
             .default_track(TrackType::Audio)
@@ -270,7 +387,12 @@ impl Pipeline {
             .zip(track.duration)
             .and_then(|(base, duration)| base.calc_duration(duration))
             .map_or_else(|| "unknown".into(), |t| format!("{:.2}", t.as_secs_f64()));
-        crate::diagnostics::event(
+        let event = |category: &str, line: &str| {
+            if quiet.is_none() {
+                crate::diagnostics::event(category, line);
+            }
+        };
+        event(
             "decoder",
             &format!(
                 "format {} codec={} rate_khz={} channels={} length_s={length} delay={} padding={} \
@@ -297,12 +419,12 @@ impl Pipeline {
                 )
                 .map_err(map_error)
                 .inspect_err(|error| {
-                    crate::diagnostics::event("decoder", &format!("seek_failed reason={error}"));
+                    event("decoder", &format!("seek_failed reason={error}"));
                 })?;
             let landed = time_base
                 .and_then(|base| base.calc_time(seeked.actual_ts))
                 .map_or(-1.0, |t| t.as_secs_f64());
-            crate::diagnostics::event(
+            event(
                 "decoder",
                 &format!("seek to_s={:.2} landed_s={landed:.2}", offset - 2.0),
             );
@@ -324,7 +446,13 @@ impl Pipeline {
             skipped: 0,
             bitrate: Bitrate::default(),
             measured: (0, 0.0),
+            quiet: quiet.is_some(),
         })
+    }
+    fn event(&self, line: &str) {
+        if !self.quiet {
+            crate::diagnostics::event("decoder", line);
+        }
     }
     fn chunk(&mut self) -> io::Result<bool> {
         loop {
@@ -341,15 +469,12 @@ impl Pipeline {
                 .inspect_err(|error| self.log_failure("demux", error))?;
             let Some(packet) = packet else {
                 self.eof = true;
-                crate::diagnostics::event(
-                    "decoder",
-                    &format!(
-                        "stream_end at_s={:.2} packets={} skipped={}",
-                        self.seconds(),
-                        self.packets,
-                        self.skipped
-                    ),
-                );
+                self.event(&format!(
+                    "stream_end at_s={:.2} packets={} skipped={}",
+                    self.seconds(),
+                    self.packets,
+                    self.skipped
+                ));
                 let tail = self
                     .converter
                     .as_mut()
@@ -374,14 +499,11 @@ impl Pipeline {
                     // The first few name the reason; a long broken run is
                     // summed up at the end of the stream instead.
                     if self.skipped <= 5 {
-                        crate::diagnostics::event(
-                            "decoder",
-                            &format!(
-                                "packet_skipped at_s={:.2} reason={reason} in_a_row={}",
-                                self.seconds(),
-                                self.failures
-                            ),
-                        );
+                        self.event(&format!(
+                            "packet_skipped at_s={:.2} reason={reason} in_a_row={}",
+                            self.seconds(),
+                            self.failures
+                        ));
                     }
                     continue;
                 }
@@ -393,14 +515,16 @@ impl Pipeline {
             };
             if decoded.frames() > 1024 * 1024 || decoded.spec().channels().count() > 32 {
                 let at = self.position.unwrap_or(0) as f64 / 48000.0;
-                crate::diagnostics::event(
-                    "decoder",
-                    &format!(
-                        "packet_too_large at_s={at:.2} frames={} channels={}",
-                        decoded.frames(),
-                        decoded.spec().channels().count()
-                    ),
-                );
+                if !self.quiet {
+                    crate::diagnostics::event(
+                        "decoder",
+                        &format!(
+                            "packet_too_large at_s={at:.2} frames={} channels={}",
+                            decoded.frames(),
+                            decoded.spec().channels().count()
+                        ),
+                    );
+                }
                 return Err(invalid());
             }
             let spec = decoded.spec().clone();
@@ -408,17 +532,14 @@ impl Pipeline {
             decoded.copy_to_slice_interleaved(&mut samples);
             if self.converter.as_ref().is_none_or(|c| c.spec() != &spec) {
                 if let Some(converter) = &self.converter {
-                    crate::diagnostics::event(
-                        "decoder",
-                        &format!(
-                            "format_changed at_s={:.2} rate_khz={:.3}->{:.3} channels={}->{}",
-                            self.seconds(),
-                            f64::from(converter.spec().rate()) / 1000.0,
-                            f64::from(spec.rate()) / 1000.0,
-                            converter.spec().channels().count(),
-                            spec.channels().count()
-                        ),
-                    );
+                    self.event(&format!(
+                        "format_changed at_s={:.2} rate_khz={:.3}->{:.3} channels={}->{}",
+                        self.seconds(),
+                        f64::from(converter.spec().rate()) / 1000.0,
+                        f64::from(spec.rate()) / 1000.0,
+                        converter.spec().channels().count(),
+                        spec.channels().count()
+                    ));
                     return Err(invalid());
                 }
                 self.converter = Some(convert::Converter::new(&spec, 48000)?);
@@ -490,16 +611,13 @@ impl Pipeline {
         self.position.unwrap_or(0) as f64 / 48000.0
     }
     fn log_failure(&self, stage: &str, error: &io::Error) {
-        crate::diagnostics::event(
-            "decoder",
-            &format!(
-                "{stage}_failed at_s={:.2} packets={} skipped={} kind={:?} reason={error}",
-                self.seconds(),
-                self.packets,
-                self.skipped,
-                error.kind()
-            ),
-        );
+        self.event(&format!(
+            "{stage}_failed at_s={:.2} packets={} skipped={} kind={:?} reason={error}",
+            self.seconds(),
+            self.packets,
+            self.skipped,
+            error.kind()
+        ));
     }
     fn publish(&mut self, samples: Vec<f32>) -> io::Result<bool> {
         let position = self.position.unwrap_or(0);

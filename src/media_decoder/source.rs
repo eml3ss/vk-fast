@@ -32,6 +32,37 @@ pub(super) fn stored(store: MediaStore, offset: f64) -> Option<Box<dyn MediaSour
         buffer: Vec::new(),
     }))
 }
+/// The same, for measuring: nothing in the log.
+pub(super) fn stored_quietly(store: MediaStore) -> Option<Box<dyn MediaSource>> {
+    let total = store.complete()?;
+    Some(Box::new(Stored {
+        store,
+        total,
+        position: 0,
+        start: 0,
+        buffer: Vec::new(),
+    }))
+}
+/// One whole chunk of a plain file from VK, kept as it arrives.
+pub(super) fn fetch_chunk(
+    net: &Net,
+    url: &Url,
+    total: u64,
+    index: u64,
+    store: &MediaStore,
+) -> io::Result<Vec<u8>> {
+    let start = index
+        .checked_mul(CHUNK)
+        .filter(|start| *start < total)
+        .ok_or_else(|| invalid())?;
+    let end = (start + CHUNK).min(total) - 1;
+    let reply = net.get("loudness", url, Some((start, end)), CHUNK as usize)?;
+    if !reply.ranged || reply.total != Some(total) || reply.data.len() as u64 != end - start + 1 {
+        return Err(invalid());
+    }
+    keep(Some(store), total, start, &reply.data);
+    Ok(reply.data)
+}
 /// Fetch every chunk of a plain file the store lacks, in order, on the
 /// calling thread. A playlist (HLS) is left alone: its parts are not files.
 pub(super) fn download(net: Net, url: &str, store: &MediaStore) -> io::Result<()> {

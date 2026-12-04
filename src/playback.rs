@@ -160,6 +160,7 @@ pub struct Player {
     volume: Arc<AtomicU32>,
     unmuted_volume: AtomicU32,
     equalizer: Arc<crate::equalizer::Shared>,
+    normalize: Arc<AtomicBool>,
     control: Arc<Control>,
     source_duration: Option<u32>,
     worker: Option<JoinHandle<()>>,
@@ -197,6 +198,7 @@ impl Player {
                 volume: Arc::new(AtomicU32::new(DEFAULT_VOLUME.to_bits())),
                 unmuted_volume: AtomicU32::new(DEFAULT_VOLUME.to_bits()),
                 equalizer: Arc::default(),
+                normalize: Arc::default(),
                 control,
                 source_duration: Some(duration),
                 worker: None,
@@ -219,9 +221,14 @@ impl Player {
         let control = Arc::new(Control::default());
         let equalizer = Arc::new(crate::equalizer::Shared::default());
         let (ws, wv, wc) = (state.clone(), volume.clone(), control.clone());
+        let normalize = Arc::new(AtomicBool::new(false));
         let output = Output {
             volume: wv,
             equalizer: equalizer.clone(),
+            normalize: normalize.clone(),
+            levels: cache
+                .as_ref()
+                .map(|_| Arc::new(crate::loudness::Levels::user())),
         };
         let worker = thread::Builder::new()
             .name("vk-audio".into())
@@ -233,6 +240,7 @@ impl Player {
             volume,
             unmuted_volume: AtomicU32::new(DEFAULT_VOLUME.to_bits()),
             equalizer,
+            normalize,
             control,
             source_duration: None,
             worker,
@@ -259,6 +267,7 @@ impl Player {
                 duration,
                 key: None,
                 store: None,
+                gain: Arc::default(),
             },
             offset,
         );
@@ -270,6 +279,7 @@ impl Player {
                 duration: key.duration,
                 key: Some(key),
                 store: None,
+                gain: Arc::default(),
             },
             offset,
         );
@@ -285,6 +295,7 @@ impl Player {
                 duration: key.duration,
                 key: Some(key),
                 store: None,
+                gain: Arc::default(),
             },
             0.0,
             seconds,
@@ -299,6 +310,7 @@ impl Player {
             duration: key.duration,
             key: Some(key),
             store: None,
+            gain: Arc::default(),
         })));
     }
 
@@ -376,6 +388,10 @@ impl Player {
     /// Applies to the playing track at once, from the next audio quantum.
     pub fn set_equalizer(&self, enabled: bool, gains: &crate::equalizer::Gains) {
         self.equalizer.set(enabled, gains);
+    }
+    /// Volume normalization: off at once, on from the next track.
+    pub fn set_normalization(&self, enabled: bool) {
+        self.normalize.store(enabled, Ordering::Relaxed);
     }
     pub fn set_volume(&self, volume: f32) {
         let volume = normal_volume(volume);
@@ -463,6 +479,23 @@ struct Source {
     /// A plain file (MP3) is cached as VK's original file and decoded on
     /// each play; without one, a playlist (HLS) caches its decoded PCM.
     store: Option<MediaStore>,
+    /// The track's normalization level, the same through its seeks.
+    gain: Arc<crate::loudness::TrackGain>,
+}
+/// Give `source` its normalization level: the measured one when known, a
+/// careful one until measured, none when normalization is off.
+fn prepare_gain(mut source: Source, output: &Output) -> Source {
+    source.gain = Arc::new(match (&output.levels, source.key) {
+        (Some(levels), Some(key)) if output.normalize.load(Ordering::Relaxed) => {
+            crate::loudness::TrackGain::new(
+                levels
+                    .get(key)
+                    .map_or(crate::loudness::FALLBACK_DB, |level| level.gain_db()),
+            )
+        }
+        _ => crate::loudness::TrackGain::unity(),
+    });
+    source
 }
 /// Give `source` its original-file store when it is a plain file: a link
 /// that is not an HLS playlist, or, without a link, a file stored whole.
@@ -603,6 +636,9 @@ struct Pcm {
     /// Frame where a crossfade out starts (`NO_FADE`: none) and its length.
     fade_out_from: AtomicU64,
     fade_out_len: AtomicU64,
+    /// The track's normalization level and whether normalization is on.
+    track_gain: Arc<crate::loudness::TrackGain>,
+    normalize: Arc<AtomicBool>,
 }
 const NO_FADE: u64 = u64::MAX;
 impl Pcm {
@@ -644,6 +680,8 @@ impl Pcm {
             fade_in_len: AtomicU64::new(0),
             fade_out_from: AtomicU64::new(NO_FADE),
             fade_out_len: AtomicU64::new(0),
+            track_gain: Arc::default(),
+            normalize: Arc::default(),
         }
     }
     /// Plays at full level from now on, whatever fade-in was under way.
@@ -761,6 +799,10 @@ fn render_equalized(output: &mut [f32], pcm: &Pcm, equalizer: &mut crate::equali
     let fade_out_from = pcm.fade_out_from.load(Ordering::Acquire);
     let fade_out_len = pcm.fade_out_len.load(Ordering::Relaxed).max(1);
     let capacity_frames = pcm.capacity / pcm.channels;
+    // The track's normalization level eases to its target, then holds.
+    let normalize = pcm.normalize.load(Ordering::Relaxed);
+    let (mut level, level_target) = pcm.track_gain.load();
+    let ease = 1.0 / (crate::loudness::EASE_SECONDS as f32 * pcm.sample_rate as f32).max(1.0);
     for (index, output) in output[..frames * pcm.channels]
         .chunks_exact_mut(pcm.channels)
         .enumerate()
@@ -772,6 +814,10 @@ fn render_equalized(output: &mut [f32], pcm: &Pcm, equalizer: &mut crate::equali
         // and the old one does not drop out, and a longer crossfade changes
         // the level more slowly throughout.
         let mut gain = volume;
+        if normalize {
+            level += (level_target - level) * ease;
+            gain *= level;
+        }
         if at < fade_in_len {
             let t = smooth(at as f32 / fade_in_len as f32);
             gain *= (t * std::f32::consts::FRAC_PI_2).sin();
@@ -784,6 +830,10 @@ fn render_equalized(output: &mut [f32], pcm: &Pcm, equalizer: &mut crate::equali
             let raw = f32::from_bits(pcm.samples[slot + channel].load(Ordering::Relaxed));
             *sample = raw * gain;
         }
+    }
+    if normalize && frames > 0 {
+        let freeze = (crate::loudness::FREEZE_SECONDS * f64::from(pcm.sample_rate)) as u64;
+        pcm.track_gain.store(level, read + frames as u64 >= freeze);
     }
     let played = &mut output[..frames * pcm.channels];
     equalizer.process(&pcm.equalizer, played, pcm.channels);
@@ -1623,6 +1673,8 @@ struct Running {
     prefetch: Option<Arc<Prefetch>>,
     store: Option<MediaStore>,
     _download: Option<Download>,
+    /// The track's loudness measurement, stopped with it.
+    _loudness: Option<crate::loudness::Job>,
     _pin: Option<CachePin>,
 }
 impl Running {
@@ -1849,6 +1901,11 @@ fn connect_output<T>(
 struct Output {
     volume: Arc<AtomicU32>,
     equalizer: Arc<crate::equalizer::Shared>,
+    /// Volume normalization; turning it off takes effect at once, on for
+    /// the next track.
+    normalize: Arc<AtomicBool>,
+    /// Measured loudness levels; none without an audio cache.
+    levels: Option<Arc<crate::loudness::Levels>>,
 }
 
 fn start(
@@ -1884,10 +1941,24 @@ fn start(
     {
         return Err(PlaybackError::CacheMiss);
     }
+    let loudness = match (&output.levels, source.key, &source.store) {
+        (Some(levels), Some(key), Some(store)) if output.normalize.load(Ordering::Relaxed) => {
+            crate::loudness::Job::start(
+                levels.clone(),
+                key,
+                source.url.clone(),
+                store.clone(),
+                source.gain.clone(),
+            )
+        }
+        _ => None,
+    };
     let pcm = Arc::new(Pcm {
         underruns: control.underruns.clone(),
         equalizer: output.equalizer,
         fade_in_len: AtomicU64::new(fade_in),
+        track_gain: source.gain.clone(),
+        normalize: output.normalize,
         ..Pcm::new(CHANNELS, SAMPLE_RATE, output.volume, paused)
     });
     prefill(&pcm, &bytes, false);
@@ -1920,6 +1991,7 @@ fn start(
         prefetch,
         store: source.store.clone(),
         _download: download,
+        _loudness: loudness,
         _pin: pin,
     })
 }
@@ -1988,7 +2060,10 @@ fn controller(
                     continue;
                 }
                 let duration = selected.duration;
-                source = Some(attach_store(selected, cache.as_ref()));
+                source = Some(prepare_gain(
+                    attach_store(selected, cache.as_ref()),
+                    &output,
+                ));
                 // A crossfade keeps the audible track playing on its own
                 // output until the new one is heard; anything else stops it.
                 let frames = (f64::from(crossfade) * f64::from(SAMPLE_RATE)) as u64;
@@ -2016,6 +2091,10 @@ fn controller(
                 );
                 if let Some((_, new)) = preloaded {
                     crate::diagnostics::event("playback", "crossfade: preloaded track starts");
+                    // Its level was measured while it waited; seeks keep it.
+                    if let Some(source) = &mut source {
+                        source.gain = new.pcm.track_gain.clone();
+                    }
                     new.pcm.fade_in_len.store(fade_in, Ordering::Release);
                     new.pcm.paused.store(false, Ordering::Release);
                     running = Some(new);
@@ -2041,7 +2120,8 @@ fn controller(
                 }
             }
             Ok(Command::Preload(next)) => {
-                let next = next.map(|next| attach_store(next, cache.as_ref()));
+                let next =
+                    next.map(|next| prepare_gain(attach_store(next, cache.as_ref()), &output));
                 ready = next.and_then(|next| {
                     match start(
                         &next,
@@ -2277,6 +2357,38 @@ mod tests {
         window.append(pcm, &bytes);
         pcm.primed.store(epoch | 1, Ordering::Release);
     }
+    #[test]
+    fn normalization_eases_to_the_measured_level_and_holds_it_after_two_seconds() {
+        let gain = Arc::new(crate::loudness::TrackGain::new(-6.0));
+        let p = Pcm {
+            track_gain: gain.clone(),
+            normalize: Arc::new(AtomicBool::new(true)),
+            ..Pcm::new(1, 100, Arc::new(AtomicU32::new(1.0_f32.to_bits())), false)
+        };
+        seed_pcm(&p, 0, std::iter::repeat_n(0.5, 400));
+        let careful = 0.5 * crate::loudness::db_to_gain(-6.0);
+        let mut output = vec![0.0; 50];
+        render(&mut output, &p);
+        assert!(output.iter().all(|sample| (sample - careful).abs() < 1e-4));
+        // A measurement in the first seconds: eased in, not a jump.
+        assert!(gain.refine(0.0));
+        let mut output = vec![0.0; 100];
+        render(&mut output, &p);
+        // At 100 frames a second a frame is 10 ms: a tenth of the way.
+        assert!(output[0] < careful + 0.03, "The level jumped");
+        assert!(output.windows(2).all(|pair| pair[1] >= pair[0]));
+        assert!(output[99] > 0.499, "The level never got there");
+        // Past two seconds of playback the level holds.
+        let mut output = vec![0.0; 100];
+        render(&mut output, &p);
+        assert!(gain.frozen() && !gain.refine(-6.0));
+        // Turned off, the track plays as it is at once.
+        p.normalize.store(false, Ordering::Relaxed);
+        let mut output = vec![0.0; 50];
+        render(&mut output, &p);
+        assert!(output.iter().all(|sample| *sample == 0.5));
+    }
+
     #[test]
     fn ending_a_fade_in_plays_at_full_level_at_once_even_after_a_refill() {
         let p = Pcm {
@@ -2807,6 +2919,7 @@ mod tests {
             volume: Arc::new(AtomicU32::new(DEFAULT_VOLUME.to_bits())),
             unmuted_volume: AtomicU32::new(DEFAULT_VOLUME.to_bits()),
             equalizer: Arc::default(),
+            normalize: Arc::default(),
             control: Arc::new(Control::default()),
             source_duration: duration,
             worker: None,
@@ -3057,6 +3170,7 @@ mod tests {
             duration: key.duration,
             key: Some(key),
             store: None,
+            gain: Arc::default(),
         };
         let pcm = pcm(2);
         let control = Control::default();
@@ -3094,6 +3208,7 @@ mod tests {
             duration: key.duration,
             key: Some(key),
             store: None,
+            gain: Arc::default(),
         };
         let pcm = pcm(2);
         let control = Control::default();
@@ -3205,6 +3320,7 @@ mod tests {
             duration: 24,
             key: Some(key),
             store: None,
+            gain: Arc::default(),
         };
         (
             source,
@@ -3528,6 +3644,7 @@ mod tests {
             duration: key.duration,
             key: Some(key),
             store: None,
+            gain: Arc::default(),
         };
         let mp3 = attach_store(
             source(Some("https://cs.example.test/audios/a.mp3?extra=1")),
