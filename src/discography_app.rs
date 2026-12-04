@@ -702,6 +702,7 @@ impl MusicApp {
                     .detail_key()
                     .unwrap_or_default(),
                 Arc::new(DetailPage::Album(crate::web_audio::AlbumPage {
+                    kind: Default::default(),
                     album: album.clone(),
                     artists: vec![artist.clone()],
                     year: Some(year),

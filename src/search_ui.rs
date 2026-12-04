@@ -3,6 +3,7 @@
 use eframe::egui::{self, Align, Color32, Layout, Response, RichText, Sense};
 use std::collections::HashMap;
 
+use crate::artist_releases::Kind;
 use crate::{
     cover_art::CoverCache,
     i18n::Language,
@@ -383,12 +384,35 @@ pub fn results_metadata(
     artists: &[ArtistRef],
     albums: &[AlbumRef],
     artist_images: &HashMap<String, String>,
+    album_kinds: &HashMap<(i64, i64), Kind>,
 ) -> Option<Action> {
-    results_metadata_sections(ui, covers, language, artists, albums, true, artist_images)
+    results_metadata_sections(
+        ui,
+        covers,
+        language,
+        artists,
+        albums,
+        true,
+        artist_images,
+        album_kinds,
+    )
+}
+
+/// What a found album is, as VK marks it: single, EP or album.
+pub fn album_kind_label(
+    language: Language,
+    album: &AlbumRef,
+    album_kinds: &HashMap<(i64, i64), Kind>,
+) -> &'static str {
+    match album_kinds.get(&(album.owner_id, album.id)) {
+        Some(kind @ (Kind::Single | Kind::Ep)) => kind.label(language),
+        _ => Kind::Album.label(language),
+    }
 }
 
 /// Category tabs already name their content; combined results keep section
 /// headings so artists and albums remain distinguishable in the overview.
+#[allow(clippy::too_many_arguments)]
 pub fn results_metadata_sections(
     ui: &mut egui::Ui,
     covers: &mut CoverCache,
@@ -397,6 +421,7 @@ pub fn results_metadata_sections(
     albums: &[AlbumRef],
     show_headings: bool,
     artist_images: &HashMap<String, String>,
+    album_kinds: &HashMap<(i64, i64), Kind>,
 ) -> Option<Action> {
     let mut action = None;
     // The overview previews six of each; a tab shows all it has.
@@ -497,7 +522,12 @@ pub fn results_metadata_sections(
                                 .layout(Layout::top_down(Align::Min)),
                         );
                         covers.show(&mut image, album.cover_url.as_deref(), 44.0);
-                        caption(ui, rect, title, language.text("Альбом", "Album"));
+                        caption(
+                            ui,
+                            rect,
+                            title,
+                            album_kind_label(language, album, album_kinds),
+                        );
                         if response.clicked() {
                             action = Some(Action::OpenAlbum(album.clone()));
                         }
@@ -1112,6 +1142,7 @@ mod tests {
                     &[],
                     headings,
                     &images,
+                    &HashMap::new(),
                 );
             });
             assert!(output.shapes.iter().any(
@@ -1161,6 +1192,7 @@ mod tests {
                         albums,
                         false,
                         &HashMap::new(),
+                        &HashMap::new(),
                     );
                 });
                 for tick in 2..4 {
@@ -1173,6 +1205,7 @@ mod tests {
                             artists,
                             albums,
                             false,
+                            &HashMap::new(),
                             &HashMap::new(),
                         );
                     });
@@ -1214,6 +1247,7 @@ mod tests {
                         albums,
                         false,
                         &HashMap::new(),
+                        &HashMap::new(),
                     );
                 });
                 frame(&context, 600.0, 5, pointer(point, false), |ui| {
@@ -1224,6 +1258,7 @@ mod tests {
                         artists,
                         albums,
                         false,
+                        &HashMap::new(),
                         &HashMap::new(),
                     );
                 });
@@ -1266,6 +1301,7 @@ mod tests {
                     std::slice::from_ref(&artist),
                     std::slice::from_ref(&album),
                     &HashMap::new(),
+                    &HashMap::new(),
                 );
             });
             for tick in 2..4 {
@@ -1276,6 +1312,7 @@ mod tests {
                         Language::English,
                         std::slice::from_ref(&artist),
                         std::slice::from_ref(&album),
+                        &HashMap::new(),
                         &HashMap::new(),
                     );
                 });
@@ -1289,6 +1326,7 @@ mod tests {
                     std::slice::from_ref(&artist),
                     std::slice::from_ref(&album),
                     &HashMap::new(),
+                    &HashMap::new(),
                 );
             });
             frame(&context, 600.0, 5, pointer(point, false), |ui| {
@@ -1298,6 +1336,7 @@ mod tests {
                     Language::English,
                     std::slice::from_ref(&artist),
                     std::slice::from_ref(&album),
+                    &HashMap::new(),
                     &HashMap::new(),
                 );
             });
@@ -1342,6 +1381,7 @@ mod tests {
                     &artists,
                     &albums,
                     &HashMap::new(),
+                    &HashMap::new(),
                 );
             });
             for tick in 2..4 {
@@ -1361,6 +1401,7 @@ mod tests {
                         Language::Russian,
                         &artists,
                         &albums,
+                        &HashMap::new(),
                         &HashMap::new(),
                     );
                 });

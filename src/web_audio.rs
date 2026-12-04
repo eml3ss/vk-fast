@@ -246,6 +246,8 @@ pub struct SearchResults {
     /// How far the artist, album and playlist tabs have gone through VK's
     /// "Show all" of this search.
     pub more: SearchMoreState,
+    /// Which found albums VK marks as singles or EPs.
+    pub album_kinds: HashMap<(i64, i64), crate::artist_releases::Kind>,
 }
 
 /// A search tab VK continues past its first results, as its "Show all".
@@ -328,6 +330,7 @@ pub struct SearchMore {
     pub artist_images: HashMap<String, String>,
     pub albums: Vec<AlbumRef>,
     pub playlists: Vec<UserPlaylist>,
+    pub album_kinds: HashMap<(i64, i64), crate::artist_releases::Kind>,
     /// Where the section goes on; `None` once VK has no more.
     pub next: Option<String>,
 }
@@ -353,6 +356,7 @@ impl SearchResults {
                 self.artists.len() - before
             }
             SearchKind::Albums => {
+                self.album_kinds.extend(page.album_kinds);
                 let mut seen: HashSet<_> = self.albums.iter().map(|a| (a.owner_id, a.id)).collect();
                 let before = self.albums.len();
                 for album in page.albums {
@@ -442,6 +446,8 @@ pub struct AlbumPage {
     /// VK's reported count, independent of the rows successfully returned.
     pub total_tracks: Option<usize>,
     pub stats: AlbumStats,
+    /// Album, single or EP, as VK marks the release (`album.type`).
+    pub kind: crate::artist_releases::Kind,
 }
 
 impl AlbumPage {
@@ -2365,8 +2371,9 @@ impl WebAudioClient {
             let playlists = section("audio.searchPlaylists", "20", 0);
             (join(albums), playlists)
         });
-        if let Some(albums) = search_section(albums, parse_search_albums)? {
+        if let Some((albums, kinds)) = search_section(albums, parse_search_albums)? {
             page.albums = albums;
+            page.album_kinds = kinds;
         }
         if let Some(playlists) = search_section(playlists, parse_search_playlists)? {
             page.playlists = playlists;
@@ -4408,6 +4415,7 @@ fn parse_search_tracks(value: &Value, offset: usize) -> Result<ParsedSearch, Web
             has_more,
             next_offset,
             more: SearchMoreState::default(),
+            album_kinds: HashMap::new(),
         },
         streams,
     ))
@@ -4436,18 +4444,34 @@ fn parse_search_artists(
     Ok((artists, images))
 }
 
-fn parse_search_albums(value: &Value) -> Result<Vec<AlbumRef>, WebAudioError> {
+type AlbumKinds = HashMap<(i64, i64), crate::artist_releases::Kind>;
+
+/// Remembers a single or EP; albums and unmarked releases need no entry.
+fn note_album_kind(kinds: &mut AlbumKinds, album: &AlbumRef, value: &Value) {
+    let kind = crate::artist_releases::kind_of(value);
+    if kind != crate::artist_releases::Kind::Unknown {
+        kinds.insert((album.owner_id, album.id), kind);
+    }
+}
+
+fn parse_search_albums(value: &Value) -> Result<(Vec<AlbumRef>, AlbumKinds), WebAudioError> {
     let rows = value["items"].as_array().ok_or(WebAudioError::Format)?;
     if rows.len() > 100 {
         return Err(WebAudioError::TooLarge);
     }
     let mut seen = HashSet::new();
-    Ok(rows
+    let mut kinds = HashMap::new();
+    let albums = rows
         .iter()
-        .filter_map(AlbumRef::from_value)
-        .filter(|album| seen.insert((album.owner_id, album.id)))
+        .filter_map(|row| Some((AlbumRef::from_value(row)?, row)))
+        .filter(|(album, _)| seen.insert((album.owner_id, album.id)))
         .take(12)
-        .collect())
+        .map(|(album, row)| {
+            note_album_kind(&mut kinds, &album, row);
+            album
+        })
+        .collect();
+    Ok((albums, kinds))
 }
 
 fn parse_search_playlists(value: &Value) -> Result<Vec<UserPlaylist>, WebAudioError> {
@@ -4595,6 +4619,7 @@ fn parse_search_section(value: &Value, kind: SearchKind) -> Result<SearchMore, W
                     let album = collection_kind(playlist) == CollectionKind::Album;
                     if kind == SearchKind::Albums && album {
                         if let Some(album) = AlbumRef::from_value(playlist) {
+                            note_album_kind(&mut page.album_kinds, &album, playlist);
                             page.albums.push(album);
                         }
                     } else if kind == SearchKind::Playlists && !album {
@@ -5176,6 +5201,7 @@ fn parse_album_page(value: &Value, reference: &AlbumRef) -> Result<AlbumPage, We
             .and_then(Value::as_u64)
             .and_then(|count| usize::try_from(count).ok()),
         stats: album_stats(source),
+        kind: crate::artist_releases::kind_of(source),
     })
 }
 
@@ -11659,7 +11685,7 @@ mod search_tests {
         let (artists, _) = parse_search_artists(&json!({"items":[{"id":"duo","name":"A & B"},{"id":"solo","name":"Other"},{"id":"duo","name":"A & B"}]})).unwrap();
         assert_eq!(artists.len(), 2);
         assert_eq!(artists[0].name, "A & B");
-        let albums = parse_search_albums(&json!({"items":[{"id":3,"owner_id":-42,"title":"Official","access_key":"synthetic"},{"id":3,"owner_id":-42,"title":"Duplicate"}]})).unwrap();
+        let (albums, _) = parse_search_albums(&json!({"items":[{"id":3,"owner_id":-42,"title":"Official","access_key":"synthetic"},{"id":3,"owner_id":-42,"title":"Duplicate"}]})).unwrap();
         assert_eq!(albums.len(), 1);
         assert_eq!((albums[0].owner_id, albums[0].id), (-42, 3));
         assert_eq!(albums[0].access_key.as_deref(), Some("synthetic"));
@@ -12106,6 +12132,41 @@ mod search_tests {
         // The last page has no cursor.
         assert_eq!(artists.next, None);
         assert!(parse_search_section(&json!({}), SearchKind::Albums).is_err());
+    }
+
+    #[test]
+    fn found_singles_and_eps_keep_the_kind_vk_marks_them_with() {
+        use crate::artist_releases::Kind;
+        let marked = |id: i64, kind: &str| {
+            json!({"owner_id": -2000, "id": id, "type": "album", "title": format!("Release {id}"),
+                   "album": {"type": kind, "view": "main_only"}})
+        };
+        let (albums, kinds) = parse_search_albums(&json!({"items": [
+            marked(1, "album"), marked(2, "ep"), marked(3, "single")
+        ]}))
+        .unwrap();
+        assert_eq!(albums.len(), 3);
+        assert_eq!(kinds.get(&(-2000, 1)), Some(&Kind::Album));
+        assert_eq!(kinds.get(&(-2000, 2)), Some(&Kind::Ep));
+        assert_eq!(kinds.get(&(-2000, 3)), Some(&Kind::Single));
+        let page = json!({"section": {"blocks": [
+            {"data_type": "music_playlists", "playlists_ids": ["-2000_4"]}
+        ]}, "playlists": [marked(4, "ep")]});
+        let more = parse_search_section(&page, SearchKind::Albums).unwrap();
+        assert_eq!(more.album_kinds.get(&(-2000, 4)), Some(&Kind::Ep));
+        let mut results = SearchResults::default();
+        results.extend_with(SearchKind::Albums, more);
+        assert_eq!(results.album_kinds.get(&(-2000, 4)), Some(&Kind::Ep));
+        // The album page itself carries the same mark.
+        let reference = AlbumRef::from_value(&marked(5, "single")).unwrap();
+        let album =
+            parse_album_page(&json!({"playlist": marked(5, "single")}), &reference).unwrap();
+        assert_eq!(album.kind, Kind::Single);
+        let plain = json!({"playlist": {"owner_id": -2000, "id": 5, "title": "Release 5"}});
+        assert_eq!(
+            parse_album_page(&plain, &reference).unwrap().kind,
+            Kind::Unknown
+        );
     }
 
     #[test]

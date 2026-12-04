@@ -81,6 +81,7 @@ fn play_reply(owner: i64, reference: AlbumRef, shuffle: bool) -> PlayRequest {
 
 fn detail(reference: AlbumRef, album: bool) -> Arc<DetailPage> {
     let page = AlbumPage {
+        kind: Default::default(),
         album: reference,
         artists: Vec::new(),
         year: None,
@@ -569,6 +570,7 @@ fn saved_playlist_refreshes_the_active_album_alias_and_cancels_reads_started_bef
     assert!(
         old_sender
             .send(Ok(DetailPage::Album(AlbumPage {
+                kind: Default::default(),
                 album: reference,
                 artists: Vec::new(),
                 year: None,

@@ -32,11 +32,7 @@ pub struct Release {
 }
 impl Release {
     pub fn from_value(value: &Value) -> Option<Self> {
-        let kind = [value.get("album"), value.get("meta"), Some(value)]
-            .into_iter()
-            .flatten()
-            .find_map(kind_from_metadata)
-            .unwrap_or_default();
+        let kind = kind_of(value);
         Some(Self {
             album: AlbumRef::from_value(value)?,
             kind,
@@ -103,6 +99,17 @@ fn artist_line(value: &Value) -> Option<String> {
         (false, true) => Some(main),
         (false, false) => Some(format!("{main} feat. {featured}")),
     }
+}
+
+/// A release's kind from VK's own metadata of it (`album.type`, `meta`,
+/// single and EP flags), the same wherever VK sends the release: artist
+/// pages, search and the album itself.
+pub fn kind_of(value: &Value) -> Kind {
+    [value.get("album"), value.get("meta"), Some(value)]
+        .into_iter()
+        .flatten()
+        .find_map(kind_from_metadata)
+        .unwrap_or_default()
 }
 
 fn kind_from_metadata(value: &Value) -> Option<Kind> {

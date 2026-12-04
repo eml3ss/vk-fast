@@ -64,6 +64,7 @@ impl MusicApp {
             .to_vec();
         self.search.hints_for = query.into();
         self.search.results = Some(Arc::new(crate::web_audio::SearchResults {
+            album_kinds: Default::default(),
             tracks: self
                 .library
                 .tracks
@@ -415,8 +416,8 @@ impl MusicApp {
         let top_artists = TOP_ARTISTS.min(results.artists.len());
         click = click.or(tracks(self, ui, 0..TOP_TRACKS));
         click = click.or(artists(self, ui, 0..top_artists));
-        let album_kind = language.text("Альбом", "Album");
         for album in results.albums.iter().take(ALBUMS) {
+            let album_kind = search_ui::album_kind_label(language, album, &results.album_kinds);
             let entity = Entity {
                 id: ("album", format!("{}_{}", album.owner_id, album.id)),
                 title: if album.title.is_empty() {

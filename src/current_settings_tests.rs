@@ -399,6 +399,7 @@ fn track_list_empty_notices_follow_vk_counts_and_align_with_heading_but_not_foot
                     MusicPage::Album(reference.clone())
                 };
                 let data = crate::web_audio::AlbumPage {
+                    kind: Default::default(),
                     album: reference,
                     artists: Vec::new(),
                     year: None,

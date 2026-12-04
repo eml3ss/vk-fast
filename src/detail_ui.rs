@@ -272,13 +272,29 @@ pub fn artist_header(
     )
 }
 
+#[cfg(test)]
 pub fn album_header(
     ui: &mut egui::Ui,
     covers: &mut CoverCache,
     view: AlbumView<'_>,
 ) -> Option<Action> {
-    let label = view.language.text("АЛЬБОМ", "ALBUM");
-    collection_header(ui, covers, view, label, false, false)
+    album_header_of(ui, covers, view, crate::artist_releases::Kind::Album)
+}
+
+/// An album page's header, its kicker naming what VK marks the release:
+/// single, EP, or album (also for a release VK does not mark).
+pub fn album_header_of(
+    ui: &mut egui::Ui,
+    covers: &mut CoverCache,
+    view: AlbumView<'_>,
+    kind: crate::artist_releases::Kind,
+) -> Option<Action> {
+    let kind = match kind {
+        crate::artist_releases::Kind::Unknown => crate::artist_releases::Kind::Album,
+        kind => kind,
+    };
+    let label = kind.label(view.language).to_uppercase();
+    collection_header(ui, covers, view, &label, false, false)
 }
 
 /// An artist's release in their discography: the album page's header, its

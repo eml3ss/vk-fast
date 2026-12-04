@@ -690,6 +690,7 @@ mod tests {
         app.details.insert(
             app.page.detail_key().unwrap(),
             Arc::new(DetailPage::Playlist(crate::web_audio::AlbumPage {
+                kind: Default::default(),
                 album,
                 artists: Vec::new(),
                 year: None,

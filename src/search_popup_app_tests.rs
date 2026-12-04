@@ -58,6 +58,7 @@ fn results() -> Arc<crate::web_audio::SearchResults> {
     }
     let artist_names = ["First", "Second", "Third", "Fourth", "Fifth", "Sixth"];
     Arc::new(crate::web_audio::SearchResults {
+        album_kinds: Default::default(),
         tracks,
         artists: artist_names
             .iter()

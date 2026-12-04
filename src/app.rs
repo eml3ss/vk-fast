@@ -5770,6 +5770,7 @@ impl MusicApp {
                         self.search.cache.remove(&request.query);
                         let mut page = self.search.results.take().unwrap_or_else(|| {
                             Arc::new(crate::web_audio::SearchResults {
+                                album_kinds: Default::default(),
                                 tracks: Vec::new(),
                                 artists: Vec::new(),
                                 artist_images: HashMap::new(),
@@ -5862,6 +5863,40 @@ impl MusicApp {
                 }
             }
         }
+    }
+
+    /// A release's kind VK already told this window: in the search results
+    /// or on an artist page that is open or was opened. Never asks VK.
+    fn known_release_kind(&self, album: &AlbumRef) -> crate::artist_releases::Kind {
+        let key = (album.owner_id, album.id);
+        if let Some(kind) = self
+            .search
+            .results
+            .as_ref()
+            .and_then(|results| results.album_kinds.get(&key))
+        {
+            return *kind;
+        }
+        self.details
+            .values()
+            .filter_map(|page| match page.as_ref() {
+                DetailPage::Artist(artist) => Some(artist),
+                _ => None,
+            })
+            .flat_map(|artist| {
+                artist
+                    .latest_releases
+                    .iter()
+                    .chain(&artist.discography)
+                    .chain(&artist.featuring)
+            })
+            .find(|release| {
+                (release.album.owner_id, release.album.id) == key
+                    && release.kind != crate::artist_releases::Kind::Unknown
+            })
+            .map_or(crate::artist_releases::Kind::Unknown, |release| {
+                release.kind
+            })
     }
 
     /// The next page of the open artist, album or playlist tab.
@@ -6391,6 +6426,7 @@ impl MusicApp {
                     &results.artists,
                     &results.albums,
                     &results.artist_images,
+                    &results.album_kinds,
                 );
                 action = search_ui::playlist_results(
                     ui,
@@ -6457,6 +6493,7 @@ impl MusicApp {
                     albums,
                     false,
                     &results.artist_images,
+                    &results.album_kinds,
                 );
                 if artists.is_empty() && albums.is_empty() {
                     theme::inset_heading(ui, |ui| {
@@ -8748,40 +8785,44 @@ impl MusicApp {
                     );
                 } else if let Some(album) = &album {
                     let subtitle = year.map_or_else(String::new, |year| year.to_string());
-                    let header = if matches!(page, MusicPage::Playlist(_)) {
-                        detail_ui::playlist_header
-                    } else {
-                        detail_ui::album_header
+                    let kind = match data {
+                        Some(DetailPage::Album(page))
+                            if page.kind != crate::artist_releases::Kind::Unknown =>
+                        {
+                            page.kind
+                        }
+                        _ => self.known_release_kind(album),
                     };
-                    action = header(
-                        ui,
-                        &mut self.covers,
-                        detail_ui::AlbumView {
-                            language,
-                            title: if album.title.is_empty() {
-                                if matches!(page, MusicPage::Playlist(_)) {
-                                    language.text("Плейлист", "Playlist")
-                                } else {
-                                    language.text("Альбом", "Album")
-                                }
+                    let view = detail_ui::AlbumView {
+                        language,
+                        title: if album.title.is_empty() {
+                            if matches!(page, MusicPage::Playlist(_)) {
+                                language.text("Плейлист", "Playlist")
                             } else {
-                                &album.title
-                            },
-                            artists: &album_artists,
-                            creator: match data {
-                                Some(DetailPage::Playlist(playlist)) => playlist.creator.as_ref(),
-                                _ => None,
-                            },
-                            image_url: album.cover_url.as_deref(),
-                            subtitle: &subtitle,
-                            track_count: tracks.len(),
-                            loading,
-                            playing,
-                            can_edit_playlist,
-                            follow,
-                            mix: connected && album.owner_id != 0 && album.id > 0,
+                                language.text("Альбом", "Album")
+                            }
+                        } else {
+                            &album.title
                         },
-                    );
+                        artists: &album_artists,
+                        creator: match data {
+                            Some(DetailPage::Playlist(playlist)) => playlist.creator.as_ref(),
+                            _ => None,
+                        },
+                        image_url: album.cover_url.as_deref(),
+                        subtitle: &subtitle,
+                        track_count: tracks.len(),
+                        loading,
+                        playing,
+                        can_edit_playlist,
+                        follow,
+                        mix: connected && album.owner_id != 0 && album.id > 0,
+                    };
+                    action = if matches!(page, MusicPage::Playlist(_)) {
+                        detail_ui::playlist_header(ui, &mut self.covers, view)
+                    } else {
+                        detail_ui::album_header_of(ui, &mut self.covers, view, kind)
+                    };
                 }
                 if let Some(DetailPage::Playlist(playlist)) = data
                     && let Some(description) = playlist.description.as_deref()
@@ -18467,6 +18508,7 @@ mod tests {
         app.details.insert(
             MusicPage::Playlist(album.clone()).detail_key().unwrap(),
             Arc::new(DetailPage::Playlist(crate::web_audio::AlbumPage {
+                kind: Default::default(),
                 album,
                 artists: Vec::new(),
                 year: None,
@@ -19378,6 +19420,7 @@ mod tests {
 
     fn search_test_results(ids: &[i64], next_offset: usize) -> crate::web_audio::SearchResults {
         crate::web_audio::SearchResults {
+            album_kinds: Default::default(),
             tracks: page(ids.len(), ids).items,
             artists: Vec::new(),
             artist_images: HashMap::new(),
@@ -20323,6 +20366,67 @@ mod tests {
     }
 
     #[test]
+    fn singles_and_eps_are_named_so_on_their_page_and_in_search() {
+        use crate::artist_releases::Kind;
+        let ctx = egui::Context::default();
+        let mut app = search_test_app(&ctx);
+        let album = |id: i64| AlbumRef {
+            id,
+            owner_id: -2000,
+            title: format!("Release {id}"),
+            access_key: None,
+            cover_url: None,
+        };
+        // Search tab cards say what each release is.
+        app.page = MusicPage::Search("query".into());
+        app.search.input = "query".into();
+        app.search.results_query = "query".into();
+        app.search.category = SearchCategory::Albums;
+        let mut results = search_test_results(&[], 0);
+        results.has_more = false;
+        results.albums = vec![album(1), album(2), album(3)];
+        results.album_kinds = HashMap::from([((-2000, 2), Kind::Single), ((-2000, 3), Kind::Ep)]);
+        app.search.results = Some(Arc::new(results));
+        let size = egui::vec2(1040.0, 720.0);
+        let mut frame = 0;
+        account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        let output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        for caption in ["Album", "Single", "EP"] {
+            assert!(
+                account_ui_text_rect(&output, caption).is_some(),
+                "{caption}"
+            );
+        }
+        // The release's page names its kind, from the page or, while it loads,
+        // from what the search already said.
+        for (id, data, kicker) in [
+            (2, Kind::Unknown, "SINGLE"),
+            (3, Kind::Ep, "EP"),
+            (1, Kind::Unknown, "ALBUM"),
+        ] {
+            app.page = MusicPage::Album(album(id));
+            let key = app.page.detail_key().unwrap();
+            app.details.insert(
+                key,
+                Arc::new(DetailPage::Album(crate::web_audio::AlbumPage {
+                    kind: data,
+                    album: album(id),
+                    artists: Vec::new(),
+                    year: Some(2025),
+                    description: None,
+                    creator: None,
+                    tracks: page(1, &[id]).items,
+                    total_tracks: Some(1),
+                    stats: Default::default(),
+                })),
+            );
+            account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+            let output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+            assert!(account_ui_text_rect(&output, kicker).is_some(), "{kicker}");
+        }
+    }
+
+    #[test]
     fn a_short_search_page_says_it_is_searching_and_a_full_one_does_not() {
         for (albums, short) in [(2, true), (90, false)] {
             let ctx = egui::Context::default();
@@ -20786,6 +20890,7 @@ mod tests {
         app.details.insert(
             key.clone(),
             Arc::new(DetailPage::Playlist(crate::web_audio::AlbumPage {
+                kind: Default::default(),
                 album: reference.clone(),
                 artists: Vec::new(),
                 year: None,
@@ -21075,6 +21180,7 @@ mod tests {
         app.details.insert(
             MusicPage::Album(album.clone()).detail_key().unwrap(),
             Arc::new(DetailPage::Album(crate::web_audio::AlbumPage {
+                kind: Default::default(),
                 album: album.clone(),
                 artists: vec![artist.clone()],
                 year: Some(2026),
@@ -21830,6 +21936,7 @@ mod tests {
             app.navigate_music(&ctx, target.clone());
             let key = app.page.detail_key().unwrap();
             let data = crate::web_audio::AlbumPage {
+                kind: Default::default(),
                 album,
                 artists: Vec::new(),
                 year: None,
@@ -22003,6 +22110,7 @@ mod tests {
         app.details.insert(
             MusicPage::Album(album.clone()).detail_key().unwrap(),
             Arc::new(DetailPage::Album(crate::web_audio::AlbumPage {
+                kind: Default::default(),
                 album: album.clone(),
                 artists: vec![artist.clone()],
                 year: Some(2026),

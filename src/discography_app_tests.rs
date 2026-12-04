@@ -28,6 +28,7 @@ fn album_page(release: &Release, titles: &[&str], first_id: i64) -> crate::web_a
         track.album = Some(release.album.clone());
     }
     crate::web_audio::AlbumPage {
+        kind: Default::default(),
         album: release.album.clone(),
         artists: Vec::new(),
         year: release.year,
@@ -242,6 +243,7 @@ fn a_release_growing_above_the_view_moves_the_view_with_it() {
     state.header = header;
     // Above the view: the view follows by the rows it gained.
     let page = crate::web_audio::AlbumPage {
+        kind: Default::default(),
         album: AlbumRef {
             id: 1,
             owner_id: 1,
