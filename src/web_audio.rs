@@ -2130,8 +2130,8 @@ impl WebAudioClient {
         // Tracks and artists go out first, together; albums and playlists
         // follow once they are back. VK takes three requests a second
         // (`vk_pace`), so the later two would wait for their turn anyway,
-        // and the first results (all the popup under the search field
-        // shows) are not held up by them.
+        // and the first results (the popup under the search field shows
+        // them while albums and playlists load) are not held up by them.
         let (tracks, artists) = thread::scope(|scope| {
             let artists = scope.spawn(|| section("audio.searchArtists", "12", 0));
             let tracks = section("audio.search", "100", 0);

@@ -33,32 +33,88 @@ fn library_app(ctx: &egui::Context) -> MusicApp {
     app
 }
 
-fn results() -> Arc<crate::web_audio::SearchResults> {
-    let mut tracks = page(3, &[11, 12, 13]).items;
-    for (track, title) in tracks
-        .iter_mut()
-        .zip(["Result one", "Result two", "Result three"])
-    {
-        track.title = title.into();
+const ORDINALS: [&str; 6] = ["one", "two", "three", "four", "five", "six"];
+
+fn album(id: i64, title: &str) -> AlbumRef {
+    AlbumRef {
+        id,
+        owner_id: -1,
+        title: title.into(),
+        access_key: None,
+        cover_url: None,
     }
+}
+
+/// Twenty-five tracks ("Result one", "Result two", "Result three", then
+/// "Result 4" and on), six artists and three albums and playlists.
+fn results() -> Arc<crate::web_audio::SearchResults> {
+    let ids: Vec<i64> = (11..36).collect();
+    let mut tracks = page(ids.len(), &ids).items;
+    for (index, track) in tracks.iter_mut().enumerate() {
+        track.title = match ORDINALS.get(index).filter(|_| index < 3) {
+            Some(ordinal) => format!("Result {ordinal}"),
+            None => format!("Result {}", index + 1),
+        };
+    }
+    let artist_names = ["First", "Second", "Third", "Fourth", "Fifth", "Sixth"];
     Arc::new(crate::web_audio::SearchResults {
         tracks,
-        artists: vec![
-            ArtistRef {
-                id: "100".into(),
-                name: "First Artist".into(),
-            },
-            ArtistRef {
-                id: "200".into(),
-                name: "Second Artist".into(),
-            },
-        ],
+        artists: artist_names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| ArtistRef {
+                id: format!("{}00", index + 1),
+                name: format!("{name} Artist"),
+            })
+            .collect(),
         artist_images: HashMap::new(),
-        albums: Vec::new(),
-        playlists: Vec::new(),
+        albums: (0..3)
+            .map(|index| album(100 + index, &format!("Album {}", ORDINALS[index as usize])))
+            .collect(),
+        playlists: (0..3)
+            .map(|index| crate::web_audio::UserPlaylist {
+                album: album(
+                    200 + index,
+                    &format!("Playlist {}", ORDINALS[index as usize]),
+                ),
+                kind: crate::web_audio::CollectionKind::Playlist,
+                byline: String::new(),
+                original: None,
+                subtitle: String::new(),
+                track_count: None,
+                can_add_tracks: false,
+            })
+            .collect(),
         has_more: false,
         next_offset: 0,
     })
+}
+
+/// Rolls the popup's list to its end.
+fn scroll_to_end(
+    ctx: &egui::Context,
+    app: &mut MusicApp,
+    tick: &mut u32,
+    over: egui::Pos2,
+) -> egui::FullOutput {
+    let wheel = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -6000.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+    };
+    account_ui_frame(
+        ctx,
+        app,
+        SIZE,
+        tick,
+        vec![egui::Event::PointerMoved(over), wheel],
+    );
+    let mut output = account_ui_frame(ctx, app, SIZE, tick, Vec::new());
+    for _ in 0..30 {
+        output = account_ui_frame(ctx, app, SIZE, tick, vec![egui::Event::PointerMoved(over)]);
+    }
+    output
 }
 
 /// Settles the window, clicks the search field and returns the field.
@@ -133,7 +189,7 @@ fn a_click_opens_the_popup_over_the_page_without_moving_it() {
 }
 
 #[test]
-fn the_popup_shows_two_tracks_and_one_artist_in_both_modes_and_the_page_stays() {
+fn the_popup_lists_tracks_artists_albums_and_playlists_in_both_modes_and_the_page_stays() {
     for search_on_enter in [false, true] {
         popup_results(search_on_enter);
     }
@@ -156,18 +212,53 @@ fn popup_results(search_on_enter: bool) {
     app.search.results_query = "res".into();
     let output = account_ui_frame(&ctx, &mut app, SIZE, &mut tick, Vec::new());
     let popup = app.search.popup_rect.unwrap();
-    let first = account_ui_text_rect(&output, "Result one").unwrap();
-    let second = account_ui_text_rect(&output, "Result two").unwrap();
-    let artist = account_ui_text_rect(&output, "First Artist").unwrap();
-    assert!(popup.contains_rect(first) && popup.contains_rect(second));
-    assert!(
-        popup.contains_rect(artist) && artist.top() > second.bottom(),
-        "{popup:?} {second:?} {artist:?}"
-    );
-    assert!(account_ui_text_rect(&output, "Result three").is_none());
-    assert!(account_ui_text_rect(&output, "Second Artist").is_none());
+    // Two tracks, two artists, two albums and two playlists, in that
+    // order, then the other tracks.
+    let order = [
+        "Result one",
+        "Result two",
+        "First Artist",
+        "Second Artist",
+        "Album one",
+        "Album two",
+        "Playlist one",
+        "Playlist two",
+        "Result three",
+    ];
+    let rects: Vec<egui::Rect> = order
+        .iter()
+        .map(|label| {
+            account_ui_text_rect(&output, label).unwrap_or_else(|| panic!("missing {label}"))
+        })
+        .collect();
+    for (pair, labels) in rects.windows(2).zip(order.windows(2)) {
+        assert!(pair[1].top() > pair[0].bottom(), "{labels:?} {pair:?}");
+    }
+    assert!(rects.iter().all(|rect| popup.contains_rect(*rect)));
+    assert!(account_ui_text_rect(&output, "Album three").is_none());
+    assert!(account_ui_text_rect(&output, "Playlist three").is_none());
+    // Each but the tracks says under its name what it is.
+    for (name, kind) in [
+        ("First Artist", "Artist"),
+        ("Album one", "Album"),
+        ("Playlist one", "Playlist"),
+    ] {
+        let name = account_ui_text_rect(&output, name).unwrap();
+        let below = account_ui_shapes(&output).into_iter().any(|shape| {
+            matches!(shape, egui::Shape::Text(text)
+            if text.galley.text() == kind && {
+                let rect = text.visual_bounding_rect();
+                rect.top() > name.bottom()
+                    && rect.top() - name.bottom() < 12.0
+                    && (rect.left() - name.left()).abs() < 2.0
+            })
+        });
+        assert!(below, "{kind} under {name:?}");
+    }
+    // The list is taller than the popup, which scrolls.
+    assert!(popup.height() <= 600.0 + 1.0, "{popup:?}");
     // A click on a track plays it and closes the popup.
-    account_ui_click(&ctx, &mut app, SIZE, &mut tick, first.center());
+    account_ui_click(&ctx, &mut app, SIZE, &mut tick, rects[0].center());
     assert_eq!(app.selected, Some((1, 11)));
     assert!(!app.search_popup_shown());
     assert!(app.page == MusicPage::Library);
@@ -178,6 +269,54 @@ fn popup_results(search_on_enter: bool) {
     account_ui_click(&ctx, &mut app, SIZE, &mut tick, artist.center());
     assert!(matches!(&app.page, MusicPage::Artist(artist) if artist.id == "100"));
     assert!(!app.search_popup_shown());
+}
+
+#[test]
+fn albums_and_playlists_open_from_the_popup() {
+    for (label, album_page) in [("Album two", true), ("Playlist one", false)] {
+        let ctx = egui::Context::default();
+        let mut app = library_app(&ctx);
+        let mut tick = 0;
+        open(&ctx, &mut app, &mut tick);
+        typed(&ctx, &mut app, &mut tick, "res");
+        app.search.results = Some(results());
+        app.search.results_query = "res".into();
+        let output = account_ui_frame(&ctx, &mut app, SIZE, &mut tick, Vec::new());
+        let row = account_ui_text_rect(&output, label).unwrap();
+        account_ui_click(&ctx, &mut app, SIZE, &mut tick, row.center());
+        if album_page {
+            assert!(matches!(&app.page, MusicPage::Album(album) if album.id == 101));
+        } else {
+            assert!(matches!(&app.page, MusicPage::Playlist(playlist) if playlist.id == 200));
+        }
+        assert!(!app.search_popup_shown());
+    }
+}
+
+#[test]
+fn twenty_more_tracks_and_five_artists_in_all_follow_the_top_block() {
+    let ctx = egui::Context::default();
+    let mut app = library_app(&ctx);
+    let mut tick = 0;
+    open(&ctx, &mut app, &mut tick);
+    typed(&ctx, &mut app, &mut tick, "res");
+    app.search.results = Some(results());
+    app.search.results_query = "res".into();
+    account_ui_frame(&ctx, &mut app, SIZE, &mut tick, Vec::new());
+    let popup = app.search.popup_rect.unwrap();
+    let output = scroll_to_end(&ctx, &mut app, &mut tick, popup.center());
+    // The last of the twenty is the twenty-second track; the rest of the
+    // five artists come after it.
+    let last = account_ui_text_rect(&output, "Result 22").expect("twenty more tracks");
+    assert!(account_ui_text_rect(&output, "Result 23").is_none());
+    let mut above = last;
+    for name in ["Third Artist", "Fourth Artist", "Fifth Artist"] {
+        let artist = account_ui_text_rect(&output, name).unwrap();
+        assert!(artist.top() > above.bottom(), "{name}");
+        assert!(popup.contains_rect(artist), "{name} {popup:?} {artist:?}");
+        above = artist;
+    }
+    assert!(account_ui_text_rect(&output, "Sixth Artist").is_none());
 }
 
 #[test]
@@ -291,9 +430,13 @@ fn the_popup_shows_tracks_and_artists_before_albums_and_playlists_arrive() {
     app.search.results_request = Some(request);
     let (sender, receiver) = mpsc::sync_channel(1);
     app.search.preview_receiver = Some(receiver);
-    sender.send(results().as_ref().clone()).unwrap();
+    let mut preview = results().as_ref().clone();
+    preview.albums.clear();
+    preview.playlists.clear();
+    sender.send(preview).unwrap();
     app.poll_search(&ctx);
-    // The first page is still on its way; its tracks and artist show.
+    // The first page is still on its way; its tracks and artists show,
+    // and the albums' and playlists' places wait.
     assert!(app.search.results_request.is_some());
     assert!(app.search.results.is_none());
     let output = account_ui_frame(&ctx, &mut app, SIZE, &mut tick, Vec::new());
@@ -301,6 +444,14 @@ fn the_popup_shows_tracks_and_artists_before_albums_and_playlists_arrive() {
     let track = account_ui_text_rect(&output, "Result one").unwrap();
     let artist = account_ui_text_rect(&output, "First Artist").unwrap();
     assert!(popup.contains_rect(track) && popup.contains_rect(artist));
+    assert!(account_ui_text_rect(&output, "No results found.").is_none());
+    let more = account_ui_text_rect(&output, "Result three").unwrap();
+    let second = account_ui_text_rect(&output, "Second Artist").unwrap();
+    // Four rows of places between the artists and the other tracks.
+    assert!(
+        more.top() - second.bottom() > 4.0 * 48.0,
+        "{second:?} {more:?}"
+    );
     // A preview for other text is not shown.
     app.search.preview.as_mut().unwrap().0 = "other".into();
     let output = account_ui_frame(&ctx, &mut app, SIZE, &mut tick, Vec::new());
