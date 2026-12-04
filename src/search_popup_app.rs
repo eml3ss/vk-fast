@@ -1,8 +1,8 @@
 //! The suggestions popup under the search field at the top of the window.
 //! It floats over the page without moving it: recent and popular searches
-//! while the field is empty, VK's suggestions while typing and, when the
-//! search runs without Enter, the first two tracks and the first artist of
-//! the same search the search page makes. Enter opens the search page.
+//! while the field is empty, VK's suggestions while typing and under them
+//! the first two tracks and the first artist of the same search the search
+//! page makes. Enter opens the search page.
 //! Queries never reach logs.
 use super::*;
 
@@ -32,11 +32,10 @@ enum Click {
 
 impl MusicApp {
     /// Screenshot builds only: the popup open over the page with typed
-    /// text, suggestions and the first results of the search without Enter.
+    /// text, suggestions and the first results.
     #[cfg(feature = "screenshot")]
     pub(super) fn search_popup_demo(&mut self) {
         let query = "night";
-        self.search_on_enter = false;
         self.search.input = query.into();
         self.search.popup = true;
         self.search.hints = ["night drive", "night city", "nightcall", "night sky"]
@@ -285,17 +284,6 @@ impl MusicApp {
                 self.search.selected_hint.filter(|_| fresh),
             )
             .map(Click::Query);
-        } else if self.search_on_enter {
-            muted_note(
-                ui,
-                language.text(
-                    "Нажмите Enter, чтобы найти музыку.",
-                    "Press Enter to search for music.",
-                ),
-            );
-        }
-        if self.search_on_enter {
-            return click;
         }
         if shown_hints {
             ui.add_space(2.0);

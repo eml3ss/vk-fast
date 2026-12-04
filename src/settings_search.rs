@@ -101,7 +101,7 @@ impl Query {
                 "интерфейс воспроизведение запускать трек треки щелчок щелчком клик кликом двойной двойным одинарный одинарным нажатие два раза мышь interface playback play track tracks single double click clicks mouse"
             }
             Setting::SearchOnEnter => {
-                "интерфейс поиск искать энтер enter ввод нажатие клавиша сразу при вводе текста interface search enter key press instant typing as you type подсказки окошко под строкой suggestions popup results under the field"
+                "интерфейс поиск искать энтер enter ввод нажатие клавиша сразу при вводе текста interface search enter key press instant typing as you type"
             }
             Setting::SearchLists => {
                 "интерфейс поиск история поиска недавние запросы популярные запросы подсказки список показывать скрыть очистить interface search history recent searches popular searches suggestions list show hide clear"

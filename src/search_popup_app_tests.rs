@@ -133,10 +133,16 @@ fn a_click_opens_the_popup_over_the_page_without_moving_it() {
 }
 
 #[test]
-fn without_enter_the_popup_shows_two_tracks_and_one_artist_and_the_page_stays() {
+fn the_popup_shows_two_tracks_and_one_artist_in_both_modes_and_the_page_stays() {
+    for search_on_enter in [false, true] {
+        popup_results(search_on_enter);
+    }
+}
+
+fn popup_results(search_on_enter: bool) {
     let ctx = egui::Context::default();
     let mut app = library_app(&ctx);
-    app.search_on_enter = false;
+    app.search_on_enter = search_on_enter;
     let mut tick = 0;
     let field = open(&ctx, &mut app, &mut tick);
     typed(&ctx, &mut app, &mut tick, "res");
@@ -175,7 +181,7 @@ fn without_enter_the_popup_shows_two_tracks_and_one_artist_and_the_page_stays() 
 }
 
 #[test]
-fn with_enter_the_popup_shows_suggestions_only_and_a_click_searches_it() {
+fn suggestions_stand_above_the_results_and_a_click_searches_it() {
     let ctx = egui::Context::default();
     let mut app = library_app(&ctx);
     app.search_on_enter = true;
@@ -189,9 +195,13 @@ fn with_enter_the_popup_shows_suggestions_only_and_a_click_searches_it() {
     app.search.results_query = "res".into();
     let output = account_ui_frame(&ctx, &mut app, SIZE, &mut tick, Vec::new());
     let hint = account_ui_text_rect(&output, "result hint").unwrap();
-    assert!(app.search.popup_rect.unwrap().contains_rect(hint));
-    assert!(account_ui_text_rect(&output, "Result one").is_none());
-    assert!(account_ui_text_rect(&output, "First Artist").is_none());
+    let popup = app.search.popup_rect.unwrap();
+    assert!(popup.contains_rect(hint));
+    // With Enter too, the first results stand under the suggestions.
+    let track = account_ui_text_rect(&output, "Result one").unwrap();
+    let artist = account_ui_text_rect(&output, "First Artist").unwrap();
+    assert!(popup.contains_rect(track) && popup.contains_rect(artist));
+    assert!(track.top() > hint.bottom() && artist.top() > track.bottom());
     account_ui_click(&ctx, &mut app, SIZE, &mut tick, hint.center());
     assert!(matches!(&app.page, MusicPage::Search(query) if query == "result hint"));
     assert!(!app.search.popup);

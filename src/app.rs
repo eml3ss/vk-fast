@@ -5581,9 +5581,9 @@ impl MusicApp {
                 return;
             }
             self.search.hints_due = None;
-            if !self.search_on_enter && !on_search {
-                // Without Enter, the popup shows the first results under the
-                // suggestions: the search the page would make, after the
+            if !on_search {
+                // The popup shows the first results under the suggestions,
+                // Enter or not: the search the page would make, after the
                 // same pause in typing.
                 if self.search.results_query != query {
                     if let Some(cached) = self.search.cache.get(&query).cloned() {
@@ -13016,8 +13016,8 @@ impl MusicApp {
                     }
                     ui.label(
                         RichText::new(t(
-                            "Выключено — первые результаты появляются под строкой поиска прямо при вводе.",
-                            "Off: the first results appear under the search field as you type.",
+                            "Выключено — на странице «Поиск» поиск начинается сразу при вводе текста.",
+                            "Off: on the Search page, search starts as you type.",
                         ))
                         .small()
                         .color(theme::muted()),
