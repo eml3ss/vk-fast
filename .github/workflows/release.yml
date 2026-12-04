@@ -131,7 +131,19 @@ jobs:
           # bubblewrap needs unprivileged user namespaces, which Ubuntu 24.04
           # restricts by default.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          # Added from the repository and its key rather than flathub.flatpakrepo:
+          # that file once redirected to itself and stopped the build.
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/flathub.gpg" https://dl.flathub.org/repo/flathub.gpg
+          flatpak remote-add --user --if-not-exists --gpg-import="$RUNNER_TEMP/flathub.gpg" \
+            flathub https://dl.flathub.org/repo/
+          # When Flathub's own CDN fails (it once looped its files back to
+          # themselves), its SJTU mirror stands in; Flathub's key still checks
+          # everything it serves.
+          if ! timeout 120 flatpak remote-ls --user --runtime flathub > /dev/null; then
+            echo "Flathub does not answer; using its SJTU mirror"
+            flatpak remote-modify --user --url=https://mirror.sjtu.edu.cn/flathub/ flathub
+            timeout 300 flatpak remote-ls --user --runtime flathub > /dev/null
+          fi
       - name: Check desktop entry and metainfo
         run: |
           desktop-file-validate flatpak/io.github.eml3ss.VkFast.desktop
@@ -162,7 +174,9 @@ jobs:
       - name: Check that the Flatpak starts
         run: |
           ls -l dist
-          flatpak install --user -y --noninteractive dist/VK-Fast-*-linux-x86_64.flatpak
+          # The runtime is already installed for the build; --no-deps keeps the
+          # install from fetching the bundle's flathub.flatpakrepo again.
+          flatpak install --user -y --noninteractive --no-deps dist/VK-Fast-*-linux-x86_64.flatpak
           flatpak run io.github.eml3ss.VkFast --help
           # The VK client's TLS verifies a real certificate inside the sandbox.
           flatpak run io.github.eml3ss.VkFast --check-tls
