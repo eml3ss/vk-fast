@@ -258,3 +258,144 @@ fn escape_and_a_click_elsewhere_close_the_popup() {
     assert!(!app.search_popup_shown());
     assert!(app.page == MusicPage::Library);
 }
+
+/// A search request that never answers, as if still on its way to VK, and
+/// the end that would answer it.
+fn pending(
+    app: &MusicApp,
+    query: &str,
+) -> (
+    SearchRequest<crate::web_audio::SearchResults>,
+    mpsc::SyncSender<Result<crate::web_audio::SearchResults, WebAudioError>>,
+) {
+    let (sender, receiver) = mpsc::sync_channel(1);
+    let request = SearchRequest {
+        owner: 42,
+        query: query.into(),
+        offset: 0,
+        generation: app.search.generation,
+        canceled: Arc::new(AtomicBool::new(false)),
+        receiver,
+    };
+    (request, sender)
+}
+
+#[test]
+fn the_popup_shows_tracks_and_artists_before_albums_and_playlists_arrive() {
+    let ctx = egui::Context::default();
+    let mut app = library_app(&ctx);
+    let mut tick = 0;
+    open(&ctx, &mut app, &mut tick);
+    typed(&ctx, &mut app, &mut tick, "res");
+    let (request, _answer) = pending(&app, "res");
+    app.search.results_request = Some(request);
+    let (sender, receiver) = mpsc::sync_channel(1);
+    app.search.preview_receiver = Some(receiver);
+    sender.send(results().as_ref().clone()).unwrap();
+    app.poll_search(&ctx);
+    // The first page is still on its way; its tracks and artist show.
+    assert!(app.search.results_request.is_some());
+    assert!(app.search.results.is_none());
+    let output = account_ui_frame(&ctx, &mut app, SIZE, &mut tick, Vec::new());
+    let popup = app.search.popup_rect.unwrap();
+    let track = account_ui_text_rect(&output, "Result one").unwrap();
+    let artist = account_ui_text_rect(&output, "First Artist").unwrap();
+    assert!(popup.contains_rect(track) && popup.contains_rect(artist));
+    // A preview for other text is not shown.
+    app.search.preview.as_mut().unwrap().0 = "other".into();
+    let output = account_ui_frame(&ctx, &mut app, SIZE, &mut tick, Vec::new());
+    assert!(account_ui_text_rect(&output, "Result one").is_none());
+}
+
+#[test]
+fn enter_keeps_the_popups_search_on_its_way_instead_of_starting_again() {
+    let ctx = egui::Context::default();
+    let mut app = library_app(&ctx);
+    app.search.input = "query".into();
+    let (request, _answer) = pending(&app, "query");
+    let canceled = request.canceled.clone();
+    app.search.results_request = Some(request);
+    app.submit_search(&ctx, "query".into());
+    let kept = app
+        .search
+        .results_request
+        .as_ref()
+        .expect("still on its way");
+    assert!(Arc::ptr_eq(&kept.canceled, &canceled));
+    assert!(!canceled.load(Ordering::Acquire));
+    // Its answer still counts after Enter.
+    assert_eq!(kept.generation, app.search.generation);
+    assert!(matches!(&app.page, MusicPage::Search(query) if query == "query"));
+
+    // A search for other text is dropped.
+    app.search.input = "next".into();
+    app.search.edit();
+    let (request, _next_answer) = pending(&app, "next");
+    let canceled = request.canceled.clone();
+    app.search.results_request = Some(request);
+    app.submit_search(&ctx, "different".into());
+    assert!(canceled.load(Ordering::Acquire));
+}
+
+#[test]
+fn enter_shows_a_fresh_first_page_without_asking_vk_again() {
+    let ctx = egui::Context::default();
+    let mut app = library_app(&ctx);
+    app.demo = false;
+    // Unverified, so nothing reaches VK.
+    app.session.as_mut().unwrap().music = Some(
+        WebAudioClient::new(vec![SessionCookie {
+            domain: ".vk.ru".into(),
+            path: "/".into(),
+            name: "remixsid".into(),
+            value: "synthetic-session".into(),
+            secure: true,
+            expires_unix: None,
+        }])
+        .unwrap(),
+    );
+    app.library.offset = 100;
+    assert!(app.search_ready());
+    let found = results();
+    app.search.cache.insert("query".into(), found.clone());
+    app.search.fetched = Some(("query".into(), Instant::now()));
+    app.submit_search(&ctx, "query".into());
+    assert!(app.search.results_request.is_none(), "fresh: no new search");
+    assert!(Arc::ptr_eq(app.search.results.as_ref().unwrap(), &found));
+    // Older than a minute, it is searched again.
+    app.page = MusicPage::Library;
+    app.search.results_query.clear();
+    app.search.fetched = Some(("query".into(), Instant::now() - SEARCH_FRESH * 2));
+    app.submit_search(&ctx, "query".into());
+    assert!(app.search.results_request.is_some());
+    app.search.cancel_requests();
+}
+
+#[test]
+fn the_magnifier_searches_what_is_typed_and_does_nothing_over_an_empty_field() {
+    let ctx = egui::Context::default();
+    let mut app = library_app(&ctx);
+    let mut tick = 0;
+    let mut output = account_ui_frame(&ctx, &mut app, SIZE, &mut tick, Vec::new());
+    for _ in 0..3 {
+        output = account_ui_frame(&ctx, &mut app, SIZE, &mut tick, Vec::new());
+    }
+    let hint = account_ui_text_rect(&output, FIELD_HINT).unwrap();
+    // The magnifier opens the field, 12 points in.
+    let field = app.search.popup_anchor.unwrap();
+    let magnifier = egui::pos2(field.left() + 12.0 + 9.0, field.center().y);
+    assert!(magnifier.x < hint.left());
+    account_ui_click(&ctx, &mut app, SIZE, &mut tick, magnifier);
+    assert!(
+        app.page == MusicPage::Library,
+        "an empty field searches nothing"
+    );
+    account_ui_click(&ctx, &mut app, SIZE, &mut tick, hint.center());
+    typed(&ctx, &mut app, &mut tick, "query");
+    // egui hit-tests by last frame's widgets: the magnifier became a button
+    // in the frame after the text came.
+    account_ui_frame(&ctx, &mut app, SIZE, &mut tick, Vec::new());
+    account_ui_click(&ctx, &mut app, SIZE, &mut tick, magnifier);
+    assert!(matches!(&app.page, MusicPage::Search(query) if query == "query"));
+    assert!(!app.search_popup_shown());
+}

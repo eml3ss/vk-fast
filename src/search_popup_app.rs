@@ -79,6 +79,21 @@ impl MusicApp {
         })
     }
 
+    /// The results the popup shows for `query`: the whole first page once
+    /// it has come, its tracks and artists before that.
+    fn search_popup_results(&self, query: &str) -> Option<Arc<crate::web_audio::SearchResults>> {
+        if self.search.results_query == query
+            && let Some(results) = &self.search.results
+        {
+            return Some(results.clone());
+        }
+        self.search
+            .preview
+            .as_ref()
+            .filter(|(previewed, _)| previewed == query)
+            .map(|(_, results)| results.clone())
+    }
+
     pub(super) fn search_popup(&mut self, ctx: &egui::Context) {
         let anchor = self.search.popup_anchor.filter(|rect| rect.is_positive());
         let Some(anchor) = anchor.filter(|_| self.search_popup_shown()) else {
@@ -174,9 +189,7 @@ impl MusicApp {
                     // The track plays on in the search's results, as from
                     // the search page.
                     let tracks = self
-                        .search
-                        .results
-                        .as_ref()
+                        .search_popup_results(&query)
                         .map(|results| results.tracks.clone());
                     self.play_from_add_tracks(ctx, key, tracks, format!("search:{query}"));
                 }
@@ -290,11 +303,7 @@ impl MusicApp {
             ui.separator();
             ui.add_space(2.0);
         }
-        let results = self
-            .search
-            .results
-            .clone()
-            .filter(|_| self.search.results_query == query);
+        let results = self.search_popup_results(&query);
         if let Some(results) = results {
             if results.tracks.is_empty() && results.artists.is_empty() {
                 muted_note(ui, language.text("Ничего не найдено.", "No results found."));

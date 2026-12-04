@@ -2067,11 +2067,25 @@ impl WebAudioClient {
         offset: usize,
         canceled: &AtomicBool,
     ) -> Result<SearchResults, WebAudioError> {
+        self.search_with_preview(owner, query, offset, canceled, &|_| {})
+    }
+
+    /// The same search, handing the found tracks and artists to `preview`
+    /// as soon as both are back, before albums and playlists are asked for.
+    pub fn search_with_preview(
+        &self,
+        owner: i64,
+        query: &str,
+        offset: usize,
+        canceled: &AtomicBool,
+        preview: &(dyn Fn(SearchResults) + Sync),
+    ) -> Result<SearchResults, WebAudioError> {
         self.search_request(
             owner,
             query,
             offset,
             canceled,
+            preview,
             |generation, method, params| {
                 self.detail_request(owner, generation, method, params, canceled)
             },
@@ -2084,6 +2098,7 @@ impl WebAudioClient {
         query: &str,
         offset: usize,
         canceled: &AtomicBool,
+        preview: &(dyn Fn(SearchResults) + Sync),
         request: impl Fn(u64, &'static str, Vec<(&'static str, String)>) -> Result<Value, WebAudioError>
         + Sync,
     ) -> Result<SearchResults, WebAudioError> {
@@ -2109,17 +2124,18 @@ impl WebAudioClient {
             self.commit_home_streams(owner, generation, streams, canceled)?;
             return Ok(page);
         }
-        // Like VK's own search page, the sections load at the same time
-        // instead of one after another.
-        let (tracks, artists, albums, playlists) = thread::scope(|scope| {
+        let join = |handle: thread::ScopedJoinHandle<'_, Result<Value, WebAudioError>>| {
+            handle.join().unwrap_or(Err(WebAudioError::Network))
+        };
+        // Tracks and artists go out first, together; albums and playlists
+        // follow once they are back. VK takes three requests a second
+        // (`vk_pace`), so the later two would wait for their turn anyway,
+        // and the first results (all the popup under the search field
+        // shows) are not held up by them.
+        let (tracks, artists) = thread::scope(|scope| {
             let artists = scope.spawn(|| section("audio.searchArtists", "12", 0));
-            let albums = scope.spawn(|| section("audio.searchAlbums", "12", 0));
-            let playlists = scope.spawn(|| section("audio.searchPlaylists", "20", 0));
             let tracks = section("audio.search", "100", 0);
-            let join = |handle: thread::ScopedJoinHandle<'_, Result<Value, WebAudioError>>| {
-                handle.join().unwrap_or(Err(WebAudioError::Network))
-            };
-            (tracks, join(artists), join(albums), join(playlists))
+            (tracks, join(artists))
         });
         let (mut page, streams) = parse_search_tracks(&tracks?, 0)?;
         // Artists, albums and playlists only add to the found tracks: one of
@@ -2127,13 +2143,25 @@ impl WebAudioClient {
         if let Some(artists) = search_section(artists, parse_search_artists)? {
             (page.artists, page.artist_images) = artists;
         }
+        // The tracks are playable from the preview already.
+        self.commit_home_streams(owner, generation, streams, canceled)?;
+        preview(page.clone());
+        if canceled.load(Ordering::Acquire) {
+            return Err(WebAudioError::Canceled);
+        }
+        let (albums, playlists) = thread::scope(|scope| {
+            let albums = scope.spawn(|| section("audio.searchAlbums", "12", 0));
+            let playlists = section("audio.searchPlaylists", "20", 0);
+            (join(albums), playlists)
+        });
         if let Some(albums) = search_section(albums, parse_search_albums)? {
             page.albums = albums;
         }
         if let Some(playlists) = search_section(playlists, parse_search_playlists)? {
             page.playlists = playlists;
         }
-        self.commit_home_streams(owner, generation, streams, canceled)?;
+        // Still the same account and session as when the search began.
+        self.commit_home_streams(owner, generation, HashMap::new(), canceled)?;
         Ok(page)
     }
 
@@ -11269,7 +11297,7 @@ mod search_tests {
         });
         let canceled = AtomicBool::new(false);
         let calls = Mutex::new(Vec::new());
-        let first=client.search_request(42,"  query  ",0,&canceled,|_,method,params|{
+        let first=client.search_request(42,"  query  ",0,&canceled,&|_|{},|_,method,params|{
             calls.lock().unwrap().push(method);
             assert!(params.contains(&("q","query".into())));
             assert!(params.contains(&("offset","0".into())));
@@ -11304,7 +11332,7 @@ mod search_tests {
         );
         let next_calls = std::sync::atomic::AtomicUsize::new(0);
         let next = client
-            .search_request(42, "query", 100, &canceled, |_, method, params| {
+            .search_request(42, "query", 100, &canceled, &|_| {}, |_, method, params| {
                 next_calls.fetch_add(1, Ordering::Relaxed);
                 assert_eq!(method, "audio.search");
                 assert!(params.contains(&("offset", "100".into())));
@@ -11323,6 +11351,78 @@ mod search_tests {
     }
 
     #[test]
+    fn a_search_previews_tracks_and_artists_before_asking_for_albums_and_playlists() {
+        let client = WebAudioClient::new(vec![SessionCookie {
+            domain: "vk.ru".into(),
+            path: "/".into(),
+            name: "remixsid".into(),
+            value: "synthetic".into(),
+            secure: true,
+            expires_unix: None,
+        }])
+        .unwrap();
+        client.accept_profile(42).unwrap();
+        let canceled = AtomicBool::new(false);
+        let events = Mutex::new(Vec::new());
+        let previews = Mutex::new(Vec::new());
+        let found = client
+            .search_request(
+                42,
+                "query",
+                0,
+                &canceled,
+                &|page| {
+                    events.lock().unwrap().push("preview");
+                    previews.lock().unwrap().push(page);
+                },
+                |_, method, _| {
+                    events.lock().unwrap().push(method);
+                    match method {
+                        "audio.search" => Ok(json!({"count":1,"items":[track(1)]})),
+                        "audio.searchArtists" => {
+                            Ok(json!({"items":[{"id":"artist-1","name":"Synthetic artist"}]}))
+                        }
+                        "audio.searchPlaylists" => Ok(json!({"items":[
+                            {"owner_id":-77,"id":10,"title":"Synthetic playlist"}
+                        ]})),
+                        _ => Ok(json!({"items":[]})),
+                    }
+                },
+            )
+            .unwrap();
+        let events = events.into_inner().unwrap();
+        let preview_at = events.iter().position(|event| *event == "preview").unwrap();
+        let mut first = events[..preview_at].to_vec();
+        first.sort_unstable();
+        assert_eq!(first, ["audio.search", "audio.searchArtists"]);
+        let mut rest = events[preview_at + 1..].to_vec();
+        rest.sort_unstable();
+        assert_eq!(rest, ["audio.searchAlbums", "audio.searchPlaylists"]);
+        let previews = previews.into_inner().unwrap();
+        assert_eq!(previews.len(), 1);
+        assert_eq!(previews[0].tracks.len(), 1);
+        assert_eq!(previews[0].artists.len(), found.artists.len());
+        assert!(previews[0].playlists.is_empty());
+        assert_eq!(found.playlists.len(), 1);
+        // The tracks are playable as soon as they are previewed.
+        assert!(!client.state.lock().unwrap().streams.is_empty());
+
+        // Later pages have only tracks and no preview.
+        let paged = AtomicBool::new(false);
+        client
+            .search_request(
+                42,
+                "query",
+                100,
+                &canceled,
+                &|_| paged.store(true, Ordering::Relaxed),
+                |_, _, _| Ok(json!({"count":101,"items":[track(2)]})),
+            )
+            .unwrap();
+        assert!(!paged.load(Ordering::Relaxed));
+    }
+
+    #[test]
     fn stale_search_cannot_commit_tracks_but_a_failed_extra_section_keeps_them() {
         let client = WebAudioClient::new(vec![SessionCookie {
             domain: "vk.ru".into(),
@@ -11335,29 +11435,45 @@ mod search_tests {
         .unwrap();
         client.accept_profile(42).unwrap();
         let canceled = AtomicBool::new(false);
-        let stale = client.search_request(42, "query", 0, &canceled, |_, method, _| match method {
-            "audio.search" => Ok(json!({"count":1,"items":[track(1)]})),
-            "audio.searchPlaylists" => {
-                client.state.lock().unwrap().generation += 1;
-                Ok(json!({"items":[]}))
-            }
-            _ => Ok(json!({"items":[]})),
-        });
+        let stale =
+            client.search_request(
+                42,
+                "query",
+                0,
+                &canceled,
+                &|_| {},
+                |_, method, _| match method {
+                    "audio.search" => Ok(json!({"count":1,"items":[track(1)]})),
+                    // Before the tracks' links are kept.
+                    "audio.searchArtists" => {
+                        client.state.lock().unwrap().generation += 1;
+                        Ok(json!({"items":[]}))
+                    }
+                    _ => Ok(json!({"items":[]})),
+                },
+            );
         assert!(matches!(stale, Err(WebAudioError::Unverified)));
         assert!(client.state.lock().unwrap().streams.is_empty());
 
         client.accept_profile(42).unwrap();
         let found = client
-            .search_request(42, "query", 0, &canceled, |_, method, _| match method {
-                // One malformed track and one odd playlist are skipped.
-                "audio.search" => Ok(json!({"count":2,"items":[track(1), {"id":"bad"}]})),
-                "audio.searchArtists" => Err(WebAudioError::Timeout),
-                "audio.searchAlbums" => Ok(json!({"unexpected":true})),
-                _ => Ok(json!({"items":[
-                    {"owner_id":-77,"id":9,"title":""},
-                    {"owner_id":-77,"id":10,"title":"Kept playlist"}
-                ]})),
-            })
+            .search_request(
+                42,
+                "query",
+                0,
+                &canceled,
+                &|_| {},
+                |_, method, _| match method {
+                    // One malformed track and one odd playlist are skipped.
+                    "audio.search" => Ok(json!({"count":2,"items":[track(1), {"id":"bad"}]})),
+                    "audio.searchArtists" => Err(WebAudioError::Timeout),
+                    "audio.searchAlbums" => Ok(json!({"unexpected":true})),
+                    _ => Ok(json!({"items":[
+                        {"owner_id":-77,"id":9,"title":""},
+                        {"owner_id":-77,"id":10,"title":"Kept playlist"}
+                    ]})),
+                },
+            )
             .unwrap();
         assert_eq!(found.tracks.len(), 1);
         assert_eq!(found.next_offset, 2);
@@ -11366,10 +11482,17 @@ mod search_tests {
         assert_eq!(found.playlists[0].album.id, 10);
 
         let expired =
-            client.search_request(42, "query", 0, &canceled, |_, method, _| match method {
-                "audio.searchAlbums" => Err(WebAudioError::TokenExpired),
-                _ => Ok(json!({"items":[]})),
-            });
+            client.search_request(
+                42,
+                "query",
+                0,
+                &canceled,
+                &|_| {},
+                |_, method, _| match method {
+                    "audio.searchAlbums" => Err(WebAudioError::TokenExpired),
+                    _ => Ok(json!({"items":[]})),
+                },
+            );
         assert!(matches!(expired, Err(WebAudioError::TokenExpired)));
     }
 

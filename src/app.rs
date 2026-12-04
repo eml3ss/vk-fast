@@ -585,8 +585,18 @@ struct SearchState {
     category: SearchCategory,
     swipe: search_swipe::Swipe,
     results_request: Option<SearchRequest<crate::web_audio::SearchResults>>,
+    /// The tracks and artists of the search on its way, which arrive before
+    /// its albums and playlists: the popup shows them at once.
+    preview: Option<(String, Arc<crate::web_audio::SearchResults>)>,
+    preview_receiver: Option<mpsc::Receiver<crate::web_audio::SearchResults>>,
+    /// The last complete first page and when it came: Enter on the same
+    /// query soon after shows it without asking VK again.
+    fetched: Option<(String, Instant)>,
     cache: HashMap<String, Arc<crate::web_audio::SearchResults>>,
 }
+
+/// How long a search's first page counts as fresh for Enter.
+const SEARCH_FRESH: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum SearchCategory {
@@ -604,6 +614,7 @@ impl SearchState {
         self.generation = self.generation.wrapping_add(1);
         self.hints_request = None;
         self.results_request = None;
+        self.preview_receiver = None;
         if !self.hints.is_empty() {
             self.stale_hints = std::mem::take(&mut self.hints);
         }
@@ -621,6 +632,7 @@ impl SearchState {
         self.popular_request = None;
         self.hints_request = None;
         self.results_request = None;
+        self.preview_receiver = None;
         self.hints_due = None;
         if self.popular.is_empty() && self.popular_error.is_none() {
             self.popular_requested = false;
@@ -5501,16 +5513,39 @@ impl MusicApp {
     fn submit_search(&mut self, ctx: &egui::Context, query: String) {
         let query = query.trim().chars().take(512).collect::<String>();
         self.remember_search(&query);
+        // The popup's search for this very query, still on its way, carries
+        // on instead of starting again.
+        let in_flight = self
+            .search
+            .results_request
+            .take()
+            .filter(|request| request.query == query && request.offset == 0);
+        let preview = self.search.preview_receiver.take();
         self.search.input = query.clone();
         self.search.edit();
+        if let Some(mut request) = in_flight {
+            request.generation = self.search.generation;
+            self.search.results_request = Some(request);
+            self.search.preview_receiver = preview;
+        }
         self.page = MusicPage::Search(query.clone());
         self.scrolling.stop();
         if self.search.results_query != query {
             self.search.results = self.search.cache.get(&query).cloned();
         }
+        let fresh = self.search.results.is_some()
+            && self
+                .search
+                .fetched
+                .as_ref()
+                .is_some_and(|(fetched, at)| fetched == &query && at.elapsed() < SEARCH_FRESH);
         self.search.results_query = query;
         self.search.category = SearchCategory::All;
-        if !self.search.input.is_empty() && self.search_ready() {
+        if !self.search.input.is_empty()
+            && self.search_ready()
+            && self.search.results_request.is_none()
+            && !fresh
+        {
             self.start_search_results(ctx, 0);
         }
         ctx.request_repaint();
@@ -5526,10 +5561,20 @@ impl MusicApp {
         }
         self.search.results_error = None;
         let worker_query = query.clone();
+        // The first page's tracks and artists arrive ahead of the rest.
+        let (preview_sender, preview_receiver) = mpsc::sync_channel(1);
+        let repaint = self.repaint_target.with_context(ctx);
         match self.spawn_search(ctx, query, offset, move |client, owner, cancel| {
-            client.search(owner, &worker_query, offset, cancel)
+            client.search_with_preview(owner, &worker_query, offset, cancel, &|page| {
+                if preview_sender.try_send(page).is_ok() {
+                    repaint.request_repaint();
+                }
+            })
         }) {
-            Ok(request) => self.search.results_request = Some(request),
+            Ok(request) => {
+                self.search.results_request = Some(request);
+                self.search.preview_receiver = (offset == 0).then_some(preview_receiver);
+            }
             Err(error) => {
                 self.search.failed_offset = offset;
                 self.search.results_error = Some(error);
@@ -5581,19 +5626,7 @@ impl MusicApp {
                 return;
             }
             self.search.hints_due = None;
-            if !on_search {
-                // The popup shows the first results under the suggestions,
-                // Enter or not: the search the page would make, after the
-                // same pause in typing.
-                if self.search.results_query != query {
-                    if let Some(cached) = self.search.cache.get(&query).cloned() {
-                        self.search.results = Some(cached);
-                        self.search.results_query = query.clone();
-                    } else {
-                        self.start_search_results(ctx, 0);
-                    }
-                }
-            } else if !self.search_on_enter {
+            if on_search && !self.search_on_enter {
                 // On the search page itself, a pause in typing searches there.
                 self.page = MusicPage::Search(query.clone());
                 if self.search.results_query != query {
@@ -5604,13 +5637,27 @@ impl MusicApp {
                 self.start_search_results(ctx, 0);
                 return;
             }
+            // Suggestions go out first: with VK's three requests a second
+            // (`vk_pace`) they share the first second with the search's
+            // tracks and artists, ahead of its albums and playlists.
             self.search.hints_for = query.clone();
             let worker_query = query.clone();
-            match self.spawn_search(ctx, query, 0, move |client, owner, cancel| {
+            match self.spawn_search(ctx, query.clone(), 0, move |client, owner, cancel| {
                 client.search_hints(owner, &worker_query, cancel)
             }) {
                 Ok(request) => self.search.hints_request = Some(request),
                 Err(error) => self.search.hints_error = Some(error),
+            }
+            if !on_search && self.search.results_query != query {
+                // The popup shows the first results under the suggestions,
+                // Enter or not: the search the page would make, after the
+                // same pause in typing.
+                if let Some(cached) = self.search.cache.get(&query).cloned() {
+                    self.search.results = Some(cached);
+                    self.search.results_query = query;
+                } else {
+                    self.start_search_results(ctx, 0);
+                }
             }
         }
     }
@@ -5657,6 +5704,17 @@ impl MusicApp {
                 }
                 Err(WebAudioError::Canceled) => {}
                 Err(error) => self.search.hints_error = Some(error),
+            }
+        }
+        if let Some(receiver) = &self.search.preview_receiver
+            && let Ok(page) = receiver.try_recv()
+        {
+            self.search.preview_receiver = None;
+            if let Some(request) = &self.search.results_request
+                && request.generation == self.search.generation
+                && request.query == self.search.input.trim()
+            {
+                self.search.preview = Some((request.query.clone(), Arc::new(page)));
             }
         }
         if let Some((request, result)) = search_reply(&mut self.search.results_request)
@@ -5716,6 +5774,10 @@ impl MusicApp {
                     self.search.results_query = request.query.clone();
                     self.search.results_error = None;
                     self.search.failed_offset = 0;
+                    self.search.preview_receiver = None;
+                    if request.offset == 0 {
+                        self.search.fetched = Some((request.query.clone(), Instant::now()));
+                    }
                 }
                 Err(error @ WebAudioError::WrongAccount) => {
                     self.reset();

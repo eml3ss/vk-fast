@@ -73,7 +73,40 @@ pub fn input(ui: &mut egui::Ui, query: &mut String, language: Language) -> Searc
             ui.spacing_mut().interact_size.y = 24.0;
             ui.spacing_mut().item_spacing.x = INPUT_ICON_GAP;
             ui.horizontal(|ui| {
-                icons::show(ui, Icon::Search, theme::muted(), INPUT_ICON_SIZE);
+                // The magnifier searches what is typed, like Enter; over an
+                // empty field it stays a plain icon.
+                let typed = !query.trim().is_empty();
+                let (icon_rect, icon) = ui.allocate_exact_size(
+                    egui::vec2(INPUT_ICON_SIZE, INPUT_ICON_SIZE),
+                    if typed {
+                        Sense::click()
+                    } else {
+                        Sense::hover()
+                    },
+                );
+                let search_label = language.text("Искать", "Search");
+                icons::paint(
+                    ui.painter(),
+                    icon_rect,
+                    Icon::Search,
+                    if typed && icon.hovered() {
+                        ui.visuals().text_color()
+                    } else {
+                        theme::muted()
+                    },
+                );
+                let icon_clicked = typed && {
+                    icon.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::WidgetType::Button,
+                            ui.is_enabled(),
+                            search_label,
+                        )
+                    });
+                    icon.on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(search_label)
+                        .clicked()
+                };
                 let show_clear = !query.is_empty();
                 let width = (ui.available_width() - if show_clear { 32.0 } else { 0.0 }).max(0.0);
                 let edit = ui.add(
@@ -90,6 +123,9 @@ pub fn input(ui: &mut egui::Ui, query: &mut String, language: Language) -> Searc
                 state.lost_focus = edit.lost_focus();
                 state.submitted = (edit.has_focus() || edit.lost_focus())
                     && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                if icon_clicked {
+                    state.submitted = true;
+                }
                 if show_clear {
                     let (rect, clear) =
                         ui.allocate_exact_size(egui::vec2(24.0, 24.0), Sense::click());
