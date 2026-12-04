@@ -55,11 +55,16 @@ pub struct SearchInput {
     pub changed: bool,
     pub submitted: bool,
     pub focused: bool,
+    /// Clicked or newly focused: the suggestions popup opens under it.
+    pub opened: bool,
+    pub lost_focus: bool,
+    /// The whole field, which the popup hangs under.
+    pub rect: Option<egui::Rect>,
 }
 
 pub fn input(ui: &mut egui::Ui, query: &mut String, language: Language) -> SearchInput {
     let mut state = SearchInput::default();
-    egui::Frame::new()
+    let frame = egui::Frame::new()
         .fill(theme::surface())
         .corner_radius(8)
         .inner_margin(egui::Margin::symmetric(INPUT_PADDING_X, 7))
@@ -81,6 +86,8 @@ pub fn input(ui: &mut egui::Ui, query: &mut String, language: Language) -> Searc
                 );
                 state.changed = edit.changed();
                 state.focused = edit.has_focus();
+                state.opened = edit.clicked() || edit.gained_focus();
+                state.lost_focus = edit.lost_focus();
                 state.submitted = (edit.has_focus() || edit.lost_focus())
                     && ui.input(|input| input.key_pressed(egui::Key::Enter));
                 if show_clear {
@@ -108,11 +115,13 @@ pub fn input(ui: &mut egui::Ui, query: &mut String, language: Language) -> Searc
                         state.changed = true;
                         state.submitted = false;
                         state.focused = true;
+                        state.lost_focus = false;
                         edit.request_focus();
                     }
                 }
             });
         });
+    state.rect = Some(frame.response.rect);
     state
 }
 

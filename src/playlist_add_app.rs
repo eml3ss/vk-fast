@@ -524,7 +524,8 @@ impl MusicApp {
         close || modal.should_close()
     }
 
-    fn play_from_add_tracks(
+    /// Plays `key` from `tracks` (My music when `None`) as the queue `origin`.
+    pub(super) fn play_from_add_tracks(
         &mut self,
         ctx: &egui::Context,
         key: (i64, i64),

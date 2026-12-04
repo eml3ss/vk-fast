@@ -206,6 +206,7 @@ impl MusicApp {
                     (self.playlist_create_form.is_some(), "new playlist"),
                     (self.playlist_controls.has_modal(), "playlist edit"),
                     (self.audio_upload.has_modal(), "upload"),
+                    (self.search_popup_shown(), "search popup"),
                 ]
                 .into_iter()
                 .filter_map(|(open, name)| open.then_some(name))

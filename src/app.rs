@@ -61,6 +61,8 @@ mod recommendations_app;
 mod row_drag;
 #[path = "screen_cache_app.rs"]
 mod screen_cache_app;
+#[path = "search_popup_app.rs"]
+mod search_popup_app;
 #[path = "system_media_app.rs"]
 mod system_media_app;
 #[path = "track_reorder.rs"]
@@ -566,7 +568,15 @@ struct SearchState {
     hints_error: Option<WebAudioError>,
     hints_request: Option<SearchRequest<Vec<String>>>,
     hints_due: Option<Instant>,
+    /// The last suggestions shown, kept in the popup while those for the
+    /// edited query load, so it does not shrink and grow with every key.
+    stale_hints: Vec<String>,
     selected_hint: Option<usize>,
+    /// The suggestions popup under the search field, where it hangs and
+    /// where it was drawn last frame.
+    popup: bool,
+    popup_anchor: Option<egui::Rect>,
+    popup_rect: Option<egui::Rect>,
     generation: u64,
     results: Option<Arc<crate::web_audio::SearchResults>>,
     results_query: String,
@@ -594,7 +604,9 @@ impl SearchState {
         self.generation = self.generation.wrapping_add(1);
         self.hints_request = None;
         self.results_request = None;
-        self.hints.clear();
+        if !self.hints.is_empty() {
+            self.stale_hints = std::mem::take(&mut self.hints);
+        }
         self.hints_for.clear();
         self.hints_error = None;
         self.hints_due = None;
@@ -1775,6 +1787,8 @@ impl MusicApp {
         if !matches!(location.page, MusicPage::Search(_)) || location.settings {
             self.search.cancel_requests();
         }
+        // Any navigation, the search page's too, closes the popup.
+        self.search.popup = false;
         self.scrolling.stop();
         self.page = location.page;
         self.settings_open = location.settings;
@@ -2396,6 +2410,9 @@ impl MusicApp {
         }
         if has("--account-menu") {
             egui::Popup::open_id(ctx, egui::Id::new("account-popup"));
+        }
+        if has("--search-popup") {
+            self.search_popup_demo();
         }
         if has("--toast") {
             self.track_menu_notice = Some((
@@ -5521,8 +5538,8 @@ impl MusicApp {
     }
 
     fn drive_search(&mut self, ctx: &egui::Context) {
-        if self.settings_open || !matches!(self.page, MusicPage::Search(_)) || !self.search_ready()
-        {
+        let on_search = !self.settings_open && matches!(self.page, MusicPage::Search(_));
+        if !(on_search || self.search_popup_shown()) || !self.search_ready() {
             return;
         }
         let query = self.search.input.trim().to_owned();
@@ -5538,7 +5555,8 @@ impl MusicApp {
             }
             return;
         }
-        let submitted = matches!(&self.page, MusicPage::Search(submitted) if submitted == &query);
+        let submitted =
+            on_search && matches!(&self.page, MusicPage::Search(submitted) if submitted == &query);
         if submitted {
             if self.search.results.is_none()
                 && self.search.results_request.is_none()
@@ -5563,8 +5581,20 @@ impl MusicApp {
                 return;
             }
             self.search.hints_due = None;
-            if !self.search_on_enter {
-                // Without Enter, a pause in typing starts the search itself.
+            if !self.search_on_enter && !on_search {
+                // Without Enter, the popup shows the first results under the
+                // suggestions: the search the page would make, after the
+                // same pause in typing.
+                if self.search.results_query != query {
+                    if let Some(cached) = self.search.cache.get(&query).cloned() {
+                        self.search.results = Some(cached);
+                        self.search.results_query = query.clone();
+                    } else {
+                        self.start_search_results(ctx, 0);
+                    }
+                }
+            } else if !self.search_on_enter {
+                // On the search page itself, a pause in typing searches there.
                 self.page = MusicPage::Search(query.clone());
                 if self.search.results_query != query {
                     self.search.results = self.search.cache.get(&query).cloned();
@@ -5712,13 +5742,14 @@ impl MusicApp {
                 ctx.request_repaint();
                 return;
             }
-            let value = self.search.input.clone();
-            if !value.trim().is_empty() && !on_search {
-                self.navigate_music(&ctx, MusicPage::Search(String::new()));
-                self.search.input = value;
+            // Typing stays on the page: the popup under the field shows
+            // suggestions, and Enter opens the search page.
+            if !on_search {
+                self.search.popup = true;
             }
             self.search.edit();
             if self.search.input.trim().is_empty() {
+                self.search.stale_hints.clear();
                 self.search.results_query.clear();
                 self.search.results = None;
                 if matches!(self.page, MusicPage::Search(_)) {
@@ -5728,17 +5759,37 @@ impl MusicApp {
             self.scrolling.stop();
             ctx.request_repaint();
         }
+        if input.opened && !on_search {
+            self.search.popup = true;
+        }
+        self.search.popup_anchor = input.rect;
+        let popup = self.search_popup_shown();
+        if popup
+            && !egui::Popup::is_any_open(&ctx)
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.search.popup = false;
+        }
+        if popup && input.lost_focus && !self.pointer_over_search_popup(&ctx) {
+            // Focus left the field for somewhere other than the popup.
+            self.search.popup = false;
+        }
+        let popup = self.search_popup_shown();
         let query = self.search.input.trim().to_owned();
         let on_search = !self.settings_open && matches!(self.page, MusicPage::Search(_));
         let submitted = !query.is_empty()
             && matches!(&self.page, MusicPage::Search(submitted) if submitted == &query);
         if input.focused
-            && on_search
+            && (on_search || popup)
             && !submitted
             && !self.search.hints.is_empty()
             && self.search.hints_for == query
         {
-            let count = self.search.hints.len().min(search_ui::MAX_HINTS);
+            let count = self.search.hints.len().min(if popup {
+                search_popup_app::HINTS
+            } else {
+                search_ui::MAX_HINTS
+            });
             if ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown))
             {
                 self.search.selected_hint = Some(
@@ -5756,7 +5807,8 @@ impl MusicApp {
             }
         }
         if input.submitted {
-            let selected = on_search
+            self.search.popup = false;
+            let selected = (on_search || popup)
                 .then(|| {
                     self.search
                         .selected_hint
@@ -12964,8 +13016,8 @@ impl MusicApp {
                     }
                     ui.label(
                         RichText::new(t(
-                            "Выключено — поиск начинается сразу при вводе текста.",
-                            "Off: search starts as you type.",
+                            "Выключено — первые результаты появляются под строкой поиска прямо при вводе.",
+                            "Off: the first results appear under the search field as you type.",
                         ))
                         .small()
                         .color(theme::muted()),
@@ -13851,6 +13903,7 @@ impl MusicApp {
                 }
             });
         self.page_rect = page.response.rect;
+        self.search_popup(ui.ctx());
         crate::track_drag::end_frame(ui.ctx(), &mut self.covers);
         let _ = self.qr_window(ui.ctx());
         self.mix_settings_window(ui.ctx());
@@ -19713,7 +19766,9 @@ mod tests {
             &mut frame,
             vec![egui::Event::Text("nor".into())],
         );
-        assert!(matches!(app.page, MusicPage::Search(_)));
+        // Typing stays on the page: suggestions show in the popup.
+        assert!(app.page == MusicPage::Library);
+        assert!(app.search_popup_shown());
         account_ui_frame(
             &ctx,
             &mut app,
