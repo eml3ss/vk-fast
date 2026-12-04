@@ -678,25 +678,13 @@ fn ctrl_volume_keys_switch_changes_app_volume_and_stays_grey_on_wayland() {
     app.poll_volume_keys();
     assert!((app.player.snapshot().volume - 0.6).abs() < 1e-4);
 
-    // A Wayland session greys the switch out and says why.
+    // A Wayland session takes no keys globally: the setting is not shown.
     TEST_SUPPORT.with(|support| support.set(Support::Wayland));
+    app.settings_query.clear();
     let output = warm(&ctx, &mut app, size, &mut tick);
-    account_ui_click(
-        &ctx,
-        &mut app,
-        size,
-        &mut tick,
-        content_text(&output, label).center(),
-    );
-    let output = warm(&ctx, &mut app, size, &mut tick);
-    assert!(!app.volume_keys_enabled, "cannot be turned on");
-    assert!(
-        content_text(
-            &output,
-            "Unavailable in a Wayland session: it does not let applications take keys globally."
-        )
-        .is_positive()
-    );
+    assert!(account_ui_text_rect(&output, label).is_none());
+    assert!(account_ui_text_rect(&output, "Volume normalization").is_some());
+    assert!(!app.volume_keys_enabled);
     TEST_SUPPORT.with(|support| support.set(Support::Available));
     app.volume_save_at.take();
 }

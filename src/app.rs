@@ -12493,10 +12493,10 @@ impl MusicApp {
                 Setting::TrackButtons,
             ],
             SettingsSection::Playback => &[
+                Setting::Normalization,
                 Setting::VolumeKeys,
                 Setting::MixAfterQueue,
                 Setting::Crossfade,
-                Setting::Normalization,
                 Setting::Broadcast,
                 Setting::Lyrics,
             ],
@@ -13319,7 +13319,45 @@ impl MusicApp {
                 }
             }
             SettingsSection::Playback => {
+                // A gap above every setting shown after another one.
+                let mut shown = false;
+                if query.matches(Setting::Normalization) {
+                    if shown {
+                        ui.add_space(16.0);
+                    }
+                    shown = true;
+                    let label = t("Нормализация громкости", "Volume normalization");
+                    if theme::switch(ui, &mut self.loudness_normalization, label).changed() {
+                        self.player.set_normalization(self.loudness_normalization);
+                        self.loudness_normalization_save_failed = !cfg!(test)
+                            && preferences::save_loudness_normalization(
+                                self.loudness_normalization,
+                            )
+                            .is_err();
+                    }
+                    ui.label(
+                        RichText::new(t(
+                            "Все треки звучат примерно одинаково громко. Громкость трека определяется в первые секунды и дальше не меняется; включается со следующего трека.",
+                            "Every track plays at about the same loudness. A track's level is settled in its first seconds and then stays put; it starts with the next track.",
+                        ))
+                        .small()
+                        .color(theme::muted()),
+                    );
+                    if self.loudness_normalization_save_failed {
+                        ui.colored_label(
+                            theme::error(),
+                            t(
+                                "Не удалось сохранить настройку.",
+                                "Could not save the setting.",
+                            ),
+                        );
+                    }
+                }
                 if query.matches(Setting::VolumeKeys) {
+                    if shown {
+                        ui.add_space(16.0);
+                    }
+                    shown = true;
                     let support = crate::volume_keys::support();
                     let available = support == crate::volume_keys::Support::Available;
                     let label = t(
@@ -13341,11 +13379,9 @@ impl MusicApp {
                             "Зажатие Ctrl при использовании мультимедийных клавиш будет менять громкость треков в VK Fast.",
                             "Holding down Ctrl while using media keys will change the volume of tracks in VK Fast.",
                         ),
-                        crate::volume_keys::Support::Wayland => t(
-                            "Недоступно в сеансе Wayland: он не позволяет приложениям перехватывать клавиши глобально.",
-                            "Unavailable in a Wayland session: it does not let applications take keys globally.",
-                        ),
-                        crate::volume_keys::Support::Unsupported => {
+                        // Hidden in a Wayland session, which takes no keys.
+                        crate::volume_keys::Support::Wayland
+                        | crate::volume_keys::Support::Unsupported => {
                             t("Недоступно в этой системе.", "Unavailable on this system.")
                         }
                     };
@@ -13375,9 +13411,10 @@ impl MusicApp {
                     }
                 }
                 if query.matches(Setting::MixAfterQueue) {
-                    if query.matches(Setting::VolumeKeys) {
+                    if shown {
                         ui.add_space(16.0);
                     }
+                    shown = true;
                     let label = t(
                         "Включать микс, когда очередь закончится",
                         "Start a mix when the queue ends",
@@ -13405,53 +13442,17 @@ impl MusicApp {
                     }
                 }
                 if query.matches(Setting::Crossfade) {
-                    if query.matches(Setting::VolumeKeys) || query.matches(Setting::MixAfterQueue) {
+                    if shown {
                         ui.add_space(16.0);
                     }
+                    shown = true;
                     self.crossfade_settings(ui);
                 }
-                if query.matches(Setting::Normalization) {
-                    if query.matches(Setting::VolumeKeys)
-                        || query.matches(Setting::MixAfterQueue)
-                        || query.matches(Setting::Crossfade)
-                    {
-                        ui.add_space(16.0);
-                    }
-                    let label = t("Нормализация громкости", "Volume normalization");
-                    if theme::switch(ui, &mut self.loudness_normalization, label).changed() {
-                        self.player.set_normalization(self.loudness_normalization);
-                        self.loudness_normalization_save_failed = !cfg!(test)
-                            && preferences::save_loudness_normalization(
-                                self.loudness_normalization,
-                            )
-                            .is_err();
-                    }
-                    ui.label(
-                        RichText::new(t(
-                            "Все треки звучат примерно одинаково громко. Громкость трека определяется в первые секунды и дальше не меняется; включается со следующего трека.",
-                            "Every track plays at about the same loudness. A track's level is settled in its first seconds and then stays put; it starts with the next track.",
-                        ))
-                        .small()
-                        .color(theme::muted()),
-                    );
-                    if self.loudness_normalization_save_failed {
-                        ui.colored_label(
-                            theme::error(),
-                            t(
-                                "Не удалось сохранить настройку.",
-                                "Could not save the setting.",
-                            ),
-                        );
-                    }
-                }
                 if query.matches(Setting::Broadcast) {
-                    if query.matches(Setting::VolumeKeys)
-                        || query.matches(Setting::MixAfterQueue)
-                        || query.matches(Setting::Crossfade)
-                        || query.matches(Setting::Normalization)
-                    {
+                    if shown {
                         ui.add_space(16.0);
                     }
+                    shown = true;
                     let label = t(
                         "Транслировать аудиозаписи на мою страницу",
                         "Show what I listen to on my page",
@@ -13487,10 +13488,7 @@ impl MusicApp {
                     }
                 }
                 if query.matches(Setting::Lyrics) {
-                    if query.matches(Setting::VolumeKeys)
-                        || query.matches(Setting::MixAfterQueue)
-                        || query.matches(Setting::Broadcast)
-                    {
+                    if shown {
                         ui.add_space(18.0);
                     }
                     self.lyrics_settings(ui);

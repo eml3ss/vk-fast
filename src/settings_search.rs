@@ -72,6 +72,12 @@ impl Query {
         if matches!(setting, Setting::LinkHandler) && !crate::link_router::available() {
             return false;
         }
+        // Wayland lets no application take keys globally: no switch at all.
+        if matches!(setting, Setting::VolumeKeys)
+            && crate::volume_keys::support() == crate::volume_keys::Support::Wayland
+        {
+            return false;
+        }
         let keywords = match setting {
             Setting::Language => {
                 "общие язык языки интерфейса русский английский перевод локализация general interface language languages russian english translation localization"
