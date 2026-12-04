@@ -5650,11 +5650,15 @@ impl MusicApp {
             }
             // Suggestions go out first: with VK's three requests a second
             // (`vk_pace`) they share the first second with the search's
-            // tracks and artists, ahead of its albums and playlists.
+            // tracks and artists, ahead of its albums and playlists, and
+            // they take the first free slot ahead of every other request
+            // (`vk_pace::urgent`), a previous search's included.
             self.search.hints_for = query.clone();
             let worker_query = query.clone();
             match self.spawn_search(ctx, query.clone(), 0, move |client, owner, cancel| {
-                client.search_hints(owner, &worker_query, cancel)
+                // Watched while typing: ahead of every other request to VK,
+                // the search's own included.
+                crate::vk_pace::urgent(|| client.search_hints(owner, &worker_query, cancel))
             }) {
                 Ok(request) => self.search.hints_request = Some(request),
                 Err(error) => self.search.hints_error = Some(error),

@@ -184,7 +184,9 @@ impl MusicApp {
                                 .max_height(max_height - 2.0 * f32::from(PADDING))
                                 .auto_shrink([false, true]),
                             |ui| {
-                                ui.set_width(inner_width);
+                                // What is left beside the scrollbar, when it
+                                // shows: the popup keeps its width.
+                                ui.set_width(ui.available_width());
                                 self.search_popup_contents(ui)
                             },
                         )
@@ -476,6 +478,12 @@ impl MusicApp {
             .as_ref()
             .is_some_and(|current| current.key() == track.key());
         let unavailable = self.unplayable(track);
+        let play_state = crate::cover_play::PlayState::new(
+            playing && self.playback_pending.is_some(),
+            playing,
+            self.player.snapshot().state == PlaybackState::Playing,
+        );
+        let over = ui.rect_contains_pointer(rect);
         if response.hovered() {
             ui.painter().rect_filled(rect, 8.0, theme::selected());
         }
@@ -488,8 +496,13 @@ impl MusicApp {
                 .max_rect(cover)
                 .id_salt(("search-popup-cover", track.key())),
             |ui| {
-                self.covers
-                    .show(ui, crate::cover_lookup::cover(track).as_deref(), COVER);
+                let cover =
+                    self.covers
+                        .show(ui, crate::cover_lookup::cover(track).as_deref(), COVER);
+                // Play or pause on the cover, as in the queue and on Home:
+                // the cover dimmed under the sign while the row is hovered,
+                // and always on the current track.
+                crate::home_ui::track_cover_state(ui.painter(), cover.rect, play_state, over);
             },
         );
         let duration = ui.painter().layout_no_wrap(

@@ -208,8 +208,12 @@ fn popup_results(search_on_enter: bool) {
     assert!(app.search_popup_shown());
     assert!(account_ui_text_rect(&output, "Result one").is_none());
     assert!(account_ui_text_rect(&output, "No results found.").is_none());
+    // Placeholders only: no scrollbar yet.
+    let narrow = app.search.popup_rect.unwrap();
     app.search.results = Some(results());
     app.search.results_query = "res".into();
+    // The scrollbar shows from the frame after the list outgrew the popup.
+    account_ui_frame(&ctx, &mut app, SIZE, &mut tick, Vec::new());
     let output = account_ui_frame(&ctx, &mut app, SIZE, &mut tick, Vec::new());
     let popup = app.search.popup_rect.unwrap();
     // Two tracks, two artists, two albums and two playlists, in that
@@ -255,8 +259,29 @@ fn popup_results(search_on_enter: bool) {
         });
         assert!(below, "{kind} under {name:?}");
     }
-    // The list is taller than the popup, which scrolls.
+    // The list is taller than the popup, which scrolls, and the
+    // scrollbar takes its room from the rows, not from a wider popup.
     assert!(popup.height() <= 600.0 + 1.0, "{popup:?}");
+    assert!(
+        (popup.width() - narrow.width()).abs() < 0.5,
+        "{narrow:?} {popup:?}"
+    );
+    let row_right = account_ui_shapes(&output)
+        .into_iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Text(text)
+                if text.galley.text() == "0:01"
+                    && popup.contains_rect(text.visual_bounding_rect()) =>
+            {
+                Some(text.visual_bounding_rect().right())
+            }
+            _ => None,
+        })
+        .fold(f32::NEG_INFINITY, f32::max);
+    assert!(
+        row_right < popup.right() - 8.0 - 14.0,
+        "{row_right} {popup:?}"
+    );
     // A click on a track plays it and closes the popup.
     account_ui_click(&ctx, &mut app, SIZE, &mut tick, rects[0].center());
     assert_eq!(app.selected, Some((1, 11)));
@@ -549,4 +574,48 @@ fn the_magnifier_searches_what_is_typed_and_does_nothing_over_an_empty_field() {
     account_ui_click(&ctx, &mut app, SIZE, &mut tick, magnifier);
     assert!(matches!(&app.page, MusicPage::Search(query) if query == "query"));
     assert!(!app.search_popup_shown());
+}
+
+#[test]
+fn a_hovered_track_dims_its_cover_under_a_play_sign_as_in_the_queue() {
+    let ctx = egui::Context::default();
+    let mut app = library_app(&ctx);
+    let mut tick = 0;
+    open(&ctx, &mut app, &mut tick);
+    typed(&ctx, &mut app, &mut tick, "res");
+    app.search.results = Some(results());
+    app.search.results_query = "res".into();
+    let output = account_ui_frame(&ctx, &mut app, SIZE, &mut tick, Vec::new());
+    let popup = app.search.popup_rect.unwrap();
+    let dimmed = |output: &egui::FullOutput| -> Vec<egui::Rect> {
+        account_ui_shapes(output)
+            .into_iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(rect)
+                    if rect.fill == egui::Color32::from_black_alpha(165)
+                        && popup.contains_rect(rect.rect) =>
+                {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    // Nothing plays and nothing is hovered: no cover is dimmed.
+    assert!(dimmed(&output).is_empty());
+    let title = account_ui_text_rect(&output, "Result two").unwrap();
+    account_ui_frame(
+        &ctx,
+        &mut app,
+        SIZE,
+        &mut tick,
+        vec![egui::Event::PointerMoved(title.center())],
+    );
+    let output = account_ui_frame(&ctx, &mut app, SIZE, &mut tick, Vec::new());
+    let dimmed = dimmed(&output);
+    // Only the hovered row's cover, left of its title on the same line.
+    assert_eq!(dimmed.len(), 1, "{dimmed:?}");
+    let cover = dimmed[0];
+    assert!((cover.width() - 40.0).abs() < 0.5, "{cover:?}");
+    assert!(cover.right() < title.left() && (cover.center().y - title.bottom()).abs() < 20.0);
 }
