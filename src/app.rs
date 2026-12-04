@@ -13151,7 +13151,7 @@ impl MusicApp {
                 }
                 if query.matches(Setting::CoverFullscreen) {
                     let label = t(
-                        "Полноэкранный режим по клику на обложку",
+                        "Полноэкранный режим при клике на обложку",
                         "Open fullscreen from the cover",
                     );
                     if theme::switch(ui, &mut self.cover_opens_fullscreen, label).changed() {
