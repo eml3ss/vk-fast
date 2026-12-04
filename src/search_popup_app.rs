@@ -86,6 +86,7 @@ impl MusicApp {
             playlists: Vec::new(),
             has_more: false,
             next_offset: 0,
+            more: Default::default(),
         }));
         self.search.results_query = query.into();
     }

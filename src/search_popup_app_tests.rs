@@ -87,6 +87,7 @@ fn results() -> Arc<crate::web_audio::SearchResults> {
             .collect(),
         has_more: false,
         next_offset: 0,
+        more: Default::default(),
     })
 }
 

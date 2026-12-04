@@ -87,6 +87,7 @@ fn likes_do_not_spread_to_same_title_versions_or_other_owners_and_survive_reload
         playlists: Vec::new(),
         has_more: false,
         next_offset: 4,
+        more: Default::default(),
     }));
     assert_hearts(&app, [false, false, true, false]);
 

@@ -234,7 +234,7 @@ pub struct MixPage {
 }
 
 /// Search is independent of the library and keeps temporary media links in memory.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct SearchResults {
     pub tracks: Vec<Track>,
     pub artists: Vec<ArtistRef>,
@@ -243,7 +243,161 @@ pub struct SearchResults {
     pub playlists: Vec<UserPlaylist>,
     pub has_more: bool,
     pub next_offset: usize,
+    /// How far the artist, album and playlist tabs have gone through VK's
+    /// "Show all" of this search.
+    pub more: SearchMoreState,
 }
+
+/// A search tab VK continues past its first results, as its "Show all".
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SearchKind {
+    Artists,
+    Albums,
+    Playlists,
+}
+
+/// The "Show all" sections of one search, as VK's own search page has
+/// them. Their ids are opaque and live only in memory.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SearchSections {
+    artists: Option<String>,
+    albums: Option<String>,
+    playlists: Option<String>,
+}
+
+impl SearchSections {
+    fn get(&self, kind: SearchKind) -> Option<&str> {
+        match kind {
+            SearchKind::Artists => self.artists.as_deref(),
+            SearchKind::Albums => self.albums.as_deref(),
+            SearchKind::Playlists => self.playlists.as_deref(),
+        }
+        .filter(|id| !id.is_empty())
+    }
+
+    fn slot(&mut self, kind: SearchKind) -> &mut Option<String> {
+        match kind {
+            SearchKind::Artists => &mut self.artists,
+            SearchKind::Albums => &mut self.albums,
+            SearchKind::Playlists => &mut self.playlists,
+        }
+    }
+}
+
+/// Where a tab's "Show all" goes on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum SearchCursor {
+    /// Not asked yet: the first page of the section comes next.
+    #[default]
+    Start,
+    Next(String),
+    Done,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SearchMoreState {
+    pub sections: Option<SearchSections>,
+    pub artists: SearchCursor,
+    pub albums: SearchCursor,
+    pub playlists: SearchCursor,
+}
+
+impl SearchMoreState {
+    pub fn cursor(&self, kind: SearchKind) -> &SearchCursor {
+        match kind {
+            SearchKind::Artists => &self.artists,
+            SearchKind::Albums => &self.albums,
+            SearchKind::Playlists => &self.playlists,
+        }
+    }
+
+    pub fn cursor_mut(&mut self, kind: SearchKind) -> &mut SearchCursor {
+        match kind {
+            SearchKind::Artists => &mut self.artists,
+            SearchKind::Albums => &mut self.albums,
+            SearchKind::Playlists => &mut self.playlists,
+        }
+    }
+}
+
+/// One more page of a search tab, from VK's "Show all" section.
+#[derive(Clone, Default)]
+pub struct SearchMore {
+    pub sections: SearchSections,
+    pub artists: Vec<ArtistRef>,
+    pub artist_images: HashMap<String, String>,
+    pub albums: Vec<AlbumRef>,
+    pub playlists: Vec<UserPlaylist>,
+    /// Where the section goes on; `None` once VK has no more.
+    pub next: Option<String>,
+}
+
+impl SearchResults {
+    /// Adds a page of a tab, skipping what is already shown, and moves the
+    /// tab's cursor on. A page that adds nothing ends the tab, so a section
+    /// that repeats itself cannot keep asking.
+    pub fn extend_with(&mut self, kind: SearchKind, page: SearchMore) -> usize {
+        self.more.sections = Some(page.sections);
+        let added = match kind {
+            SearchKind::Artists => {
+                let mut seen: HashSet<_> = self.artists.iter().map(|a| a.id.clone()).collect();
+                let before = self.artists.len();
+                for artist in page.artists {
+                    if self.artists.len() < MAX_SEARCH_TAB && seen.insert(artist.id.clone()) {
+                        self.artists.push(artist);
+                    }
+                }
+                for (id, image) in page.artist_images {
+                    self.artist_images.entry(id).or_insert(image);
+                }
+                self.artists.len() - before
+            }
+            SearchKind::Albums => {
+                let mut seen: HashSet<_> = self.albums.iter().map(|a| (a.owner_id, a.id)).collect();
+                let before = self.albums.len();
+                for album in page.albums {
+                    if self.albums.len() < MAX_SEARCH_TAB && seen.insert((album.owner_id, album.id))
+                    {
+                        self.albums.push(album);
+                    }
+                }
+                self.albums.len() - before
+            }
+            SearchKind::Playlists => {
+                let mut seen: HashSet<_> = self
+                    .playlists
+                    .iter()
+                    .map(|p| (p.album.owner_id, p.album.id))
+                    .collect();
+                let before = self.playlists.len();
+                for playlist in page.playlists {
+                    if self.playlists.len() < MAX_SEARCH_TAB
+                        && seen.insert((playlist.album.owner_id, playlist.album.id))
+                    {
+                        self.playlists.push(playlist);
+                    }
+                }
+                self.playlists.len() - before
+            }
+        };
+        let full = match kind {
+            SearchKind::Artists => self.artists.len(),
+            SearchKind::Albums => self.albums.len(),
+            SearchKind::Playlists => self.playlists.len(),
+        } >= MAX_SEARCH_TAB;
+        // The section's first page repeats what the search showed already:
+        // only a later page that adds nothing ends the tab.
+        let first = *self.more.cursor(kind) == SearchCursor::Start;
+        *self.more.cursor_mut(kind) = match page.next {
+            Some(next) if (added > 0 || first) && !full => SearchCursor::Next(next),
+            _ => SearchCursor::Done,
+        };
+        added
+    }
+}
+
+/// A search tab stops growing here, however much more VK has.
+pub const MAX_SEARCH_TAB: usize = 1000;
 
 /// Public artist data returned by VK's own catalog. No synthesized library page.
 #[derive(Clone)]
@@ -2222,6 +2376,76 @@ impl WebAudioClient {
         Ok(page)
     }
 
+    /// The next page of a search tab, the way VK's search page shows more
+    /// after "Show all": the search's own catalog names the tab's section
+    /// (asked once per search, then kept in `sections`), and the section
+    /// pages on by its cursor.
+    pub fn search_more(
+        &self,
+        owner: i64,
+        query: &str,
+        kind: SearchKind,
+        sections: Option<SearchSections>,
+        cursor: Option<&str>,
+        canceled: &AtomicBool,
+    ) -> Result<SearchMore, WebAudioError> {
+        self.search_more_request(
+            owner,
+            query,
+            kind,
+            sections,
+            cursor,
+            canceled,
+            |generation, method, params| {
+                self.detail_request(owner, generation, method, params, canceled)
+            },
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn search_more_request(
+        &self,
+        owner: i64,
+        query: &str,
+        kind: SearchKind,
+        sections: Option<SearchSections>,
+        cursor: Option<&str>,
+        canceled: &AtomicBool,
+        request: impl Fn(u64, &'static str, Vec<(&'static str, String)>) -> Result<Value, WebAudioError>,
+    ) -> Result<SearchMore, WebAudioError> {
+        let generation = self.home_owner(owner, canceled)?;
+        let query = search_query(query)?;
+        let sections = match sections {
+            Some(sections) => sections,
+            None => parse_search_sections(&request(
+                generation,
+                "catalog.getAudioSearch",
+                vec![("query", query.into()), ("need_blocks", "1".into())],
+            )?),
+        };
+        let Some(section) = sections.get(kind).map(str::to_owned) else {
+            crate::diagnostics::event("search", &format!("no_show_all kind={kind:?}"));
+            return Ok(SearchMore {
+                sections,
+                ..SearchMore::default()
+            });
+        };
+        let mut params = vec![
+            ("section_id", section),
+            ("need_blocks", "1".into()),
+            ("extended", "1".into()),
+        ];
+        if let Some(cursor) = cursor {
+            params.push(("start_from", cursor.into()));
+        }
+        let mut page =
+            parse_search_section(&request(generation, "catalog.getSection", params)?, kind)?;
+        page.sections = sections;
+        // Still the same account and session as when the search began.
+        self.commit_home_streams(owner, generation, HashMap::new(), canceled)?;
+        Ok(page)
+    }
+
     /// Resolve canonical artist/album references for an older cached track.
     /// The returned row never exposes its temporary playback URL to the UI.
     pub fn track_metadata(
@@ -4183,6 +4407,7 @@ fn parse_search_tracks(value: &Value, offset: usize) -> Result<ParsedSearch, Web
             playlists: Vec::new(),
             has_more,
             next_offset,
+            more: SearchMoreState::default(),
         },
         streams,
     ))
@@ -4250,6 +4475,142 @@ fn parse_search_playlists(value: &Value) -> Result<Vec<UserPlaylist>, WebAudioEr
     Ok(playlists)
 }
 
+/// An opaque catalog id or cursor, as VK sent it.
+fn catalog_token(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_str)
+        .filter(|text| {
+            !text.is_empty() && text.len() <= 4096 && !text.chars().any(char::is_control)
+        })
+        .map(str::to_owned)
+}
+
+/// A playlist of a catalog answer by its id in a block (`owner_id` and
+/// `id`, then possibly an access key).
+fn catalog_playlist<'a>(value: &'a Value, id: &str) -> Option<&'a Value> {
+    let mut parts = id.splitn(3, '_');
+    let owner: i64 = parts.next()?.parse().ok()?;
+    let id: i64 = parts.next()?.parse().ok()?;
+    value["playlists"].as_array()?.iter().find(|playlist| {
+        number(&playlist["owner_id"]) == Some(owner) && number(&playlist["id"]) == Some(id)
+    })
+}
+
+fn catalog_link<'a>(value: &'a Value, id: &str) -> Option<&'a Value> {
+    value["links"]
+        .as_array()?
+        .iter()
+        .find(|link| link["id"].as_str() == Some(id))
+}
+
+fn block_ids<'a>(block: &'a Value, key: &str) -> impl Iterator<Item = &'a str> {
+    block[key]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .take(200)
+}
+
+/// Which tab a catalog block of a search holds: albums (singles and EPs
+/// among them) and playlists are both playlist blocks, told apart by their
+/// playlists; artists are links to artist pages (curators are links too).
+fn search_block_kind(value: &Value, block: &Value) -> Option<SearchKind> {
+    match block["data_type"].as_str()? {
+        "music_playlists" => {
+            let playlist =
+                block_ids(block, "playlists_ids").find_map(|id| catalog_playlist(value, id))?;
+            Some(match collection_kind(playlist) {
+                CollectionKind::Album => SearchKind::Albums,
+                CollectionKind::Playlist => SearchKind::Playlists,
+            })
+        }
+        "links" => block_ids(block, "links_ids")
+            .filter_map(|id| catalog_link(value, id))
+            .any(|link| link["meta"]["content_type"] == "artist")
+            .then_some(SearchKind::Artists),
+        _ => None,
+    }
+}
+
+/// The "Show all" section of each tab in VK's search catalog: a heading
+/// whose action opens a section, then the block it heads.
+fn parse_search_sections(value: &Value) -> SearchSections {
+    let mut sections = SearchSections::default();
+    let blocks = value
+        .pointer("/catalog/sections")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|section| section["blocks"].as_array())
+        .flatten();
+    let mut heading: Option<String> = None;
+    for block in blocks {
+        if block["layout"]["name"] == "header" {
+            heading = block["actions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|action| action["action"]["type"] == "open_section")
+                .find_map(|action| catalog_token(action.get("section_id")));
+            continue;
+        }
+        if block["data_type"] == "none" {
+            continue;
+        }
+        if let Some(id) = heading.take()
+            && let Some(kind) = search_block_kind(value, block)
+            && sections.get(kind).is_none()
+        {
+            *sections.slot(kind) = Some(id);
+        }
+    }
+    sections
+}
+
+/// A page of a search tab's "Show all" section.
+fn parse_search_section(value: &Value, kind: SearchKind) -> Result<SearchMore, WebAudioError> {
+    let section = value.get("section").ok_or(WebAudioError::Format)?;
+    let blocks = section["blocks"].as_array().ok_or(WebAudioError::Format)?;
+    let mut page = SearchMore {
+        next: catalog_token(section.get("next_from")),
+        ..SearchMore::default()
+    };
+    for block in blocks {
+        match (kind, block["data_type"].as_str()) {
+            (SearchKind::Artists, Some("links")) => {
+                for link in block_ids(block, "links_ids").filter_map(|id| catalog_link(value, id)) {
+                    if let Some(found) = artist_link(link) {
+                        if let Some(image) = found.image_url {
+                            page.artist_images.insert(found.artist.id.clone(), image);
+                        }
+                        page.artists.push(found.artist);
+                    }
+                }
+            }
+            (SearchKind::Albums | SearchKind::Playlists, Some("music_playlists")) => {
+                for playlist in
+                    block_ids(block, "playlists_ids").filter_map(|id| catalog_playlist(value, id))
+                {
+                    let album = collection_kind(playlist) == CollectionKind::Album;
+                    if kind == SearchKind::Albums && album {
+                        if let Some(album) = AlbumRef::from_value(playlist) {
+                            page.albums.push(album);
+                        }
+                    } else if kind == SearchKind::Playlists && !album {
+                        let single = serde_json::json!({"items": [playlist]});
+                        if let Ok(found) = parse_user_playlists(&single) {
+                            page.playlists.extend(found.items);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(page)
+}
+
 /// An optional search section: account and cancellation errors still stop
 /// the search, anything else leaves only that section empty.
 fn search_section<T>(
@@ -4292,6 +4653,7 @@ fn detail_method_is_readonly(method: &str) -> bool {
             | "catalog.getAudio"
             | "catalog.getAudioArtist"
             | "catalog.getAudioSearch"
+            | "catalog.getSection"
             | "users.get"
             | "groups.getById"
     )
@@ -4593,43 +4955,49 @@ fn related_artists(value: &Value, blocks: &[Value], artist: &ArtistRef) -> Vec<R
         .flatten()
         .filter_map(Value::as_str)
         .filter_map(|id| links.iter().find(|link| link["id"].as_str() == Some(id)))
-        .filter(|link| link["meta"]["content_type"] == "artist")
-        .filter_map(|link| {
-            let url = reqwest::Url::parse(link["url"].as_str()?).ok()?;
-            if url.scheme() != "https"
-                || !matches!(
-                    url.host_str(),
-                    Some("vk.ru" | "vk.com" | "m.vk.ru" | "m.vk.com")
-                )
-            {
-                return None;
-            }
-            let mut path = url.path_segments()?;
-            let id = (path.next() == Some("artist")).then(|| path.next())??;
-            let name = link["title"].as_str()?.trim();
-            if !valid_artist_id(id) || name.is_empty() || id == artist.id {
-                return None;
-            }
-            let image_url = link["image"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|image| {
-                    let width = number(&image["width"])?;
-                    Some((width, valid_cover_url(image["url"].as_str()?)?))
-                })
-                .min_by_key(|(width, _)| (width - 160).abs())
-                .map(|(_, url)| url);
-            seen.insert(id.to_owned()).then(|| RelatedArtist {
-                artist: ArtistRef {
-                    id: id.to_owned(),
-                    name: name.chars().take(256).collect(),
-                },
-                image_url,
-            })
-        })
+        .filter_map(artist_link)
+        .filter(|found| found.artist.id != artist.id && seen.insert(found.artist.id.clone()))
         .take(24)
         .collect()
+}
+
+/// A catalog link to an artist page (`vk.ru/artist/<id or domain>`).
+fn artist_link(link: &Value) -> Option<RelatedArtist> {
+    if link["meta"]["content_type"] != "artist" {
+        return None;
+    }
+    let url = reqwest::Url::parse(link["url"].as_str()?).ok()?;
+    if url.scheme() != "https"
+        || !matches!(
+            url.host_str(),
+            Some("vk.ru" | "vk.com" | "m.vk.ru" | "m.vk.com")
+        )
+    {
+        return None;
+    }
+    let mut path = url.path_segments()?;
+    let id = (path.next() == Some("artist")).then(|| path.next())??;
+    let name = link["title"].as_str()?.trim();
+    if !valid_artist_id(id) || name.is_empty() {
+        return None;
+    }
+    let image_url = link["image"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|image| {
+            let width = number(&image["width"])?;
+            Some((width, valid_cover_url(image["url"].as_str()?)?))
+        })
+        .min_by_key(|(width, _)| (width - 160).abs())
+        .map(|(_, url)| url);
+    Some(RelatedArtist {
+        artist: ArtistRef {
+            id: id.to_owned(),
+            name: name.chars().take(256).collect(),
+        },
+        image_url,
+    })
 }
 
 struct UserPlaylistPage {
@@ -11636,6 +12004,238 @@ mod search_tests {
         let state = client.state.lock().unwrap();
         assert!(state.cursor.is_none());
         assert!(state.streams.is_empty());
+    }
+
+    fn artist_link(id: &str, artist: &str) -> Value {
+        json!({"id": id, "title": format!("Artist {artist}"), "url": format!("https://vk.ru/artist/{artist}"),
+               "meta": {"content_type": "artist"},
+               "image": [{"width": 160, "url": format!("https://sun1-1.userapi.com/{artist}.jpg")}]})
+    }
+
+    fn album(id: i64, count: u64) -> Value {
+        json!({"owner_id": -2000, "id": id, "type": "album", "title": format!("Release {id}"), "count": count})
+    }
+
+    fn playlist(id: i64) -> Value {
+        json!({"owner_id": 77, "id": id, "type": "ugc", "title": format!("Mix {id}"), "count": 40})
+    }
+
+    /// VK's search catalog, shaped like its search page: every tab heading
+    /// opens its section, and the user's own playlists come first without one.
+    fn search_catalog() -> Value {
+        let header = |title: &str, section: Option<&str>| match section {
+            Some(section) => {
+                json!({"data_type": "none", "layout": {"name": "header", "title": title},
+                "actions": [{"action": {"type": "open_section"}, "section_id": section, "title": "Show all"}]})
+            }
+            None => json!({"data_type": "none", "layout": {"name": "header", "title": title}}),
+        };
+        let separator = json!({"data_type": "none", "layout": {"name": "separator"}});
+        json!({"catalog": {"sections": [{"id": "search", "blocks": [
+            header("My playlists and albums", None),
+            {"data_type": "music_playlists", "playlists_ids": ["-2000_1"]},
+            separator.clone(),
+            header("All tracks", Some("tracks-section")),
+            {"data_type": "music_audios", "audios_ids": ["42_1"]},
+            separator.clone(),
+            header("Albums", Some("albums-section")),
+            {"data_type": "music_playlists", "playlists_ids": ["-2000_1_key", "-2000_2"]},
+            separator.clone(),
+            header("Musicians", Some("artists-section")),
+            {"data_type": "links", "links_ids": ["a"]},
+            header("All playlists", Some("playlists-section")),
+            {"data_type": "music_playlists", "playlists_ids": ["77_5"]},
+            header("Curators", Some("curators-section")),
+            {"data_type": "links", "links_ids": ["c"]}
+        ]}]},
+        "playlists": [album(1, 12), album(2, 1), playlist(5)],
+        "links": [artist_link("a", "first"),
+                  {"id": "c", "title": "Curator", "url": "https://vk.ru/curator/music", "meta": {"content_type": "curator"}}]})
+    }
+
+    #[test]
+    fn show_all_sections_are_found_by_what_their_blocks_hold() {
+        let sections = parse_search_sections(&search_catalog());
+        assert_eq!(sections.get(SearchKind::Albums), Some("albums-section"));
+        assert_eq!(sections.get(SearchKind::Artists), Some("artists-section"));
+        assert_eq!(
+            sections.get(SearchKind::Playlists),
+            Some("playlists-section")
+        );
+        // A search without such blocks has no sections to page through.
+        let empty = parse_search_sections(&json!({"catalog": {"sections": []}}));
+        assert_eq!(empty, SearchSections::default());
+    }
+
+    #[test]
+    fn a_show_all_page_keeps_vk_order_with_singles_and_eps_among_albums() {
+        let page = json!({"section": {"id": "albums-section", "next_from": "page-2", "blocks": [
+            {"data_type": "music_playlists", "playlists_ids": ["-2000_3", "-2000_4", "77_5", "-2000_6"]}
+        ]}, "playlists": [album(3, 14), album(4, 1), playlist(5), album(6, 4)]});
+        let albums = parse_search_section(&page, SearchKind::Albums).unwrap();
+        // The single and the EP are albums too; a user playlist is not.
+        assert_eq!(
+            albums.albums.iter().map(|a| a.id).collect::<Vec<_>>(),
+            [3, 4, 6]
+        );
+        assert_eq!(albums.next.as_deref(), Some("page-2"));
+        let playlists = parse_search_section(&page, SearchKind::Playlists).unwrap();
+        assert_eq!(
+            playlists
+                .playlists
+                .iter()
+                .map(|p| p.album.id)
+                .collect::<Vec<_>>(),
+            [5]
+        );
+
+        let artists = json!({"section": {"id": "artists-section", "blocks": [
+            {"data_type": "links", "links_ids": ["b", "c", "x"]}
+        ]}, "links": [artist_link("b", "second"), artist_link("x", "third"),
+            {"id": "c", "title": "Curator", "url": "https://vk.ru/curator/music", "meta": {"content_type": "curator"}}]});
+        let artists = parse_search_section(&artists, SearchKind::Artists).unwrap();
+        assert_eq!(
+            artists
+                .artists
+                .iter()
+                .map(|a| a.id.as_str())
+                .collect::<Vec<_>>(),
+            ["second", "third"]
+        );
+        assert!(artists.artist_images.contains_key("second"));
+        // The last page has no cursor.
+        assert_eq!(artists.next, None);
+        assert!(parse_search_section(&json!({}), SearchKind::Albums).is_err());
+    }
+
+    #[test]
+    fn tabs_grow_without_repeats_and_stop_when_vk_has_no_more() {
+        let mut results = SearchResults {
+            albums: vec![AlbumRef::from_value(&album(1, 12)).unwrap()],
+            ..SearchResults::default()
+        };
+        let more = |ids: &[i64], next: Option<&str>| SearchMore {
+            albums: ids
+                .iter()
+                .map(|id| AlbumRef::from_value(&album(*id, 10)).unwrap())
+                .collect(),
+            next: next.map(str::to_owned),
+            ..SearchMore::default()
+        };
+        // The section's first page repeats the search's own albums.
+        assert_eq!(
+            results.extend_with(SearchKind::Albums, more(&[1], Some("2"))),
+            0
+        );
+        assert_eq!(
+            *results.more.cursor(SearchKind::Albums),
+            SearchCursor::Next("2".into())
+        );
+        assert_eq!(
+            results.extend_with(SearchKind::Albums, more(&[1, 2, 3], Some("3"))),
+            2
+        );
+        assert_eq!(
+            results.albums.iter().map(|a| a.id).collect::<Vec<_>>(),
+            [1, 2, 3]
+        );
+        // A later page that adds nothing ends the tab, cursor or not.
+        assert_eq!(
+            results.extend_with(SearchKind::Albums, more(&[2, 3], Some("4"))),
+            0
+        );
+        assert_eq!(*results.more.cursor(SearchKind::Albums), SearchCursor::Done);
+        // Other tabs are untouched.
+        assert_eq!(
+            *results.more.cursor(SearchKind::Artists),
+            SearchCursor::Start
+        );
+        let mut ended = SearchResults::default();
+        ended.extend_with(SearchKind::Albums, more(&[7], None));
+        assert_eq!(*ended.more.cursor(SearchKind::Albums), SearchCursor::Done);
+    }
+
+    #[test]
+    fn show_all_asks_the_search_catalog_once_then_pages_its_section() {
+        let client = WebAudioClient::new(vec![SessionCookie {
+            domain: "vk.ru".into(),
+            path: "/".into(),
+            name: "remixsid".into(),
+            value: "synthetic".into(),
+            secure: true,
+            expires_unix: None,
+        }])
+        .unwrap();
+        client.accept_profile(42).unwrap();
+        let canceled = AtomicBool::new(false);
+        let calls = Mutex::new(Vec::new());
+        let answer = |method: &str, params: &[(&str, String)]| -> Result<Value, WebAudioError> {
+            calls.lock().unwrap().push((
+                method.to_owned(),
+                params
+                    .iter()
+                    .find(|(key, _)| *key == "start_from")
+                    .map(|(_, v)| v.clone()),
+            ));
+            match method {
+                "catalog.getAudioSearch" => {
+                    assert!(params.contains(&("query", "query".into())));
+                    Ok(search_catalog())
+                }
+                "catalog.getSection" => {
+                    assert!(params.contains(&("section_id", "albums-section".into())));
+                    Ok(json!({"section": {"next_from": "page-2", "blocks": [
+                        {"data_type": "music_playlists", "playlists_ids": ["-2000_8"]}]},
+                        "playlists": [album(8, 1)]}))
+                }
+                _ => panic!("Unexpected method"),
+            }
+        };
+        let first = client
+            .search_more_request(
+                42,
+                " query ",
+                SearchKind::Albums,
+                None,
+                None,
+                &canceled,
+                |_, m, p| answer(m, &p),
+            )
+            .unwrap();
+        assert_eq!(first.albums[0].id, 8);
+        let next = client
+            .search_more_request(
+                42,
+                "query",
+                SearchKind::Albums,
+                Some(first.sections.clone()),
+                Some("page-2"),
+                &canceled,
+                |_, m, p| answer(m, &p),
+            )
+            .unwrap();
+        assert_eq!(next.next.as_deref(), Some("page-2"));
+        assert_eq!(
+            calls.into_inner().unwrap(),
+            [
+                ("catalog.getAudioSearch".to_owned(), None),
+                ("catalog.getSection".to_owned(), None),
+                ("catalog.getSection".to_owned(), Some("page-2".to_owned())),
+            ]
+        );
+        // A search without the tab's section has nothing more, and asks nothing.
+        let none = client
+            .search_more_request(
+                42,
+                "query",
+                SearchKind::Albums,
+                Some(SearchSections::default()),
+                None,
+                &canceled,
+                |_, _, _| panic!("No request without a section"),
+            )
+            .unwrap();
+        assert!(none.albums.is_empty() && none.next.is_none());
     }
 }
 

@@ -585,6 +585,12 @@ struct SearchState {
     category: SearchCategory,
     swipe: search_swipe::Swipe,
     results_request: Option<SearchRequest<crate::web_audio::SearchResults>>,
+    /// The next page of the artist, album or playlist tab, and the tab whose
+    /// last page failed (it waits for "Retry" instead of asking again).
+    more_request:
+        Option<SearchRequest<(crate::web_audio::SearchKind, crate::web_audio::SearchMore)>>,
+    more_failed: Option<crate::web_audio::SearchKind>,
+    more_kind: Option<crate::web_audio::SearchKind>,
     /// The tracks and artists of the search on its way, which arrive before
     /// its albums and playlists: the popup shows them at once.
     preview: Option<(String, Arc<crate::web_audio::SearchResults>)>,
@@ -608,12 +614,26 @@ enum SearchCategory {
     Playlists,
 }
 
+impl SearchCategory {
+    /// The tab VK continues with "Show all", if this is one.
+    fn kind(self) -> Option<crate::web_audio::SearchKind> {
+        match self {
+            Self::Artists => Some(crate::web_audio::SearchKind::Artists),
+            Self::Albums => Some(crate::web_audio::SearchKind::Albums),
+            Self::Playlists => Some(crate::web_audio::SearchKind::Playlists),
+            Self::All | Self::Tracks => None,
+        }
+    }
+}
+
 impl SearchState {
     fn edit(&mut self) {
         self.swipe.clear();
         self.generation = self.generation.wrapping_add(1);
         self.hints_request = None;
         self.results_request = None;
+        self.more_request = None;
+        self.more_failed = None;
         self.preview_receiver = None;
         if !self.hints.is_empty() {
             self.stale_hints = std::mem::take(&mut self.hints);
@@ -632,6 +652,8 @@ impl SearchState {
         self.popular_request = None;
         self.hints_request = None;
         self.results_request = None;
+        self.more_request = None;
+        self.more_failed = None;
         self.preview_receiver = None;
         self.hints_due = None;
         if self.popular.is_empty() && self.popular_error.is_none() {
@@ -5755,6 +5777,7 @@ impl MusicApp {
                                 playlists: Vec::new(),
                                 has_more: false,
                                 next_offset: 0,
+                                more: Default::default(),
                             })
                         });
                         let current = Arc::make_mut(&mut page);
@@ -5804,6 +5827,77 @@ impl MusicApp {
                     self.search.results_error = Some(error);
                 }
             }
+        }
+        if let Some((request, result)) = search_reply(&mut self.search.more_request)
+            && self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.profile.id == request.owner)
+            && request.generation == self.search.generation
+            && request.query == self.search.input.trim()
+        {
+            match result {
+                Ok((kind, more)) => {
+                    if let Some(results) = &mut self.search.results
+                        && self.search.results_query == request.query
+                    {
+                        let added = Arc::make_mut(results).extend_with(kind, more);
+                        crate::diagnostics::event(
+                            "search",
+                            &format!("show_all kind={kind:?} added={added}"),
+                        );
+                        self.search
+                            .cache
+                            .insert(request.query.clone(), results.clone());
+                    }
+                }
+                Err(error @ WebAudioError::WrongAccount) => {
+                    self.reset();
+                    self.auth_error = Some(UiError::Music(error));
+                }
+                Err(WebAudioError::Canceled) => {}
+                Err(error) => {
+                    crate::diagnostics::event("search", &format!("show_all failed {error:?}"));
+                    self.search.more_failed = self.search.more_kind;
+                }
+            }
+        }
+    }
+
+    /// The next page of the open artist, album or playlist tab.
+    fn start_search_more(&mut self, ctx: &egui::Context, kind: crate::web_audio::SearchKind) {
+        if self.search.more_request.is_some() || !self.search_ready() {
+            return;
+        }
+        let Some(results) = &self.search.results else {
+            return;
+        };
+        let cursor = match results.more.cursor(kind) {
+            crate::web_audio::SearchCursor::Start => None,
+            crate::web_audio::SearchCursor::Next(cursor) => Some(cursor.clone()),
+            crate::web_audio::SearchCursor::Done => return,
+        };
+        let sections = results.more.sections.clone();
+        let query = self.search.results_query.clone();
+        let worker_query = query.clone();
+        self.search.more_failed = None;
+        match self.spawn_search(ctx, query, 0, move |client, owner, cancel| {
+            client
+                .search_more(
+                    owner,
+                    &worker_query,
+                    kind,
+                    sections,
+                    cursor.as_deref(),
+                    cancel,
+                )
+                .map(|page| (kind, page))
+        }) {
+            Ok(request) => {
+                self.search.more_request = Some(request);
+                self.search.more_kind = Some(kind);
+            }
+            Err(_) => self.search.more_failed = Some(kind),
         }
     }
 
@@ -5990,6 +6084,9 @@ impl MusicApp {
             .results
             .clone()
             .filter(|_| submitted && self.search.results_query == query);
+        // Whether the results fill the view: a short page says it is
+        // searching under its content, a full one keeps the corner spinner.
+        let mut page_short = true;
         let scroll = theme::scroll_area(
             ui,
             egui::ScrollArea::vertical()
@@ -6091,13 +6188,36 @@ impl MusicApp {
                         ui.add_space(10.0);
                         (action, track_action) = self.render_search_categories(ui, results);
                     }
-                    if self.search.results_request.is_some() {
+                    page_short = ui.min_rect().height() + 40.0 < ui.clip_rect().height();
+                    if page_short
+                        && (self.search.results_request.is_some()
+                            || self.search.more_request.is_some())
+                    {
                         theme::inset_heading(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.label(language.text("Ищем музыку…", "Searching music…"));
                                 ui.spinner();
                             })
                         });
+                    }
+                    // A tab's next page that failed waits for the user.
+                    if self.search.more_failed.is_some()
+                        && self.search.more_failed == self.search.category.kind()
+                        && theme::inset_heading(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.colored_label(
+                                    theme::error(),
+                                    language
+                                        .text("Не удалось загрузить ещё.", "Could not load more."),
+                                );
+                                ui.button(language.text("Повторить", "Retry"))
+                            })
+                            .inner
+                        })
+                        .clicked()
+                        && let Some(kind) = self.search.category.kind()
+                    {
+                        self.start_search_more(&ctx, kind);
                     }
                 }
                 let error = if query.is_empty() {
@@ -6144,6 +6264,36 @@ impl MusicApp {
         }
         if let Some(action) = track_action {
             self.handle_track_action(&ctx, action);
+        }
+        // Artists, albums and playlists go on like VK's "Show all": the next
+        // page is asked for half a screen before the end of the tab.
+        if let Some(kind) = self.search.category.kind()
+            && let Some(results) = results.as_ref()
+            && submitted
+            && self.search.results_request.is_none()
+            && self.search.more_request.is_none()
+            && self.search.more_failed.is_none()
+            && *results.more.cursor(kind) != crate::web_audio::SearchCursor::Done
+            && !self.search.swipe.active()
+            && matches!(&self.page, MusicPage::Search(current) if current == &query)
+            && scroll.state.offset.y + scroll.inner_rect.height() * 1.5 + 116.0
+                >= scroll.content_size.y
+        {
+            self.start_search_more(&ctx, kind);
+        }
+        // Like My music: a small spinner in the corner while more loads
+        // under a full page.
+        if submitted
+            && !page_short
+            && (self.search.results_request.is_some() || self.search.more_request.is_some())
+        {
+            ui.put(
+                egui::Rect::from_center_size(
+                    scroll.inner_rect.right_bottom() - egui::vec2(14.0, 14.0),
+                    egui::vec2(16.0, 16.0),
+                ),
+                egui::Spinner::new().size(16.0),
+            );
         }
         if let Some(results) = results
             && submitted
@@ -19235,6 +19385,7 @@ mod tests {
             playlists: Vec::new(),
             has_more: true,
             next_offset,
+            more: Default::default(),
         }
     }
 
@@ -20092,6 +20243,126 @@ mod tests {
             assert_eq!(app.play_queue.as_ref().unwrap()[0].key(), playing.key());
             assert!(app.playback_pending.is_none());
             assert!(!app.back_history.is_empty());
+        }
+    }
+
+    #[test]
+    fn search_tabs_show_every_result_and_page_on_like_vks_show_all() {
+        let ctx = egui::Context::default();
+        let mut app = search_test_app(&ctx);
+        app.page = MusicPage::Search("query".into());
+        app.search.input = "query".into();
+        app.search.results_query = "query".into();
+        app.search.category = SearchCategory::Albums;
+        let album = |id: i64| AlbumRef {
+            id,
+            owner_id: -2000,
+            title: format!("Release {id}"),
+            access_key: None,
+            cover_url: None,
+        };
+        let mut results = search_test_results(&[], 0);
+        results.has_more = false;
+        results.albums = (1..=9).map(album).collect();
+        app.search.results = Some(Arc::new(results));
+        let size = egui::vec2(1040.0, 720.0);
+        let mut frame = 0;
+        let mut output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        // The tab shows all nine, not the overview's six.
+        assert!(account_ui_text_rect(&output, "Release 9").is_some());
+        assert!(account_ui_text_rect(&output, "Could not load more.").is_none());
+        // A page that fails waits for Retry instead of asking again.
+        app.search.more_kind = Some(crate::web_audio::SearchKind::Albums);
+        app.search.more_request = Some(search_test_reply(
+            "query",
+            0,
+            app.search.generation,
+            Err(WebAudioError::Network),
+        ));
+        app.poll_search(&ctx);
+        assert_eq!(
+            app.search.more_failed,
+            Some(crate::web_audio::SearchKind::Albums)
+        );
+        output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        assert!(account_ui_text_rect(&output, "Could not load more.").is_some());
+        assert!(app.search.more_request.is_none());
+
+        // A page that arrives joins the tab without repeats.
+        app.search.more_failed = None;
+        app.search.more_request = Some(search_test_reply(
+            "query",
+            0,
+            app.search.generation,
+            Ok((
+                crate::web_audio::SearchKind::Albums,
+                crate::web_audio::SearchMore {
+                    albums: vec![album(9), album(10), album(11)],
+                    next: None,
+                    ..Default::default()
+                },
+            )),
+        ));
+        app.poll_search(&ctx);
+        output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        let results = app.search.results.as_ref().unwrap();
+        assert_eq!(results.albums.len(), 11);
+        assert_eq!(
+            *results.more.cursor(crate::web_audio::SearchKind::Albums),
+            crate::web_audio::SearchCursor::Done
+        );
+        assert!(account_ui_text_rect(&output, "Release 11").is_some());
+        // Nothing more to ask for: no request and no failure.
+        assert!(app.search.more_request.is_none() && app.search.more_failed.is_none());
+        // The overview keeps its preview of six.
+        app.search.category = SearchCategory::All;
+        account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        assert!(account_ui_text_rect(&output, "Release 6").is_some());
+        assert!(account_ui_text_rect(&output, "Release 7").is_none());
+    }
+
+    #[test]
+    fn a_short_search_page_says_it_is_searching_and_a_full_one_does_not() {
+        for (albums, short) in [(2, true), (90, false)] {
+            let ctx = egui::Context::default();
+            let mut app = search_test_app(&ctx);
+            app.page = MusicPage::Search("query".into());
+            app.search.input = "query".into();
+            app.search.results_query = "query".into();
+            app.search.category = SearchCategory::Albums;
+            let mut results = search_test_results(&[], 0);
+            results.has_more = false;
+            results.albums = (1..=albums)
+                .map(|id| AlbumRef {
+                    id,
+                    owner_id: -2000,
+                    title: format!("Release {id}"),
+                    access_key: None,
+                    cover_url: None,
+                })
+                .collect();
+            app.search.results = Some(Arc::new(results));
+            // The next page is on its way.
+            let (_sender, receiver) = mpsc::sync_channel(1);
+            app.search.more_request = Some(SearchRequest {
+                owner: 42,
+                query: "query".into(),
+                offset: 0,
+                generation: app.search.generation,
+                canceled: Arc::new(AtomicBool::new(false)),
+                receiver,
+            });
+            let size = egui::vec2(1040.0, 720.0);
+            let mut frame = 0;
+            account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+            let output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+            assert_eq!(
+                account_ui_text_rect(&output, "Searching music…").is_some(),
+                short,
+                "{albums} albums"
+            );
+            assert!(app.search.more_request.is_some());
         }
     }
 

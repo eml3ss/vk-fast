@@ -32,6 +32,11 @@ impl Swipe {
         self.active = None;
     }
 
+    /// A tab is still sliding in: its height is not the real one yet.
+    pub fn active(&self) -> bool {
+        self.active.is_some()
+    }
+
     pub fn frame(&mut self, now: f64, width: f32) -> Option<Frame> {
         let active = self.active?;
         if !now.is_finite() || !width.is_finite() || width <= 0.0 || now - active.started >= 0.18 {

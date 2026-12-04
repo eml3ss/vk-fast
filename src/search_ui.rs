@@ -399,6 +399,8 @@ pub fn results_metadata_sections(
     artist_images: &HashMap<String, String>,
 ) -> Option<Action> {
     let mut action = None;
+    // The overview previews six of each; a tab shows all it has.
+    let shown = if show_headings { 6 } else { usize::MAX };
     let columns = ((ui.available_width() + 12.0) / 230.0)
         .floor()
         .clamp(1.0, 3.0) as usize;
@@ -408,7 +410,11 @@ pub fn results_metadata_sections(
         if show_headings {
             heading(ui, language.text("Исполнители", "Artists"));
         }
-        for row in artists[..artists.len().min(6)].chunks(columns) {
+        for row in artists[..artists.len().min(shown)].chunks(columns) {
+            if offscreen_row(ui) {
+                ui.add_space(4.0);
+                continue;
+            }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
                 for artist in row {
@@ -466,7 +472,11 @@ pub fn results_metadata_sections(
         if show_headings {
             heading(ui, language.text("Альбомы", "Albums"));
         }
-        for row in albums[..albums.len().min(6)].chunks(columns) {
+        for row in albums[..albums.len().min(shown)].chunks(columns) {
+            if offscreen_row(ui) {
+                ui.add_space(4.0);
+                continue;
+            }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
                 for album in row {
@@ -527,6 +537,10 @@ pub fn playlist_results(
         .max(1.0);
     let mut action = None;
     for row in playlists.chunks(columns) {
+        if offscreen_row(ui) {
+            ui.add_space(4.0);
+            continue;
+        }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
             for playlist in row {
@@ -602,8 +616,23 @@ fn heading(ui: &mut egui::Ui, title: &str) {
     ui.add_space(8.0);
 }
 
+const CARD_HEIGHT: f32 = 64.0;
+
+/// A row of cards outside the view only keeps its place: a tab can hold
+/// hundreds of them, and their pictures load only when they come near.
+fn offscreen_row(ui: &mut egui::Ui) -> bool {
+    let top = ui.cursor().top();
+    let clip = ui.clip_rect();
+    let offscreen =
+        top + CARD_HEIGHT < clip.top() - CARD_HEIGHT || top > clip.bottom() + CARD_HEIGHT;
+    if offscreen {
+        ui.allocate_space(egui::vec2(ui.available_width(), CARD_HEIGHT));
+    }
+    offscreen
+}
+
 fn card(ui: &mut egui::Ui, width: f32, label: &str) -> (egui::Rect, Response) {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 64.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, CARD_HEIGHT), Sense::click());
     if response.clicked() {
         response.request_focus();
     }
