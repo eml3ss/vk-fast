@@ -81,6 +81,10 @@ impl MusicApp {
             line.push_str(&format!(" page={page}"));
             crate::diagnostics::event("ui", &line);
         }
+        // Space is taken out of the input before widgets see it.
+        for _ in 0..crate::keybinds::space_presses(ctx) {
+            crate::diagnostics::event("ui", &format!("key Space page={page}"));
+        }
         ctx.input(|input| {
             for event in &input.events {
                 match event {

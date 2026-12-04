@@ -13578,6 +13578,8 @@ impl MusicApp {
 
     fn render(&mut self, ui: &mut egui::Ui) {
         let started = Instant::now();
+        // Before any widget sees it: Space only pauses (or types in a field).
+        keybinds::take_space(ui.ctx());
         theme::set_explicit_badges(ui.ctx(), self.explicit_badge);
         self.render_frame(ui);
         self.autoscroll.show_cursor(ui.ctx());
@@ -16404,8 +16406,25 @@ mod tests {
                 }],
             );
             assert!(
+                app.compact_seek_bar,
+                "Space pauses instead of clicking the focused switch"
+            );
+            account_ui_frame(
+                &ctx,
+                &mut app,
+                size,
+                &mut frame,
+                vec![egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: Some(egui::Key::Enter),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            assert!(
                 !app.compact_seek_bar,
-                "Focused toggle must also support keyboard activation"
+                "Enter still activates the focused switch"
             );
             assert!(!app.seek_layout_save_failed);
         }

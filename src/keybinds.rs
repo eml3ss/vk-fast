@@ -74,15 +74,73 @@ fn binding(key: Key, modifiers: Modifiers) -> Option<Binding> {
     })
 }
 
-/// Consume player shortcuts once per frame, in their original event order.
+fn space_id(context: &egui::Context) -> egui::Id {
+    egui::Id::new("player-space-presses").with(context.viewport_id())
+}
+
+/// Takes Space out of this frame's input before any widget is drawn, so it
+/// only ever pauses or resumes. egui treats Space as a click on whatever holds
+/// focus, and a click focuses buttons, switches and rows: Space pressed after
+/// clicking one clicked it again instead of pausing. A focused text field
+/// keeps Space for typing. The presses are kept for [`read`] in this frame.
+pub fn take_space(context: &egui::Context) {
+    if context.current_pass_index() != 0
+        || context.text_edit_focused()
+        || !context.input(|input| input.focused)
+    {
+        return;
+    }
+    let mut presses = 0_usize;
+    context.input_mut(|input| {
+        input.events.retain(|event| {
+            let Event::Key {
+                key: Key::Space,
+                modifiers,
+                pressed,
+                repeat,
+                ..
+            } = event
+            else {
+                return true;
+            };
+            // Releases stay: egui only clicks on a press.
+            if !*pressed {
+                return true;
+            }
+            if !*repeat && binding(Key::Space, *modifiers).is_some() {
+                presses += 1;
+            }
+            false
+        });
+    });
+    if presses > 0 {
+        let frame = context.cumulative_frame_nr();
+        let id = space_id(context);
+        context.data_mut(|data| data.insert_temp(id, (frame, presses)));
+    }
+}
+
+/// How many Space presses [`take_space`] took out of this frame's input.
+pub fn space_presses(context: &egui::Context) -> usize {
+    let frame = context.cumulative_frame_nr();
+    let id = space_id(context);
+    context
+        .data(|data| data.get_temp::<(u64, usize)>(id))
+        .filter(|(taken, _)| *taken == frame)
+        .map_or(0, |(_, presses)| presses)
+}
+
+/// Consume player shortcuts once per frame, in their original event order
+/// (Space taken earlier by [`take_space`] comes first).
 ///
 /// Pointer-origin focus on track rows and transport buttons should be released
 /// by their caller, so playback keys work after clicking them. Keyboard focus
-/// remains protected: sliders, switches and text fields must not receive both
-/// their own action and a global player action from the same key.
+/// remains protected for every other key: sliders, switches and text fields
+/// must not receive both their own action and a global player action from the
+/// same key. Space belongs to the player unless a text field is focused.
 pub fn read(context: &egui::Context) -> Vec<Command> {
     if context.current_pass_index() != 0
-        || context.egui_wants_keyboard_input()
+        || context.text_edit_focused()
         || !context.input(|input| input.focused)
     {
         return Vec::new();
@@ -100,7 +158,10 @@ pub fn read(context: &egui::Context) -> Vec<Command> {
     if already_read {
         return Vec::new();
     }
-    let mut commands = Vec::new();
+    let mut commands = vec![Command::TogglePause; space_presses(context)];
+    if context.egui_wants_keyboard_input() {
+        return commands;
+    }
     context.input_mut(|input| {
         input.events.retain(|event| {
             let Event::Key {
@@ -159,6 +220,7 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
+                take_space(context);
                 widgets(ui);
                 if context.current_pass_index() == 0 {
                     commands = read(context);
@@ -335,7 +397,6 @@ mod tests {
             (Key::ArrowLeft, Modifiers::CTRL | Modifiers::MAC_CMD),
             (Key::ArrowUp, Modifiers::CTRL),
             (Key::ArrowDown, Modifiers::COMMAND),
-            (Key::Space, Modifiers::COMMAND),
             (Key::W, Modifiers::CTRL),
             (Key::Q, Modifiers::NONE),
         ] {
@@ -345,6 +406,11 @@ mod tests {
             assert!(commands.is_empty());
             assert_eq!(remaining, events);
         }
+        // Space with a modifier does nothing, not even click a focused control.
+        let context = egui::Context::default();
+        let events = vec![key(Key::Space, Modifiers::COMMAND, true, false)];
+        let (commands, remaining) = frame(&context, events, true, |_| {});
+        assert!(commands.is_empty() && remaining.is_empty());
     }
 
     #[test]
@@ -423,7 +489,7 @@ mod tests {
     }
 
     #[test]
-    fn focused_slider_owns_its_arrows_and_other_focused_controls_keep_space() {
+    fn focused_slider_owns_its_arrows() {
         let context = egui::Context::default();
         let mut value = 0.5_f32;
         frame(&context, vec![], true, |ui| {
@@ -440,20 +506,44 @@ mod tests {
         );
         assert!(commands.is_empty());
         assert!(value > 0.5, "The focused slider should receive its own key");
+    }
 
+    #[test]
+    fn space_pauses_instead_of_clicking_a_focused_control() {
         let context = egui::Context::default();
         frame(&context, vec![], true, |ui| {
             ui.button("A control").request_focus();
         });
-        let (commands, _) = frame(
+        let mut clicked = false;
+        let (commands, remaining) = frame(
             &context,
-            vec![key(Key::Space, Modifiers::NONE, true, false)],
+            vec![
+                key(Key::Space, Modifiers::NONE, true, false),
+                key(Key::ArrowRight, Modifiers::NONE, true, false),
+            ],
             true,
             |ui| {
-                let _ = ui.button("A control");
+                clicked |= ui.button("A control").clicked();
             },
         );
-        assert!(commands.is_empty());
+        assert!(!clicked, "Space clicked the focused button");
+        assert_eq!(commands, [Command::TogglePause]);
+        assert_eq!(
+            remaining,
+            [key(Key::ArrowRight, Modifiers::NONE, true, false)],
+            "Other keys stay with the focused control"
+        );
+
+        // A held Space neither clicks it again nor pauses again.
+        let (commands, _) = frame(
+            &context,
+            vec![key(Key::Space, Modifiers::NONE, true, true)],
+            true,
+            |ui| {
+                clicked |= ui.button("A control").clicked();
+            },
+        );
+        assert!(!clicked && commands.is_empty());
     }
 
     #[test]
