@@ -63,6 +63,8 @@ fn open_list_sits_like_show_all_and_opens_every_release_with_its_tracks() {
     };
     let album = release(1, "Первый альбом", Kind::Album, 2024);
     let single = release(2, "Новый сингл", Kind::Single, 2026);
+    // Never opened, and this test has no session: it stays loading.
+    let waiting = release(3, "Старый альбом", Kind::Album, 2019);
     let mut popular = page(3, &[101, 102, 103]).items;
     for (index, track) in popular.iter_mut().enumerate() {
         track.title = format!("Хит {index}");
@@ -78,7 +80,7 @@ fn open_list_sits_like_show_all_and_opens_every_release_with_its_tracks() {
                 ..Default::default()
             },
             latest_releases: vec![single.clone(), album.clone()],
-            discography: vec![album.clone(), single.clone()],
+            discography: vec![album.clone(), waiting.clone(), single.clone()],
             releases_error: None,
             releases_pending: false,
             related: Vec::new(),
@@ -161,6 +163,31 @@ fn open_list_sits_like_show_all_and_opens_every_release_with_its_tracks() {
         year_line.bottom() < play.top(),
         "the year fits above the buttons"
     );
+
+    // A release still loading holds one row, its spinner and note centred
+    // in it, clear of the column header's line above.
+    let texts = |label: &str| -> Vec<egui::Rect> {
+        account_ui_shapes(&output)
+            .into_iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Text(text) if text.galley.text() == label => {
+                    Some(text.galley.rect.translate(text.pos.to_vec2()))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let note = texts("Загружаем…")
+        .into_iter()
+        .min_by(|a, b| a.left().total_cmp(&b.left()))
+        .expect("the waiting row");
+    let columns = texts("НАЗВАНИЕ")
+        .into_iter()
+        .filter(|header| header.bottom() < note.top())
+        .max_by(|a, b| a.top().total_cmp(&b.top()))
+        .expect("its column header");
+    let below = note.center().y - columns.bottom();
+    assert!((20.0..40.0).contains(&below), "waiting row centre: {below}");
 
     // A track plays with its release as the queue.
     account_ui_click(&ctx, &mut app, size, &mut frame, row.center());

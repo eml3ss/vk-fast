@@ -99,11 +99,24 @@ impl State {
 /// column header and its rows (or one waiting row).
 fn block_height(header: f32, rows: Option<usize>) -> f32 {
     let body = match rows {
-        Some(0) => 24.0,
+        Some(0) | None => WAITING,
         Some(rows) => rows as f32 * ROW - 4.0,
-        None => WAITING,
     };
     RELEASE_GAP + header + HEADER_GAP + COLUMNS + body
+}
+
+/// A row in place of a release's tracks (loading, failed, empty): as tall as
+/// a track row, its contents centred in it and inset like the headings.
+fn note_row(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), WAITING),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.set_min_height(WAITING);
+            ui.add_space(8.0);
+            contents(ui);
+        },
+    );
 }
 
 enum Intent {
@@ -329,14 +342,14 @@ impl MusicApp {
                 block.spacing_mut().item_spacing.y = 4.0;
                 match &tracks {
                     Some(tracks) if tracks.is_empty() => {
-                        theme::inset_heading(&mut block, |ui| {
+                        note_row(&mut block, |ui| {
                             ui.label(
                                 RichText::new(language.text(
                                     "В этом релизе пока нет треков.",
                                     "This release has no songs yet.",
                                 ))
                                 .color(theme::muted()),
-                            )
+                            );
                         });
                     }
                     Some(tracks) => {
@@ -369,33 +382,29 @@ impl MusicApp {
                         self.row_number_count = 0;
                     }
                     None if self.discography.failed.contains(&release_key) => {
-                        theme::inset_heading(&mut block, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(language.text(
-                                        "Не удалось загрузить треки.",
-                                        "Could not load the songs.",
-                                    ))
-                                    .color(theme::muted()),
-                                );
-                                if ui
-                                    .add(
-                                        egui::Button::new(language.text("Повторить", "Retry"))
-                                            .frame(false),
-                                    )
-                                    .clicked()
-                                {
-                                    intent = Some(Intent::Retry(release_key));
-                                }
-                            })
+                        note_row(&mut block, |ui| {
+                            ui.label(
+                                RichText::new(language.text(
+                                    "Не удалось загрузить треки.",
+                                    "Could not load the songs.",
+                                ))
+                                .color(theme::muted()),
+                            );
+                            if ui
+                                .add(
+                                    egui::Button::new(language.text("Повторить", "Retry"))
+                                        .frame(false),
+                                )
+                                .clicked()
+                            {
+                                intent = Some(Intent::Retry(release_key));
+                            }
                         });
                     }
                     None => {
-                        theme::inset_heading(&mut block, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(language.text("Загружаем…", "Loading…"));
-                                ui.spinner();
-                            })
+                        note_row(&mut block, |ui| {
+                            ui.label(language.text("Загружаем…", "Loading…"));
+                            ui.spinner();
                         });
                     }
                 }

@@ -79,7 +79,8 @@ pub fn tabs(
             ui.selectable_value(filter, item, item.label(language));
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add_space(8.0);
+            // Clear of the list's scrollbar below, with a little room.
+            ui.add_space(ui.spacing().scroll.allocated_width() + 4.0);
             if release_date(ui, language, *oldest_first) {
                 *oldest_first = !*oldest_first;
             }
