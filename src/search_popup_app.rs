@@ -118,8 +118,17 @@ impl MusicApp {
             .show(ctx, |ui| {
                 // An area offers last frame's size: room to grow is set here.
                 ui.set_max_size(egui::vec2(width, max_height));
+                // The theme's popup shadow falls to the lower right; this
+                // one spreads evenly on every side.
+                let shadow = egui::Shadow {
+                    offset: [0, 0],
+                    blur: 16,
+                    spread: 0,
+                    color: ui.visuals().popup_shadow.color,
+                };
                 let frame = Frame::popup(ui.style())
                     .fill(theme::surface())
+                    .shadow(shadow)
                     .corner_radius(12)
                     .inner_margin(PADDING)
                     .show(ui, |ui| {

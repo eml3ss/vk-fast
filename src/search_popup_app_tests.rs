@@ -3,7 +3,8 @@
 //! nothing reaches VK.
 use super::*;
 use crate::app::tests::{
-    account_ui_click, account_ui_frame, account_ui_text_rect, page, search_test_app,
+    account_ui_click, account_ui_frame, account_ui_shapes, account_ui_text_rect, page,
+    search_test_app,
 };
 
 const SIZE: egui::Vec2 = egui::vec2(1040.0, 720.0);
@@ -102,6 +103,27 @@ fn a_click_opens_the_popup_over_the_page_without_moving_it() {
     assert_eq!(
         account_ui_text_rect(&output, "Library second").unwrap(),
         row_before
+    );
+    // Its shadow spreads evenly around it, not to the lower right.
+    let shadow = account_ui_shapes(&output)
+        .into_iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Rect(rect) if rect.blur_width > 0.0 && rect.rect.contains_rect(recent) => {
+                Some(rect.rect.expand(rect.blur_width * 0.5))
+            }
+            _ => None,
+        })
+        .expect("popup shadow");
+    let gaps = [
+        popup.left() - shadow.left(),
+        shadow.right() - popup.right(),
+        popup.top() - shadow.top(),
+        shadow.bottom() - popup.bottom(),
+    ];
+    assert!(gaps[0] > 1.0, "{gaps:?}");
+    assert!(
+        gaps.iter().all(|gap| (gap - gaps[0]).abs() < 0.5),
+        "{gaps:?}"
     );
     // Over the page: the popup's layer is the one under the pointer.
     assert_eq!(
