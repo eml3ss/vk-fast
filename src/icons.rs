@@ -999,15 +999,18 @@ pub fn compact_button(
             // Play/Pause stands out on its circle: white or black by theme,
             // turned over where the accent's fill would swallow it.
             if primary {
-                // Softened at rest, pure under the pointer: the hover shows
-                // as the icon brightening (or darkening) on its circle.
+                // A light icon is softened at rest and pure under the
+                // pointer: the hover shows as it brightening on its circle.
+                // A dark one is always pure: mixed with a bright circle it
+                // looked washed out, as if the circle showed through it.
                 let pure = crate::palette::current().play_icon_on(fill);
-                if response.hovered() || response.is_pointer_button_down_on() {
+                if pure.intensity() < 0.5
+                    || response.hovered()
+                    || response.is_pointer_button_down_on()
+                {
                     pure
                 } else {
-                    // White gives way a little more than black to show.
-                    let rest = if pure.r() > 127 { 0.35 } else { 0.12 };
-                    egui::lerp(egui::Rgba::from(pure)..=egui::Rgba::from(fill), rest).into()
+                    egui::lerp(egui::Rgba::from(pure)..=egui::Rgba::from(fill), 0.35).into()
                 }
             } else {
                 visuals.fg_stroke.color
