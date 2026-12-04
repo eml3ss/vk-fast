@@ -806,9 +806,62 @@ fn is_challenge(url: &reqwest::Url, host: &str) -> bool {
         && matches!(url.path(), "/challenge.html" | "/429.html")
 }
 
+/// The last anti-bot check VK sent this app to. A person can pass it in the
+/// browser; the link carries no session data (VK puts only the check's own
+/// hash and the page to return to in it). Never logged.
+#[cfg(not(test))]
+static CHALLENGE: Mutex<Option<String>> = Mutex::new(None);
+
+#[cfg(not(test))]
+fn with_challenge<T>(f: impl FnOnce(&mut Option<String>) -> T) -> Option<T> {
+    CHALLENGE.lock().ok().map(|mut slot| f(&mut slot))
+}
+
+// Tests run side by side: each keeps its own link.
+#[cfg(test)]
+thread_local! {
+    static CHALLENGE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn with_challenge<T>(f: impl FnOnce(&mut Option<String>) -> T) -> Option<T> {
+    Some(CHALLENGE.with_borrow_mut(f))
+}
+
+/// Links longer than this are not kept: a real check link is far shorter.
+const MAX_CHALLENGE_LINK: usize = 2048;
+
+fn note_challenge(target: &reqwest::Url) {
+    let link = target.as_str();
+    if link.len() > MAX_CHALLENGE_LINK {
+        return;
+    }
+    if with_challenge(|slot| slot.replace(link.to_owned()).is_none()) == Some(true) {
+        crate::diagnostics::event("session", "VK anti-bot check");
+    }
+}
+
+fn clear_challenge() {
+    if with_challenge(|slot| slot.take().is_some()) == Some(true) {
+        crate::diagnostics::event("session", "VK anti-bot check passed");
+    }
+}
+
+/// The page where VK asks to confirm a person is using the app, while VK keeps
+/// sending the app there.
+pub fn challenge_link() -> Option<String> {
+    with_challenge(|slot| slot.clone()).flatten()
+}
+
+#[cfg(any(test, feature = "screenshot"))]
+pub fn set_challenge_link(link: Option<&str>) {
+    with_challenge(|slot| *slot = link.map(str::to_owned));
+}
+
 fn redirect_error_at(request: &reqwest::Url, location: Option<&str>, host: &str) -> WebAudioError {
     let target = location.and_then(|location| request.join(location).ok());
-    if target.is_some_and(|target| is_challenge(&target, host)) {
+    if let Some(target) = target.filter(|target| is_challenge(target, host)) {
+        note_challenge(&target);
         WebAudioError::Temporary
     } else {
         WebAudioError::Expired
@@ -1195,11 +1248,15 @@ impl WebAudioClient {
                 renewal.push((host, header.clone()));
             }
             let location = match answer {
-                ViewerAnswer::Page(html, _) => return Ok((html, renewal, renewing)),
+                ViewerAnswer::Page(html, _) => {
+                    clear_challenge();
+                    return Ok((html, renewal, renewing));
+                }
                 ViewerAnswer::Redirect(location, _) => location.ok_or(WebAudioError::Expired)?,
             };
             let target = url.join(&location).map_err(|_| WebAudioError::Expired)?;
             if is_challenge(&target, self.host) {
+                note_challenge(&target);
                 return Err(WebAudioError::Temporary);
             }
             if target.scheme() != "https"
@@ -9370,10 +9427,14 @@ mod track_mix_tests {
             "/challenge.html?hash429=synthetic&redirect429=%2Faudios42",
             "https://vk.ru/429.html?hash429=synthetic",
         ] {
+            set_challenge_link(None);
             assert_eq!(
                 redirect_error_at(&request, Some(location), "vk.ru"),
                 WebAudioError::Temporary
             );
+            // The check page is kept so a person can pass it in the browser.
+            let link = challenge_link().unwrap();
+            assert!(link.starts_with("https://vk.ru/") && link.contains("hash429=synthetic"));
         }
         for location in [
             Some("https://login.vk.ru/?act=login"),
@@ -9382,11 +9443,41 @@ mod track_mix_tests {
             Some("/login?to=YXVkaW9z"),
             None,
         ] {
+            set_challenge_link(None);
             assert_eq!(
                 redirect_error_at(&request, location, "vk.ru"),
                 WebAudioError::Expired
             );
+            assert_eq!(challenge_link(), None);
         }
+        let long = format!("/challenge.html?hash429={}", "a".repeat(MAX_CHALLENGE_LINK));
+        assert_eq!(
+            redirect_error_at(&request, Some(&long), "vk.ru"),
+            WebAudioError::Temporary
+        );
+        assert_eq!(challenge_link(), None);
+    }
+
+    #[test]
+    fn the_viewer_page_forgets_a_passed_anti_bot_check() {
+        let client = client();
+        set_challenge_link(None);
+        let checked = client.fetch_viewer_page(|_, _| {
+            Ok(ViewerAnswer::Redirect(
+                Some("/challenge.html?hash429=synthetic&redirect429=%2Ffeed".into()),
+                Vec::new(),
+            ))
+        });
+        assert!(matches!(checked, Err(WebAudioError::Temporary)));
+        assert!(challenge_link().is_some());
+        let passed = client.fetch_viewer_page(|_, _| {
+            Ok(ViewerAnswer::Page(
+                Zeroizing::new(String::new()),
+                Vec::new(),
+            ))
+        });
+        assert!(passed.is_ok());
+        assert_eq!(challenge_link(), None);
     }
 
     #[test]

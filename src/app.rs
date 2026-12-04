@@ -1505,6 +1505,9 @@ pub struct MusicApp {
     selected: Option<(i64, i64)>,
     auth_error: Option<UiError>,
     audio_error: Option<UiError>,
+    /// VK's anti-bot check was opened in the browser: `false` until the window
+    /// loses focus, `true` until it gets it back, then the library reloads.
+    challenge_return: Option<bool>,
     demo: bool,
     language: Language,
     player: Player,
@@ -2110,6 +2113,7 @@ impl MusicApp {
             selected: None,
             auth_error: None,
             audio_error: None,
+            challenge_return: None,
             demo: false,
             language,
             player,
@@ -2425,6 +2429,13 @@ impl MusicApp {
         }
         if has("--search-popup") {
             self.search_popup_demo();
+        }
+        if has("--anti-bot") {
+            self.page = MusicPage::Library;
+            self.audio_error = Some(UiError::Music(WebAudioError::Temporary));
+            crate::web_audio::set_challenge_link(Some(
+                "https://vk.ru/challenge.html?hash429=screenshot",
+            ));
         }
         if has("--toast") {
             self.track_menu_notice = Some((
@@ -9688,7 +9699,18 @@ impl MusicApp {
                 });
             ui.add_space(8.0);
         }
-        if let Some(error) = self.audio_error.as_ref().filter(|_| is_library) {
+        let library_error = self
+            .audio_error
+            .as_ref()
+            .filter(|_| is_library)
+            .map(|error| {
+                let challenge = matches!(error, UiError::Music(WebAudioError::Temporary))
+                    .then(crate::web_audio::challenge_link)
+                    .flatten();
+                (error.message(language), challenge)
+            });
+        if let Some((message, challenge)) = library_error {
+            let challenge = challenge.as_deref();
             Frame::new()
                 .fill(Color32::from_rgb(58, 40, 41))
                 .inner_margin(egui::Margin {
@@ -9699,11 +9721,33 @@ impl MusicApp {
                 })
                 .corner_radius(8)
                 .show(ui, |ui| {
+                    if let Some(link) = challenge {
+                        ui.label(
+                            RichText::new(t(
+                                "VK просит подтвердить, что вы не робот",
+                                "VK asks to confirm you are not a robot",
+                            ))
+                            .family(theme::semibold()),
+                        );
+                        ui.label(t(
+                            "Пройдите проверку в браузере и вернитесь в приложение — музыка загрузится сама.",
+                            "Pass the check in your browser and come back: music will load by itself.",
+                        ));
+                        ui.add_space(4.0);
+                        if ui
+                            .button(t("Пройти проверку в браузере", "Pass the check in the browser"))
+                            .clicked()
+                        {
+                            open_in_browser(link);
+                            self.challenge_return = Some(false);
+                        }
+                        return;
+                    }
                     ui.label(
                         RichText::new(t("Не удалось загрузить музыку", "Could not load music"))
                             .family(theme::semibold()),
                     );
-                    ui.label(error.message(language));
+                    ui.label(message);
                     ui.label(
                         RichText::new(t(
                             "Профиль подключён, но VK не дал доступ к музыке.",
@@ -9714,6 +9758,17 @@ impl MusicApp {
                     );
                 });
             ui.add_space(6.0);
+        }
+        // Back from the check in the browser: try VK again.
+        if let Some(left) = self.challenge_return {
+            let focused = ctx.input(|input| input.focused);
+            if !focused {
+                self.challenge_return = Some(true);
+            } else if left && self.pending.is_none() {
+                self.challenge_return = None;
+                crate::diagnostics::event("session", "back from the VK check; reloading music");
+                self.load_page(&ctx, true);
+            }
         }
         let artist_library = matches!(self.page, MusicPage::ArtistLibrary(_));
         let artist_popular = matches!(self.page, MusicPage::ArtistPopular(_));
@@ -14543,6 +14598,22 @@ fn monitor_scale(short_side: f32, native: f32) -> u16 {
     )
 }
 
+/// Opens a web page in the user's browser, off the interface thread. When VK
+/// Fast handles web links itself, the page goes straight to the browser it
+/// replaced, so it never comes back here.
+fn open_in_browser(link: &str) {
+    let link = link.to_owned();
+    std::thread::spawn(move || {
+        #[cfg(any(target_os = "linux", windows))]
+        if crate::link_router::status().active && crate::link_router::forward(&link).is_ok() {
+            return;
+        }
+        if open::that(&link).is_err() {
+            crate::diagnostics::event("session", "could not open the browser");
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -14959,6 +15030,7 @@ mod tests {
             selected: None,
             auth_error: None,
             audio_error: None,
+            challenge_return: None,
             demo: false,
             language,
             player: Player::new(),
@@ -20960,9 +21032,7 @@ mod tests {
         // Clicking "Показать все" opens the full Popular list with search and back navigation.
         let show_all = account_ui_text_rect(&output, "Показать все").unwrap();
         account_ui_click(&ctx, &mut app, size, &mut frame, show_all.center());
-        assert!(
-            matches!(&app.page, MusicPage::ArtistPopular(opened) if opened.id == "pop-artist")
-        );
+        assert!(matches!(&app.page, MusicPage::ArtistPopular(opened) if opened.id == "pop-artist"));
         for _ in 0..3 {
             output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
         }

@@ -1399,3 +1399,32 @@ fn changed_theme_files_are_read_once_they_settle_on_any_page() {
     assert_eq!(app.theme_reloads, 1);
     assert!(!app.settings_open, "no need to open «Оформление»");
 }
+
+#[test]
+fn an_anti_bot_check_offers_to_pass_it_in_the_browser() {
+    let ctx = egui::Context::default();
+    let mut app = account_ui_app(&ctx, Language::English);
+    app.page = MusicPage::Library;
+    app.audio_error = Some(UiError::Music(WebAudioError::Temporary));
+    let size = egui::vec2(1120.0, 850.0);
+    let mut tick = 0;
+    crate::web_audio::set_challenge_link(None);
+    let output = warm(&ctx, &mut app, size, &mut tick);
+    assert!(account_ui_text_rect(&output, "Could not load music").is_some());
+    assert!(account_ui_text_rect(&output, "Pass the check in the browser").is_none());
+
+    // VK sent the app to its check: the card says so and offers the page.
+    // Tests never click it: it would open a real browser.
+    crate::web_audio::set_challenge_link(Some("https://vk.ru/challenge.html?hash429=synthetic"));
+    let output = warm(&ctx, &mut app, size, &mut tick);
+    assert!(account_ui_text_rect(&output, "VK asks to confirm you are not a robot").is_some());
+    assert!(account_ui_text_rect(&output, "Pass the check in the browser").is_some());
+    assert!(account_ui_text_rect(&output, "Could not load music").is_none());
+
+    // Any other error keeps the usual card.
+    app.audio_error = Some(UiError::Music(WebAudioError::Rejected));
+    let output = warm(&ctx, &mut app, size, &mut tick);
+    assert!(account_ui_text_rect(&output, "Could not load music").is_some());
+    assert!(account_ui_text_rect(&output, "Pass the check in the browser").is_none());
+    crate::web_audio::set_challenge_link(None);
+}
