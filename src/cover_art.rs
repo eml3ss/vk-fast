@@ -530,8 +530,20 @@ impl CoverCache {
     /// around its center. A smaller resident copy is
     /// shown while the sharp one loads. Returns false until any copy is ready.
     pub fn paint_fill(&mut self, ui: &egui::Ui, url: &str, rect: egui::Rect, radius: u8) -> bool {
+        self.paint_fill_colored(ui, url, rect, radius).is_some()
+    }
+
+    /// `paint_fill`, and once painted, the picture's representative color
+    /// (the same one `header_color` gives a square cover).
+    pub fn paint_fill_colored(
+        &mut self,
+        ui: &egui::Ui,
+        url: &str,
+        rect: egui::Rect,
+        radius: u8,
+    ) -> Option<Option<Color32>> {
         if url.is_empty() || !rect.is_positive() || !near_view(ui, rect) {
-            return false;
+            return None;
         }
         self.receive(ui.ctx());
         self.clock = self.clock.wrapping_add(1);
@@ -549,7 +561,7 @@ impl CoverCache {
         };
         self.request(ui.ctx(), key.clone());
         let clock = self.clock;
-        let Some(texture) = self
+        let (texture, color) = self
             .entries
             .iter_mut()
             .filter(|(candidate, entry)| {
@@ -561,16 +573,13 @@ impl CoverCache {
             .and_then(|(_, entry)| {
                 entry.touched = clock;
                 match &entry.state {
-                    State::Ready(texture, _, _) => Some(texture.clone()),
+                    State::Ready(texture, color, _) => Some((texture.clone(), *color)),
                     _ => None,
                 }
-            })
-        else {
-            return false;
-        };
+            })?;
         let image = texture.size_vec2();
         if image.x <= 0.0 || image.y <= 0.0 || !ui.is_rect_visible(rect) {
-            return false;
+            return None;
         }
         // The share of the image that keeps the rect's proportions.
         let scale = (rect.width() / image.x).max(rect.height() / image.y);
@@ -588,7 +597,7 @@ impl CoverCache {
             .corner_radius(radius)
             .show_loading_spinner(false)
             .paint_at(ui, rect);
-        true
+        Some(color)
     }
 
     /// Uses the same thumbnail job as artwork rendering. Its representative

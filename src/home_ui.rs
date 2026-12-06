@@ -358,6 +358,24 @@ const TILE_SIZE: egui::Vec2 = egui::vec2(198.0, 48.0);
 const TILE_GAP: egui::Vec2 = egui::vec2(12.0, 8.0);
 const TILE_DISC: f32 = 12.0;
 
+/// VK Mix's shade from the left for a card picture of `color` (a neutral
+/// picture has none and gets the default dark blue one): the dark,
+/// slightly tinted header shade, fading out along the same S-curve, so the
+/// name on the left reads on any picture. Always the dark one, also in a
+/// light theme, since the name on the picture is white.
+fn tile_shade(color: Option<Color32>) -> Vec<Color32> {
+    const SAMPLES: usize = 33;
+    let shade = crate::palette::dark_scene(|| crate::detail_ui::fade_color(color)).to_array();
+    (0..SAMPLES)
+        .map(|sample| {
+            let x = sample as f32 / (SAMPLES - 1) as f32;
+            let keep = 1.0 - x * x * (3.0 - 2.0 * x);
+            let [r, g, b, a] = shade.map(|channel| (f32::from(channel) * keep).round() as u8);
+            Color32::from_rgba_premultiplied(r, g, b, a)
+        })
+        .collect()
+}
+
 /// A genre or mood card: VK's own picture for it (a colored band with
 /// artwork on the right), with the play disc and the name on its left. Until
 /// the picture is ready the card is the app's surface. While its mix is the
@@ -373,17 +391,33 @@ fn mix_tile(
         response.request_focus();
     }
     let radius = 12;
-    let pictured = tile
+    // As on the artist header: the picture stays a point inside the card and
+    // the shade covers the card's full rounded shape, so the picture's
+    // antialiased rim is always under the shade's opaque part. Two shapes on
+    // one outline otherwise leave the picture's light rim around the dark
+    // left corners.
+    let picture = rect.shrink(1.0);
+    let painted = tile
         .image_url
         .as_deref()
-        .is_some_and(|url| covers.paint_fill(ui, url, rect, radius));
+        .and_then(|url| covers.paint_fill_colored(ui, url, picture, radius - 1));
+    let pictured = painted.is_some();
+    if let Some(color) = painted {
+        theme::gradient_stops(ui.painter(), rect, f32::from(radius), &tile_shade(color));
+    }
     let painter = ui.painter();
     if !pictured {
         painter.rect_filled(rect, radius, theme::surface());
     }
     let hovered = response.hovered() || response.has_focus();
     if hovered {
-        painter.rect_filled(rect, radius, Color32::from_white_alpha(22));
+        // Over a picture the light stays inside it too, off the dark rim.
+        let (lit, lit_radius) = if pictured {
+            (picture, radius - 1)
+        } else {
+            (rect, radius)
+        };
+        painter.rect_filled(lit, lit_radius, Color32::from_white_alpha(22));
     }
     if state != PlayState::Idle {
         painter.rect_stroke(
@@ -400,13 +434,15 @@ fn mix_tile(
             egui::StrokeKind::Inside,
         );
     }
-    // The disc is the accent, like every other play button on Home.
+    // The disc is the accent, like every other play button on Home, and so
+    // is its sign: white unless the theme's own colour on filled buttons, or
+    // the fill itself, asks for another (`theme::on_fill`).
     let disc_fill = if state == PlayState::Idle {
         theme::primary()
     } else {
         theme::accent()
     };
-    let sign = Color32::WHITE;
+    let sign = theme::on_fill(disc_fill, Color32::WHITE);
     let text = if pictured {
         Color32::WHITE
     } else {
@@ -1800,6 +1836,23 @@ mod tests {
                 "friend row {friend_row}: above {above}, below {below}"
             );
         }
+    }
+
+    #[test]
+    fn a_card_picture_is_shaded_from_the_left_like_vk_mix() {
+        let shade = tile_shade(Some(Color32::from_rgb(250, 200, 40)));
+        let first = shade.first().unwrap();
+        assert!(first.a() > 200, "nearly opaque on the left: {first:?}");
+        assert!(
+            first.r().max(first.g()).max(first.b()) < 90,
+            "dark even for a bright yellow picture: {first:?}"
+        );
+        assert_eq!(
+            *shade.last().unwrap(),
+            Color32::TRANSPARENT,
+            "none on the right"
+        );
+        assert!(shade.windows(2).all(|pair| pair[1].a() <= pair[0].a()));
     }
 
     #[test]
