@@ -488,6 +488,8 @@ pub struct UserPlaylist {
     pub track_count: Option<usize>,
     /// Native edit permission, never inferred from a followed copy's local ID.
     pub can_add_tracks: bool,
+    /// An album's own kind (album, single or EP) when VK says it.
+    pub release: crate::artist_releases::Kind,
 }
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Hash)]
@@ -5106,6 +5108,7 @@ fn parse_user_playlists(value: &Value) -> Result<UserPlaylistPage, WebAudioError
             subtitle,
             track_count,
             can_add_tracks: playlist_can_add_tracks(row),
+            release: crate::artist_releases::kind_of(row),
         });
     }
     Ok(UserPlaylistPage {
@@ -9159,6 +9162,24 @@ mod playlist_tests {
         assert_eq!(page.items[1].byline, "Current User");
         assert!(page.items[1].can_add_tracks);
         assert_eq!(page.items[2].byline, "Publisher");
+    }
+
+    #[test]
+    fn library_singles_and_eps_keep_their_release_kind() {
+        let value = serde_json::json!({"count":3,"items":[
+            {"id":1,"owner_id":-20,"title":"One","type":1,"album_type":"single"},
+            {"id":2,"owner_id":-20,"title":"Few","type":1,"album_type":"ep"},
+            {"id":3,"owner_id":-20,"title":"Long","type":1,"album_type":"main"}
+        ]});
+        let page = parse_user_playlists(&value).unwrap();
+        let kinds: Vec<_> = page.items.iter().map(|item| item.release).collect();
+        use crate::artist_releases::Kind;
+        assert_eq!(kinds, [Kind::Single, Kind::Ep, Kind::Album]);
+        assert!(
+            page.items
+                .iter()
+                .all(|item| item.kind == CollectionKind::Album)
+        );
     }
 
     #[test]

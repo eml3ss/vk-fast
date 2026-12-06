@@ -312,6 +312,7 @@ mod drag_tests {
         // An own playlist, deliberately not in the editable list: the drop
         // reaches "add to playlist", which then refuses without asking VK.
         app.playlist_items = vec![crate::playlist_ui::PlaylistItem {
+            release: Default::default(),
             reference: AlbumRef {
                 id: 9,
                 owner_id: 42,

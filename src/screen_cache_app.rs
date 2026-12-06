@@ -219,6 +219,7 @@ impl MusicApp {
                         } else {
                             CollectionKind::Playlist
                         },
+                        release: crate::artist_releases::Kind::from_stored(item.release.as_deref()),
                         subtitle: item.subtitle,
                         can_edit: item.can_edit,
                         pinned: false,
@@ -419,6 +420,7 @@ impl MusicApp {
                     title: item.reference.title.clone(),
                     cover_url: item.reference.cover_url.clone(),
                     album: item.kind == CollectionKind::Album,
+                    release: item.release.stored().map(str::to_owned),
                     subtitle: item.subtitle.clone(),
                     can_edit: item.can_edit,
                 })

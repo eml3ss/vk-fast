@@ -959,6 +959,7 @@ mod tests {
 
     fn playlist(id: i64) -> UserPlaylist {
         UserPlaylist {
+            release: Default::default(),
             kind: crate::web_audio::CollectionKind::Playlist,
             byline: String::new(),
             original: None,

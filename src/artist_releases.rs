@@ -12,6 +12,24 @@ pub enum Kind {
     Unknown,
 }
 impl Kind {
+    /// The kind as saved with the sidebar; albums and unknown kinds save
+    /// nothing.
+    pub fn stored(self) -> Option<&'static str> {
+        match self {
+            Self::Single => Some("single"),
+            Self::Ep => Some("ep"),
+            Self::Album | Self::Unknown => None,
+        }
+    }
+
+    pub fn from_stored(name: Option<&str>) -> Self {
+        match name {
+            Some("single") => Self::Single,
+            Some("ep") => Self::Ep,
+            _ => Self::Unknown,
+        }
+    }
+
     pub fn label(self, language: Language) -> &'static str {
         match self {
             Self::Album => language.text("Альбом", "Album"),

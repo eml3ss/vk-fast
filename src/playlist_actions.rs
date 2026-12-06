@@ -298,8 +298,10 @@ impl MusicApp {
                                 .iter()
                                 .any(|item| key(&item.reference) == key(&saved))
                         {
+                            let release = self.known_release_kind(&saved);
                             self.playlist_items.push(playlist_ui::PlaylistItem {
                                 kind: request.kind,
+                                release,
                                 reference: saved,
                                 subtitle: request.byline.clone(),
                                 can_edit: false,

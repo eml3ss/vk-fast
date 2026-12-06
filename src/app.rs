@@ -5877,6 +5877,18 @@ impl MusicApp {
         {
             return *kind;
         }
+        // The album's own page, when it was opened.
+        if let Some(kind) = self.details.values().find_map(|page| match page.as_ref() {
+            DetailPage::Album(album) | DetailPage::Playlist(album)
+                if (album.album.owner_id, album.album.id) == key
+                    && album.kind != crate::artist_releases::Kind::Unknown =>
+            {
+                Some(album.kind)
+            }
+            _ => None,
+        }) {
+            return kind;
+        }
         self.details
             .values()
             .filter_map(|page| match page.as_ref() {
@@ -6847,6 +6859,7 @@ impl MusicApp {
                     .into_iter()
                     .map(|playlist| playlist_ui::PlaylistItem {
                         kind: playlist.kind,
+                        release: playlist.release,
                         reference: playlist.album,
                         subtitle: playlist.byline,
                         can_edit: playlist.can_add_tracks,
@@ -7003,6 +7016,7 @@ impl MusicApp {
                     0,
                     playlist_ui::PlaylistItem {
                         kind: playlist.kind,
+                        release: playlist.release,
                         reference: reference.clone(),
                         subtitle: playlist.byline,
                         can_edit: playlist.can_add_tracks,
@@ -19415,6 +19429,7 @@ mod tests {
 
     pub(super) fn search_test_playlist(id: i64) -> crate::web_audio::UserPlaylist {
         crate::web_audio::UserPlaylist {
+            release: Default::default(),
             kind: crate::web_audio::CollectionKind::Playlist,
             byline: String::new(),
             original: None,
@@ -20929,6 +20944,7 @@ mod tests {
             })),
         );
         app.playlist_items = vec![playlist_ui::PlaylistItem {
+            release: Default::default(),
             kind: crate::web_audio::CollectionKind::Playlist,
             reference: reference.clone(),
             subtitle: "Personal selection".into(),
@@ -21081,6 +21097,7 @@ mod tests {
         };
         let response = || {
             vec![crate::web_audio::UserPlaylist {
+                release: Default::default(),
                 kind: crate::web_audio::CollectionKind::Playlist,
                 byline: String::new(),
                 original: None,

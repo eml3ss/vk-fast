@@ -92,6 +92,9 @@ pub struct SidebarItem {
     pub title: String,
     pub cover_url: Option<String>,
     pub album: bool,
+    /// "single" or "ep" for such an album; nothing for the rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<String>,
     pub subtitle: String,
     pub can_edit: bool,
 }

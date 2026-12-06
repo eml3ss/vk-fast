@@ -11,6 +11,7 @@ fn reference(id: i64) -> AlbumRef {
 
 fn item(id: i64) -> playlist_ui::PlaylistItem {
     playlist_ui::PlaylistItem {
+        release: Default::default(),
         kind: crate::web_audio::CollectionKind::Playlist,
         reference: reference(id),
         subtitle: String::new(),

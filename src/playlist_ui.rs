@@ -12,10 +12,14 @@ use crate::{
     web_audio::{CollectionKind, FollowedArtist},
 };
 
+use crate::artist_releases::Kind;
+
 #[derive(Clone)]
 pub struct PlaylistItem {
     pub reference: AlbumRef,
     pub kind: CollectionKind,
+    /// An album's own kind, so singles and EPs are not called albums.
+    pub release: crate::artist_releases::Kind,
     pub subtitle: String,
     pub can_edit: bool,
     pub pinned: bool,
@@ -1038,6 +1042,17 @@ struct Entry<'a> {
     pinned: bool,
 }
 
+/// What the row is: a playlist, an album, or VK's single or EP.
+fn kind_label(item: &PlaylistItem, language: Language) -> &'static str {
+    match item.kind {
+        CollectionKind::Playlist => language.text("Плейлист", "Playlist"),
+        CollectionKind::Album => match item.release {
+            Kind::Single | Kind::Ep => item.release.label(language),
+            Kind::Album | Kind::Unknown => language.text("Альбом", "Album"),
+        },
+    }
+}
+
 fn paint_playlist_row(
     ui: &mut egui::Ui,
     covers: &mut CoverCache,
@@ -1046,10 +1061,7 @@ fn paint_playlist_row(
     rect: egui::Rect,
     state: RowPaint,
 ) {
-    let kind = match item.kind {
-        CollectionKind::Playlist => language.text("Плейлист", "Playlist"),
-        CollectionKind::Album => language.text("Альбом", "Album"),
-    };
+    let kind = kind_label(item, language);
     let subtitle = if item.subtitle.is_empty() {
         kind.to_owned()
     } else {
@@ -1527,8 +1539,27 @@ mod tests {
         assert_eq!((search.filter, search.own), (None, false));
     }
 
+    #[test]
+    fn singles_and_eps_in_the_library_are_not_called_albums() {
+        let mut row = item(1);
+        assert_eq!(kind_label(&row, Language::Russian), "Плейлист");
+        row.kind = CollectionKind::Album;
+        assert_eq!(kind_label(&row, Language::Russian), "Альбом");
+        row.release = Kind::Single;
+        assert_eq!(kind_label(&row, Language::Russian), "Сингл");
+        assert_eq!(kind_label(&row, Language::English), "Single");
+        row.release = Kind::Ep;
+        assert_eq!(kind_label(&row, Language::Russian), "EP");
+        // Saved with the sidebar and read back the same.
+        for kind in [Kind::Single, Kind::Ep] {
+            assert_eq!(Kind::from_stored(kind.stored()), kind);
+        }
+        assert_eq!(Kind::Album.stored(), None);
+    }
+
     fn item(id: i64) -> PlaylistItem {
         PlaylistItem {
+            release: Default::default(),
             kind: CollectionKind::Playlist,
             reference: AlbumRef {
                 id,

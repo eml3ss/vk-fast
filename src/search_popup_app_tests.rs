@@ -74,6 +74,7 @@ fn results() -> Arc<crate::web_audio::SearchResults> {
             .collect(),
         playlists: (0..3)
             .map(|index| crate::web_audio::UserPlaylist {
+                release: Default::default(),
                 album: album(
                     200 + index,
                     &format!("Playlist {}", ORDINALS[index as usize]),

@@ -528,6 +528,7 @@ mod tests {
             tracks_error: None,
             playlists: (0..count)
                 .map(|index| UserPlaylist {
+                    release: Default::default(),
                     kind: crate::web_audio::CollectionKind::Playlist,
                     byline: String::new(),
                     original: None,
