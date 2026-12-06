@@ -262,7 +262,35 @@ pub fn gradient_stops(painter: &egui::Painter, rect: egui::Rect, radius: f32, st
         horizontal_gradient(painter, rect, radius, *first, *last);
         return;
     }
-    painter.add(egui::Shape::mesh(stops_mesh(painter, rect, radius, stops)));
+    let color = |point: egui::Pos2| stop_color(stops, (point.x - rect.left()) / rect.width());
+    painter.add(egui::Shape::mesh(stops_mesh(painter, rect, radius, &color)));
+}
+
+/// A rounded rectangle whose colour is `color` at every point of its top
+/// and bottom outline, blended straight down between them: a gradient that
+/// can lean or sway, with the same smooth, antialiased outline as
+/// [`gradient_stops`].
+pub fn gradient_field(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    radius: f32,
+    color: impl Fn(egui::Pos2) -> Color32,
+) {
+    if rect.is_positive() {
+        painter.add(egui::Shape::mesh(stops_mesh(painter, rect, radius, &color)));
+    }
+}
+
+/// The colour `fraction` (0–1) of the way through evenly spaced `stops`.
+fn stop_color(stops: &[Color32], fraction: f32) -> Color32 {
+    let position = fraction.clamp(0.0, 1.0) * (stops.len() - 1) as f32;
+    let index = (position.floor() as usize).min(stops.len() - 2);
+    let fraction = position - index as f32;
+    let (a, b) = (stops[index].to_array(), stops[index + 1].to_array());
+    let channels = std::array::from_fn::<_, 4, _>(|i| {
+        egui::lerp(f32::from(a[i])..=f32::from(b[i]), fraction).round() as u8
+    });
+    Color32::from_rgba_premultiplied(channels[0], channels[1], channels[2], channels[3])
 }
 
 /// [`gradient_stops`] from top to bottom: the same rounded, antialiased
@@ -278,7 +306,8 @@ pub fn vertical_gradient_stops(
     }
     let swap = |point: egui::Pos2| egui::pos2(point.y, point.x);
     let across = egui::Rect::from_min_max(swap(rect.min), swap(rect.max));
-    let mut mesh = stops_mesh(painter, across, radius, stops);
+    let color = |point: egui::Pos2| stop_color(stops, (point.x - across.left()) / across.width());
+    let mut mesh = stops_mesh(painter, across, radius, &color);
     for vertex in &mut mesh.vertices {
         vertex.pos = swap(vertex.pos);
     }
@@ -289,23 +318,12 @@ fn stops_mesh(
     painter: &egui::Painter,
     rect: egui::Rect,
     radius: f32,
-    stops: &[Color32],
+    color: &dyn Fn(egui::Pos2) -> Color32,
 ) -> egui::Mesh {
     // One physical pixel of edge, split across the outline as egui's own
     // shapes do, so the rounded corners are as smooth as any other card.
     let half = 0.5 / painter.ctx().pixels_per_point();
     let radius = radius.min(rect.width().min(rect.height()) * 0.5).max(0.0);
-    let color_at = |x: f32| {
-        let position =
-            ((x - rect.left()) / rect.width()).clamp(0.0, 1.0) * (stops.len() - 1) as f32;
-        let index = (position.floor() as usize).min(stops.len() - 2);
-        let fraction = position - index as f32;
-        let (a, b) = (stops[index].to_array(), stops[index + 1].to_array());
-        let channels = std::array::from_fn::<_, 4, _>(|i| {
-            egui::lerp(f32::from(a[i])..=f32::from(b[i]), fraction).round() as u8
-        });
-        Color32::from_rgba_premultiplied(channels[0], channels[1], channels[2], channels[3])
-    };
     // Columns across the card: the top outline point of each, with its
     // outward normal. Corners are sampled by angle, so their steep ends are
     // as dense as their flat tops; the middle keeps the gradient's stops.
@@ -333,13 +351,12 @@ fn stops_mesh(
     let mirror = |point: egui::Pos2| egui::pos2(point.x, rect.top() + rect.bottom() - point.y);
     let mut mesh = egui::Mesh::default();
     for (top, normal) in &columns {
-        let color = color_at(top.x);
         let bottom = mirror(*top);
         let down = egui::vec2(normal.x, -normal.y);
         // Per column: outer top, top, bottom, outer bottom.
         mesh.colored_vertex(*top + *normal * half, Color32::TRANSPARENT);
-        mesh.colored_vertex(*top - *normal * half, color);
-        mesh.colored_vertex(bottom - down * half, color);
+        mesh.colored_vertex(*top - *normal * half, color(*top));
+        mesh.colored_vertex(bottom - down * half, color(bottom));
         mesh.colored_vertex(bottom + down * half, Color32::TRANSPARENT);
     }
     let count = columns.len() as u32;

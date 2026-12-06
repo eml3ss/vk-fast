@@ -758,7 +758,7 @@ const MIX_COLORS: [Color32; 4] = [
 fn shaded_mix_colors() -> Vec<Color32> {
     const PER_STOP: usize = 32;
     const SAMPLES: usize = PER_STOP * (MIX_COLORS.len() - 1) + 1;
-    let shade = crate::detail_ui::fade_color(Some(MIX_COLORS[0])).to_array();
+    let shade = crate::detail_ui::fade_color(Some(MIX_COLORS[0]));
     let stops = MIX_COLORS.map(|color| oklab(color.to_array()));
     let straight: Vec<[f32; 3]> = (0..SAMPLES)
         .map(|sample| {
@@ -796,16 +796,130 @@ fn shaded_mix_colors() -> Vec<Color32> {
                     .sum::<f32>()
                     / total
             });
-            let base = srgb(lab);
-            let x = sample as f32 / (SAMPLES - 1) as f32;
-            // Premultiplied "over", as the shade drawn on top would blend.
-            let fade = x * x * (3.0 - 2.0 * x);
-            let over: [f32; 4] = std::array::from_fn(|i| f32::from(shade[i]) * (1.0 - fade));
-            let keep = 1.0 - over[3] / 255.0;
-            let [r, g, b] = std::array::from_fn(|i| (over[i] + base[i] * keep).round() as u8);
-            Color32::from_rgba_premultiplied(r, g, b, 255)
+            shaded(srgb(lab), shade, sample as f32 / (SAMPLES - 1) as f32)
         })
         .collect()
+}
+
+/// An opaque card colour `base` (sRGB channels) at `x` (0–1) across the
+/// card, under the shade from the left.
+fn shaded(base: [f32; 3], shade: Color32, x: f32) -> Color32 {
+    // Premultiplied "over", as the shade drawn on top would blend.
+    let fade = x * x * (3.0 - 2.0 * x);
+    let shade = shade.to_array();
+    let over: [f32; 4] = std::array::from_fn(|i| f32::from(shade[i]) * (1.0 - fade));
+    let keep = 1.0 - over[3] / 255.0;
+    let [r, g, b] = std::array::from_fn(|i| (over[i] + base[i] * keep).round() as u8);
+    Color32::from_rgba_premultiplied(r, g, b, 255)
+}
+
+fn lerp_rgb(from: Color32, to: Color32, t: f32) -> Color32 {
+    let (a, b) = (from.to_array(), to.to_array());
+    let [r, g, bl] =
+        std::array::from_fn(|i| egui::lerp(f32::from(a[i])..=f32::from(b[i]), t).round() as u8);
+    Color32::from_rgb(r, g, bl)
+}
+
+/// VK Mix's colours as a loop (blue, magenta, cyan, purple and back to
+/// blue) in OKLab, softened like the card's resting gradient, so they can
+/// flow past without an end.
+fn mix_loop() -> &'static [[f32; 3]] {
+    static LOOP: std::sync::OnceLock<Vec<[f32; 3]>> = std::sync::OnceLock::new();
+    LOOP.get_or_init(|| {
+        const PER_STOP: usize = 64;
+        let count = PER_STOP * MIX_COLORS.len();
+        let stops = MIX_COLORS.map(|color| oklab(color.to_array()));
+        let straight: Vec<[f32; 3]> = (0..count)
+            .map(|sample| {
+                let index = sample / PER_STOP;
+                let t = (sample % PER_STOP) as f32 / PER_STOP as f32;
+                let next = (index + 1) % stops.len();
+                std::array::from_fn(|i| egui::lerp(stops[index][i]..=stops[next][i], t))
+            })
+            .collect();
+        let sigma = PER_STOP as f32 / 3.0;
+        let reach = (sigma * 3.0) as isize;
+        let weights: Vec<f32> = (-reach..=reach)
+            .map(|offset| (-(offset as f32).powi(2) / (2.0 * sigma * sigma)).exp())
+            .collect();
+        let total: f32 = weights.iter().sum();
+        (0..count as isize)
+            .map(|sample| {
+                std::array::from_fn(|i| {
+                    (-reach..=reach)
+                        .zip(&weights)
+                        .map(|(offset, weight)| {
+                            let at = (sample + offset).rem_euclid(count as isize) as usize;
+                            straight[at][i] * weight
+                        })
+                        .sum::<f32>()
+                        / total
+                })
+            })
+            .collect()
+    })
+}
+
+/// The VK Mix card's motion while the mix plays: its colours drift along
+/// the card (one loop of the palette in `MixFlow::LOOP` seconds), the bands
+/// lean one way and then the other, a ripple runs across them and a wave of
+/// light rolls along them. Paused or stopped, the card holds still where it was; the first
+/// second and a half of play eases from the resting gradient into the flow,
+/// so starting the mix never jumps. Time only counts while the mix plays.
+#[derive(Clone, Copy, Default)]
+struct MixFlow {
+    /// The time of the last frame that drew the card.
+    seen: f64,
+    /// Seconds of play so far.
+    played: f32,
+    /// 0 at rest, 1 once the flow has fully taken over.
+    blend: f32,
+}
+
+impl MixFlow {
+    const LOOP: f32 = 16.0;
+    const EASE_IN: f32 = 1.5;
+
+    fn advance(ui: &egui::Ui, playing: bool) -> Self {
+        let id = egui::Id::new("home-mix-flow");
+        let now = ui.input(|input| input.time);
+        let mut flow = ui
+            .data(|data| data.get_temp::<Self>(id))
+            .unwrap_or_default();
+        // A long gap (another page, a hidden window) does not jump ahead.
+        let step = ((now - flow.seen) as f32).clamp(0.0, 0.1);
+        flow.seen = now;
+        if playing {
+            flow.played += step;
+            flow.blend = (flow.blend + step / Self::EASE_IN).min(1.0);
+        }
+        ui.data_mut(|data| data.insert_temp(id, flow));
+        Self {
+            blend: smoothstep(flow.blend),
+            ..flow
+        }
+    }
+
+    /// The card's colour (sRGB channels, before the shade) at `x`, `y`
+    /// (0–1 across and down the card).
+    fn color(&self, x: f32, y: f32) -> [f32; 3] {
+        use std::f32::consts::TAU;
+        let t = self.played;
+        // At rest the card shows three quarters of the loop, blue to purple.
+        let lean = 0.3 * (TAU * t / 8.0).sin() * (y - 0.5);
+        let ripple = 0.1 * (TAU * (t / 5.0 + x * 1.8)).sin();
+        let position = x * 0.75 + t / Self::LOOP + lean + ripple;
+        // Light that rolls along the bands, brightest where a wave passes.
+        let light = 1.0 + 0.12 * (TAU * (t / 4.0 - x * 1.2 + y * 0.4)).sin();
+        let colors = mix_loop();
+        let index = position.rem_euclid(1.0) * colors.len() as f32;
+        let at = (index.floor() as usize).min(colors.len() - 1);
+        let next = (at + 1) % colors.len();
+        let fraction = index - at as f32;
+        let [l, a, b] =
+            std::array::from_fn(|i| egui::lerp(colors[at][i]..=colors[next][i], fraction));
+        srgb([l * light, a, b])
+    }
 }
 
 fn linear(channel: u8) -> f32 {
@@ -857,7 +971,27 @@ fn hero(ui: &mut egui::Ui, view: &HomeView<'_>) -> Option<Action> {
     // The artist header's shade from the left, in the card's own blue,
     // mixed into the card's colors: one shape keeps the rounded corners
     // clean, where a second one on top leaves a light rim around them.
-    theme::gradient_stops(ui.painter(), rect, 16.0, &shaded_mix_colors());
+    let flow = MixFlow::advance(ui, view.mix_playing);
+    let still = shaded_mix_colors();
+    if flow.blend <= 0.0 {
+        theme::gradient_stops(ui.painter(), rect, 16.0, &still);
+    } else {
+        let shade = crate::detail_ui::fade_color(Some(MIX_COLORS[0]));
+        theme::gradient_field(ui.painter(), rect, 16.0, |point| {
+            let x = ((point.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+            let y = ((point.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
+            let index = x * (still.len() - 1) as f32;
+            let at = (index.floor() as usize).min(still.len() - 2);
+            let resting = lerp_rgb(still[at], still[at + 1], index - at as f32);
+            let flowing = shaded(flow.color(x, y), shade, x);
+            lerp_rgb(resting, flowing, flow.blend)
+        });
+    }
+    // Repainted only while the mix plays and the card is on screen.
+    if view.mix_playing && ui.is_rect_visible(rect) {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f32(1.0 / 30.0));
+    }
     let inner = rect.shrink(24.0);
     let text_right = inner.right();
     let mut text = ui.new_child(
@@ -1561,6 +1695,78 @@ mod tests {
             .collect();
         for pair in spans.windows(2) {
             assert!((pair[1] - pair[0]).abs() < 3.0, "a turn: {pair:?}");
+        }
+    }
+
+    #[test]
+    fn the_mix_card_flows_only_while_the_mix_plays_and_eases_in() {
+        let context = egui::Context::default();
+        theme::install(&context);
+        let card = |output: &egui::FullOutput| -> Vec<Color32> {
+            output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Mesh(mesh) => {
+                        Some(mesh.vertices.iter().map(|vertex| vertex.color).collect())
+                    }
+                    _ => None,
+                })
+                .max_by_key(Vec::len)
+                .expect("the card")
+        };
+        let state = |playing| PlayState {
+            connected: true,
+            loading: false,
+            playing,
+        };
+        let frame = |tick, playing| {
+            card(
+                &hero_frame(
+                    &context,
+                    state(playing),
+                    Language::English,
+                    tick,
+                    Vec::new(),
+                )
+                .0,
+            )
+        };
+        let resting = frame(1, false);
+        for tick in 2..6 {
+            assert_eq!(frame(tick, false), resting, "still until the mix plays");
+        }
+        // The first frame of play is barely off the resting card.
+        let first = frame(6, true);
+        let moved = |a: &[Color32], b: &[Color32]| {
+            a.iter()
+                .zip(b)
+                .map(|(a, b)| {
+                    (0..3)
+                        .map(|i| a.to_array()[i].abs_diff(b.to_array()[i]))
+                        .max()
+                        .unwrap()
+                })
+                .max()
+                .unwrap()
+        };
+        assert!(moved(&first, &resting) <= 3, "no jump when the mix starts");
+        let mut last = first;
+        for tick in 7..60 {
+            let next = frame(tick, true);
+            assert_ne!(next, last, "the colours move while it plays");
+            assert!(moved(&next, &last) <= 12, "and move smoothly");
+            assert!(
+                next.iter().all(|color| matches!(color.a(), 0 | 255)),
+                "the card stays opaque with a clear rim"
+            );
+            last = next;
+        }
+        assert!(moved(&last, &resting) > 20, "the flow has taken over");
+        // Paused, it holds where it was.
+        let held = frame(60, false);
+        for tick in 61..65 {
+            assert_eq!(frame(tick, false), held);
         }
     }
 
