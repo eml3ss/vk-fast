@@ -6,6 +6,8 @@ use super::*;
 const MAX_TILES: usize = 48;
 const MAX_FRIENDS: usize = 24;
 const MAX_OPTION_LEN: usize = 64;
+/// A tile picture this wide stays sharp on a 2× screen; VK sends 608.
+const TILE_IMAGE_WIDTH: i64 = 400;
 
 /// A server-advertised stream mix started by `play_vk_mix`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,6 +47,8 @@ impl CatalogMix {
 pub struct MixTile {
     pub id: String,
     pub title: String,
+    /// VK's own card picture: a colored band with artwork on its right.
+    pub image_url: Option<String>,
     pub mix: CatalogMix,
 }
 
@@ -133,9 +137,10 @@ fn mix_tiles(block: &Value) -> Vec<MixTile> {
             let id = text(action, "id", 64)?;
             let title = text(action, "title", 48)?;
             let options = mix_options(action.get("mix_options")?.as_str()?)?;
-            seen.insert(id.clone()).then_some(MixTile {
+            seen.insert(id.clone()).then(|| MixTile {
                 id,
                 title,
+                image_url: image_near(action.get("images"), TILE_IMAGE_WIDTH),
                 mix: CatalogMix::Common { options },
             })
         })
@@ -408,7 +413,10 @@ mod tests {
                          ]},
                         {"data_type": "action", "meta": {"anchor": "vibes"}, "layout": {"name": "crop_slider"},
                          "actions": [{"action": {"type": "play_vk_mix"}, "id": "happy_vibe", "title": "Радостно",
-                                      "mix_id": "common", "mix_options": "{\"vibes\":[\"happy\"]}"}]},
+                                      "mix_id": "common", "mix_options": "{\"vibes\":[\"happy\"]}",
+                                      "images": [{"url": "http://example.com/plain.png", "width": 608, "height": 145},
+                                                 {"url": "https://example.com/small.png", "width": 150, "height": 36},
+                                                 {"url": "https://example.com/card.png", "width": 608, "height": 145}]}]},
                         {"data_type": "music_recommended_playlists", "meta": {"anchor": "listenothers"},
                          "playlists_ids": ["7_36", "7_99"]},
                         {"data_type": "action", "layout": {"name": "large_slider", "style": "artist_mix"},
@@ -433,6 +441,7 @@ mod tests {
             [MixTile {
                 id: "pop_genre".into(),
                 title: "Поп".into(),
+                image_url: None,
                 mix: CatalogMix::Common {
                     options: vec![("additionals".into(), "pop".into())]
                 },
@@ -440,6 +449,11 @@ mod tests {
         );
         assert_eq!(catalog.moods.len(), 1);
         assert_eq!(catalog.moods[0].title, "Радостно");
+        assert_eq!(
+            catalog.moods[0].image_url.as_deref(),
+            Some("https://example.com/card.png"),
+            "the sharp HTTPS picture, not a plain HTTP or tiny one"
+        );
         let friend = &catalog.friends[..];
         assert_eq!(friend.len(), 1, "an unknown playlist id is skipped");
         assert_eq!(friend[0].playlist.title, "Friend list");

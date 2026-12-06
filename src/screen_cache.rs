@@ -28,6 +28,9 @@ pub struct Tile {
     /// `common` options, or empty with `entity_id` for an artist mix.
     pub options: Vec<(String, String)>,
     pub entity_id: Option<String>,
+    /// VK's card picture; an older snapshot has none.
+    #[serde(default)]
+    pub image_url: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -227,6 +230,7 @@ mod tests {
                 title: "Rock".into(),
                 options: vec![("additionals".into(), "rock".into())],
                 entity_id: None,
+                image_url: Some("https://example.com/rock.png".into()),
             }],
             ..Default::default()
         };

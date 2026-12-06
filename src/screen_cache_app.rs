@@ -52,6 +52,7 @@ fn tile(tile: &MixTile) -> Tile {
         title: tile.title.clone(),
         options,
         entity_id,
+        image_url: tile.image_url.clone(),
     }
 }
 
@@ -59,6 +60,9 @@ fn mix_tile(tile: Tile) -> MixTile {
     MixTile {
         id: tile.id,
         title: tile.title,
+        image_url: tile
+            .image_url
+            .and_then(|url| crate::model::valid_cover_url(&url)),
         mix: match tile.entity_id {
             Some(entity_id) => CatalogMix::Artist { entity_id },
             None => CatalogMix::Common {

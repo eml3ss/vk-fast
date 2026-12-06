@@ -15859,6 +15859,7 @@ mod tests {
         catalog.genres.push(crate::web_audio::MixTile {
             id: "pop_genre".into(),
             title: "Поп".into(),
+            image_url: None,
             mix: crate::web_audio::CatalogMix::Common {
                 options: vec![("additionals".into(), "pop".into())],
             },

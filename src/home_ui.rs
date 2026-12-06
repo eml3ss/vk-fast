@@ -272,23 +272,21 @@ fn catalog_sections(
         ui.add_space(SECTION_GAP);
         section_heading(ui, icon, title, None, true);
         ui.add_space(SECTION_GAP);
-        let mut x = 0.0;
-        let spans: Vec<(f32, f32)> = tiles
-            .iter()
-            .map(|tile| {
-                let width = chip_width(ui, &tile.title);
-                let span = (x, width);
-                x += width + CHIP_GAP;
-                span
-            })
+        // Two rows filled column by column, like VK: the first tile on top,
+        // the second under it, the third on top of the next column.
+        let spans: Vec<(f32, f32)> = (0..tiles.len().div_ceil(2))
+            .map(|column| (column as f32 * (TILE_SIZE.x + TILE_GAP.x), TILE_SIZE.x))
             .collect();
-        carousel(ui, key, &spans, 36.0, language, |ui, index| {
-            let tile = &tiles[index];
-            ui.push_id(("home-mix-tile", &tile.id), |ui| {
-                if mix_chip(ui, &tile.title, mix_state(view, &tile.mix)).clicked() {
-                    action = Some(Action::PlayCatalogMix(tile.mix.clone()));
-                }
-            });
+        let height = TILE_SIZE.y * 2.0 + TILE_GAP.y;
+        carousel(ui, key, &spans, height, language, |ui, column| {
+            ui.spacing_mut().item_spacing.y = TILE_GAP.y;
+            for tile in tiles.iter().skip(column * 2).take(2) {
+                ui.push_id(("home-mix-tile", &tile.id), |ui| {
+                    if mix_tile(ui, covers, tile, mix_state(view, &tile.mix)).clicked() {
+                        action = Some(Action::PlayCatalogMix(tile.mix.clone()));
+                    }
+                });
+            }
         });
     }
 
@@ -355,84 +353,87 @@ fn catalog_sections(
     action
 }
 
-const CHIP_GAP: f32 = 8.0;
-const CHIP_DISC: f32 = 11.0;
+/// A genre or mood card, the size of VK's.
+const TILE_SIZE: egui::Vec2 = egui::vec2(198.0, 48.0);
+const TILE_GAP: egui::Vec2 = egui::vec2(12.0, 8.0);
+const TILE_DISC: f32 = 12.0;
 
-fn chip_galley(ui: &egui::Ui, title: &str) -> std::sync::Arc<egui::Galley> {
-    ui.painter().layout_no_wrap(
-        title.to_owned(),
-        egui::FontId::new(14.0, theme::semibold()),
-        ui.visuals().text_color(),
-    )
-}
-
-fn chip_width(ui: &egui::Ui, title: &str) -> f32 {
-    7.0 + CHIP_DISC * 2.0 + 8.0 + chip_galley(ui, title).size().x + 16.0
-}
-
-/// A compact genre or mood pill: the app's surface, a blue play disc and the
-/// accent outline while its mix is the current one.
-fn mix_chip(ui: &mut egui::Ui, title: &str, state: PlayState) -> Response {
-    let text_color = ui.visuals().text_color();
-    let galley = chip_galley(ui, title);
-    let disc = CHIP_DISC;
-    let size = egui::vec2(chip_width(ui, title), 36.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+/// A genre or mood card: VK's own picture for it (a colored band with
+/// artwork on the right), with the play disc and the name on its left. Until
+/// the picture is ready the card is the app's surface. While its mix is the
+/// current one the card has an accent outline.
+fn mix_tile(
+    ui: &mut egui::Ui,
+    covers: &mut CoverCache,
+    tile: &crate::web_audio::MixTile,
+    state: PlayState,
+) -> Response {
+    let (rect, response) = ui.allocate_exact_size(TILE_SIZE, Sense::click());
     if response.clicked() {
         response.request_focus();
     }
+    let radius = 12;
+    let pictured = tile
+        .image_url
+        .as_deref()
+        .is_some_and(|url| covers.paint_fill(ui, url, rect, radius));
+    let painter = ui.painter();
+    if !pictured {
+        painter.rect_filled(rect, radius, theme::surface());
+    }
     let hovered = response.hovered() || response.has_focus();
-    let active = state != PlayState::Idle;
-    let fill = if active {
-        theme::selected()
-    } else if hovered {
-        theme::tone(Color32::from_rgb(31, 38, 49))
-    } else {
-        theme::surface()
-    };
-    let radius = rect.height() * 0.5;
-    ui.painter().rect_filled(rect, radius, fill);
-    if active || hovered {
-        ui.painter().rect_stroke(
+    if hovered {
+        painter.rect_filled(rect, radius, Color32::from_white_alpha(22));
+    }
+    if state != PlayState::Idle {
+        painter.rect_stroke(
             rect,
             radius,
-            Stroke::new(
-                1.0,
-                if active {
-                    theme::accent()
-                } else {
-                    theme::primary()
-                },
-            ),
+            Stroke::new(2.0, theme::accent()),
+            egui::StrokeKind::Inside,
+        );
+    } else if hovered && !pictured {
+        painter.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0, theme::primary()),
             egui::StrokeKind::Inside,
         );
     }
-    let center = egui::pos2(rect.left() + 7.0 + disc, rect.center().y);
-    ui.painter().circle_filled(
-        center,
-        disc,
-        if active {
-            theme::accent()
-        } else {
-            theme::primary()
-        },
-    );
+    // The disc is the accent, like every other play button on Home.
+    let disc_fill = if state == PlayState::Idle {
+        theme::primary()
+    } else {
+        theme::accent()
+    };
+    let sign = Color32::WHITE;
+    let text = if pictured {
+        Color32::WHITE
+    } else {
+        ui.visuals().text_color()
+    };
+    let center = egui::pos2(rect.left() + 12.0 + TILE_DISC, rect.center().y);
+    painter.circle_filled(center, TILE_DISC, disc_fill);
     state_icon(
         ui,
-        egui::Rect::from_center_size(center, egui::vec2(12.0, 12.0)),
+        egui::Rect::from_center_size(center, egui::vec2(13.0, 13.0)),
         state,
-        Color32::WHITE,
+        sign,
     );
-    ui.painter().galley(
-        egui::pos2(
-            center.x + disc + 8.0,
-            rect.center().y - galley.size().y * 0.5,
-        ),
+    let left = center.x + TILE_DISC + 10.0;
+    let galley = ui.painter().layout(
+        tile.title.clone(),
+        egui::FontId::new(15.0, theme::semibold()),
+        text,
+        (rect.right() - 10.0 - left).max(1.0),
+    );
+    ui.painter().with_clip_rect(rect).galley(
+        egui::pos2(left, rect.center().y - galley.size().y * 0.5),
         galley,
-        text_color,
+        text,
     );
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), title)
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &tile.title)
     });
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -1802,6 +1803,40 @@ mod tests {
     }
 
     #[test]
+    fn genre_cards_fill_two_rows_column_by_column_like_vks() {
+        let context = egui::Context::default();
+        theme::install(&context);
+        let mut covers = CoverCache::new();
+        let tile = |id: &str, title: &str| crate::web_audio::MixTile {
+            id: id.into(),
+            title: title.into(),
+            image_url: Some(format!("https://example.com/{id}.png")),
+            mix: CatalogMix::Common {
+                options: vec![("additionals".into(), id.into())],
+            },
+        };
+        let catalog = HomeCatalog {
+            genres: vec![tile("a", "Alfa"), tile("b", "Beta"), tile("c", "Cello")],
+            ..Default::default()
+        };
+        let mut output = catalog_frame(&context, &mut covers, &catalog, 1, Vec::new()).0;
+        for tick in 2..4 {
+            output = catalog_frame(&context, &mut covers, &catalog, tick, Vec::new()).0;
+        }
+        let first = text_center(&output, "Alfa");
+        let second = text_center(&output, "Beta");
+        let third = text_center(&output, "Cello");
+        // Text centres differ by a pixel with the letters' shapes and widths.
+        assert!((second.y - first.y - TILE_SIZE.y - TILE_GAP.y).abs() < 1.0);
+        assert!(
+            (third.y - first.y).abs() < 1.0,
+            "the third card starts the next column"
+        );
+        let step = third.x - first.x;
+        assert!((TILE_SIZE.x..TILE_SIZE.x + TILE_GAP.x + 16.0).contains(&step));
+    }
+
+    #[test]
     fn catalog_chips_friend_rows_and_artist_mixes_produce_their_own_intents() {
         let context = egui::Context::default();
         theme::install(&context);
@@ -1835,11 +1870,13 @@ mod tests {
             genres: vec![crate::web_audio::MixTile {
                 id: "pop_genre".into(),
                 title: "Поп".into(),
+                image_url: None,
                 mix: genre.clone(),
             }],
             moods: vec![crate::web_audio::MixTile {
                 id: "happy_vibe".into(),
                 title: "Радостно".into(),
+                image_url: None,
                 mix: mood.clone(),
             }],
             friends: vec![FriendPlaylist {
