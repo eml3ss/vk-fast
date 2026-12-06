@@ -1185,6 +1185,16 @@ pub fn show(ui: &mut egui::Ui, icon: Icon, color: Color32, size: f32) -> Respons
 }
 
 pub fn button(ui: &mut egui::Ui, icon: Icon, label: &str, enabled: bool) -> Response {
+    labelled_button(ui, Some(icon), label, enabled)
+}
+
+/// The same button, inactive, with egui's spinner where its icon goes, as
+/// every other loading place shows it.
+pub fn busy_button(ui: &mut egui::Ui, label: &str) -> Response {
+    labelled_button(ui, None, label, false)
+}
+
+fn labelled_button(ui: &mut egui::Ui, icon: Option<Icon>, label: &str, enabled: bool) -> Response {
     ui.add_enabled_ui(enabled, |ui| {
         let font = egui::TextStyle::Button.resolve(ui.style());
         let text_color = ui.visuals().text_color();
@@ -1200,7 +1210,12 @@ pub fn button(ui: &mut egui::Ui, icon: Icon, label: &str, enabled: bool) -> Resp
             egui::StrokeKind::Inside,
         );
         let icon_rect = Rect::from_min_size(rect.min + Vec2::new(12.0, 10.0), Vec2::splat(16.0));
-        paint(ui.painter(), icon_rect, icon, visuals.fg_stroke.color);
+        match icon {
+            Some(icon) => paint(ui.painter(), icon_rect, icon, visuals.fg_stroke.color),
+            None => egui::Spinner::new()
+                .color(visuals.fg_stroke.color)
+                .paint_at(ui, icon_rect),
+        }
         ui.painter().galley(
             rect.min + Vec2::new(36.0, (36.0 - galley.size().y) * 0.5),
             galley,

@@ -127,9 +127,10 @@ pub fn show(
                 action = Some(Action::PlayRecent);
             }
             ui.add_space(SECTION_GAP);
+            // Two full rows of at most four: RECENT_CARDS in all.
             let columns = ((ui.available_width() + 16.0) / 216.0)
                 .floor()
-                .clamp(1.0, 5.0) as usize;
+                .clamp(1.0, (RECENT_CARDS / 2) as f32) as usize;
             let width = cell_width(ui.available_width(), columns);
             let recent = recent_preview(view.recent, columns * 2);
             for (row, tracks) in recent.chunks(columns).enumerate() {
@@ -1077,12 +1078,12 @@ fn hero(ui: &mut egui::Ui, view: &HomeView<'_>) -> Option<Action> {
             Action::PlayMix,
         )
     };
-    let mut clicked = icons::button(
-        &mut buttons,
-        icon,
-        label,
-        !view.connected || !view.mix_loading,
-    )
+    // While the mix connects: the spinner every other loading place shows.
+    let mut clicked = if view.connected && view.mix_loading {
+        icons::busy_button(&mut buttons, label)
+    } else {
+        icons::button(&mut buttons, icon, label, true)
+    }
     .clicked()
     .then_some(action);
     if view.connected {
@@ -1614,9 +1615,13 @@ fn recent_preview(recent: &[Track], limit: usize) -> Vec<&Track> {
     recent
         .iter()
         .filter(|track| seen.insert(root(&parents, track.key())))
-        .take(limit.min(10))
+        .take(limit.min(RECENT_CARDS))
         .collect()
 }
+
+/// At most this many recently played tracks on Home; the history itself
+/// keeps more.
+const RECENT_CARDS: usize = 8;
 
 fn empty_collections(ui: &mut egui::Ui, view: &HomeView<'_>) {
     egui::Frame::new()
@@ -2811,8 +2816,8 @@ mod tests {
             (330.0, 1),
             (700.0, 3),
             (1040.0, 4),
-            (1480.0, 5),
-            (2200.0, 5),
+            (1480.0, 4),
+            (2200.0, 4),
         ] {
             frame(width, &recent, Vec::new());
             frame(width, &recent, Vec::new());
@@ -3144,10 +3149,10 @@ mod recent_preview_tests {
             })
             .collect();
         let preview = recent_preview(&recent, 100);
-        assert_eq!(preview.len(), 10);
+        assert_eq!(preview.len(), 8);
         assert_eq!(
             preview.iter().map(|track| track.id).collect::<Vec<_>>(),
-            (1..=10).collect::<Vec<_>>()
+            (1..=8).collect::<Vec<_>>()
         );
         assert_eq!(recent.len(), 32);
     }
