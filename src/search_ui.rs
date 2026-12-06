@@ -362,7 +362,7 @@ fn query_item(ui: &mut egui::Ui, query: &str, width: f32, selected: bool, icon: 
                 0.0,
             ),
     );
-    paint_text(
+    let cut = paint_text(
         ui,
         text,
         query,
@@ -372,9 +372,13 @@ fn query_item(ui: &mut egui::Ui, query: &str, width: f32, selected: bool, icon: 
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), query)
     });
-    response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(query)
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    // The whole query only when the row cuts it.
+    if cut {
+        response.on_hover_text(query)
+    } else {
+        response
+    }
 }
 
 pub fn results_metadata(
@@ -686,7 +690,7 @@ fn card(ui: &mut egui::Ui, width: f32, label: &str) -> (egui::Rect, Response) {
 
 fn caption(ui: &egui::Ui, rect: egui::Rect, title: &str, subtitle: &str) {
     let left = rect.left() + 68.0;
-    paint_text(
+    let _ = paint_text(
         ui,
         egui::Rect::from_min_max(
             egui::pos2(left, rect.top() + 12.0),
@@ -696,7 +700,7 @@ fn caption(ui: &egui::Ui, rect: egui::Rect, title: &str, subtitle: &str) {
         egui::FontId::new(14.0, theme::semibold()),
         ui.visuals().text_color(),
     );
-    paint_text(
+    let _ = paint_text(
         ui,
         egui::Rect::from_min_max(
             egui::pos2(left, rect.top() + 34.0),
@@ -708,13 +712,21 @@ fn caption(ui: &egui::Ui, rect: egui::Rect, title: &str, subtitle: &str) {
     );
 }
 
-fn paint_text(ui: &egui::Ui, rect: egui::Rect, text: &str, font: egui::FontId, color: Color32) {
+/// Paints `text` on one line, cut to `rect`; true when it was cut.
+fn paint_text(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    text: &str,
+    font: egui::FontId,
+    color: Color32,
+) -> bool {
     if !rect.is_positive() {
-        return;
+        return !text.is_empty();
     }
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
     job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width());
     let galley = ui.painter().layout_job(job);
+    let cut = galley.elided;
     ui.painter()
         .with_clip_rect(ui.clip_rect().intersect(rect))
         .galley(
@@ -722,6 +734,7 @@ fn paint_text(ui: &egui::Ui, rect: egui::Rect, text: &str, font: egui::FontId, c
             galley,
             color,
         );
+    cut
 }
 
 #[cfg(test)]
