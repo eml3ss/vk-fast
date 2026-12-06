@@ -13752,8 +13752,8 @@ impl MusicApp {
                     }
                     ui.label(
                         RichText::new(t(
-                            "Все треки звучат примерно одинаково громко. Громкость трека определяется в первые секунды и дальше не меняется; включается со следующего трека.",
-                            "Every track plays at about the same loudness. A track's level is settled in its first seconds and then stays put; it starts with the next track.",
+                            "Все треки звучат примерно одинаково громко.",
+                            "Every track plays at about the same loudness.",
                         ))
                         .small()
                         .color(theme::muted()),

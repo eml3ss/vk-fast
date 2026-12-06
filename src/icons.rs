@@ -1185,21 +1185,48 @@ pub fn show(ui: &mut egui::Ui, icon: Icon, color: Color32, size: f32) -> Respons
 }
 
 pub fn button(ui: &mut egui::Ui, icon: Icon, label: &str, enabled: bool) -> Response {
-    labelled_button(ui, Some(icon), label, enabled)
+    labelled_button(ui, Some(icon), label, enabled, 0.0)
+}
+
+/// [`button`] at least `min_width` wide, its icon and label on the left as
+/// usual, so a row of such buttons can share one width.
+pub fn button_at_least(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    label: &str,
+    enabled: bool,
+    min_width: f32,
+) -> Response {
+    labelled_button(ui, Some(icon), label, enabled, min_width)
+}
+
+/// How wide [`button`] is for `label`.
+pub fn button_width(ui: &egui::Ui, label: &str) -> f32 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    ui.fonts_mut(|fonts| fonts.layout_no_wrap(label.into(), font, Color32::PLACEHOLDER))
+        .size()
+        .x
+        + 54.0
 }
 
 /// The same button, inactive, with egui's spinner where its icon goes, as
 /// every other loading place shows it.
 pub fn busy_button(ui: &mut egui::Ui, label: &str) -> Response {
-    labelled_button(ui, None, label, false)
+    labelled_button(ui, None, label, false, 0.0)
 }
 
-fn labelled_button(ui: &mut egui::Ui, icon: Option<Icon>, label: &str, enabled: bool) -> Response {
+fn labelled_button(
+    ui: &mut egui::Ui,
+    icon: Option<Icon>,
+    label: &str,
+    enabled: bool,
+    min_width: f32,
+) -> Response {
     ui.add_enabled_ui(enabled, |ui| {
         let font = egui::TextStyle::Button.resolve(ui.style());
         let text_color = ui.visuals().text_color();
         let galley = ui.painter().layout_no_wrap(label.into(), font, text_color);
-        let size = Vec2::new(galley.size().x + 54.0, 36.0);
+        let size = Vec2::new((galley.size().x + 54.0).max(min_width), 36.0);
         let (rect, response) = ui.allocate_exact_size(size, Sense::click());
         let visuals = ui.style().interact(&response);
         ui.painter().rect(

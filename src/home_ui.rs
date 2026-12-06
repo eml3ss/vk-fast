@@ -1562,6 +1562,9 @@ fn collection_card(
     (response, play)
 }
 
+/// The labels of the buttons beside Home's section headings.
+const HEADING_ACTIONS: [&str; 4] = ["Слушать", "Play", "Настроить", "Configure"];
+
 fn section_heading(
     ui: &mut egui::Ui,
     icon: Icon,
@@ -1582,7 +1585,13 @@ fn section_heading(
                     clicked = if matches!(icon, Icon::Refresh) {
                         icons::compact_button(ui, icon, label, enabled, false).clicked()
                     } else {
-                        icons::button(ui, icon, label, enabled).clicked()
+                        // Recently played's Play and Made for you's Configure
+                        // share one width, in either language.
+                        let width = HEADING_ACTIONS
+                            .iter()
+                            .map(|label| icons::button_width(ui, label))
+                            .fold(0.0, f32::max);
+                        icons::button_at_least(ui, icon, label, enabled, width).clicked()
                     };
                 }
             });
@@ -2162,6 +2171,59 @@ mod tests {
             "none on the right"
         );
         assert!(shade.windows(2).all(|pair| pair[1].a() <= pair[0].a()));
+    }
+
+    #[test]
+    fn heading_play_and_configure_buttons_share_one_width() {
+        for language in [Language::Russian, Language::English] {
+            let context = egui::Context::default();
+            theme::install(&context);
+            let mut output: Option<egui::FullOutput> = None;
+            for _ in 0..2 {
+                if let Some(previous) = &mut output {
+                    previous.textures_delta.clear();
+                }
+                output = Some(context.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(900.0, 400.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        section_heading(
+                            ui,
+                            Icon::Clock,
+                            "Recent",
+                            Some((Icon::Play, language.text("Слушать", "Play"))),
+                            true,
+                        );
+                        section_heading(
+                            ui,
+                            Icon::Sparkles,
+                            "Made",
+                            Some((Icon::Sliders, language.text("Настроить", "Configure"))),
+                            true,
+                        );
+                    },
+                ));
+            }
+            let mut output = output.unwrap();
+            output.textures_delta.clear();
+            let buttons: Vec<f32> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(rect) if (rect.rect.height() - 36.0).abs() < 0.1 => {
+                        Some(rect.rect.width())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(buttons.len(), 2, "{buttons:?}");
+            assert!((buttons[0] - buttons[1]).abs() < 0.1, "{buttons:?}");
+        }
     }
 
     #[test]
