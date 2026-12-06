@@ -281,23 +281,27 @@ fn name(url: &str, edge: u32) -> String {
     }
 }
 
+/// Every edge the artwork worker stores, square or in its own proportions.
+const STORED_EDGES: [u32; 6] = [96, 160, 256, 512, 1024, 2048];
+
+/// A file this cache wrote. Proportional pictures (`<edge>w.jpg`) are
+/// accepted at every stored edge: listing only some of them once left Home's
+/// 512-wide card pictures out of the index, so each start downloaded them
+/// again and the files were never reused or pruned.
 fn valid_name(name: &str) -> bool {
     let Some((digest, suffix)) = name.split_once('-') else {
         return false;
     };
+    let Some(edge) = suffix.strip_suffix(".jpg") else {
+        return false;
+    };
+    let edge = edge.strip_suffix('w').unwrap_or(edge);
     digest.len() == 64
         && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
-        && matches!(
-            suffix,
-            "96.jpg"
-                | "160.jpg"
-                | "256.jpg"
-                | "512.jpg"
-                | "1024.jpg"
-                | "2048.jpg"
-                | "1024w.jpg"
-                | "2048w.jpg"
-        )
+        && !edge.starts_with('0')
+        && edge
+            .parse::<u32>()
+            .is_ok_and(|edge| STORED_EDGES.contains(&edge))
 }
 
 fn root_path() -> Option<PathBuf> {
@@ -361,6 +365,38 @@ mod tests {
     impl Drop for Fixture {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn card_pictures_in_their_own_proportions_are_found_after_a_restart() {
+        let fixture = Fixture::new();
+        let root = fixture.0.join("covers");
+        let url = "https://images.example.test/card.png";
+        for edge in STORED_EDGES {
+            for edge in [edge, edge | KEEP_ASPECT] {
+                DiskCache::at(Some(root.clone()), LIMIT)
+                    .save(url, edge, b"synthetic-picture")
+                    .unwrap();
+                let next = DiskCache::at(Some(root.clone()), LIMIT);
+                assert_eq!(
+                    next.load(url, edge).unwrap(),
+                    b"synthetic-picture",
+                    "edge {}{}",
+                    edge & !KEEP_ASPECT,
+                    if edge & KEEP_ASPECT != 0 { "w" } else { "" }
+                );
+            }
+        }
+        for name in [
+            "x-512w.jpg",
+            "-512w.jpg",
+            "a-512.png",
+            "a-0512w.jpg",
+            "a-300w.jpg",
+        ] {
+            let name = name.replacen('a', &"a".repeat(64), 1);
+            assert!(!valid_name(&name), "{name}");
         }
     }
 
