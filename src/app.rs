@@ -12828,6 +12828,45 @@ impl MusicApp {
         let _ = preferences::save_equalizer;
     }
 
+    /// The switch that shows the playing track in the VK page's status.
+    fn broadcast_settings(&mut self, ui: &mut egui::Ui) {
+        let language = self.language;
+        let t = |ru, en| language.text(ru, en);
+        let label = t(
+            "Транслировать аудиозаписи на мою страницу",
+            "Show what I listen to on my page",
+        );
+        if theme::switch(ui, &mut self.broadcast, label).changed() {
+            self.broadcast_save_failed =
+                !cfg!(test) && preferences::save_broadcast(self.broadcast).is_err();
+            let key = self
+                .broadcast
+                .then(|| self.playing.as_ref().map(Track::key))
+                .flatten();
+            // On: show the playing track now. Off: clear the status.
+            if !self.broadcast || key.is_some() {
+                self.send_broadcast(key);
+            }
+        }
+        ui.label(
+            RichText::new(t(
+                "Играющий трек показывается в статусе вашей страницы VK.",
+                "The playing track is shown in your VK page status.",
+            ))
+            .small()
+            .color(theme::muted()),
+        );
+        if self.broadcast_save_failed {
+            ui.colored_label(
+                theme::error(),
+                t(
+                    "Не удалось сохранить настройку.",
+                    "Could not save the setting.",
+                ),
+            );
+        }
+    }
+
     fn settings_section_matches(section: SettingsSection, query: &SettingsQuery) -> bool {
         let fields: &[Setting] = match section {
             SettingsSection::General => &[
@@ -12835,6 +12874,7 @@ impl MusicApp {
                 Setting::MinimizeToTray,
                 Setting::LinkHandler,
                 Setting::DiscordRpc,
+                Setting::Broadcast,
                 Setting::Logging,
                 Setting::DownloadFolder,
             ],
@@ -12861,7 +12901,6 @@ impl MusicApp {
                 Setting::VolumeKeys,
                 Setting::MixAfterQueue,
                 Setting::Crossfade,
-                Setting::Broadcast,
                 Setting::Lyrics,
             ],
             SettingsSection::Equalizer => &[Setting::Equalizer],
@@ -12925,6 +12964,7 @@ impl MusicApp {
                     if query.matches(Setting::MinimizeToTray)
                         || query.matches(Setting::LinkHandler)
                         || query.matches(Setting::DiscordRpc)
+                        || query.matches(Setting::Broadcast)
                         || query.matches(Setting::Logging)
                         || query.matches(Setting::DownloadFolder)
                     {
@@ -12967,6 +13007,7 @@ impl MusicApp {
                     }
                     if query.matches(Setting::LinkHandler)
                         || query.matches(Setting::DiscordRpc)
+                        || query.matches(Setting::Broadcast)
                         || query.matches(Setting::Logging)
                         || query.matches(Setting::DownloadFolder)
                     {
@@ -12976,6 +13017,7 @@ impl MusicApp {
                 if query.matches(Setting::LinkHandler) {
                     self.link_handler_settings(ui, &ctx);
                     if query.matches(Setting::DiscordRpc)
+                        || query.matches(Setting::Broadcast)
                         || query.matches(Setting::Logging)
                         || query.matches(Setting::DownloadFolder)
                     {
@@ -13004,6 +13046,15 @@ impl MusicApp {
                             ),
                         );
                     }
+                    if query.matches(Setting::Broadcast)
+                        || query.matches(Setting::Logging)
+                        || query.matches(Setting::DownloadFolder)
+                    {
+                        ui.add_space(16.0);
+                    }
+                }
+                if query.matches(Setting::Broadcast) {
+                    self.broadcast_settings(ui);
                     if query.matches(Setting::Logging) || query.matches(Setting::DownloadFolder) {
                         ui.add_space(16.0);
                     }
@@ -13811,45 +13862,6 @@ impl MusicApp {
                     }
                     shown = true;
                     self.crossfade_settings(ui);
-                }
-                if query.matches(Setting::Broadcast) {
-                    if shown {
-                        ui.add_space(16.0);
-                    }
-                    shown = true;
-                    let label = t(
-                        "Транслировать аудиозаписи на мою страницу",
-                        "Show what I listen to on my page",
-                    );
-                    if theme::switch(ui, &mut self.broadcast, label).changed() {
-                        self.broadcast_save_failed =
-                            !cfg!(test) && preferences::save_broadcast(self.broadcast).is_err();
-                        let key = self
-                            .broadcast
-                            .then(|| self.playing.as_ref().map(Track::key))
-                            .flatten();
-                        // On: show the playing track now. Off: clear the status.
-                        if !self.broadcast || key.is_some() {
-                            self.send_broadcast(key);
-                        }
-                    }
-                    ui.label(
-                        RichText::new(t(
-                            "Играющий трек показывается в статусе вашей страницы VK.",
-                            "The playing track is shown in your VK page status.",
-                        ))
-                        .small()
-                        .color(theme::muted()),
-                    );
-                    if self.broadcast_save_failed {
-                        ui.colored_label(
-                            theme::error(),
-                            t(
-                                "Не удалось сохранить настройку.",
-                                "Could not save the setting.",
-                            ),
-                        );
-                    }
                 }
                 if query.matches(Setting::Lyrics) {
                     if shown {

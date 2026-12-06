@@ -143,7 +143,7 @@ impl Query {
                 "воспроизведение микс конец очереди закончится продолжать продолжение автоматически по треку похожие playback mix end of queue continue autoplay similar track radio"
             }
             Setting::Broadcast => {
-                "воспроизведение транслировать трансляция статус страница моя аудиозаписи музыка друзья playback broadcast status page profile now playing friends"
+                "общие транслировать трансляция статус страница моя аудиозаписи музыка друзья general broadcast status page profile now playing friends"
             }
             Setting::Lyrics => {
                 "воспроизведение текст тексты песни слова синхронизация мусиксматч музиксматч анонимный токен обновить playback lyrics musixmatch vk genius lrclib лрклиб netease нетиз 163 source fallback anonymous token renew synced источник резервный таймкоды"
