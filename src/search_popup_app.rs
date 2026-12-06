@@ -216,7 +216,6 @@ impl MusicApp {
             Click::Query(_) => {}
             Click::Play(key) => {
                 self.remember_search(&query);
-                self.search.popup = false;
                 if self.demo {
                     self.selected = Some(key);
                 } else {

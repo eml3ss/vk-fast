@@ -284,10 +284,10 @@ fn popup_results(search_on_enter: bool) {
         row_right < popup.right() - 8.0 - 14.0,
         "{row_right} {popup:?}"
     );
-    // A click on a track plays it and closes the popup.
+    // A click on a track plays it; the popup stays open.
     account_ui_click(&ctx, &mut app, SIZE, &mut tick, rects[0].center());
     assert_eq!(app.selected, Some((1, 11)));
-    assert!(!app.search_popup_shown());
+    assert!(app.search_popup_shown());
     assert!(app.page == MusicPage::Library);
     // A click on the artist opens the artist's page.
     account_ui_click(&ctx, &mut app, SIZE, &mut tick, field.center());
