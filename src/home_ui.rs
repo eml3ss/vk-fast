@@ -165,41 +165,33 @@ pub fn show(
         if view.collections.is_empty() {
             empty_collections(ui, &view);
         } else {
-            // Two full rows that slide together: the first half on top.
-            let top = view.collections.len().div_ceil(2);
-            // Few collections stretch over the full width instead of
-            // leaving empty columns; an odd count leaves the second row short.
-            let columns = columns(ui.available_width()).min(top.max(1));
-            let width = cell_width(ui.available_width(), columns);
-            let spans = fixed_spans(top, width);
+            // One row of VK's tall picture cards, as on VK's own page.
+            let spans: Vec<(f32, f32)> = (0..view.collections.len())
+                .map(|index| {
+                    (
+                        index as f32 * (COLLECTION_SIZE.x + TILE_GAP.x),
+                        COLLECTION_SIZE.x,
+                    )
+                })
+                .collect();
             carousel(
                 ui,
                 "home-collections",
                 &spans,
-                COLLECTION_HEIGHT * 2.0 + 8.0,
+                COLLECTION_SIZE.y,
                 view.language,
-                |ui, column| {
-                    for index in [column, column + top] {
-                        let Some(collection) = view.collections.get(index) else {
-                            continue;
-                        };
-                        ui.push_id(("home-collection", &collection.id), |ui| {
-                            let state = collection_state(&view, &collection.id);
-                            let (body, play_clicked) = collection_card(
-                                ui,
-                                covers,
-                                collection,
-                                width,
-                                view.language,
-                                state,
-                            );
-                            if play_clicked {
-                                action = Some(Action::PlayCollection(collection.id.clone()));
-                            } else if body.clicked() {
-                                action = Some(Action::OpenCollection(collection.id.clone()));
-                            }
-                        });
-                    }
+                |ui, index| {
+                    let collection = &view.collections[index];
+                    ui.push_id(("home-collection", &collection.id), |ui| {
+                        let state = collection_state(&view, &collection.id);
+                        let (body, play_clicked) =
+                            collection_card(ui, covers, collection, view.language, state);
+                        if play_clicked {
+                            action = Some(Action::PlayCollection(collection.id.clone()));
+                        } else if body.clicked() {
+                            action = Some(Action::OpenCollection(collection.id.clone()));
+                        }
+                    });
                 },
             );
         }
@@ -211,6 +203,8 @@ pub fn show(
 
 const CARD_GAP: f32 = 16.0;
 const COLLECTION_HEIGHT: f32 = 194.0;
+/// VK's own size for its playlist cards on Home.
+const COLLECTION_SIZE: egui::Vec2 = egui::vec2(198.0, 240.0);
 
 fn fixed_spans(count: usize, width: f32) -> Vec<(f32, f32)> {
     (0..count)
@@ -364,12 +358,27 @@ const TILE_DISC: f32 = 12.0;
 /// name on the left reads on any picture. Always the dark one, also in a
 /// light theme, since the name on the picture is white.
 fn tile_shade(color: Option<Color32>) -> Vec<Color32> {
+    shade_stops(color, |x| 1.0 - smoothstep(x))
+}
+
+/// The same shade from the bottom of a playlist card: none over the upper
+/// third of the picture, then thickening under the name and the subtitle.
+fn bottom_shade(color: Option<Color32>) -> Vec<Color32> {
+    shade_stops(color, |y| smoothstep(((y - 0.3) / 0.7).clamp(0.0, 1.0)))
+}
+
+fn smoothstep(x: f32) -> f32 {
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// The shade's colour, premultiplied, with `keep` of it at each of the
+/// evenly spaced stops across the card (0 at the start, 1 at the end).
+fn shade_stops(color: Option<Color32>, keep: impl Fn(f32) -> f32) -> Vec<Color32> {
     const SAMPLES: usize = 33;
     let shade = crate::palette::dark_scene(|| crate::detail_ui::fade_color(color)).to_array();
     (0..SAMPLES)
         .map(|sample| {
-            let x = sample as f32 / (SAMPLES - 1) as f32;
-            let keep = 1.0 - x * x * (3.0 - 2.0 * x);
+            let keep = keep(sample as f32 / (SAMPLES - 1) as f32);
             let [r, g, b, a] = shade.map(|channel| (f32::from(channel) * keep).round() as u8);
             Color32::from_rgba_premultiplied(r, g, b, a)
         })
@@ -1281,52 +1290,141 @@ fn recent_card(
     response
 }
 
+/// A playlist VK made for the account, the way VK shows it: its picture
+/// over the whole card, the name and the subtitle at the bottom on VK Mix's
+/// shade, and, as on an artist's releases, the play button in the corner
+/// only while the pointer is over the card. While it is the current queue
+/// the card has an accent outline.
 fn collection_card(
     ui: &mut egui::Ui,
     covers: &mut CoverCache,
     collection: &Collection,
-    width: f32,
     language: Language,
     state: PlayState,
 ) -> (Response, bool) {
-    let (rect, response) = card(ui, egui::vec2(width, 194.0), &collection.title);
+    let (rect, response) = ui.allocate_exact_size(COLLECTION_SIZE, Sense::click());
+    if response.clicked() {
+        response.request_focus();
+    }
+    let radius = 12;
+    // As on the genre cards: the picture a point inside, the shade over the
+    // card's full shape, so the picture's rim never shows past the shade.
+    let picture = rect.shrink(1.0);
+    // Collections without their own picture show their first track's cover.
+    let url = collection.cover_url.clone().or_else(|| {
+        collection
+            .tracks
+            .first()
+            .and_then(crate::cover_lookup::cover)
+            .map(std::borrow::Cow::into_owned)
+    });
+    let painted = url
+        .as_deref()
+        .and_then(|url| covers.paint_fill_colored(ui, url, picture, radius - 1));
+    let pictured = painted.is_some();
+    let painter = ui.painter();
+    if let Some(color) = painted {
+        theme::vertical_gradient_stops(painter, rect, f32::from(radius), &bottom_shade(color));
+    } else {
+        painter.rect_filled(rect, radius, theme::surface());
+        icons::paint(
+            painter,
+            egui::Rect::from_center_size(
+                egui::pos2(rect.center().x, rect.top() + 80.0),
+                egui::vec2(56.0, 56.0),
+            ),
+            Icon::Headphones,
+            theme::accent_light(Color32::from_rgb(119, 159, 214)),
+        );
+    }
+    let hovered = response.hovered() || response.has_focus();
+    if hovered {
+        let (lit, lit_radius) = if pictured {
+            (picture, radius - 1)
+        } else {
+            (rect, radius)
+        };
+        painter.rect_filled(lit, lit_radius, Color32::from_white_alpha(22));
+    }
     if state != PlayState::Idle {
-        ui.painter().rect_stroke(
+        painter.rect_stroke(
             rect,
-            12.0,
-            Stroke::new(1.0, theme::accent()),
+            radius,
+            Stroke::new(2.0, theme::accent()),
+            egui::StrokeKind::Inside,
+        );
+    } else if hovered && !pictured {
+        painter.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0, theme::primary()),
             egui::StrokeKind::Inside,
         );
     }
-    let art =
-        egui::Rect::from_min_size(rect.min + egui::vec2(14.0, 14.0), egui::vec2(112.0, 112.0));
-    if collection.cover_url.is_some() {
-        image(ui, covers, art, collection.cover_url.as_deref(), 0);
+    let (title_color, subtitle_color) = if pictured {
+        (Color32::WHITE, Color32::from_white_alpha(215))
     } else {
-        collage(ui, covers, art, &collection.tracks, Icon::Headphones);
+        (ui.visuals().text_color(), theme::muted())
+    };
+    // The text keeps clear of the corner where the play button appears, so
+    // nothing moves when the pointer comes over the card.
+    let button = cover_play::radius(rect);
+    let inset = 14.0;
+    let width = (rect.width() - inset * 2.0 - button * 2.0 + 4.0).max(1.0);
+    let lines = |text: &str, font: egui::FontId, color: Color32| {
+        let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, color, width);
+        job.wrap.max_rows = 2;
+        job.wrap.break_anywhere = false;
+        ui.fonts_mut(|fonts| fonts.layout_job(job))
+    };
+    let subtitle = (!collection.subtitle.trim().is_empty()).then(|| {
+        lines(
+            &collection.subtitle,
+            egui::FontId::new(13.0, theme::semibold()),
+            subtitle_color,
+        )
+    });
+    let title = lines(
+        &collection.title,
+        egui::FontId::new(20.0, theme::semibold()),
+        title_color,
+    );
+    let mut bottom = rect.bottom() - inset;
+    let clipped = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    if let Some(subtitle) = subtitle {
+        bottom -= subtitle.size().y;
+        clipped.galley(
+            egui::pos2(rect.left() + inset, bottom),
+            subtitle,
+            subtitle_color,
+        );
+        bottom -= 4.0;
     }
-    card_text(
-        ui,
-        egui::Rect::from_min_max(
-            rect.min + egui::vec2(14.0, 142.0),
-            rect.max - egui::vec2(14.0, 12.0),
-        ),
-        RichText::new(&collection.title)
-            .size(16.0)
-            .family(theme::semibold()),
-        &collection.subtitle,
+    clipped.galley(
+        egui::pos2(rect.left() + inset, bottom - title.size().y),
+        title,
+        title_color,
     );
-    let label = language.text("Слушать подборку", "Play playlist");
-    // Home keeps its original corner position; only the colour is shared.
-    let play = cover_play::button(
-        ui,
-        art.right_bottom() - egui::vec2(16.0, 16.0),
-        20.0,
-        ui.id().with("collection-play"),
-        state,
-        label,
-    );
-    (response, play.clicked())
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &collection.title)
+    });
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    // Like VK and the artist's releases: the button shows only while the
+    // pointer is over the card, even for the playlist that is playing.
+    let play = ui
+        .rect_contains_pointer(rect)
+        .then(|| {
+            cover_play::button(
+                ui,
+                cover_play::corner(rect),
+                button,
+                ui.id().with("collection-play"),
+                state,
+                language.text("Слушать подборку", "Play playlist"),
+            )
+        })
+        .is_some_and(|play| play.clicked());
+    (response, play)
 }
 
 fn section_heading(
@@ -1856,6 +1954,17 @@ mod tests {
     }
 
     #[test]
+    fn a_playlist_card_is_shaded_from_the_bottom_under_its_name() {
+        let shade = bottom_shade(Some(Color32::from_rgb(40, 220, 230)));
+        assert_eq!(shade[0], Color32::TRANSPARENT, "the picture's top is clear");
+        let upper_third = shade.len() * 3 / 10;
+        assert!(shade[..=upper_third].iter().all(|color| color.a() == 0));
+        let last = shade.last().unwrap();
+        assert!(last.a() > 200, "nearly opaque at the bottom: {last:?}");
+        assert!(shade.windows(2).all(|pair| pair[1].a() >= pair[0].a()));
+    }
+
+    #[test]
     fn genre_cards_fill_two_rows_column_by_column_like_vks() {
         let context = egui::Context::default();
         theme::install(&context);
@@ -2274,7 +2383,9 @@ mod tests {
         let context = egui::Context::default();
         theme::install(&context);
         let mut covers = CoverCache::new();
-        let collections = eight_collections();
+        // One row of four: one slide reaches its end.
+        let mut collections = eight_collections();
+        collections.truncate(4);
         let mut frame = |tick: u32, events: Vec<egui::Event>| {
             collections_frame(&context, &mut covers, &collections, tick, events)
         };
@@ -2697,16 +2808,17 @@ mod tests {
                 )
                 .0;
             }
-            let play = output
-                .shapes
-                .iter()
-                .find_map(|shape| match &shape.shape {
+            let play_button = |output: &egui::FullOutput| {
+                output.shapes.iter().find_map(|shape| match &shape.shape {
                     egui::Shape::Circle(circle) if circle.fill == theme::accent() => {
                         Some(circle.center)
                     }
                     _ => None,
                 })
-                .expect("Missing blue playlist play button");
+            };
+            // Like an artist's releases: no button until the pointer is over
+            // the card.
+            assert_eq!(play_button(&output), None, "hidden without hover");
             let body = output
                 .shapes
                 .iter()
@@ -2717,6 +2829,31 @@ mod tests {
                     _ => None,
                 })
                 .expect("Missing playlist title");
+            collection_frame(
+                &context,
+                &mut covers,
+                &collection,
+                language,
+                3,
+                vec![egui::Event::PointerMoved(body)],
+            );
+            let output =
+                collection_frame(&context, &mut covers, &collection, language, 3, Vec::new()).0;
+            let play = play_button(&output).expect("Missing blue playlist play button");
+            let card = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(rect) if rect.rect.size() == COLLECTION_SIZE => {
+                        Some(rect.rect)
+                    }
+                    _ => None,
+                })
+                .expect("Missing the card");
+            assert!(
+                card.contains(play) && play.x > card.center().x && play.y > card.center().y,
+                "the button sits in the card's bottom-right corner"
+            );
 
             collection_frame(
                 &context,

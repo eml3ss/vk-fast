@@ -262,6 +262,35 @@ pub fn gradient_stops(painter: &egui::Painter, rect: egui::Rect, radius: f32, st
         horizontal_gradient(painter, rect, radius, *first, *last);
         return;
     }
+    painter.add(egui::Shape::mesh(stops_mesh(painter, rect, radius, stops)));
+}
+
+/// [`gradient_stops`] from top to bottom: the same rounded, antialiased
+/// shape, built across and then turned on its diagonal.
+pub fn vertical_gradient_stops(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    radius: f32,
+    stops: &[Color32],
+) {
+    if stops.len() < 2 || !rect.is_positive() {
+        return;
+    }
+    let swap = |point: egui::Pos2| egui::pos2(point.y, point.x);
+    let across = egui::Rect::from_min_max(swap(rect.min), swap(rect.max));
+    let mut mesh = stops_mesh(painter, across, radius, stops);
+    for vertex in &mut mesh.vertices {
+        vertex.pos = swap(vertex.pos);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+fn stops_mesh(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    radius: f32,
+    stops: &[Color32],
+) -> egui::Mesh {
     // One physical pixel of edge, split across the outline as egui's own
     // shapes do, so the rounded corners are as smooth as any other card.
     let half = 0.5 / painter.ctx().pixels_per_point();
@@ -330,7 +359,7 @@ pub fn gradient_stops(painter: &egui::Painter, rect: egui::Rect, radius: f32, st
             mesh.add_triangle(a, a + 2, a + 3);
         }
     }
-    painter.add(egui::Shape::mesh(mesh));
+    mesh
 }
 
 pub fn semibold() -> FontFamily {
