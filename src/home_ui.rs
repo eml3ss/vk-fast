@@ -1081,66 +1081,42 @@ fn hero(ui: &mut egui::Ui, view: &HomeView<'_>) -> Option<Action> {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_secs_f32(1.0 / 30.0));
     }
-    let inner = rect.shrink(24.0);
-    let text_right = inner.right();
-    let mut text = ui.new_child(
-        egui::UiBuilder::new()
-            .id_salt("home-hero-text")
-            .max_rect(egui::Rect::from_min_max(
-                inner.min,
-                egui::pos2(text_right, inner.bottom() - 48.0),
-            ))
-            .layout(Layout::top_down(Align::Min)),
+    // The title, the line under it and the buttons: one block in the
+    // middle of the card, each line centred.
+    let width = (rect.width() - 48.0).max(1.0);
+    let centred = |text: &str, font: egui::FontId, color: Color32| {
+        let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, color, width);
+        job.halign = Align::Center;
+        ui.fonts_mut(|fonts| fonts.layout_job(job))
+    };
+    let title_color = ui.visuals().text_color();
+    let title = centred(
+        view.language.text("Слушать VK Микс", "Listen to VK Mix"),
+        egui::FontId::new(30.0, theme::semibold()),
+        title_color,
     );
-    text.set_clip_rect(rect.intersect(ui.clip_rect()));
-    text.add(
-        egui::Label::new(
-            RichText::new("VK MIX")
-                .small()
-                .color(Color32::from_rgba_unmultiplied(255, 255, 255, 200)),
-        )
-        .selectable(false),
+    let subtitle_color = Color32::from_rgba_unmultiplied(255, 255, 255, 215);
+    let subtitle = centred(
+        view.language.text(
+            "Музыкальные рекомендации для вас",
+            "Personal music recommendations for you",
+        ),
+        egui::TextStyle::Body.resolve(ui.style()),
+        subtitle_color,
     );
-    text.add_space(6.0);
-    text.add(
-        egui::Label::new(
-            RichText::new(view.language.text("Слушать VK Микс", "Listen to VK Mix"))
-                .size(30.0)
-                .family(theme::semibold()),
-        )
-        .wrap()
-        .selectable(false),
-    );
-    text.add_space(6.0);
-    let subtitle = view.language.text(
-        "Музыкальные рекомендации для вас",
-        "Personal music recommendations for you",
-    );
-    text.add(
-        egui::Label::new(
-            RichText::new(subtitle).color(Color32::from_rgba_unmultiplied(255, 255, 255, 215)),
-        )
-        .wrap()
-        .selectable(false),
-    );
+    const LINE_GAP: f32 = 6.0;
+    const BUTTONS_GAP: f32 = 20.0;
+    const BUTTONS_HEIGHT: f32 = 36.0;
+    let block = title.size().y + LINE_GAP + subtitle.size().y + BUTTONS_GAP + BUTTONS_HEIGHT;
+    let mut top = rect.center().y - block / 2.0;
+    let clipped = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    let title_height = title.size().y;
+    clipped.galley(egui::pos2(rect.center().x, top), title, title_color);
+    top += title_height + LINE_GAP;
+    let subtitle_height = subtitle.size().y;
+    clipped.galley(egui::pos2(rect.center().x, top), subtitle, subtitle_color);
+    top += subtitle_height + BUTTONS_GAP;
 
-    let mut buttons = ui.new_child(
-        egui::UiBuilder::new()
-            .id_salt("home-hero-action")
-            .max_rect(egui::Rect::from_min_size(
-                egui::pos2(inner.left(), inner.bottom() - 36.0),
-                egui::vec2(text_right - inner.left(), 36.0),
-            ))
-            .layout(Layout::left_to_right(Align::Center)),
-    );
-    buttons.style_mut().visuals.widgets.inactive.bg_fill = theme::primary();
-    buttons.style_mut().visuals.widgets.inactive.bg_stroke = Stroke::NONE;
-    buttons.style_mut().visuals.widgets.hovered.bg_fill = theme::accent();
-    buttons.style_mut().visuals.widgets.hovered.bg_stroke = Stroke::NONE;
-    // Configure sits on a dark veil over the covers: it keeps the light text
-    // that Play may give up for dark text on a bright accent.
-    let veil_style = buttons.style().clone();
-    theme::on_primary_widgets(buttons.style_mut());
     let (icon, label, action) = if !view.connected {
         (
             Icon::ArrowRight,
@@ -1166,6 +1142,30 @@ fn hero(ui: &mut egui::Ui, view: &HomeView<'_>) -> Option<Action> {
             Action::PlayMix,
         )
     };
+    let configure = view.language.text("Настроить", "Configure");
+    let row = icons::button_width(ui, label)
+        + if view.connected {
+            8.0 + icons::button_width(ui, configure)
+        } else {
+            0.0
+        };
+    let mut buttons = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("home-hero-action")
+            .max_rect(egui::Rect::from_min_size(
+                egui::pos2(rect.center().x - row / 2.0, top),
+                egui::vec2(row + 1.0, BUTTONS_HEIGHT),
+            ))
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    buttons.style_mut().visuals.widgets.inactive.bg_fill = theme::primary();
+    buttons.style_mut().visuals.widgets.inactive.bg_stroke = Stroke::NONE;
+    buttons.style_mut().visuals.widgets.hovered.bg_fill = theme::accent();
+    buttons.style_mut().visuals.widgets.hovered.bg_stroke = Stroke::NONE;
+    // Configure sits on a dark veil over the covers: it keeps the light text
+    // that Play may give up for dark text on a bright accent.
+    let veil_style = buttons.style().clone();
+    theme::on_primary_widgets(buttons.style_mut());
     // While the mix connects: the spinner every other loading place shows.
     let mut clicked = if view.connected && view.mix_loading {
         icons::busy_button(&mut buttons, label)
@@ -1182,14 +1182,7 @@ fn hero(ui: &mut egui::Ui, view: &HomeView<'_>) -> Option<Action> {
         widgets.hovered.bg_fill = Color32::from_black_alpha(110);
         widgets.active.bg_fill = Color32::from_black_alpha(140);
         widgets.active.bg_stroke = Stroke::NONE;
-        if icons::button(
-            &mut buttons,
-            Icon::Sliders,
-            view.language.text("Настроить", "Configure"),
-            true,
-        )
-        .clicked()
-        {
+        if icons::button(&mut buttons, Icon::Sliders, configure, true).clicked() {
             clicked = Some(Action::ConfigureMix);
         }
     }
@@ -1982,18 +1975,20 @@ mod tests {
                         _ => None,
                     })
                 };
-                assert!(text_position("VK MIX").is_some());
-                assert!(
-                    text_position(language.text("Слушать VK Микс", "Listen to VK Mix")).is_some()
-                );
-                assert!(
-                    text_position(language.text(
-                        "Музыкальные рекомендации для вас",
-                        "Personal music recommendations for you"
-                    ))
-                    .is_some()
-                );
+                // No small label over the title any more; the title and the
+                // line under it stand centred, one above the other, above
+                // the buttons.
+                assert!(text_position("VK MIX").is_none());
+                let title = text_position(language.text("Слушать VK Микс", "Listen to VK Mix"))
+                    .expect("Missing the title");
+                let subtitle = text_position(language.text(
+                    "Музыкальные рекомендации для вас",
+                    "Personal music recommendations for you",
+                ))
+                .expect("Missing the line under the title");
+                assert!((title.x - subtitle.x).abs() < 1.0 && title.y < subtitle.y);
                 let target = text_position(label).expect("Missing VK Mix state label");
+                assert!(target.y > subtitle.y);
                 hero_frame(&context, state, language, 4, pointer(target, true));
                 let (_, action) = hero_frame(&context, state, language, 5, pointer(target, false));
                 assert_eq!(action, expected);
