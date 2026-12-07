@@ -1527,9 +1527,9 @@ pub struct MusicApp {
     selected: Option<(i64, i64)>,
     auth_error: Option<UiError>,
     audio_error: Option<UiError>,
-    /// VK's anti-bot check was opened in the browser: `false` until the window
-    /// loses focus, `true` until it gets it back, then the library reloads.
-    challenge_return: Option<bool>,
+    /// VK limited the app's requests (its anti-bot check) and the app is
+    /// leaving VK alone: once the pause is over, music loads again.
+    vk_hold_seen: bool,
     demo: bool,
     language: Language,
     player: Player,
@@ -2135,7 +2135,7 @@ impl MusicApp {
             selected: None,
             auth_error: None,
             audio_error: None,
-            challenge_return: None,
+            vk_hold_seen: false,
             demo: false,
             language,
             player,
@@ -2455,9 +2455,7 @@ impl MusicApp {
         if has("--anti-bot") {
             self.page = MusicPage::Library;
             self.audio_error = Some(UiError::Music(WebAudioError::Temporary));
-            crate::web_audio::set_challenge_link(Some(
-                "https://vk.ru/challenge.html?hash429=screenshot",
-            ));
+            crate::web_audio::hold_vk_for(Some(Duration::from_secs(4 * 60 + 52)));
         }
         if has("--toast") {
             self.track_menu_notice = Some((
@@ -9913,13 +9911,15 @@ impl MusicApp {
             .as_ref()
             .filter(|_| is_library)
             .map(|error| {
-                let challenge = matches!(error, UiError::Music(WebAudioError::Temporary))
-                    .then(crate::web_audio::challenge_link)
+                let limited = matches!(error, UiError::Music(WebAudioError::Temporary))
+                    .then(|| {
+                        crate::web_audio::vk_hold_left()
+                            .or(self.vk_hold_seen.then_some(Duration::ZERO))
+                    })
                     .flatten();
-                (error.message(language), challenge)
+                (error.message(language), limited)
             });
-        if let Some((message, challenge)) = library_error {
-            let challenge = challenge.as_deref();
+        if let Some((message, limited)) = library_error {
             Frame::new()
                 .fill(Color32::from_rgb(58, 40, 41))
                 .inner_margin(egui::Margin {
@@ -9930,25 +9930,36 @@ impl MusicApp {
                 })
                 .corner_radius(8)
                 .show(ui, |ui| {
-                    if let Some(link) = challenge {
+                    if let Some(left) = limited {
                         ui.label(
                             RichText::new(t(
-                                "VK просит подтвердить, что вы не робот",
-                                "VK asks to confirm you are not a robot",
+                                "VK временно ограничил запросы",
+                                "VK is limiting requests for now",
                             ))
                             .family(theme::semibold()),
                         );
                         ui.label(t(
-                            "Пройдите проверку в браузере и вернитесь в приложение — музыка загрузится сама.",
-                            "Pass the check in your browser and come back: music will load by itself.",
+                            "Так VK отвечает на слишком частые запросы с вашей сети. Приложение пока не обращается к VK, а потом попробует снова само — музыка загрузится без перезапуска.",
+                            "VK does this when your network sends it too many requests. The app is leaving VK alone for now and will try again by itself: music will load without a restart.",
                         ));
-                        ui.add_space(4.0);
-                        if ui
-                            .button(t("Пройти проверку в браузере", "Pass the check in the browser"))
-                            .clicked()
-                        {
-                            open_in_browser(link);
-                            self.challenge_return = Some(false);
+                        let seconds = left.as_secs_f32().ceil() as u64;
+                        let next = if seconds == 0 {
+                            t("Пробуем снова…", "Trying again…").to_owned()
+                        } else {
+                            format!(
+                                "{} {}:{:02}",
+                                t("Следующая попытка через", "Next try in"),
+                                seconds / 60,
+                                seconds % 60
+                            )
+                        };
+                        ui.label(RichText::new(next).small().color(theme::muted()));
+                        // The countdown moves once a second.
+                        if seconds > 0 {
+                            let into = left.as_secs_f32().fract();
+                            ui.ctx().request_repaint_after(Duration::from_secs_f32(
+                                if into > 0.0 { into } else { 1.0 },
+                            ));
                         }
                         return;
                     }
@@ -9967,17 +9978,6 @@ impl MusicApp {
                     );
                 });
             ui.add_space(6.0);
-        }
-        // Back from the check in the browser: try VK again.
-        if let Some(left) = self.challenge_return {
-            let focused = ctx.input(|input| input.focused);
-            if !focused {
-                self.challenge_return = Some(true);
-            } else if left && self.pending.is_none() {
-                self.challenge_return = None;
-                crate::diagnostics::event("session", "back from the VK check; reloading music");
-                self.load_page(&ctx, true);
-            }
         }
         let artist_library = matches!(self.page, MusicPage::ArtistLibrary(_));
         let artist_popular = matches!(self.page, MusicPage::ArtistPopular(_));
@@ -14592,6 +14592,7 @@ impl MusicApp {
         self.poll_recommendation_settings(ctx);
         self.poll_cache(ctx);
         self.poll_theme_files(ctx);
+        self.follow_vk_hold(ctx);
         self.publish_system_media();
         self.publish_discord_rpc();
         if self.qr_open {
@@ -14660,6 +14661,28 @@ impl MusicApp {
                 }
             }
             ctx.request_repaint_after(wake);
+        }
+    }
+}
+
+impl MusicApp {
+    /// VK limited the app's requests (its anti-bot check): the app sends VK
+    /// nothing for a while (`web_audio::vk_hold_left`) and, once the pause is
+    /// over, loads music again by itself, with or without the window.
+    fn follow_vk_hold(&mut self, ctx: &egui::Context) {
+        if let Some(left) = crate::web_audio::vk_hold_left() {
+            self.vk_hold_seen = true;
+            ctx.request_repaint_after(left + Duration::from_millis(50));
+        } else if self.vk_hold_seen && self.pending.is_none() {
+            self.vk_hold_seen = false;
+            if matches!(
+                self.audio_error,
+                Some(UiError::Music(WebAudioError::Temporary))
+            ) && self.session.is_some()
+            {
+                crate::diagnostics::event("session", "VK pause over; loading music again");
+                self.load_page(ctx, true);
+            }
         }
     }
 }
@@ -14817,22 +14840,6 @@ fn monitor_scale(short_side: f32, native: f32) -> u16 {
         *preferences::UI_SCALE_RANGE.start(),
         *preferences::UI_SCALE_RANGE.end(),
     )
-}
-
-/// Opens a web page in the user's browser, off the interface thread. When VK
-/// Fast handles web links itself, the page goes straight to the browser it
-/// replaced, so it never comes back here.
-fn open_in_browser(link: &str) {
-    let link = link.to_owned();
-    std::thread::spawn(move || {
-        #[cfg(any(target_os = "linux", windows))]
-        if crate::link_router::status().active && crate::link_router::forward(&link).is_ok() {
-            return;
-        }
-        if open::that(&link).is_err() {
-            crate::diagnostics::event("session", "could not open the browser");
-        }
-    });
 }
 
 #[cfg(test)]
@@ -15251,7 +15258,7 @@ mod tests {
             selected: None,
             auth_error: None,
             audio_error: None,
-            challenge_return: None,
+            vk_hold_seen: false,
             demo: false,
             language,
             player: Player::new(),

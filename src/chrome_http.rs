@@ -90,6 +90,7 @@ fn platform() -> wreq_util::Platform {
 pub struct Error {
     timeout: bool,
     connect: bool,
+    held: bool,
 }
 
 impl Error {
@@ -97,13 +98,25 @@ impl Error {
         Self {
             timeout: false,
             connect: false,
+            held: false,
         }
     }
     fn from_wreq(error: &wreq::Error) -> Self {
         Self {
             timeout: error.is_timeout(),
             connect: error.is_connect(),
+            held: false,
         }
+    }
+    /// A request the app did not send: VK asked it to wait.
+    pub fn held() -> Self {
+        Self {
+            held: true,
+            ..Self::other()
+        }
+    }
+    pub fn is_held(&self) -> bool {
+        self.held
     }
     pub fn is_timeout(&self) -> bool {
         self.timeout
@@ -115,7 +128,9 @@ impl Error {
 
 impl std::fmt::Display for Error {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(if self.timeout {
+        formatter.write_str(if self.held {
+            "held back"
+        } else if self.timeout {
             "timed out"
         } else if self.connect {
             "could not connect"

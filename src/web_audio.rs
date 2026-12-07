@@ -64,6 +64,11 @@ trait SendVk {
 impl SendVk for crate::chrome_http::RequestBuilder {
     type Answer = crate::chrome_http::Result<Response>;
     fn send_vk(self, what: &str) -> Self::Answer {
+        // While VK limits the app, nothing goes out: each request would only
+        // start VK's wait again.
+        if vk_hold_left().is_some() {
+            return Err(crate::chrome_http::Error::held());
+        }
         crate::vk_pace::wait();
         self.send_logged("vk-http", what)
     }
@@ -912,7 +917,9 @@ fn act_of(params: &[(&'static str, String)]) -> String {
 }
 
 fn network(error: crate::chrome_http::Error) -> WebAudioError {
-    if error.is_timeout() {
+    if error.is_held() {
+        WebAudioError::Temporary
+    } else if error.is_timeout() {
         WebAudioError::Timeout
     } else {
         WebAudioError::Network
@@ -968,62 +975,109 @@ fn is_challenge(url: &reqwest::Url, host: &str) -> bool {
         && matches!(url.path(), "/challenge.html" | "/429.html")
 }
 
-/// The last anti-bot check VK sent this app to. A person can pass it in the
-/// browser; the link carries no session data (VK puts only the check's own
-/// hash and the page to return to in it). Never logged.
-#[cfg(not(test))]
-static CHALLENGE: Mutex<Option<String>> = Mutex::new(None);
+/// VK lifts its limit by itself once a network stops sending it requests
+/// for about five minutes (the check page's own mark lasts that long), and
+/// every request in the meantime starts the wait again. So after a check
+/// the app leaves VK alone: the first pause is a little longer than VK's,
+/// and each check right after a pause doubles the next one.
+const HOLD_FIRST: Duration = Duration::from_secs(6 * 60);
+const HOLD_LONGEST: Duration = Duration::from_secs(30 * 60);
 
-#[cfg(not(test))]
-fn with_challenge<T>(f: impl FnOnce(&mut Option<String>) -> T) -> Option<T> {
-    CHALLENGE.lock().ok().map(|mut slot| f(&mut slot))
+/// While VK limits the app's requests: until when, and how many checks in
+/// a row have led here.
+#[derive(Clone, Copy)]
+struct Hold {
+    until: Instant,
+    strikes: u32,
 }
 
-// Tests run side by side: each keeps its own link.
+#[cfg(not(test))]
+static HOLD: Mutex<Option<Hold>> = Mutex::new(None);
+
+#[cfg(not(test))]
+fn with_hold<T>(f: impl FnOnce(&mut Option<Hold>) -> T) -> Option<T> {
+    HOLD.lock().ok().map(|mut slot| f(&mut slot))
+}
+
+// Tests run side by side: each keeps its own pause.
 #[cfg(test)]
 thread_local! {
-    static CHALLENGE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    static HOLD: std::cell::Cell<Option<Hold>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
-fn with_challenge<T>(f: impl FnOnce(&mut Option<String>) -> T) -> Option<T> {
-    Some(CHALLENGE.with_borrow_mut(f))
+fn with_hold<T>(f: impl FnOnce(&mut Option<Hold>) -> T) -> Option<T> {
+    HOLD.with(|cell| {
+        let mut slot = cell.get();
+        let result = f(&mut slot);
+        cell.set(slot);
+        Some(result)
+    })
 }
 
-/// Links longer than this are not kept: a real check link is far shorter.
-const MAX_CHALLENGE_LINK: usize = 2048;
+fn hold_length(strikes: u32) -> Duration {
+    HOLD_FIRST
+        .saturating_mul(1 << strikes.saturating_sub(1).min(8))
+        .min(HOLD_LONGEST)
+}
 
-fn note_challenge(target: &reqwest::Url) {
-    let link = target.as_str();
-    if link.len() > MAX_CHALLENGE_LINK {
-        return;
-    }
-    if with_challenge(|slot| slot.replace(link.to_owned()).is_none()) == Some(true) {
-        crate::diagnostics::event("session", "VK anti-bot check");
+/// VK sent a request to its check. Requests that were already on their
+/// way when the pause began do not make it longer.
+fn note_challenge() {
+    let now = Instant::now();
+    let started = with_hold(|slot| {
+        if slot.is_some_and(|hold| hold.until > now) {
+            return None;
+        }
+        let strikes = slot.map_or(1, |hold| hold.strikes.saturating_add(1));
+        let length = hold_length(strikes);
+        *slot = Some(Hold {
+            until: now + length,
+            strikes,
+        });
+        Some(length)
+    })
+    .flatten();
+    if let Some(length) = started {
+        crate::diagnostics::event(
+            "session",
+            &format!(
+                "VK anti-bot check; no requests to VK for {} min",
+                length.as_secs() / 60
+            ),
+        );
     }
 }
 
 fn clear_challenge() {
-    if with_challenge(|slot| slot.take().is_some()) == Some(true) {
-        crate::diagnostics::event("session", "VK anti-bot check passed");
+    if with_hold(|slot| slot.take().is_some()) == Some(true) {
+        crate::diagnostics::event("session", "VK lets the app in again");
     }
 }
 
-/// The page where VK asks to confirm a person is using the app, while VK keeps
-/// sending the app there.
-pub fn challenge_link() -> Option<String> {
-    with_challenge(|slot| slot.clone()).flatten()
+/// How long the app still leaves VK alone after its anti-bot check.
+pub fn vk_hold_left() -> Option<Duration> {
+    let now = Instant::now();
+    with_hold(|slot| *slot)
+        .flatten()
+        .map(|hold| hold.until.saturating_duration_since(now))
+        .filter(|left| !left.is_zero())
 }
 
 #[cfg(any(test, feature = "screenshot"))]
-pub fn set_challenge_link(link: Option<&str>) {
-    with_challenge(|slot| *slot = link.map(str::to_owned));
+pub fn hold_vk_for(length: Option<Duration>) {
+    with_hold(|slot| {
+        *slot = length.map(|length| Hold {
+            until: Instant::now() + length,
+            strikes: 1,
+        })
+    });
 }
 
 fn redirect_error_at(request: &reqwest::Url, location: Option<&str>, host: &str) -> WebAudioError {
     let target = location.and_then(|location| request.join(location).ok());
-    if let Some(target) = target.filter(|target| is_challenge(target, host)) {
-        note_challenge(&target);
+    if target.is_some_and(|target| is_challenge(&target, host)) {
+        note_challenge();
         WebAudioError::Temporary
     } else {
         WebAudioError::Expired
@@ -1418,7 +1472,7 @@ impl WebAudioClient {
             };
             let target = url.join(&location).map_err(|_| WebAudioError::Expired)?;
             if is_challenge(&target, self.host) {
-                note_challenge(&target);
+                note_challenge();
                 return Err(WebAudioError::Temporary);
             }
             if target.scheme() != "https"
@@ -9842,14 +9896,14 @@ mod track_mix_tests {
             "/challenge.html?hash429=synthetic&redirect429=%2Faudios42",
             "https://vk.ru/429.html?hash429=synthetic",
         ] {
-            set_challenge_link(None);
+            hold_vk_for(None);
             assert_eq!(
                 redirect_error_at(&request, Some(location), "vk.ru"),
                 WebAudioError::Temporary
             );
-            // The check page is kept so a person can pass it in the browser.
-            let link = challenge_link().unwrap();
-            assert!(link.starts_with("https://vk.ru/") && link.contains("hash429=synthetic"));
+            // The app leaves VK alone for a while.
+            let left = vk_hold_left().unwrap();
+            assert!(left > HOLD_FIRST - Duration::from_secs(5) && left <= HOLD_FIRST);
         }
         for location in [
             Some("https://login.vk.ru/?act=login"),
@@ -9858,25 +9912,54 @@ mod track_mix_tests {
             Some("/login?to=YXVkaW9z"),
             None,
         ] {
-            set_challenge_link(None);
+            hold_vk_for(None);
             assert_eq!(
                 redirect_error_at(&request, location, "vk.ru"),
                 WebAudioError::Expired
             );
-            assert_eq!(challenge_link(), None);
+            assert_eq!(vk_hold_left(), None);
         }
-        let long = format!("/challenge.html?hash429={}", "a".repeat(MAX_CHALLENGE_LINK));
-        assert_eq!(
-            redirect_error_at(&request, Some(&long), "vk.ru"),
-            WebAudioError::Temporary
-        );
-        assert_eq!(challenge_link(), None);
     }
 
     #[test]
-    fn the_viewer_page_forgets_a_passed_anti_bot_check() {
+    fn checks_during_a_pause_keep_it_and_checks_right_after_one_double_it() {
+        hold_vk_for(None);
+        note_challenge();
+        let first = with_hold(|slot| *slot).flatten().unwrap();
+        assert_eq!(first.strikes, 1);
+        // Requests already on their way when the pause began.
+        note_challenge();
+        let same = with_hold(|slot| *slot).flatten().unwrap();
+        assert_eq!((same.strikes, same.until), (1, first.until));
+        // The pause is over and VK still sends the app to its check.
+        with_hold(|slot| {
+            *slot = Some(Hold {
+                until: Instant::now() - Duration::from_secs(1),
+                strikes: 1,
+            })
+        });
+        assert_eq!(vk_hold_left(), None);
+        note_challenge();
+        assert_eq!(with_hold(|slot| *slot).flatten().unwrap().strikes, 2);
+        assert!(vk_hold_left().unwrap() > HOLD_FIRST);
+        assert_eq!(hold_length(1), HOLD_FIRST);
+        assert_eq!(hold_length(2), HOLD_FIRST * 2);
+        assert_eq!(hold_length(40), HOLD_LONGEST);
+        hold_vk_for(None);
+    }
+
+    #[test]
+    fn requests_held_back_during_a_pause_report_a_temporary_failure() {
+        assert_eq!(
+            network(crate::chrome_http::Error::held()),
+            WebAudioError::Temporary
+        );
+    }
+
+    #[test]
+    fn the_viewer_page_ends_the_pause_once_vk_lets_the_app_in() {
         let client = client();
-        set_challenge_link(None);
+        hold_vk_for(None);
         let checked = client.fetch_viewer_page(|_, _| {
             Ok(ViewerAnswer::Redirect(
                 Some("/challenge.html?hash429=synthetic&redirect429=%2Ffeed".into()),
@@ -9884,7 +9967,7 @@ mod track_mix_tests {
             ))
         });
         assert!(matches!(checked, Err(WebAudioError::Temporary)));
-        assert!(challenge_link().is_some());
+        assert!(vk_hold_left().is_some());
         let passed = client.fetch_viewer_page(|_, _| {
             Ok(ViewerAnswer::Page(
                 Zeroizing::new(String::new()),
@@ -9892,7 +9975,7 @@ mod track_mix_tests {
             ))
         });
         assert!(passed.is_ok());
-        assert_eq!(challenge_link(), None);
+        assert_eq!(vk_hold_left(), None);
     }
 
     #[test]

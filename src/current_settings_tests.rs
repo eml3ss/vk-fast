@@ -1402,30 +1402,31 @@ fn changed_theme_files_are_read_once_they_settle_on_any_page() {
 }
 
 #[test]
-fn an_anti_bot_check_offers_to_pass_it_in_the_browser() {
+fn an_anti_bot_check_shows_the_pause_and_when_the_app_tries_again() {
     let ctx = egui::Context::default();
     let mut app = account_ui_app(&ctx, Language::English);
     app.page = MusicPage::Library;
     app.audio_error = Some(UiError::Music(WebAudioError::Temporary));
     let size = egui::vec2(1120.0, 850.0);
     let mut tick = 0;
-    crate::web_audio::set_challenge_link(None);
+    crate::web_audio::hold_vk_for(None);
     let output = warm(&ctx, &mut app, size, &mut tick);
     assert!(account_ui_text_rect(&output, "Could not load music").is_some());
-    assert!(account_ui_text_rect(&output, "Pass the check in the browser").is_none());
+    assert!(account_ui_text_rect(&output, "VK is limiting requests for now").is_none());
 
-    // VK sent the app to its check: the card says so and offers the page.
-    // Tests never click it: it would open a real browser.
-    crate::web_audio::set_challenge_link(Some("https://vk.ru/challenge.html?hash429=synthetic"));
+    // VK sent the app to its check: the card says VK limits requests and
+    // when the app tries again; there is nothing to click.
+    crate::web_audio::hold_vk_for(Some(Duration::from_secs(4 * 60 + 52)));
     let output = warm(&ctx, &mut app, size, &mut tick);
-    assert!(account_ui_text_rect(&output, "VK asks to confirm you are not a robot").is_some());
-    assert!(account_ui_text_rect(&output, "Pass the check in the browser").is_some());
+    assert!(account_ui_text_rect(&output, "VK is limiting requests for now").is_some());
+    assert!(account_ui_text_rect(&output, "Next try in 4:52").is_some());
     assert!(account_ui_text_rect(&output, "Could not load music").is_none());
 
     // Any other error keeps the usual card.
     app.audio_error = Some(UiError::Music(WebAudioError::Rejected));
     let output = warm(&ctx, &mut app, size, &mut tick);
     assert!(account_ui_text_rect(&output, "Could not load music").is_some());
-    assert!(account_ui_text_rect(&output, "Pass the check in the browser").is_none());
-    crate::web_audio::set_challenge_link(None);
+    assert!(account_ui_text_rect(&output, "VK is limiting requests for now").is_none());
+    crate::web_audio::hold_vk_for(None);
+    app.vk_hold_seen = false;
 }
