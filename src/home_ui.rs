@@ -203,7 +203,6 @@ pub fn show(
 }
 
 const CARD_GAP: f32 = 16.0;
-const COLLECTION_HEIGHT: f32 = 194.0;
 /// VK's own size for its playlist cards on Home.
 const COLLECTION_SIZE: egui::Vec2 = egui::vec2(198.0, 240.0);
 
@@ -327,18 +326,26 @@ fn catalog_sections(
         );
         ui.add_space(SECTION_GAP);
         let mixes = &view.catalog.artist_mixes;
-        let width = cell_width(ui.available_width(), columns(ui.available_width()));
+        // One row of VK's tall cards, like «Подборки для вас».
+        let spans: Vec<(f32, f32)> = (0..mixes.len())
+            .map(|index| {
+                (
+                    index as f32 * (COLLECTION_SIZE.x + TILE_GAP.x),
+                    COLLECTION_SIZE.x,
+                )
+            })
+            .collect();
         carousel(
             ui,
             "home-artist-mixes",
-            &fixed_spans(mixes.len(), width),
-            COLLECTION_HEIGHT,
+            &spans,
+            COLLECTION_SIZE.y,
             language,
             |ui, index| {
                 let mix = &mixes[index];
                 ui.push_id(("home-artist-mix", index), |ui| {
                     let state = mix_state(view, &mix.mix);
-                    if artist_mix_card(ui, covers, mix, width, state) {
+                    if artist_mix_card(ui, covers, mix, language, state) {
                         action = Some(Action::PlayCatalogMix(mix.mix.clone()));
                     }
                 });
@@ -684,52 +691,133 @@ fn friend_card(
     })
 }
 
+/// An artist mix card as in VK's phone app: VK's blue background over the
+/// whole card, the name and the artists in white at the top, and the
+/// artist's round photo centred at the bottom, cut off by the card's lower
+/// edge. The play button is the one the other cards have, in the corner and
+/// only while the pointer is over the card. The whole card plays the mix.
 fn artist_mix_card(
     ui: &mut egui::Ui,
     covers: &mut CoverCache,
     mix: &ArtistMix,
-    width: f32,
+    language: Language,
     state: PlayState,
 ) -> bool {
-    let (rect, response) = card(ui, egui::vec2(width, 194.0), &mix.title);
+    let (rect, response) = ui.allocate_exact_size(COLLECTION_SIZE, Sense::click());
+    if response.clicked() {
+        response.request_focus();
+    }
+    let radius = 12;
+    // As on the other picture cards: the picture a point inside the card.
+    let picture = rect.shrink(1.0);
+    let pictured = mix
+        .background_url
+        .as_deref()
+        .and_then(|url| covers.paint_fill_colored(ui, url, picture, radius - 1))
+        .is_some();
+    if !pictured {
+        ui.painter().rect_filled(rect, radius, theme::surface());
+    }
+    let card = rect.intersect(ui.clip_rect());
+    let photo = artist_mix_photo(rect);
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("home-artist-photo")
+            .max_rect(photo)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    child.set_clip_rect(card.intersect(photo));
+    covers.show_rounded(
+        &mut child,
+        mix.photo_url.as_deref(),
+        photo.width(),
+        (photo.width() / 2.0).round() as u8,
+    );
+    let painter = ui.painter();
+    let hovered = response.hovered() || response.has_focus();
+    if hovered {
+        painter.rect_filled(picture, radius - 1, Color32::from_white_alpha(22));
+    }
     if state != PlayState::Idle {
-        ui.painter().rect_stroke(
+        painter.rect_stroke(
             rect,
-            12.0,
-            Stroke::new(1.0, theme::accent()),
+            radius,
+            Stroke::new(2.0, theme::accent()),
+            egui::StrokeKind::Inside,
+        );
+    } else if hovered && !pictured {
+        painter.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0, theme::primary()),
             egui::StrokeKind::Inside,
         );
     }
-    let art =
-        egui::Rect::from_min_size(rect.min + egui::vec2(14.0, 14.0), egui::vec2(112.0, 112.0));
-    let mut photo = ui.new_child(
-        egui::UiBuilder::new()
-            .id_salt("home-artist-photo")
-            .max_rect(art)
-            .layout(Layout::top_down(Align::Min)),
-    );
-    photo.set_clip_rect(ui.clip_rect().intersect(art));
-    covers.show_rounded(&mut photo, mix.photo_url.as_deref(), art.width(), 56);
-    let play = cover_play::button(
-        ui,
-        art.right_bottom() - egui::vec2(16.0, 16.0),
-        20.0,
-        ui.id().with("artist-mix-play"),
-        state,
+    let (title_color, subtitle_color) = if pictured {
+        (Color32::WHITE, Color32::from_white_alpha(230))
+    } else {
+        (ui.visuals().text_color(), theme::muted())
+    };
+    let inset = 16.0;
+    let width = (rect.width() - inset * 2.0).max(1.0);
+    let line = |text: &str, font: egui::FontId, color: Color32| {
+        let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, color, width);
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+        ui.fonts_mut(|fonts| fonts.layout_job(job))
+    };
+    let title = line(
         &mix.title,
+        egui::FontId::new(22.0, theme::semibold()),
+        title_color,
     );
-    card_text(
-        ui,
-        egui::Rect::from_min_max(
-            rect.min + egui::vec2(14.0, 142.0),
-            rect.max - egui::vec2(14.0, 12.0),
-        ),
-        RichText::new(&mix.title)
-            .size(16.0)
-            .family(theme::semibold()),
-        &mix.description,
-    );
-    response.clicked() || play.clicked()
+    let clipped = ui.painter().with_clip_rect(card);
+    let mut top = rect.top() + 14.0;
+    let title_height = title.size().y;
+    clipped.galley(egui::pos2(rect.left() + inset, top), title, title_color);
+    top += title_height + 4.0;
+    if !mix.description.trim().is_empty() {
+        let description = line(
+            &mix.description,
+            egui::FontId::new(14.0, theme::semibold()),
+            subtitle_color,
+        );
+        clipped.galley(
+            egui::pos2(rect.left() + inset, top),
+            description,
+            subtitle_color,
+        );
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &mix.title)
+    });
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    // Like «Подборки для вас»: the button shows only while the pointer is
+    // over the card, even for the mix that is playing.
+    let play = ui
+        .rect_contains_pointer(rect)
+        .then(|| {
+            cover_play::button(
+                ui,
+                cover_play::corner(rect),
+                cover_play::radius(rect),
+                ui.id().with("artist-mix-play"),
+                state,
+                language.text("Слушать микс", "Play mix"),
+            )
+        })
+        .is_some_and(|play| play.clicked());
+    response.clicked() || play
+}
+
+/// Where an artist mix card's round photo sits: centred, its lower part
+/// below the card's edge, as on VK's card.
+fn artist_mix_photo(card: egui::Rect) -> egui::Rect {
+    const SIZE: f32 = 136.0;
+    egui::Rect::from_min_size(
+        egui::pos2(card.center().x - SIZE / 2.0, card.top() + 120.0),
+        egui::vec2(SIZE, SIZE),
+    )
 }
 
 fn columns(width: f32) -> usize {
@@ -2272,6 +2360,69 @@ mod tests {
     }
 
     #[test]
+    fn an_artist_mix_card_is_vks_tall_card_with_the_play_button_on_hover() {
+        let context = egui::Context::default();
+        theme::install(&context);
+        let mut covers = CoverCache::new();
+        let artist = CatalogMix::Artist {
+            entity_id: "3424231346320955355".into(),
+        };
+        let catalog = HomeCatalog {
+            artist_mixes: vec![ArtistMix {
+                title: "Synthetic Mix Artist".into(),
+                description: "Artist A, Artist B, Artist C".into(),
+                photo_url: None,
+                background_url: None,
+                mix: artist.clone(),
+            }],
+            ..Default::default()
+        };
+        let mut output = catalog_frame(&context, &mut covers, &catalog, 1, Vec::new()).0;
+        for tick in 2..4 {
+            output = catalog_frame(&context, &mut covers, &catalog, tick, Vec::new()).0;
+        }
+        let card = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) if rect.rect.size() == COLLECTION_SIZE => Some(rect.rect),
+                _ => None,
+            })
+            .expect("Missing the card");
+        // The name and the artists stand at the top, one under the other.
+        let title = text_center(&output, "Synthetic Mix Artist");
+        let artists = text_center(&output, "Artist A, Artist B, Artist C");
+        assert!(card.contains(title) && card.contains(artists));
+        assert!(title.y < artists.y && artists.y < card.top() + 70.0);
+        // The round photo is centred and runs past the card's lower edge.
+        let photo = artist_mix_photo(card);
+        assert!((photo.center().x - card.center().x).abs() < 0.5);
+        assert!(photo.top() > artists.y && photo.bottom() > card.bottom());
+        let play_button = |output: &egui::FullOutput| {
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Circle(circle) if circle.fill == theme::accent() => {
+                    Some(circle.center)
+                }
+                _ => None,
+            })
+        };
+        assert_eq!(play_button(&output), None, "hidden without hover");
+        catalog_frame(
+            &context,
+            &mut covers,
+            &catalog,
+            4,
+            vec![egui::Event::PointerMoved(title)],
+        );
+        let output = catalog_frame(&context, &mut covers, &catalog, 5, Vec::new()).0;
+        let play = play_button(&output).expect("Missing the play button on hover");
+        assert!(card.contains(play) && play.x > card.center().x && play.y > card.center().y);
+        catalog_frame(&context, &mut covers, &catalog, 6, pointer(play, true));
+        let (_, action) = catalog_frame(&context, &mut covers, &catalog, 7, pointer(play, false));
+        assert_eq!(action, Some(Action::PlayCatalogMix(artist)));
+    }
+
+    #[test]
     fn catalog_chips_friend_rows_and_artist_mixes_produce_their_own_intents() {
         let context = egui::Context::default();
         theme::install(&context);
@@ -2326,6 +2477,7 @@ mod tests {
                 title: "Synthetic Mix Artist".into(),
                 description: "A, B, C".into(),
                 photo_url: None,
+                background_url: None,
                 mix: artist.clone(),
             }],
         };

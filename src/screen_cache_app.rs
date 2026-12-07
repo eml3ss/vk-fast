@@ -163,6 +163,9 @@ impl MusicApp {
                         title: mix.title,
                         description: mix.description,
                         photo_url: mix.photo_url,
+                        background_url: mix
+                            .background_url
+                            .and_then(|url| crate::model::valid_cover_url(&url)),
                         mix: CatalogMix::Artist {
                             entity_id: mix.entity_id,
                         },
@@ -353,6 +356,7 @@ impl MusicApp {
                         description: mix.description.clone(),
                         photo_url: mix.photo_url.clone(),
                         entity_id: entity_id.clone(),
+                        background_url: mix.background_url.clone(),
                     }),
                     CatalogMix::Common { .. } => None,
                 })

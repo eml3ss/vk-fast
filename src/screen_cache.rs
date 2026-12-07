@@ -39,6 +39,9 @@ pub struct ArtistMix {
     pub description: String,
     pub photo_url: Option<String>,
     pub entity_id: String,
+    /// VK's card background; an older snapshot has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_url: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

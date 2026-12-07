@@ -57,6 +57,9 @@ pub struct ArtistMix {
     pub title: String,
     pub description: String,
     pub photo_url: Option<String>,
+    /// VK's card background (the same blue picture for every artist), with
+    /// the artist's photo laid over it.
+    pub background_url: Option<String>,
     pub mix: CatalogMix,
 }
 
@@ -172,6 +175,9 @@ fn image_near(images: Option<&Value>, edge: i64) -> Option<String> {
     best.map(|(_, url)| url)
 }
 
+/// An artist mix card's background: VK sends one, 320×392.
+const BACKGROUND_WIDTH: i64 = 320;
+
 fn artist_mixes(block: &Value) -> Vec<ArtistMix> {
     let mut seen = HashSet::new();
     mix_actions(block)
@@ -183,6 +189,7 @@ fn artist_mixes(block: &Value) -> Vec<ArtistMix> {
                 title,
                 description: text(action, "description", 160).unwrap_or_default(),
                 photo_url: image_near(action.get("foreground_images"), 240),
+                background_url: image_near(action.get("images"), BACKGROUND_WIDTH),
                 mix: CatalogMix::Artist { entity_id },
             })
         })
@@ -423,6 +430,7 @@ mod tests {
                          "actions": [{"action": {"type": "play_vk_mix", "style": "artist_mix"},
                                       "entity_id": "3424231346320955355", "title": "Synthetic Artist",
                                       "description": "A, B, C", "mix_id": "artist_mix",
+                                      "images": [{"width": 320, "height": 392, "url": "https://images.example.test/background.jpg"}],
                                       "foreground_images": [
                                         {"width": 72, "height": 72, "url": "https://images.example.test/72.jpg"},
                                         {"width": 240, "height": 240, "url": "https://images.example.test/240.jpg"},
@@ -472,6 +480,10 @@ mod tests {
         assert_eq!(
             catalog.artist_mixes[0].photo_url.as_deref(),
             Some("https://images.example.test/240.jpg")
+        );
+        assert_eq!(
+            catalog.artist_mixes[0].background_url.as_deref(),
+            Some("https://images.example.test/background.jpg")
         );
         assert!(streams.contains_key(&(7, 1)));
     }
