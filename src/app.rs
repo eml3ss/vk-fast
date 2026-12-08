@@ -1659,6 +1659,10 @@ pub struct MusicApp {
     /// Kept for as long as the app runs: it reports changes to theme files.
     #[allow(dead_code)]
     theme_watcher: Option<notify::RecommendedWatcher>,
+    /// A chosen theme spreading over the window in a circle; off in tests,
+    /// which expect a picked theme at once.
+    theme_reveal: crate::theme_reveal::Reveal,
+    theme_reveal_enabled: bool,
     /// A theme file changed since the last frame.
     theme_files_changed: Arc<AtomicBool>,
     /// When to read the themes after the last change: a save is several
@@ -2252,6 +2256,8 @@ impl MusicApp {
             theme_leave: false,
             theme_reload: None,
             theme_watcher,
+            theme_reveal: Default::default(),
+            theme_reveal_enabled: !cfg!(test),
             theme_files_changed,
             theme_files_due: None,
             appearance_frame: None,
@@ -2527,7 +2533,12 @@ impl MusicApp {
         }
         let image = ui.input(|input| {
             input.events.iter().find_map(|event| {
-                if let egui::Event::Screenshot { image, .. } = event {
+                // Its own capture, not the theme circle's.
+                if let egui::Event::Screenshot {
+                    image, user_data, ..
+                } = event
+                    && user_data.data.is_none()
+                {
                     Some(image.clone())
                 } else {
                     None
@@ -13234,7 +13245,15 @@ impl MusicApp {
                     match crate::appearance_ui::theme_cards(ui, &mut chosen, self.accent, language)
                     {
                         Some(crate::appearance_ui::CardAction::Picked) => {
-                            self.choose_theme(&ctx, chosen);
+                            // The new theme spreads from the card clicked.
+                            if self.theme_reveal_enabled && chosen != self.theme {
+                                let center = ctx
+                                    .input(|input| input.pointer.interact_pos())
+                                    .unwrap_or_else(|| ctx.viewport_rect().center());
+                                self.theme_reveal.start(&ctx, chosen, center);
+                            } else {
+                                self.choose_theme(&ctx, chosen);
+                            }
                         }
                         Some(crate::appearance_ui::CardAction::Create) => {
                             self.open_theme_editor(&ctx, None);
@@ -14146,8 +14165,12 @@ impl MusicApp {
         let started = Instant::now();
         // Before any widget sees it: Space only pauses (or types in a field).
         keybinds::take_space(ui.ctx());
+        if let Some(chosen) = self.theme_reveal.poll(ui.ctx()) {
+            self.choose_theme(ui.ctx(), chosen);
+        }
         theme::set_explicit_badges(ui.ctx(), self.explicit_badge);
         self.render_frame(ui);
+        self.theme_reveal.paint(ui.ctx());
         self.autoscroll.show_cursor(ui.ctx());
         // Rows drawn this frame that still miss their album's name.
         self.request_album_titles(ui.ctx());
@@ -15435,6 +15458,8 @@ mod tests {
             theme_leave: false,
             theme_reload: None,
             theme_watcher: None,
+            theme_reveal: Default::default(),
+            theme_reveal_enabled: false,
             theme_files_changed: Arc::default(),
             theme_files_due: None,
             appearance_frame: None,
