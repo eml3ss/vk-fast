@@ -268,15 +268,18 @@ fn catalog_sections(
         ui.add_space(SECTION_GAP);
         // Two rows filled column by column, like VK: the first tile on top,
         // the second under it, the third on top of the next column.
-        let spans: Vec<(f32, f32)> = (0..tiles.len().div_ceil(2))
-            .map(|column| (column as f32 * (TILE_SIZE.x + TILE_GAP.x), TILE_SIZE.x))
+        let column_count = tiles.len().div_ceil(2);
+        let tile_width = mix_tile_width(ui.available_width(), column_count);
+        let spans: Vec<(f32, f32)> = (0..column_count)
+            .map(|column| (column as f32 * (tile_width + TILE_GAP.x), tile_width))
             .collect();
         let height = TILE_SIZE.y * 2.0 + TILE_GAP.y;
         carousel(ui, key, &spans, height, language, |ui, column| {
             ui.spacing_mut().item_spacing.y = TILE_GAP.y;
             for tile in tiles.iter().skip(column * 2).take(2) {
                 ui.push_id(("home-mix-tile", &tile.id), |ui| {
-                    if mix_tile(ui, covers, tile, mix_state(view, &tile.mix)).clicked() {
+                    if mix_tile(ui, covers, tile, tile_width, mix_state(view, &tile.mix)).clicked()
+                    {
                         action = Some(Action::PlayCatalogMix(tile.mix.clone()));
                     }
                 });
@@ -355,10 +358,22 @@ fn catalog_sections(
     action
 }
 
-/// A genre or mood card, the size of VK's.
+/// Minimum genre or mood card size, and its fixed height.
 const TILE_SIZE: egui::Vec2 = egui::vec2(198.0, 48.0);
 const TILE_GAP: egui::Vec2 = egui::vec2(12.0, 8.0);
 const TILE_DISC: f32 = 12.0;
+
+/// Responsive width for a genre/mood tile: fits all columns evenly across the
+/// window when they fit at `TILE_SIZE.x`, and only overflows into horizontal
+/// scroll when the window is too narrow — snapping visible columns edge to
+/// edge like "Listen with friends".
+fn mix_tile_width(available: f32, total_columns: usize) -> f32 {
+    let max_fit = ((available + TILE_GAP.x) / (TILE_SIZE.x + TILE_GAP.x))
+        .floor()
+        .max(1.0) as usize;
+    let visible = total_columns.max(1).min(max_fit);
+    ((available - TILE_GAP.x * visible.saturating_sub(1) as f32) / visible as f32).max(TILE_SIZE.x)
+}
 
 /// The shade from the left for a card picture of `color` (a neutral
 /// picture has none and gets the default dark blue one): the dark,
@@ -403,9 +418,10 @@ fn mix_tile(
     ui: &mut egui::Ui,
     covers: &mut CoverCache,
     tile: &crate::web_audio::MixTile,
+    width: f32,
     state: PlayState,
 ) -> Response {
-    let (rect, response) = ui.allocate_exact_size(TILE_SIZE, Sense::click());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, TILE_SIZE.y), Sense::click());
     if response.clicked() {
         response.request_focus();
     }
@@ -2472,7 +2488,14 @@ mod tests {
             "the third card starts the next column"
         );
         let step = third.x - first.x;
-        assert!((TILE_SIZE.x..TILE_SIZE.x + TILE_GAP.x + 16.0).contains(&step));
+        assert!(step >= TILE_SIZE.x + TILE_GAP.x - 1.0, "step={step}");
+        // On a wide window with 6 columns (12 tiles), all 6 fit edge to edge
+        // without a right gap; on a narrower window they snap to fewer visible
+        // columns and the rest overflow into scroll.
+        let wide_tile = mix_tile_width(1340.0, 6);
+        assert!((6.0 * wide_tile + 5.0 * TILE_GAP.x - 1340.0).abs() < 0.5);
+        let narrow_tile = mix_tile_width(1000.0, 6);
+        assert!((4.0 * narrow_tile + 3.0 * TILE_GAP.x - 1000.0).abs() < 0.5);
     }
 
     #[test]
