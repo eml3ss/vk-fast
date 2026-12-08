@@ -369,10 +369,12 @@ fn tile_shade(color: Option<Color32>) -> Vec<Color32> {
     shade_stops(color, |x| 1.0 - smoothstep(x))
 }
 
-/// The same shade from the bottom of a playlist card: none over the upper
-/// third of the picture, then thickening under the name and the subtitle.
-fn bottom_shade(color: Option<Color32>) -> Vec<Color32> {
-    shade_stops(color, |y| smoothstep(((y - 0.3) / 0.7).clamp(0.0, 1.0)))
+/// A soft shade from the top of a playlist card under its name and subtitle,
+/// fading to transparent over the lower third so the cover stays vivid.
+fn top_shade(color: Option<Color32>) -> Vec<Color32> {
+    shade_stops(color, |y| {
+        0.55 * smoothstep(((0.7 - y) / 0.7).clamp(0.0, 1.0))
+    })
 }
 
 fn smoothstep(x: f32) -> f32 {
@@ -1543,13 +1545,13 @@ fn collection_card(
     let pictured = painted.is_some();
     let painter = ui.painter();
     if let Some(color) = painted {
-        theme::vertical_gradient_stops(painter, rect, f32::from(radius), &bottom_shade(color));
+        theme::vertical_gradient_stops(painter, rect, f32::from(radius), &top_shade(color));
     } else {
         painter.rect_filled(rect, radius, theme::surface());
         icons::paint(
             painter,
             egui::Rect::from_center_size(
-                egui::pos2(rect.center().x, rect.top() + 80.0),
+                egui::pos2(rect.center().x, rect.bottom() - 62.0),
                 egui::vec2(56.0, 56.0),
             ),
             Icon::Headphones,
@@ -1581,49 +1583,44 @@ fn collection_card(
         );
     }
     let (title_color, subtitle_color) = if pictured {
-        (Color32::WHITE, Color32::from_white_alpha(215))
+        (Color32::WHITE, Color32::from_white_alpha(230))
     } else {
         (ui.visuals().text_color(), theme::muted())
     };
-    // The text keeps clear of the corner where the play button appears, so
-    // nothing moves when the pointer comes over the card.
     let button = cover_play::radius(rect);
-    let inset = 14.0;
-    let width = (rect.width() - inset * 2.0 - button * 2.0 + 4.0).max(1.0);
-    let lines = |text: &str, font: egui::FontId, color: Color32| {
+    let inset = 16.0;
+    let width = (rect.width() - inset * 2.0).max(1.0);
+    let lines = |text: &str, font: egui::FontId, color: Color32, max_rows: usize| {
         let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, color, width);
-        job.wrap.max_rows = 2;
+        job.wrap.max_rows = max_rows;
         job.wrap.break_anywhere = false;
         ui.fonts_mut(|fonts| fonts.layout_job(job))
     };
+    let title = lines(
+        &collection.title,
+        egui::FontId::new(24.0, theme::semibold()),
+        title_color,
+        2,
+    );
     let subtitle = (!collection.subtitle.trim().is_empty()).then(|| {
         lines(
             &collection.subtitle,
-            egui::FontId::new(13.0, theme::semibold()),
+            egui::FontId::new(13.5, theme::semibold()),
             subtitle_color,
+            3,
         )
     });
-    let title = lines(
-        &collection.title,
-        egui::FontId::new(20.0, theme::semibold()),
-        title_color,
-    );
-    let mut bottom = rect.bottom() - inset;
+    let top = rect.top() + inset;
     let clipped = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    let title_height = title.size().y;
+    clipped.galley(egui::pos2(rect.left() + inset, top), title, title_color);
     if let Some(subtitle) = subtitle {
-        bottom -= subtitle.size().y;
         clipped.galley(
-            egui::pos2(rect.left() + inset, bottom),
+            egui::pos2(rect.left() + inset, top + title_height + 6.0),
             subtitle,
             subtitle_color,
         );
-        bottom -= 4.0;
     }
-    clipped.galley(
-        egui::pos2(rect.left() + inset, bottom - title.size().y),
-        title,
-        title_color,
-    );
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &collection.title)
     });
@@ -2431,14 +2428,17 @@ mod tests {
     }
 
     #[test]
-    fn a_playlist_card_is_shaded_from_the_bottom_under_its_name() {
-        let shade = bottom_shade(Some(Color32::from_rgb(40, 220, 230)));
-        assert_eq!(shade[0], Color32::TRANSPARENT, "the picture's top is clear");
-        let upper_third = shade.len() * 3 / 10;
-        assert!(shade[..=upper_third].iter().all(|color| color.a() == 0));
-        let last = shade.last().unwrap();
-        assert!(last.a() > 200, "nearly opaque at the bottom: {last:?}");
-        assert!(shade.windows(2).all(|pair| pair[1].a() >= pair[0].a()));
+    fn a_playlist_card_is_shaded_from_the_top_under_its_name() {
+        let shade = top_shade(Some(Color32::from_rgb(40, 220, 230)));
+        assert_eq!(
+            *shade.last().unwrap(),
+            Color32::TRANSPARENT,
+            "the picture's bottom is clear"
+        );
+        let lower_third = shade.len() * 7 / 10;
+        assert!(shade[lower_third..].iter().all(|color| color.a() == 0));
+        assert!(shade[0].a() > 100, "soft tint at the top: {:?}", shade[0]);
+        assert!(shade.windows(2).all(|pair| pair[0].a() >= pair[1].a()));
     }
 
     #[test]
@@ -3516,5 +3516,64 @@ mod recent_preview_tests {
             vec![(42, 8), (-9, 9)]
         );
         assert_eq!(recent.len(), 5);
+    }
+
+    #[test]
+    fn playlist_card_title_and_subtitle_sit_at_the_top_in_vk_style() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let collection = Collection {
+            id: "daily-1".into(),
+            title: "Плейлист дня 1".into(),
+            subtitle: "Вы слушали: kyNZai, pyatno, #вечныйкод".into(),
+            cover_url: None,
+            tracks: Vec::new(),
+        };
+        let mut covers = CoverCache::new();
+        let mut card_rect = egui::Rect::NOTHING;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400.0, 400.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                let (response, _) = collection_card(
+                    ui,
+                    &mut covers,
+                    &collection,
+                    Language::Russian,
+                    PlayState::Idle,
+                );
+                card_rect = response.rect;
+            },
+        );
+        output.textures_delta.clear();
+        let title = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "Плейлист дня 1" => Some(text),
+                _ => None,
+            })
+            .expect("title drawn");
+        let subtitle = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text)
+                    if text.galley.text() == "Вы слушали: kyNZai, pyatno, #вечныйкод" =>
+                {
+                    Some(text)
+                }
+                _ => None,
+            })
+            .expect("subtitle drawn");
+        assert!((title.pos.y - (card_rect.top() + 16.0)).abs() < 1.0);
+        assert_eq!(title.galley.rows.len(), 2, "wraps before 'дня 1'");
+        assert!(subtitle.pos.y > title.pos.y + title.galley.size().y);
+        assert!(subtitle.pos.y + subtitle.galley.size().y < card_rect.center().y);
     }
 }
