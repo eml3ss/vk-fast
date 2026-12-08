@@ -112,7 +112,7 @@ struct Control {
     revision: AtomicU64,
     decoder_starts: AtomicU64,
     underruns: Arc<AtomicU64>,
-    paused: AtomicBool,
+    paused: Arc<AtomicBool>,
 }
 impl Control {
     fn new_source(&self) -> Epoch {
@@ -634,6 +634,10 @@ struct Pcm {
     sample_rate: u32,
     canceled: AtomicBool,
     paused: AtomicBool,
+    /// Shared with `Player::pause`/`resume`: read directly by the audio
+    /// callback so pause/resume takes effect on the next quantum without
+    /// waiting for the controller thread or disk-cache locks.
+    control_paused: Arc<AtomicBool>,
     eof: AtomicBool,
     read_failed: AtomicBool,
     device_failed: AtomicBool,
@@ -682,6 +686,7 @@ impl Pcm {
             sample_rate,
             canceled: AtomicBool::new(false),
             paused: AtomicBool::new(paused),
+            control_paused: Arc::default(),
             eof: AtomicBool::new(false),
             read_failed: AtomicBool::new(false),
             device_failed: AtomicBool::new(false),
@@ -699,6 +704,10 @@ impl Pcm {
     fn end_fade_in(&self) {
         self.fade_in_len.store(0, Ordering::Release);
     }
+    fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::Acquire) || self.control_paused.load(Ordering::Acquire)
+    }
+
     fn is_primed(&self) -> bool {
         let epoch = self.cursor.load(Ordering::Acquire) & !PCM_FRAME_MASK;
         self.primed.load(Ordering::Acquire) == (epoch | 1)
@@ -786,7 +795,7 @@ fn render(output: &mut [f32], pcm: &Pcm) {
 }
 fn render_equalized(output: &mut [f32], pcm: &Pcm, equalizer: &mut crate::equalizer::Processor) {
     output.fill(0.0);
-    if pcm.canceled.load(Ordering::Acquire) || pcm.paused.load(Ordering::Acquire) {
+    if pcm.canceled.load(Ordering::Acquire) || pcm.is_paused() {
         return;
     }
     let cursor = pcm.cursor.load(Ordering::Acquire);
@@ -869,7 +878,7 @@ fn render_equalized(output: &mut [f32], pcm: &Pcm, equalizer: &mut crate::equali
     if frames < requested
         && !finished
         && pcm.cursor.load(Ordering::Acquire) & !PCM_FRAME_MASK == cursor & !PCM_FRAME_MASK
-        && !pcm.paused.load(Ordering::Acquire)
+        && !pcm.is_paused()
         && !pcm.canceled.load(Ordering::Acquire)
     {
         pcm.underruns.fetch_add(1, Ordering::Relaxed);
@@ -1832,7 +1841,7 @@ impl Running {
         let pcm = &self.pcm;
         let read = pcm.cursor.load(Ordering::Acquire) & PCM_FRAME_MASK;
         pcm.started.load(Ordering::Acquire)
-            && !pcm.paused.load(Ordering::Acquire)
+            && !pcm.is_paused()
             && !pcm.canceled.load(Ordering::Acquire)
             && !pcm.device_failed.load(Ordering::Acquire)
             && !pcm.read_failed.load(Ordering::Acquire)
@@ -1992,6 +2001,7 @@ fn start(
     };
     let pcm = Arc::new(Pcm {
         underruns: control.underruns.clone(),
+        control_paused: control.paused.clone(),
         equalizer: output.equalizer,
         fade_in_len: AtomicU64::new(fade_in),
         track_gain: source.gain.clone(),
@@ -2080,7 +2090,6 @@ fn controller(
     let mut source: Option<Source> = None;
     let mut running: Option<Running> = None;
     let mut active = Epoch::default();
-    let mut pause_intent = false;
     // The track fading out under a crossfade, and the fade's length.
     let mut fading: Option<(Running, u64)> = None;
     // The next track, opened paused ahead of its crossfade.
@@ -2115,7 +2124,6 @@ fn controller(
                 });
                 active = epoch;
                 let paused = control.paused.load(Ordering::Acquire);
-                pause_intent = paused;
                 if !control.current(epoch) {
                     continue;
                 }
@@ -2138,7 +2146,7 @@ fn controller(
                         source.gain = new.pcm.track_gain.clone();
                     }
                     new.pcm.fade_in_len.store(fade_in, Ordering::Release);
-                    new.pcm.paused.store(paused, Ordering::Release);
+                    new.pcm.paused.store(false, Ordering::Release);
                     running = Some(new);
                     continue;
                 }
@@ -2147,7 +2155,7 @@ fn controller(
                     offset,
                     output.clone(),
                     fade_in,
-                    paused,
+                    false,
                     control.clone(),
                     cache.as_ref(),
                 ) {
@@ -2189,18 +2197,13 @@ fn controller(
                 });
             }
             Ok(Command::Pause | Command::Resume) => {
-                let paused = control.paused.load(Ordering::Acquire);
-                pause_intent = paused;
-                if paused {
+                if control.paused.load(Ordering::Acquire) {
                     // A pause ends a crossfade outright: the old track is gone
                     // and the new one resumes at full level.
                     fading = None;
                     if let Some(r) = &running {
                         r.pcm.end_fade_in();
                     }
-                }
-                if let Some(r) = &running {
-                    r.pcm.paused.store(paused, Ordering::Relaxed);
                 }
             }
             Ok(Command::Seek { epoch, offset }) => {
@@ -2218,15 +2221,13 @@ fn controller(
                     continue;
                 };
                 let offset = seek_position(offset, source.duration);
-                let paused = running
-                    .as_ref()
-                    .map_or(pause_intent, |r| r.pcm.paused.load(Ordering::Relaxed));
+                let paused = control.paused.load(Ordering::Acquire);
                 let cached = running
                     .as_ref()
                     .is_some_and(|r| r.pcm.seek_cached(offset, r.offset, r.duration));
                 let disk_cached = if !cached {
                     if let Some(running) = &mut running {
-                        match running.seek_disk(source, offset, paused, control.clone()) {
+                        match running.seek_disk(source, offset, false, control.clone()) {
                             Ok(cached) => cached,
                             Err(error) => {
                                 running.pcm.read_failed.store(true, Ordering::Relaxed);
@@ -2264,7 +2265,7 @@ fn controller(
                         offset,
                         output.clone(),
                         0,
-                        paused,
+                        false,
                         control.clone(),
                         cache.as_ref(),
                     ) {
@@ -2288,7 +2289,6 @@ fn controller(
                 fading = None;
                 ready = None;
                 source = None;
-                pause_intent = false;
                 publish(&state, &control, active, PlaybackState::Stopped, (0.0, 0.0));
             }
             Ok(Command::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,
@@ -2343,7 +2343,7 @@ fn controller(
             // Keep EOF history and stream so backward seek can reuse decoded PCM.
             let completed = completion_state(
                 started,
-                r.pcm.paused.load(Ordering::Relaxed),
+                r.pcm.is_paused(),
                 r.offset,
                 position,
                 r.duration,
@@ -2366,14 +2366,10 @@ fn controller(
             }
             publish(&state, &control, active, completed, (position, position));
         } else {
-            let paused = control.paused.load(Ordering::Acquire);
-            if r.pcm.paused.load(Ordering::Relaxed) != paused {
-                pause_intent = paused;
-                if paused {
-                    fading = None;
-                    r.pcm.end_fade_in();
-                }
-                r.pcm.paused.store(paused, Ordering::Relaxed);
+            let paused = r.pcm.is_paused();
+            if paused {
+                fading = None;
+                r.pcm.end_fade_in();
             }
             let s = if paused {
                 PlaybackState::Paused

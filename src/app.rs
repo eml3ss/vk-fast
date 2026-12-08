@@ -11762,12 +11762,16 @@ impl MusicApp {
                     );
                 // Fetching the link, or buffering from VK before the first
                 // sound; a track the cache keeps whole loads from disk.
+                let paused_buffering = snapshot.state == PlaybackState::Paused
+                    && !self.playing_offline
+                    && self.resume_position.is_none()
+                    && snapshot.buffered_until <= snapshot.position + 0.05;
                 let waiting = waits_on_network(
                     self.playing.is_some(),
                     resolving,
                     &snapshot.state,
                     self.playing_offline,
-                );
+                ) || (self.playing.is_some() && paused_buffering);
                 let now = ui.input(|input| input.time);
                 let since = if waiting {
                     *self.loading_since.get_or_insert(now)
@@ -15132,7 +15136,15 @@ impl MusicApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
         let snapshot = self.player.snapshot();
-        if self.playback_pending.is_some() || snapshot.state == PlaybackState::Loading {
+        let paused_buffering = snapshot.state == PlaybackState::Paused
+            && self.playing.is_some()
+            && !self.playing_offline
+            && self.resume_position.is_none()
+            && snapshot.buffered_until <= snapshot.position + 0.05;
+        if self.playback_pending.is_some()
+            || snapshot.state == PlaybackState::Loading
+            || paused_buffering
+        {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         } else if snapshot.state == PlaybackState::Playing {
             // Only when something visibly changes or the track ends: paused
