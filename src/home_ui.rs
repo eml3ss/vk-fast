@@ -298,7 +298,10 @@ fn catalog_sections(
         );
         ui.add_space(SECTION_GAP);
         let friends = &view.catalog.friends;
-        let width = cell_width(ui.available_width(), columns(ui.available_width()));
+        let width = cell_width(
+            ui.available_width(),
+            friend_columns(ui, ui.available_width(), language),
+        );
         let height = friends.iter().map(friend_card_height).fold(0.0, f32::max);
         carousel(
             ui,
@@ -847,6 +850,20 @@ fn artist_mix_photo(card: egui::Rect) -> egui::Rect {
 
 fn columns(width: f32) -> usize {
     ((width + 16.0) / 216.0).floor().clamp(1.0, 4.0) as usize
+}
+
+/// Column count for "Listen with friends": up to 5 cards, each wide enough
+/// to keep "100% · совпадение с вашим вкусом" (or its English text) uncut.
+fn friend_columns(ui: &egui::Ui, width: f32, language: Language) -> usize {
+    let sample = format!(
+        "100% · {}",
+        language.text("совпадение с вашим вкусом", "match with your taste")
+    );
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let text_width =
+        ui.fonts_mut(|fonts| fonts.layout_no_wrap(sample, font, Color32::WHITE).size().x);
+    let min_card = (text_width + 28.0 + 8.0).max(200.0);
+    ((width + 16.0) / (min_card + 16.0)).floor().clamp(1.0, 5.0) as usize
 }
 
 fn cell_width(width: f32, columns: usize) -> f32 {
@@ -3600,5 +3617,33 @@ mod recent_preview_tests {
         assert_eq!(title.galley.rows.len(), 2, "wraps before 'дня 1'");
         assert!(subtitle.pos.y > title.pos.y + title.galley.size().y);
         assert!(subtitle.pos.y + subtitle.galley.size().y < card_rect.center().y);
+    }
+
+    #[test]
+    fn friend_cards_fit_up_to_five_without_truncating_taste_match_text() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let wide_cols = friend_columns(ui, 1400.0, Language::Russian);
+            assert_eq!(wide_cols, 5);
+            let card_w = cell_width(1400.0, wide_cols);
+            let font = egui::TextStyle::Small.resolve(ui.style());
+            let match_w = ui.fonts_mut(|fonts| {
+                fonts
+                    .layout_no_wrap(
+                        "100% · совпадение с вашим вкусом".into(),
+                        font,
+                        Color32::WHITE,
+                    )
+                    .size()
+                    .x
+            });
+            assert!(
+                card_w >= match_w + 28.0,
+                "card_w={card_w} match_w={match_w}"
+            );
+            assert!(friend_columns(ui, 1000.0, Language::Russian) < 5);
+        });
+        output.textures_delta.clear();
     }
 }
