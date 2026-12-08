@@ -12759,66 +12759,71 @@ impl MusicApp {
             if index > 0 {
                 ui.add_space(16.0);
             }
-            let mut setting = settings.get(kind);
-            if theme::switch(ui, &mut setting.on, kind.label(language)).changed() {
-                save = true;
-            }
-            ui.label(
-                RichText::new(kind.hint(language))
-                    .small()
-                    .color(theme::muted()),
-            );
-            if kind.adjustable() && setting.on {
-                ui.add_space(10.0);
-                let mut seconds = f32::from(setting.ms) / 1000.0;
-                let format = |seconds: f32| {
-                    let shown = format!("{seconds:.2} {}", t("с", "s"));
-                    if language == Language::Russian {
-                        shown.replace('.', ",")
-                    } else {
-                        shown
-                    }
-                };
-                ui.label(format!(
-                    "{}: {}",
-                    t("Длительность", "Length"),
-                    format(seconds)
-                ));
-                let (slider, reset) = ui
-                    .push_id(kind.key(), |ui| {
-                        ui.horizontal(|ui| {
-                            let slider = theme::slider(
-                                ui,
-                                &mut seconds,
-                                f32::from(MIN_MS) / 1000.0..=f32::from(MAX_MS) / 1000.0,
-                                // Fine enough for every default (0.22 s) to
-                                // stand as it is.
-                                0.01,
-                            );
-                            // Back to its own length, shown on hover.
-                            let reset = setting.ms != kind.default_ms()
-                                && ui
-                                    .button(t("Сбросить", "Reset"))
-                                    .on_hover_text(format(kind.default_seconds()))
-                                    .clicked();
-                            (slider, reset)
+            // Each row under its own id: the length that shows under a
+            // switch turned on must not shift the ids of the switches below,
+            // or they take each other's animation and seem to flick off.
+            ui.push_id(kind.key(), |ui| {
+                let mut setting = settings.get(kind);
+                if theme::switch(ui, &mut setting.on, kind.label(language)).changed() {
+                    save = true;
+                }
+                ui.label(
+                    RichText::new(kind.hint(language))
+                        .small()
+                        .color(theme::muted()),
+                );
+                if kind.adjustable() && setting.on {
+                    ui.add_space(10.0);
+                    let mut seconds = f32::from(setting.ms) / 1000.0;
+                    let format = |seconds: f32| {
+                        let shown = format!("{seconds:.2} {}", t("с", "s"));
+                        if language == Language::Russian {
+                            shown.replace('.', ",")
+                        } else {
+                            shown
+                        }
+                    };
+                    ui.label(format!(
+                        "{}: {}",
+                        t("Длительность", "Length"),
+                        format(seconds)
+                    ));
+                    let (slider, reset) = ui
+                        .push_id(kind.key(), |ui| {
+                            ui.horizontal(|ui| {
+                                let slider = theme::slider(
+                                    ui,
+                                    &mut seconds,
+                                    f32::from(MIN_MS) / 1000.0..=f32::from(MAX_MS) / 1000.0,
+                                    // Fine enough for every default (0.22 s) to
+                                    // stand as it is.
+                                    0.01,
+                                );
+                                // Back to its own length, shown on hover.
+                                let reset = setting.ms != kind.default_ms()
+                                    && ui
+                                        .button(t("Сбросить", "Reset"))
+                                        .on_hover_text(format(kind.default_seconds()))
+                                        .clicked();
+                                (slider, reset)
+                            })
+                            .inner
                         })
-                        .inner
-                    })
-                    .inner;
-                if slider.changed() {
-                    setting.ms = (seconds * 1000.0).round() as u16;
+                        .inner;
+                    if slider.changed() {
+                        setting.ms = (seconds * 1000.0).round() as u16;
+                    }
+                    if reset {
+                        setting.ms = kind.default_ms();
+                        save = true;
+                    }
+                    // Saved once the slider settles, not on every step of a drag.
+                    if slider.drag_stopped() || (slider.changed() && !slider.dragged()) {
+                        save = true;
+                    }
                 }
-                if reset {
-                    setting.ms = kind.default_ms();
-                    save = true;
-                }
-                // Saved once the slider settles, not on every step of a drag.
-                if slider.drag_stopped() || (slider.changed() && !slider.dragged()) {
-                    save = true;
-                }
-            }
-            settings.set(kind, setting);
+                settings.set(kind, setting);
+            });
         }
         animations::apply(settings);
         if save {

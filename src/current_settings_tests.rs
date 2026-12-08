@@ -1490,6 +1490,58 @@ fn the_animations_section_turns_each_one_off_and_times_it() {
     assert_eq!(animations::seconds(Kind::PlayPause), None);
     assert!(account_ui_text_rect(&output, "Length: 0.22 s").is_none());
     assert!(!app.animations_save_failed);
+
+    // Turned on, its length shows and the rows below move down: their
+    // switches stay where they are, none seems to flick and come back.
+    let mut off = animations::Settings::default();
+    for kind in [Kind::AlbumCover, Kind::Selection] {
+        off.set(
+            kind,
+            animations::Setting {
+                on: false,
+                ms: kind.default_ms(),
+            },
+        );
+    }
+    animations::apply(off);
+    let output = warm(&ctx, &mut app, size, &mut tick);
+    let switch = content_text(&output, Kind::AlbumCover.label(Language::English)).center();
+    let clicked = account_ui_click(&ctx, &mut app, size, &mut tick, switch);
+    assert!(animations::on(Kind::AlbumCover));
+    let shapes = account_ui_shapes(&clicked);
+    let pills: Vec<egui::Rect> = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(rect) if rect.rect.size() == egui::vec2(38.0, 22.0) => {
+                Some(rect.rect)
+            }
+            _ => None,
+        })
+        .collect();
+    let knobs: Vec<egui::Pos2> = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Circle(circle) if circle.radius == 8.0 => Some(circle.center),
+            _ => None,
+        })
+        .collect();
+    let mut still = 0;
+    for pill in &pills {
+        if (pill.center().y - switch.y).abs() < 13.0 {
+            continue;
+        }
+        let knob = knobs
+            .iter()
+            .find(|knob| pill.contains(**knob))
+            .expect("a knob in every switch");
+        let along = knob.x - pill.left();
+        assert!(
+            (along - 11.0).abs() < 0.5 || (along - 27.0).abs() < 0.5,
+            "a switch below moves: {along}"
+        );
+        still += 1;
+    }
+    assert!(still >= Kind::ALL.len());
     animations::apply(animations::Settings::default());
 }
 
