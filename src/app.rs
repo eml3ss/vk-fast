@@ -118,6 +118,10 @@ const MIN_CONTENT_WIDTH: f32 = 380.0;
 const THEME_FILES_SETTLE: Duration = Duration::from_millis(300);
 const LEFT_PANEL_ID: &str = "account";
 pub(crate) const RIGHT_PANEL_ID: &str = "playback-queue-panel";
+/// The moving pill of the sidebar's pages and playlists (`nav_pill`).
+pub(crate) const SIDEBAR_PILL: &str = "sidebar-pill";
+/// The moving pill of the settings sections.
+const SETTINGS_PILL: &str = "settings-pill";
 const PLAYER_TIME_GAP: f32 = 2.0;
 const PLAYER_COLUMN_GAP: f32 = 16.0;
 const PLAYER_SIDE_MIN_WIDTH: f32 = 224.0;
@@ -2886,6 +2890,21 @@ impl MusicApp {
                 self.queued_tracks.insert(track.key(), track);
             }
         }
+    }
+
+    /// Whether play/pause signs show Pause: playing or loading, or a track
+    /// on its way — its link being found, a retry due, an advance waiting
+    /// for tracks to load. Switching tracks passes through "stopped" while
+    /// the next link is found; counting that as stopped flipped every sign
+    /// to Play and straight back.
+    fn shows_pause(&self) -> bool {
+        matches!(
+            self.playback_snapshot().state,
+            PlaybackState::Playing | PlaybackState::Loading
+        ) || self.playback_pending.is_some()
+            || self.playback_retry.retry_due()
+            || self.mix_advance
+            || self.advance_on_load
     }
 
     fn playback_snapshot(&self) -> crate::playback::Snapshot {
@@ -6563,10 +6582,7 @@ impl MusicApp {
     }
 
     fn search_track_rows(&mut self, ui: &mut egui::Ui, tracks: &[Track]) -> Option<TrackAction> {
-        let active = matches!(
-            self.player.snapshot().state,
-            PlaybackState::Playing | PlaybackState::Loading
-        );
+        let active = self.shows_pause();
         self.clipped_track_rows(
             ui,
             tracks,
@@ -7155,10 +7171,7 @@ impl MusicApp {
         crate::cover_play::Playback {
             pending: self.playlist_controls.pending_play(),
             active,
-            audible: matches!(
-                self.player.snapshot().state,
-                PlaybackState::Playing | PlaybackState::Loading
-            ),
+            audible: self.shows_pause(),
         }
     }
 
@@ -8731,10 +8744,7 @@ impl MusicApp {
         let can_edit_playlist =
             matches!(&page, MusicPage::Playlist(reference) if self.can_edit_playlist(reference));
         let tracks = data.map_or(&[][..], DetailPage::tracks);
-        let active = matches!(
-            self.player.snapshot().state,
-            PlaybackState::Playing | PlaybackState::Loading
-        );
+        let active = self.shows_pause();
         // The current track (playing or paused) is one of this page's: Play
         // resumes it instead of starting the page over.
         let current = self
@@ -9311,10 +9321,7 @@ impl MusicApp {
                         .map(|index| tracks[index].clone())
                         .collect::<Vec<_>>()
                 });
-                let active = matches!(
-                    self.player.snapshot().state,
-                    PlaybackState::Playing | PlaybackState::Loading
-                );
+                let active = self.shows_pause();
                 ui.spacing_mut().item_spacing.y = 4.0;
                 track_action = self.clipped_track_rows(
                     ui,
@@ -9466,6 +9473,7 @@ impl MusicApp {
             });
         let catalog_mix = self.catalog_mix.as_ref();
         let mut track_rows = Vec::new();
+        let shows_pause = self.shows_pause();
         let action = home_ui::show(
             ui,
             &mut self.covers,
@@ -9481,12 +9489,7 @@ impl MusicApp {
                     .mix_request
                     .as_ref()
                     .is_some_and(|request| request.start && request.seed.is_none()),
-                mix_playing: self.mix_active
-                    && self.mix_seed.is_none()
-                    && matches!(
-                        self.player.snapshot().state,
-                        PlaybackState::Playing | PlaybackState::Loading
-                    ),
+                mix_playing: self.mix_active && self.mix_seed.is_none() && shows_pause,
                 loading: self.home_request.is_some()
                     || (!self.home_requested && self.pending.is_some() && self.session.is_some()),
                 collections: &self.home_collections,
@@ -9504,10 +9507,7 @@ impl MusicApp {
                     .filter(|_| self.mix_active)
                     .filter(|(session, _)| self.mix_seed == Some(MixSeed::Catalog(*session)))
                     .map(|(_, mix)| mix),
-                active_mix_playing: matches!(
-                    self.player.snapshot().state,
-                    PlaybackState::Playing | PlaybackState::Loading
-                ),
+                active_mix_playing: shows_pause,
                 pending_mix: catalog_mix
                     .filter(|(session, _)| {
                         self.mix_request.as_ref().is_some_and(|request| {
@@ -9609,28 +9609,45 @@ impl MusicApp {
     }
 
     fn nav_item(ui: &mut egui::Ui, icon: Icon, label: &str, selected: bool) -> egui::Response {
-        Self::navigation_button(ui, icon, label, selected, 42.0)
+        Self::navigation_button(ui, icon, label, selected, 42.0, Some(SIDEBAR_PILL))
     }
 
+    /// `pill`: the list whose moving pill marks the selected item
+    /// (`nav_pill`); without one the item paints its own.
     fn navigation_button(
         ui: &mut egui::Ui,
         icon: Icon,
         label: &str,
         selected: bool,
         height: f32,
+        pill: Option<&str>,
     ) -> egui::Response {
         let (rect, response) =
             ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::click());
-        if selected || response.hovered() {
-            ui.painter().rect_filled(
-                rect,
-                9.0,
+        let group = pill
+            .map(egui::Id::new)
+            .filter(|group| crate::nav_pill::active(ui.ctx(), *group));
+        let covered = match group {
+            Some(group) => {
                 if selected {
-                    theme::active()
-                } else {
-                    theme::panel_hover()
-                },
-            );
+                    crate::nav_pill::select(ui, group, response.id, rect, 9.0);
+                }
+                crate::nav_pill::coverage(ui.ctx(), group, rect, selected)
+            }
+            None => f32::from(u8::from(selected)),
+        };
+        match group {
+            None if selected => {
+                ui.painter().rect_filled(rect, 9.0, theme::active());
+            }
+            // Under the pill, which passes over it.
+            Some(group) if !selected && response.hovered() => {
+                crate::nav_pill::hover(ui, group, rect, 9.0, theme::panel_hover());
+            }
+            None if response.hovered() => {
+                ui.painter().rect_filled(rect, 9.0, theme::panel_hover());
+            }
+            _ => {}
         }
         icons::paint(
             ui.painter(),
@@ -9639,22 +9656,15 @@ impl MusicApp {
                 egui::vec2(19.0, 19.0),
             ),
             icon,
-            if selected {
-                theme::on_active(theme::accent())
-            } else {
-                theme::muted()
-            },
+            crate::nav_pill::blend(theme::muted(), theme::on_active(theme::accent()), covered),
         );
+        let text = ui.visuals().text_color();
         ui.painter().text(
             egui::pos2(rect.left() + 43.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
             label,
             egui::TextStyle::Button.resolve(ui.style()),
-            if selected {
-                theme::on_active(ui.visuals().text_color())
-            } else {
-                ui.visuals().text_color()
-            },
+            crate::nav_pill::blend(text, theme::on_active(text), covered),
         );
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
@@ -9663,7 +9673,26 @@ impl MusicApp {
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
+        let group = egui::Id::new(SIDEBAR_PILL);
+        crate::nav_pill::begin(ui, group);
+        let open = self.sidebar_items(ui);
+        crate::nav_pill::finish(ui, group, theme::active());
+        // A page is opened once the whole sidebar, playlists included, is
+        // drawn: opening it in the middle left no item selected in that
+        // frame (the one clicked drawn before, the old one after), and the
+        // pill appeared on an item above without moving up to it.
+        match open {
+            Some(MusicPage::Home) => self.open_home(ui.ctx()),
+            Some(MusicPage::Search(_)) => self.open_search(ui.ctx(), None),
+            Some(page) => self.navigate_music(ui.ctx(), page),
+            None => {}
+        }
+    }
+
+    /// The page clicked, opened by the caller.
+    fn sidebar_items(&mut self, ui: &mut egui::Ui) -> Option<MusicPage> {
         let language = self.language;
+        let mut open = None;
         if Self::nav_item(
             ui,
             Icon::Home,
@@ -9679,7 +9708,7 @@ impl MusicApp {
         )
         .clicked()
         {
-            self.open_home(ui.ctx());
+            open = Some(MusicPage::Home);
         }
         if Self::nav_item(
             ui,
@@ -9689,7 +9718,7 @@ impl MusicApp {
         )
         .clicked()
         {
-            self.open_search(ui.ctx(), None);
+            open = Some(MusicPage::Search(String::new()));
         }
         if Self::nav_item(
             ui,
@@ -9699,14 +9728,14 @@ impl MusicApp {
         )
         .clicked()
         {
-            self.navigate_music(ui.ctx(), MusicPage::Library);
+            open = Some(MusicPage::Library);
         }
         if self
             .session
             .as_ref()
             .is_none_or(|session| session.music.is_none())
         {
-            return;
+            return open;
         }
         ui.add_space(12.0);
         let (divider, _) =
@@ -9752,6 +9781,7 @@ impl MusicApp {
         ) {
             self.playlist_sidebar_action(ui.ctx(), action);
         }
+        open
     }
 
     fn content(&mut self, ui: &mut egui::Ui) {
@@ -10176,10 +10206,7 @@ impl MusicApp {
             });
         }
         let row_height = 54.0;
-        let active = matches!(
-            self.player.snapshot().state,
-            PlaybackState::Playing | PlaybackState::Loading
-        );
+        let active = self.shows_pause();
         let mut track_action = None;
         let mut metadata_keys = Vec::new();
         let reorder = is_library && self.library_reorderable();
@@ -10950,10 +10977,7 @@ impl MusicApp {
         ui.spacing_mut().item_spacing.y = 4.0;
         let snapshot = self.playback_snapshot();
         let resolving = self.playback_pending.is_some();
-        let active = matches!(
-            &snapshot.state,
-            PlaybackState::Playing | PlaybackState::Loading
-        );
+        let active = self.shows_pause();
         let ready = !self.demo
             && self.session.is_some()
             && (self.playing.is_some()
@@ -12305,6 +12329,7 @@ impl MusicApp {
             language.text("К музыке", "Back to music"),
             false,
             36.0,
+            None,
         )
         .clicked()
         {
@@ -12317,6 +12342,11 @@ impl MusicApp {
                 .color(theme::muted()),
         );
         ui.add_space(6.0);
+        let group = egui::Id::new(SETTINGS_PILL);
+        crate::nav_pill::begin(ui, group);
+        // Chosen after every section is drawn, as in the sidebar: the pill
+        // then moves up as well as down.
+        let mut chosen = None;
         for section in SettingsSection::ALL {
             ui.push_id(section as u8, |ui| {
                 if Self::navigation_button(
@@ -12325,14 +12355,19 @@ impl MusicApp {
                     section.title(language),
                     self.settings_query.trim().is_empty() && self.settings_section == section,
                     36.0,
+                    Some(SETTINGS_PILL),
                 )
                 .clicked()
                 {
-                    self.settings_section = section;
-                    self.settings_query.clear();
+                    chosen = Some(section);
                 }
             });
         }
+        if let Some(section) = chosen {
+            self.settings_section = section;
+            self.settings_query.clear();
+        }
+        crate::nav_pill::finish(ui, group, theme::active());
     }
 
     fn settings_content(&mut self, ui: &mut egui::Ui) {
@@ -16902,6 +16937,89 @@ mod tests {
                 assert!(account_ui_text_rect(&output, "4:23").is_some());
             }
         }
+    }
+
+    #[test]
+    fn signs_stay_on_pause_while_the_next_track_is_on_its_way() {
+        let ctx = egui::Context::default();
+        let mut app = account_ui_app(&ctx, Language::English);
+        assert!(!app.shows_pause());
+        // Switching tracks: stopped while the next link is found.
+        let (_sender, receiver) = std::sync::mpsc::channel();
+        app.playback_pending = Some(receiver);
+        assert!(app.shows_pause());
+        app.playback_pending = None;
+        // An advance waiting for the next tracks to load.
+        app.advance_on_load = true;
+        assert!(app.shows_pause());
+        app.advance_on_load = false;
+        app.mix_advance = true;
+        assert!(app.shows_pause());
+        app.mix_advance = false;
+        assert!(!app.shows_pause());
+    }
+
+    #[test]
+    fn the_settings_pill_moves_up_to_a_section_above_as_well_as_down() {
+        let ctx = egui::Context::default();
+        let mut app = account_ui_app(&ctx, Language::English);
+        app.settings_open = true;
+        app.settings_section = SettingsSection::Cache;
+        let size = egui::vec2(1040.0, 720.0);
+        let mut frame = 0;
+        let in_sidebar = |output: &egui::FullOutput, label: &str| {
+            account_ui_shapes(output)
+                .into_iter()
+                .find_map(|shape| match shape {
+                    egui::Shape::Text(text)
+                        if text.galley.text() == label && text.pos.x < 260.0 =>
+                    {
+                        Some(text.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let pill = |output: &egui::FullOutput| {
+            account_ui_shapes(output)
+                .into_iter()
+                .find_map(|shape| match shape {
+                    egui::Shape::Rect(rect)
+                        if rect.fill == theme::active()
+                            && (rect.rect.height() - 36.0).abs() < 0.5
+                            && rect.rect.left() < 260.0 =>
+                    {
+                        Some(rect.rect)
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        let cache = pill(&output);
+        let general = in_sidebar(&output, "General");
+        assert!(cache.contains(in_sidebar(&output, "Cache").center()));
+        account_ui_click(&ctx, &mut app, size, &mut frame, general.center());
+        assert!(app.settings_section == SettingsSection::General);
+        // The frame the new section is drawn in keeps the pill where it was.
+        let output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        assert_eq!(pill(&output), cache);
+        // Then it is on its way up, neither still nor already there.
+        let output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        let moving = pill(&output);
+        assert!(
+            moving.top() < cache.top() - 1.0,
+            "{moving:?} from {cache:?}"
+        );
+        assert!(
+            !moving.contains(general.center()),
+            "{moving:?} jumped to {general:?}"
+        );
+        for _ in 0..4 {
+            account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        }
+        let output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        assert!(pill(&output).contains(general.center()));
     }
 
     #[test]

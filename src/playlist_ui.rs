@@ -594,8 +594,9 @@ fn playlist_rows(
             }
             crate::track_drag::Target::None => {}
         }
+        let mut title_cut = false;
         if memory.active.as_ref().is_none_or(|drag| drag.key != key) {
-            paint_playlist_row(
+            title_cut = paint_playlist_row(
                 ui,
                 covers,
                 view.language,
@@ -636,9 +637,11 @@ fn playlist_rows(
             action = Some(intent);
         }
         if !dragging {
-            response
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(&item.reference.title);
+            let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+            // The whole title only when the row cuts it short.
+            if title_cut {
+                response.on_hover_text(&item.reference.title);
+            }
         }
     }
     if let Some(drag) = &memory.active
@@ -665,7 +668,7 @@ fn playlist_rows(
             9.0,
             Color32::from_black_alpha(90),
         );
-        paint_playlist_row(
+        let _ = paint_playlist_row(
             ui,
             covers,
             view.language,
@@ -1060,7 +1063,7 @@ fn paint_playlist_row(
     item: &PlaylistItem,
     rect: egui::Rect,
     state: RowPaint,
-) {
+) -> bool {
     let kind = kind_label(item, language);
     let subtitle = if item.subtitle.is_empty() {
         kind.to_owned()
@@ -1084,7 +1087,7 @@ fn paint_playlist_row(
             artist: false,
             pinned: item.pinned,
         },
-    );
+    )
 }
 
 fn paint_entry(
@@ -1093,20 +1096,32 @@ fn paint_entry(
     rect: egui::Rect,
     state: RowPaint,
     entry: Entry<'_>,
-) {
-    if state.selected || state.hovered || state.focused || state.ghost {
-        ui.painter().rect_filled(
-            rect,
-            8.0,
-            if state.selected {
-                theme::active()
-            } else {
-                theme::tone(Color32::from_rgb(31, 38, 49))
-            },
-        );
+) -> bool {
+    // The selected row's pill is the sidebar's moving one; a dragged
+    // row's floating copy keeps its own.
+    let pill = egui::Id::new(crate::app::SIDEBAR_PILL);
+    let pilled = !state.ghost && crate::nav_pill::active(ui.ctx(), pill);
+    let covered = if pilled {
+        if state.selected {
+            crate::nav_pill::select(ui, pill, entry.id, rect, 8.0);
+        }
+        crate::nav_pill::coverage(ui.ctx(), pill, rect, state.selected)
+    } else {
+        f32::from(u8::from(state.selected))
+    };
+    let hover = theme::tone(Color32::from_rgb(31, 38, 49));
+    if state.selected && !pilled {
+        ui.painter().rect_filled(rect, 8.0, theme::active());
+    } else if !state.selected && (state.hovered || state.focused || state.ghost) {
+        if pilled {
+            // Under the pill, which passes over it.
+            crate::nav_pill::hover(ui, pill, rect, 8.0, hover);
+        } else {
+            ui.painter().rect_filled(rect, 8.0, hover);
+        }
     }
     if !ui.is_rect_visible(rect) {
-        return;
+        return false;
     }
     let art = egui::Rect::from_min_size(rect.min + egui::vec2(6.0, 8.0), egui::vec2(32.0, 32.0));
     if entry.artist && entry.image.is_none() {
@@ -1132,22 +1147,19 @@ fn paint_entry(
         rect.min + egui::vec2(44.0, 6.0),
         rect.max - egui::vec2(6.0, 6.0),
     );
-    paint_line(
+    let title_cut = paint_line(
         ui,
         egui::Rect::from_min_max(text.min, egui::pos2(text.right(), rect.center().y)),
         entry.title,
         FontId::new(14.0, theme::semibold()),
-        if state.selected {
-            theme::on_active(theme::accent())
-        } else {
-            ui.visuals().text_color()
-        },
+        crate::nav_pill::blend(
+            ui.visuals().text_color(),
+            theme::on_active(theme::accent()),
+            covered,
+        ),
     );
-    let secondary = if state.selected {
-        theme::on_active(theme::muted())
-    } else {
-        theme::muted()
-    };
+    let secondary =
+        crate::nav_pill::blend(theme::muted(), theme::on_active(theme::muted()), covered);
     let mut subtitle =
         egui::Rect::from_min_max(egui::pos2(text.left(), rect.center().y + 2.0), text.max);
     if entry.pinned {
@@ -1166,6 +1178,7 @@ fn paint_entry(
         egui::TextStyle::Small.resolve(ui.style()),
         secondary,
     );
+    title_cut
 }
 
 fn artist_rows(
@@ -1197,7 +1210,7 @@ fn artist_rows(
             ui.id().with(("library-artist", &item.artist.id)),
             Sense::click(),
         );
-        paint_entry(
+        let title_cut = paint_entry(
             ui,
             covers,
             rect,
@@ -1245,20 +1258,23 @@ fn artist_rows(
         {
             action = Some(intent);
         }
-        response
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(&item.artist.name);
+        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if title_cut {
+            response.on_hover_text(&item.artist.name);
+        }
     }
     action
 }
 
-fn paint_line(ui: &egui::Ui, rect: egui::Rect, label: &str, font: FontId, color: Color32) {
+/// Returns whether the label was cut short to fit.
+fn paint_line(ui: &egui::Ui, rect: egui::Rect, label: &str, font: FontId, color: Color32) -> bool {
     if !rect.is_positive() {
-        return;
+        return !label.is_empty();
     }
     let mut job = egui::text::LayoutJob::simple_singleline(label.to_owned(), font, color);
     job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width());
     let galley = ui.painter().layout_job(job);
+    let elided = galley.elided;
     ui.painter()
         .with_clip_rect(ui.clip_rect().intersect(rect))
         .galley(
@@ -1266,11 +1282,34 @@ fn paint_line(ui: &egui::Ui, rect: egui::Rect, label: &str, font: FontId, color:
             galley,
             color,
         );
+    elided
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_title_that_fits_is_not_reported_as_cut() {
+        let ctx = egui::Context::default();
+        let mut cut = (true, false);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(160.0, 20.0));
+            let font = FontId::proportional(14.0);
+            cut = (
+                paint_line(ui, rect, "Short", font.clone(), Color32::WHITE),
+                paint_line(
+                    ui,
+                    rect,
+                    &"A long synthetic title ".repeat(4),
+                    font,
+                    Color32::WHITE,
+                ),
+            );
+        });
+        output.textures_delta.clear();
+        assert_eq!(cut, (false, true));
+    }
 
     #[test]
     fn library_search_toggles_filters_collections_and_artists_and_restores_every_row_when_hidden() {

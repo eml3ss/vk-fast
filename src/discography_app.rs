@@ -235,10 +235,7 @@ impl MusicApp {
             });
             return;
         }
-        let active = matches!(
-            self.player.snapshot().state,
-            PlaybackState::Playing | PlaybackState::Loading
-        );
+        let active = self.shows_pause();
         let playback = self.cover_playback();
         let connected = !self.demo && self.search_ready();
         let controls = download_app::controls_width(self.track_buttons_lists);

@@ -45,6 +45,10 @@ impl State {
             self.skipped = 0;
         }
     }
+    /// A try again is waiting for its time.
+    pub(super) fn retry_due(&self) -> bool {
+        self.due.is_some()
+    }
     /// The queue moves on by itself: the track it starts is automatic.
     pub(super) fn advancing(&mut self, automatic: bool) {
         self.next_automatic = automatic;

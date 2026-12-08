@@ -687,11 +687,7 @@ impl MusicApp {
                 ui.painter(),
                 ui.id().with("queue-row-play-pause"),
                 cover.shrink(9.0),
-                current
-                    && matches!(
-                        self.playback_snapshot().state,
-                        PlaybackState::Playing | PlaybackState::Loading
-                    ),
+                current && self.shows_pause(),
                 Color32::WHITE,
             );
         }

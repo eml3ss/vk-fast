@@ -47,6 +47,7 @@ mod media_decoder;
 mod mix_settings_ui;
 mod model;
 mod music_session_store;
+mod nav_pill;
 mod owner_ui;
 mod palette;
 mod play_order;

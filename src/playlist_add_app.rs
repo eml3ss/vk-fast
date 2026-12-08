@@ -576,11 +576,9 @@ impl MusicApp {
             .playing
             .as_ref()
             .is_some_and(|playing| playing.key() == track.key());
-        let play_state = crate::cover_play::PlayState::new(
-            playing && self.playback_pending.is_some(),
-            playing,
-            self.player.snapshot().state == PlaybackState::Playing,
-        );
+        // Pause while the track is on its way too (its link being found,
+        // loading), as everywhere else: no Play in between.
+        let play_state = crate::cover_play::PlayState::new(false, playing, self.shows_pause());
         let mut clicked = false;
         let mut cover_clicked = false;
         ui.scope_builder(

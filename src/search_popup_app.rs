@@ -479,11 +479,9 @@ impl MusicApp {
             .as_ref()
             .is_some_and(|current| current.key() == track.key());
         let unavailable = self.unplayable(track);
-        let play_state = crate::cover_play::PlayState::new(
-            playing && self.playback_pending.is_some(),
-            playing,
-            self.player.snapshot().state == PlaybackState::Playing,
-        );
+        // Pause while the track is on its way too (its link being found,
+        // loading), as everywhere else: no Play in between.
+        let play_state = crate::cover_play::PlayState::new(false, playing, self.shows_pause());
         let over = ui.rect_contains_pointer(rect);
         if response.hovered() {
             ui.painter().rect_filled(rect, 8.0, theme::selected());
