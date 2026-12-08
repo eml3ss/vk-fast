@@ -5278,7 +5278,7 @@ dependencies = [
 
 [[package]]
 name = "vk-fast"
-version = "0.13.0"
+version = "0.13.1"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm",
