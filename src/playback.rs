@@ -2341,13 +2341,8 @@ fn controller(
         let started = r.pcm.started.load(Ordering::Relaxed);
         if finished {
             // Keep EOF history and stream so backward seek can reuse decoded PCM.
-            let completed = completion_state(
-                started,
-                r.pcm.is_paused(),
-                r.offset,
-                position,
-                r.duration,
-            );
+            let completed =
+                completion_state(started, r.pcm.is_paused(), r.offset, position, r.duration);
             if matches!(completed, PlaybackState::Failed(_))
                 && control.current(active)
                 && !state
