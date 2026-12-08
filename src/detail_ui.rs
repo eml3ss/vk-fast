@@ -502,9 +502,9 @@ fn collection_header(
         );
         artwork(ui, covers, art, view.image_url, "album-cover");
     }
-    // The local files' own cover is a file of this computer: nothing to
-    // open large, copy or save.
-    if let Some(url) = view.image_url.filter(|url| !url.is_empty() && !local) {
+    // The local files' own cover opens, copies and saves like any other:
+    // read from its file, never sent anywhere.
+    if let Some(url) = view.image_url.filter(|url| !url.is_empty()) {
         cover_viewer(ui, covers, art, url, view.title, view.language);
     }
     let text_origin = if wide {
@@ -883,6 +883,56 @@ pub fn popular_tracks_heading(ui: &mut egui::Ui, language: Language, show_all: b
         show_all.then(|| language.text("Показать все", "Show all")),
     )
 }
+
+/// The "Tracks" heading above a track list, inset like the other headings,
+/// with the list's track count after it as smaller muted text on the same
+/// baseline.
+pub fn tracks_heading(ui: &mut egui::Ui, language: Language, count: Option<usize>) {
+    theme::inset_heading(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let text = language.text("Треки", "Tracks");
+            let font = egui::FontId::new(20.0, theme::semibold());
+            let heading = ui.fonts_mut(|fonts| {
+                fonts.layout_no_wrap(text.to_owned(), font.clone(), ui.visuals().text_color())
+            });
+            let response =
+                ui.add(egui::Label::new(RichText::new(text).font(font)).selectable(false));
+            let Some(count) = count.filter(|count| *count > 0) else {
+                return;
+            };
+            let number = ui.fonts_mut(|fonts| {
+                fonts.layout_no_wrap(
+                    count.to_string(),
+                    egui::FontId::proportional(TRACKS_COUNT_SIZE),
+                    theme::muted(),
+                )
+            });
+            // On the heading's baseline, like text set in one line: centred,
+            // the smaller digits floated above the letters' bottom.
+            let baseline = |galley: &egui::Galley| {
+                galley
+                    .rows
+                    .first()
+                    .and_then(|row| Some(row.pos.y + row.row.glyphs.first()?.pos.y))
+                    .unwrap_or(galley.size().y)
+            };
+            let line = response.rect.center().y - heading.size().y * 0.5 + baseline(&heading);
+            let (rect, label) = ui.allocate_exact_size(
+                egui::vec2(number.size().x, response.rect.height()),
+                Sense::hover(),
+            );
+            label.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), number.text())
+            });
+            let pos = egui::pos2(rect.left(), line - baseline(&number));
+            ui.painter().galley(pos, number, theme::muted());
+        });
+    });
+}
+
+/// The same size as the count beside "My music".
+const TRACKS_COUNT_SIZE: f32 = 16.0;
 
 /// A section heading of an artist page with an optional accent link on the
 /// right, both inset 8 points from the page's edges like the other headings.

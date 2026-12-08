@@ -1234,6 +1234,15 @@ pub(crate) fn image_extension(bytes: &[u8]) -> Option<&'static str> {
 /// original file, or without the network the largest copy kept on disk.
 /// Call on a worker thread.
 pub(crate) fn original(disk: &DiskCache, value: &str) -> Result<Vec<u8>, ()> {
+    // A cover of this computer's own (the local files' playlist cover or a
+    // file's copied cover) is its file, never a download.
+    if let Ok(url) = Url::parse(value)
+        && crate::local_music::cover_allowed(&url)
+    {
+        return crate::local_music::read_cover(&url, MAX_HIGH_RES_BODY)
+            .filter(|bytes| image_extension(bytes).is_some())
+            .ok_or(());
+    }
     if let Ok(bytes) = http_client()
         .map_err(|_| ())
         .and_then(|client| download(&client, value, MAX_HIGH_RES_BODY))

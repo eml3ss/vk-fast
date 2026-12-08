@@ -8986,16 +8986,14 @@ impl MusicApp {
                         open_popular = true;
                     }
                 } else {
-                    theme::inset_heading(ui, |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(language.text("Треки", "Tracks"))
-                                    .size(20.0)
-                                    .family(theme::semibold()),
-                            )
-                            .selectable(false),
-                        )
-                    });
+                    let total = match data {
+                        Some(DetailPage::Album(album) | DetailPage::Playlist(album)) => {
+                            album.total_tracks
+                        }
+                        _ => None,
+                    };
+                    let count = total.map_or(tracks.len(), |total| total.max(tracks.len()));
+                    detail_ui::tracks_heading(ui, language, Some(count));
                 }
                 ui.add_space(8.0);
                 if loading && tracks.is_empty() {
@@ -9362,16 +9360,10 @@ impl MusicApp {
                 } else {
                     16.0
                 });
-                theme::inset_heading(ui, |ui| {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(language.text("Треки", "Tracks"))
-                                .size(20.0)
-                                .family(theme::semibold()),
-                        )
-                        .selectable(false),
-                    )
-                });
+                let count = page
+                    .track_total
+                    .map_or(page.tracks.len(), |total| total.max(page.tracks.len()));
+                detail_ui::tracks_heading(ui, language, Some(count));
                 ui.add_space(10.0);
                 if page.tracks.is_empty() {
                     let message = if page.tracks_error == Some(WebAudioError::Rejected) {

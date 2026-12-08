@@ -983,16 +983,7 @@ impl MusicApp {
                     },
                 );
                 ui.add_space(20.0);
-                theme::inset_heading(ui, |ui| {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(language.text("Треки", "Tracks"))
-                                .size(20.0)
-                                .family(theme::semibold()),
-                        )
-                        .selectable(false),
-                    )
-                });
+                detail_ui::tracks_heading(ui, language, Some(tracks.len()));
                 ui.add_space(8.0);
                 if tracks.is_empty() {
                     self.local_files_empty(ui);

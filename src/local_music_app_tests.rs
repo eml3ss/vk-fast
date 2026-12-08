@@ -64,6 +64,35 @@ fn the_local_files_page_is_a_playlist_whose_tracks_play_without_vk() {
     ] {
         assert!(shown.iter().any(|shown| shown == text), "Missing {text}");
     }
+    // "Tracks" carries the list's count like "My music": smaller, muted,
+    // right after it and centred on its letters.
+    let heading = output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == "Tracks" => {
+                Some(text.visual_bounding_rect())
+            }
+            _ => None,
+        })
+        .unwrap();
+    let count = output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text)
+                if text.galley.text() == "2"
+                    && text.galley.job.sections[0].format.color == theme::muted() =>
+            {
+                Some(text)
+            }
+            _ => None,
+        })
+        .expect("No track count");
+    let rect = count.visual_bounding_rect();
+    assert!(count.galley.job.sections[0].format.font_id.size < 20.0);
+    assert!(rect.left() > heading.right() && rect.left() - heading.right() < 12.0);
+    assert!((rect.center().y - heading.center().y).abs() < 3.0);
     assert!(account_ui_text_rect(&output, "1 file could not be read").is_some());
     // The album column shows the file's tag.
     assert!(shown.iter().any(|shown| shown == "Synthetic album"));
@@ -325,6 +354,78 @@ fn a_liked_local_track_keeps_the_place_in_my_music_it_was_liked_at_until_unliked
     app.set_local_music(false, String::new());
     app.refresh_library_view();
     assert_eq!(app.view_tracks().len(), 2);
+}
+
+#[test]
+fn the_tracks_count_stands_on_the_headings_baseline() {
+    // Centred on the ink, the descender of "р" sat it too low; centred on
+    // the letters, it floated above their bottom.
+    let ctx = egui::Context::default();
+    let mut app = account_ui_app(&ctx, Language::Russian);
+    app.local.enabled = true;
+    app.local.tracks = local_tracks().into();
+    app.local.scan = Scan::Done {
+        unreadable: 0,
+        capped: false,
+    };
+    app.page = MusicPage::LocalFiles;
+    let mut frame = 0;
+    let size = egui::vec2(1200.0, 800.0);
+    account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    let output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    let text = |wanted: &str| {
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text)
+                    if text.galley.text() == wanted
+                        && (wanted != "2"
+                            || text.galley.job.sections[0].format.color == theme::muted()) =>
+                {
+                    Some(text.clone())
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+    let heading = text("Треки");
+    let row = &heading.galley.rows[0];
+    let capital = &row.row.glyphs[0];
+    let baseline = heading.pos.y + row.pos.y + capital.pos.y;
+    let count = text("2");
+    let digits = &count.galley.rows[0];
+    let count_baseline = count.pos.y + digits.pos.y + digits.row.glyphs[0].pos.y;
+    assert!(
+        (count_baseline - baseline).abs() < 0.01,
+        "count={count_baseline}, heading={baseline}"
+    );
+    assert!((count.visual_bounding_rect().bottom() - baseline).abs() < 1.0);
+}
+
+#[test]
+fn the_local_files_own_cover_opens_large_like_any_other() {
+    let opens = |cover: &str| {
+        let ctx = egui::Context::default();
+        let mut app = account_ui_app(&ctx, Language::English);
+        app.local.enabled = true;
+        app.local.tracks = local_tracks().into();
+        app.local.scan = Scan::Done {
+            unreadable: 0,
+            capped: false,
+        };
+        app.local.cover = cover.to_owned();
+        app.page = MusicPage::LocalFiles;
+        let mut frame = 0;
+        let size = egui::vec2(1200.0, 800.0);
+        account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        // The cover's click target, the one that opens it large.
+        let url = crate::local_music::playlist_cover_url(cover).expect("A valid cover name");
+        let id = egui::Id::new(("release-cover-viewer", url.as_str())).with("open");
+        ctx.read_response(id).is_some()
+    };
+    assert!(opens("cover0123456789abcdef.jpg"));
 }
 
 #[test]
