@@ -8,7 +8,7 @@ use std::{
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -343,12 +343,41 @@ fn read_total(folder: &Path) -> io::Result<Option<u64>> {
     let total = u64::from_le_bytes(bytes);
     Ok((1..=MAX_MEDIA_BYTES).contains(&total).then_some(total))
 }
-/// Whether chunk `index` is stored whole.
+/// Whether chunk `index` is stored whole. A first chunk that does not open
+/// like audio is dropped on the spot, so it is fetched again: once one held
+/// a picture and other bytes, and the track played seconds short from then on.
 fn has_chunk(folder: &Path, total: u64, index: u64) -> io::Result<bool> {
     let Some(len) = chunk_len(total, index) else {
         return Ok(false);
     };
-    Ok(private_file(&chunk_path(folder, index))?.is_some_and(|metadata| metadata.len() == len))
+    let path = chunk_path(folder, index);
+    if !private_file(&path)?.is_some_and(|metadata| metadata.len() == len) {
+        return Ok(false);
+    }
+    if index == 0 {
+        let mut head = [0_u8; AUDIO_HEAD];
+        let read = File::open(&path)?.read(&mut head)?;
+        if !starts_like_audio(&head[..read]) {
+            crate::diagnostics::event("cache", "media_chunk_dropped not_audio");
+            fs::remove_file(&path)?;
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+/// How many bytes `starts_like_audio` looks at.
+const AUDIO_HEAD: usize = 12;
+/// Whether a file opens the way the ones VK serves do: an ID3 tag, an MPEG
+/// frame (MP3, or AAC in ADTS), an MP4 box, or another audio container.
+pub(crate) fn starts_like_audio(head: &[u8]) -> bool {
+    match head {
+        [b'I', b'D', b'3', ..] => true,
+        [0xff, second, ..] if second & 0xe0 == 0xe0 => true,
+        [_, _, _, _, b'f', b't', b'y', b'p', ..] => true,
+        _ => [&b"fLaC"[..], b"OggS", b"RIFF", b"ADIF"]
+            .iter()
+            .any(|magic| head.starts_with(magic)),
+    }
 }
 /// The bytes of a folder's chunks, which count toward the limit like PCM.
 fn chunk_bytes(folder: &Path) -> io::Result<u64> {
@@ -683,6 +712,11 @@ impl AudioCache {
         {
             return Err(invalid());
         }
+        if index == 0 && !starts_like_audio(bytes) {
+            // Not the start of the track: playback streams it instead.
+            crate::diagnostics::event("cache", "media_chunk_refused not_audio");
+            return Ok(false);
+        }
         let state = self.0.state.lock().map_err(|_| locked())?;
         if revision.is_some_and(|revision| revision != state.revision) {
             return Err(io::Error::new(
@@ -752,6 +786,23 @@ impl AudioCache {
         state.limit = bytes;
         state.revision = state.revision.wrapping_add(1);
         Ok(())
+    }
+    /// Remove the tracks not played for `max_age`, unless one is playing
+    /// or held; the limit is not touched. Returns how many went.
+    pub fn remove_unused_for(&self, max_age: Duration) -> io::Result<usize> {
+        let state = self.0.state.lock().map_err(|_| locked())?;
+        let _lock = self.process_lock()?;
+        let Some(before) = SystemTime::now().checked_sub(max_age) else {
+            return Ok(0);
+        };
+        let mut removed = 0;
+        for track in self.tracks()? {
+            if track.used < before && !state.pins.contains_key(&track.name) {
+                fs::remove_dir_all(track.path)?;
+                removed += 1;
+            }
+        }
+        Ok(removed)
     }
     pub fn clear(&self) -> io::Result<()> {
         let mut state = self.0.state.lock().map_err(|_| locked())?;
@@ -1098,9 +1149,105 @@ mod tests {
         assert!(cache.mark_complete(&key(1), 10).is_err());
         assert!(cache.write_range(&key(1), 0, &[1]).is_err());
     }
+    /// A chunk of a synthetic file, which opens with an ID3 tag like VK's.
     fn chunk(index: u64, total: u64) -> Vec<u8> {
         let len = chunk_len(total, index).unwrap();
-        (0..len).map(|byte| (byte + index) as u8).collect()
+        let mut bytes: Vec<u8> = (0..len).map(|byte| (byte + index) as u8).collect();
+        if index == 0 {
+            bytes[..3].copy_from_slice(b"ID3");
+        }
+        bytes
+    }
+
+    #[test]
+    fn tracks_left_unplayed_too_long_are_removed_unless_playing() {
+        let directory = TestDirectory::new();
+        let cache = directory.cache(8 * MEDIA_CHUNK);
+        let total = MEDIA_CHUNK;
+        let stores: Vec<_> = (1..=3)
+            .map(|track| MediaStore::new(cache.clone(), key(track)))
+            .collect();
+        for store in &stores {
+            assert!(store.write(total, 0, &chunk(0, total)));
+        }
+        // The first two were last played 40 days ago; the second plays now.
+        let long_ago = SystemTime::now() - Duration::from_secs(40 * 86_400);
+        for track in [1, 2] {
+            let used = directory
+                .0
+                .join("audio")
+                .join(key(track).media_name().unwrap())
+                .join(".used");
+            File::options()
+                .write(true)
+                .open(used)
+                .unwrap()
+                .set_times(fs::FileTimes::new().set_modified(long_ago))
+                .unwrap();
+        }
+        let playing = stores[1].pin();
+        let month = Duration::from_secs(30 * 86_400);
+        assert_eq!(cache.remove_unused_for(month).unwrap(), 1);
+        assert!(stores[0].complete().is_none());
+        assert_eq!(stores[1].complete(), Some(total));
+        assert_eq!(stores[2].complete(), Some(total));
+        // Once it stops, it goes too; what was played lately stays.
+        drop(playing);
+        assert_eq!(cache.remove_unused_for(month).unwrap(), 1);
+        assert!(stores[1].complete().is_none());
+        assert_eq!(cache.remove_unused_for(month).unwrap(), 0);
+        assert_eq!(stores[2].complete(), Some(total));
+    }
+
+    #[test]
+    fn a_first_chunk_that_is_not_audio_is_never_kept() {
+        let directory = TestDirectory::new();
+        let cache = directory.cache(4 * MEDIA_CHUNK);
+        let total = MEDIA_CHUNK + 100;
+        let store = MediaStore::new(cache.clone(), key(1));
+        // A picture where the track should start is refused...
+        let mut picture = chunk(0, total);
+        picture[..4].copy_from_slice(&[0xff, 0xd8, 0xff, 0xe0]);
+        let (stored, log) =
+            crate::diagnostics::capture_for_test(|| store.write(total, 0, &picture));
+        assert!(!stored);
+        assert!(log.contains("media_chunk_refused not_audio"), "{log}");
+        assert!(store.write(total, 1, &chunk(1, total)));
+        assert!(store.complete().is_none());
+        // ...and one already on disk is dropped, so the track is fetched again.
+        let folder = directory.0.join("audio").join(key(1).media_name().unwrap());
+        atomic_write(&chunk_path(&folder, 0), &picture).unwrap();
+        let (complete, log) = crate::diagnostics::capture_for_test(|| store.complete());
+        assert!(complete.is_none());
+        assert!(log.contains("media_chunk_dropped not_audio"), "{log}");
+        assert!(!chunk_path(&folder, 0).exists());
+        assert!(store.write(total, 0, &chunk(0, total)));
+        assert_eq!(store.complete(), Some(total));
+        assert_eq!(store.read(total, 0), Some(chunk(0, total)));
+    }
+
+    #[test]
+    fn the_starts_of_audio_files_are_known() {
+        for head in [
+            &b"ID3\x04\x00"[..],
+            &[0xff, 0xfb, 0x90, 0x64],
+            &[0xff, 0xf1, 0x50, 0x80],
+            b"\x00\x00\x00\x20ftypM4A ",
+            b"fLaC",
+            b"OggS",
+        ] {
+            assert!(starts_like_audio(head), "{head:?}");
+        }
+        for head in [
+            &[0xff, 0xd8, 0xff, 0xe0][..],
+            b"\x89PNG",
+            b"<html>",
+            b"#EXTM3U",
+            &[0, 0, 0, 0],
+            &[],
+        ] {
+            assert!(!starts_like_audio(head), "{head:?}");
+        }
     }
 
     #[test]

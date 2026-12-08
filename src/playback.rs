@@ -1243,6 +1243,7 @@ fn pump_mode(
             watch_bitrate(key, stream.bitrate);
         }
         *decoder_slot.lock().map_err(|_| PlaybackError::Worker)? = Some(stream.cancellation);
+        let plain_file = stream.plain_file;
         let mut input = stream.reader;
         if canceled.load(Ordering::Relaxed) {
             let _ = finish_decoder(decoder_slot, canceled, true);
@@ -1309,9 +1310,15 @@ fn pump_mode(
                 return Err(PlaybackError::CacheMiss);
             }
             if !completed_duration_plausible(frame, source.duration) {
-                // The stream ended well before the length VK states.
-                log_stream("output_duration_incomplete", frame, source.duration);
-                return Err(PlaybackError::Decoder);
+                // A plain file read to its last byte ends where the track
+                // ends: VK's stated length is sometimes seconds off, and
+                // such a track used to fail just before its real end. Only
+                // a playlist of parts could have been cut short unnoticed.
+                if !plain_file.get() {
+                    log_stream("output_duration_incomplete", frame, source.duration);
+                    return Err(PlaybackError::Decoder);
+                }
+                log_stream("output_shorter_than_vk", frame, source.duration);
             }
             log_stream("decode_end", frame, source.duration);
             if let Some(eof_frame) = eof_frame {
@@ -3291,6 +3298,7 @@ mod tests {
             }),
             cancellation,
             bitrate: crate::media_decoder::Bitrate::default(),
+            plain_file: Default::default(),
         })
     }
     fn synthetic_decoder(_url: &str, offset: f64) -> std::io::Result<crate::media_decoder::Stream> {
@@ -3609,6 +3617,63 @@ mod tests {
         assert!(!completed_duration_plausible(0, 0));
     }
 
+    fn short_plain_file_decoder(
+        _url: &str,
+        _offset: f64,
+    ) -> std::io::Result<crate::media_decoder::Stream> {
+        let mut stream = synthetic_stream(1.0, false)?;
+        stream.plain_file = crate::media_decoder::PlainFile::known();
+        Ok(stream)
+    }
+    #[test]
+    fn a_plain_file_shorter_than_vk_says_plays_to_its_end() {
+        // VK states 24 s; the file itself holds 1 s. Read to its last
+        // byte, the file ends where the track ends, instead of failing
+        // seconds before.
+        let directory = CacheDirectory::new();
+        let (source, _, control) = preload_fixture(&directory);
+        let pcm = pcm(2);
+        let eof = AtomicU64::new(0);
+        let (status, log) = crate::diagnostics::capture_for_test(|| {
+            pump_mode(
+                &source,
+                None,
+                0,
+                Some(&pcm),
+                &AtomicBool::new(false),
+                &Arc::new(Mutex::new(None)),
+                &control,
+                None,
+                None,
+                Some(&eof),
+                short_plain_file_decoder,
+            )
+        });
+        assert_eq!(status, Ok(()));
+        assert_eq!(eof.load(Ordering::Acquire), frame_at(1.0));
+        assert!(
+            log.contains("output_shorter_than_vk at_s=1.00 track_s=24"),
+            "{log}"
+        );
+        // A stream not known to be a plain file still counts as cut short.
+        let (status, _) = crate::diagnostics::capture_for_test(|| {
+            pump_mode(
+                &source,
+                None,
+                0,
+                Some(&pcm),
+                &AtomicBool::new(false),
+                &Arc::new(Mutex::new(None)),
+                &control,
+                None,
+                None,
+                Some(&AtomicU64::new(0)),
+                short_synthetic_decoder,
+            )
+        });
+        assert_eq!(status, Err(PlaybackError::Decoder));
+    }
+
     struct CacheDirectory(std::path::PathBuf);
     impl CacheDirectory {
         fn new() -> Self {
@@ -3660,7 +3725,9 @@ mod tests {
         assert!(attach_store(source(None), Some(&cache)).store.is_none());
         let store = MediaStore::new(cache.clone(), key);
         let total = crate::audio_cache::MEDIA_CHUNK + 10;
-        assert!(store.write(total, 0, &vec![1; crate::audio_cache::MEDIA_CHUNK as usize]));
+        let mut first = vec![1; crate::audio_cache::MEDIA_CHUNK as usize];
+        first[..3].copy_from_slice(b"ID3");
+        assert!(store.write(total, 0, &first));
         assert!(attach_store(source(None), Some(&cache)).store.is_none());
         assert!(store.write(total, 1, &[2; 10]));
         assert!(attach_store(source(None), Some(&cache)).store.is_some());

@@ -263,22 +263,9 @@ pub fn gradient_stops(painter: &egui::Painter, rect: egui::Rect, radius: f32, st
         return;
     }
     let color = |point: egui::Pos2| stop_color(stops, (point.x - rect.left()) / rect.width());
-    painter.add(egui::Shape::mesh(stops_mesh(painter, rect, radius, &color)));
-}
-
-/// A rounded rectangle whose colour is `color` at every point of its top
-/// and bottom outline, blended straight down between them: a gradient that
-/// can lean or sway, with the same smooth, antialiased outline as
-/// [`gradient_stops`].
-pub fn gradient_field(
-    painter: &egui::Painter,
-    rect: egui::Rect,
-    radius: f32,
-    color: impl Fn(egui::Pos2) -> Color32,
-) {
-    if rect.is_positive() {
-        painter.add(egui::Shape::mesh(stops_mesh(painter, rect, radius, &color)));
-    }
+    painter.add(egui::Shape::mesh(stops_mesh(
+        painter, rect, radius, 0, &color,
+    )));
 }
 
 /// The colour `fraction` (0–1) of the way through evenly spaced `stops`.
@@ -307,17 +294,39 @@ pub fn vertical_gradient_stops(
     let swap = |point: egui::Pos2| egui::pos2(point.y, point.x);
     let across = egui::Rect::from_min_max(swap(rect.min), swap(rect.max));
     let color = |point: egui::Pos2| stop_color(stops, (point.x - across.left()) / across.width());
-    let mut mesh = stops_mesh(painter, across, radius, &color);
+    let mut mesh = stops_mesh(painter, across, radius, 0, &color);
     for vertex in &mut mesh.vertices {
         vertex.pos = swap(vertex.pos);
     }
     painter.add(egui::Shape::mesh(mesh));
 }
 
+/// A rounded, antialiased card filled with `color` (opaque) chosen at every
+/// point, not just along the top and bottom: the same clean outline as
+/// [`gradient_stops`], with the inside sampled every few points down each
+/// column, for colours that change in both directions.
+pub fn rounded_field(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    radius: f32,
+    color: impl Fn(egui::Pos2) -> Color32,
+) {
+    if rect.is_positive() {
+        let rows = ((rect.height() / 6.0).ceil() as usize).saturating_sub(1);
+        painter.add(egui::Shape::mesh(stops_mesh(
+            painter, rect, radius, rows, &color,
+        )));
+    }
+}
+
+/// The rounded card's mesh: columns across it (dense round the corners),
+/// each from its top outline point to its bottom one with `rows` points
+/// between, and a pixel of fade outside the outline.
 fn stops_mesh(
     painter: &egui::Painter,
     rect: egui::Rect,
     radius: f32,
+    rows: usize,
     color: &dyn Fn(egui::Pos2) -> Color32,
 ) -> egui::Mesh {
     // One physical pixel of edge, split across the outline as egui's own
@@ -353,27 +362,37 @@ fn stops_mesh(
     for (top, normal) in &columns {
         let bottom = mirror(*top);
         let down = egui::vec2(normal.x, -normal.y);
-        // Per column: outer top, top, bottom, outer bottom.
+        // Per column: outer top, top, the rows between, bottom, outer
+        // bottom.
+        let inner_top = *top - *normal * half;
+        let inner_bottom = bottom - down * half;
         mesh.colored_vertex(*top + *normal * half, Color32::TRANSPARENT);
-        mesh.colored_vertex(*top - *normal * half, color(*top));
-        mesh.colored_vertex(bottom - down * half, color(bottom));
+        mesh.colored_vertex(inner_top, color(*top));
+        for row in 1..=rows {
+            let point = inner_top + (inner_bottom - inner_top) * (row as f32 / (rows + 1) as f32);
+            mesh.colored_vertex(point, color(point));
+        }
+        mesh.colored_vertex(inner_bottom, color(bottom));
         mesh.colored_vertex(bottom + down * half, Color32::TRANSPARENT);
     }
+    let stride = 4 + rows as u32;
     let count = columns.len() as u32;
     for column in 0..count.saturating_sub(1) {
-        let a = column * 4;
-        let b = a + 4;
-        for row in 0..3 {
+        let a = column * stride;
+        let b = a + stride;
+        for row in 0..stride - 1 {
             mesh.add_triangle(a + row, b + row, a + row + 1);
             mesh.add_triangle(a + row + 1, b + row, b + row + 1);
         }
     }
-    // The straight left and right sides fade out over the same pixel.
+    // The straight left and right sides fade out over the same pixel: a fan
+    // from the outer top across the column to the outer bottom.
     if count > 0 {
         for column in [0, count - 1] {
-            let a = column * 4;
-            mesh.add_triangle(a, a + 1, a + 2);
-            mesh.add_triangle(a, a + 2, a + 3);
+            let a = column * stride;
+            for row in 1..stride - 1 {
+                mesh.add_triangle(a, a + row, a + row + 1);
+            }
         }
     }
     mesh

@@ -6560,6 +6560,30 @@ fn validate_stream(value: &str) -> Result<String, WebAudioError> {
     }
     Ok(url.into())
 }
+/// The addresses in a row's cover field, which VK joins with commas. An
+/// address has commas of its own (`crop=8,0,1483,1483`), so the field is cut
+/// only where the next address begins: cut at every comma, the row kept
+/// `…&crop=8` without its signature, and VK answered 403.
+fn cover_urls(urls: &str) -> impl Iterator<Item = &str> {
+    let mut rest = Some(urls);
+    std::iter::from_fn(move || {
+        let text = rest?;
+        let cut = text
+            .match_indices(',')
+            .map(|(at, _)| at)
+            .find(|&at| text[at + 1..].trim_start().starts_with("https://"));
+        match cut {
+            Some(at) => {
+                rest = Some(text[at + 1..].trim_start());
+                Some(&text[..at])
+            }
+            None => {
+                rest = None;
+                Some(text)
+            }
+        }
+    })
+}
 
 fn parse_track(value: &Value) -> Result<Track, WebAudioError> {
     let (id, owner, title, artist, duration, url) = if let Some(a) = value.as_array() {
@@ -6606,7 +6630,7 @@ fn parse_track(value: &Value) -> Result<Track, WebAudioError> {
     // Prefer the player image so the same texture also works in now-playing.
     let cover_url = if let Some(row) = value.as_array() {
         row.get(14).and_then(Value::as_str).and_then(|urls| {
-            let mut pair = urls.split(',');
+            let mut pair = cover_urls(urls);
             let small = pair.next();
             let player = pair.next();
             player
@@ -7395,6 +7419,28 @@ mod tests {
             parse_track(&row).unwrap().cover_url.as_deref(),
             Some("https://images.example.test/only.jpg")
         );
+        // Commas inside an address (a crop box) do not split it.
+        let signed = |size: &str| {
+            format!(
+                "https://sun9-1.example.test/impg/a/b.jpg?size={size}&quality=95&crop=8,0,1483,1483&sign=0f&type=audio"
+            )
+        };
+        row[14] = json!(format!("{},{}", signed("80x80"), signed("300x300")));
+        assert_eq!(
+            parse_track(&row).unwrap().cover_url,
+            Some(signed("300x300"))
+        );
+        row[14] = json!(signed("80x80"));
+        assert_eq!(parse_track(&row).unwrap().cover_url, Some(signed("80x80")));
+        // An address cut before its signature, as older versions kept it, is
+        // no cover once loaded: VK refuses it.
+        let cut = "https://sun9-1.example.test/impg/a/b.jpg?size=300x300&quality=95&crop=8";
+        assert!(crate::model::stored_cover_url(cut).is_none());
+        assert_eq!(
+            crate::model::stored_cover_url(&signed("80x80")),
+            Some(signed("80x80"))
+        );
+        assert!(crate::model::stored_cover_url("https://images.example.test/a.jpg").is_some());
         row[14] = json!("");
         assert!(parse_track(&row).unwrap().cover_url.is_none());
         // The explicit mark: tuple flag bit 1024, or the object's field.

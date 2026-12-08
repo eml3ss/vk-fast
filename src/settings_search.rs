@@ -170,7 +170,7 @@ impl Query {
                 "общие дискорд активность статус музыка general discord rpc rich presence status activity music"
             }
             Setting::CacheLimit => {
-                "кеш кэш аудиокэш аудиокеш лимит размер гигабайты хранение диск cache audio limit size budget storage disk gib gb"
+                "кеш кэш аудиокэш аудиокеш лимит размер гигабайты хранение диск удалять старые неиспользуемые дни срок cache audio limit size budget storage disk gib gb remove old unused days age"
             }
             Setting::CacheClear => {
                 "кеш кэш очистить очистка удалить обложки аудио история cache clear delete remove artwork audio history"

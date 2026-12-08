@@ -19,6 +19,10 @@ use crate::play_order::RepeatMode;
 const MAX_BYTES: u64 = 4096;
 pub const MAX_CACHE_MB: u32 = 5120;
 pub const DEFAULT_CACHE_MB: u32 = 1024;
+/// How long a cached track may go unplayed: never removed for its age (0),
+/// or after these many days.
+pub const CACHE_AGE_CHOICES: [u16; 4] = [0, 30, 90, 180];
+pub const DEFAULT_CACHE_AGE_DAYS: u16 = 90;
 const DEFAULT_VOLUME: f32 = 0.7;
 const DEFAULT_COMPACT_SEEK_BAR: bool = true;
 const DEFAULT_DOUBLE_CLICK_TO_PLAY: bool = true;
@@ -54,6 +58,10 @@ struct Preferences {
     cubic_volume: bool,
     #[serde(deserialize_with = "deserialize_cache_limit")]
     cache_limit_mb: u32,
+    /// Days a cached track may go unplayed before it is removed; 0 keeps it
+    /// until the limit needs the room. Only `CACHE_AGE_CHOICES` are taken.
+    #[serde(deserialize_with = "deserialize_cache_max_age")]
+    cache_max_age_days: u16,
     #[serde(deserialize_with = "deserialize_language")]
     language: String,
     /// The appearance theme's code; empty for the default dark theme.
@@ -165,6 +173,7 @@ impl Default for Preferences {
             volume: DEFAULT_VOLUME,
             cubic_volume: true,
             cache_limit_mb: DEFAULT_CACHE_MB,
+            cache_max_age_days: DEFAULT_CACHE_AGE_DAYS,
             language: String::new(),
             theme: String::new(),
             accent: String::new(),
@@ -273,6 +282,17 @@ fn deserialize_cache_limit<'de, D: serde::Deserializer<'de>>(
         .and_then(|limit| u32::try_from(limit).ok())
         .filter(|limit| *limit <= MAX_CACHE_MB)
         .unwrap_or(DEFAULT_CACHE_MB))
+}
+
+fn deserialize_cache_max_age<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u16, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_u64()
+        .and_then(|days| u16::try_from(days).ok())
+        .filter(|days| CACHE_AGE_CHOICES.contains(days))
+        .unwrap_or(DEFAULT_CACHE_AGE_DAYS))
 }
 
 fn language_code(language: Language) -> &'static str {
@@ -939,6 +959,29 @@ pub fn load_cache_limit_mb() -> u32 {
 
 pub fn save_cache_limit_mb(limit_mb: u32) -> io::Result<()> {
     save_cache_at(&preferences_path()?, limit_mb)
+}
+
+pub fn load_cache_max_age_days() -> u16 {
+    preferences_path()
+        .ok()
+        .and_then(|path| load_preferences_at(&path).ok().flatten())
+        .map_or(DEFAULT_CACHE_AGE_DAYS, |preferences| {
+            preferences.cache_max_age_days
+        })
+}
+
+pub fn save_cache_max_age_days(days: u16) -> io::Result<()> {
+    save_cache_age_at(&preferences_path()?, days)
+}
+
+fn save_cache_age_at(path: &Path, days: u16) -> io::Result<()> {
+    if !CACHE_AGE_CHOICES.contains(&days) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Not one of the cache age choices",
+        ));
+    }
+    update_at(path, |preferences| preferences.cache_max_age_days = days)
 }
 
 pub fn load_language() -> Language {
@@ -2107,6 +2150,42 @@ mod tests {
         }
         fs::write(&path, vec![b' '; MAX_BYTES as usize + 1]).unwrap();
         assert!(load_at(&path).is_err());
+    }
+
+    #[test]
+    fn the_cache_age_takes_only_its_choices_and_keeps_other_fields() {
+        let directory = TestDirectory::new();
+        let path = directory.0.join("preferences.json");
+        save_at(&path, 0.25).unwrap();
+        let preferences = load_preferences_at(&path).unwrap().unwrap();
+        assert_eq!(preferences.cache_max_age_days, DEFAULT_CACHE_AGE_DAYS);
+        for days in CACHE_AGE_CHOICES {
+            save_cache_age_at(&path, days).unwrap();
+            let preferences = load_preferences_at(&path).unwrap().unwrap();
+            assert_eq!(preferences.cache_max_age_days, days);
+            assert_eq!(preferences.volume, 0.25);
+        }
+        assert!(save_cache_age_at(&path, 45).is_err());
+        assert_eq!(
+            load_preferences_at(&path)
+                .unwrap()
+                .unwrap()
+                .cache_max_age_days,
+            180
+        );
+        for stored in [
+            r#"{"cache_max_age_days":45}"#,
+            r#"{"cache_max_age_days":"x"}"#,
+        ] {
+            fs::write(&path, stored).unwrap();
+            assert_eq!(
+                load_preferences_at(&path)
+                    .unwrap()
+                    .unwrap()
+                    .cache_max_age_days,
+                DEFAULT_CACHE_AGE_DAYS
+            );
+        }
     }
 
     #[test]

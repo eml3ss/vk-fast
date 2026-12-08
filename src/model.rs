@@ -624,6 +624,16 @@ pub(crate) fn valid_cover_url(value: &str) -> Option<String> {
     Some(url.into())
 }
 
+/// A track cover kept from before: VK signs its resized pictures, and one
+/// without the signature was cut short (older versions split a row's cover
+/// field at its commas), so VK refuses it with 403.
+pub(crate) fn stored_cover_url(value: &str) -> Option<String> {
+    let url = valid_cover_url(value)?;
+    let parsed = reqwest::Url::parse(&url).ok()?;
+    (!parsed.path().contains("/impg/") || parsed.query_pairs().any(|(name, _)| name == "sign"))
+        .then_some(url)
+}
+
 impl Track {
     pub fn key(&self) -> (i64, i64) {
         (self.owner_id, self.id)

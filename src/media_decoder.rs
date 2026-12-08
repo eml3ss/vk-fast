@@ -40,6 +40,27 @@ pub struct Stream {
     pub cancellation: Cancellation,
     /// What the stream's packets measure while it decodes.
     pub bitrate: Bitrate,
+    /// Whether it decodes a plain file rather than a playlist of parts.
+    pub plain_file: PlainFile,
+}
+
+/// Whether a stream decodes a plain file of known size (from the cache or
+/// VK, every piece checked against that size), rather than a playlist of
+/// parts (HLS). Such a file cannot end early unnoticed: where it ends is
+/// where the track ends, even if VK states a longer length. Known once the
+/// stream has started.
+#[derive(Clone, Default)]
+pub struct PlainFile(Arc<AtomicBool>);
+impl PlainFile {
+    pub fn get(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+    #[cfg(test)]
+    pub fn known() -> Self {
+        let plain = Self::default();
+        plain.0.store(true, Ordering::Release);
+        plain
+    }
 }
 
 /// A stream's average bitrate, measured from the compressed packets it
@@ -90,6 +111,7 @@ pub fn open_stored(
     }
     let cancellation = Cancellation::default();
     let bitrate = Bitrate::default();
+    let plain_file = PlainFile::default();
     Ok(Stream {
         reader: Box::new(Lazy {
             url: url.map(|url| Zeroizing::new(url.into())),
@@ -98,9 +120,11 @@ pub fn open_stored(
             pipeline: None,
             store,
             bitrate: bitrate.clone(),
+            plain_file: plain_file.clone(),
         }),
         cancellation,
         bitrate,
+        plain_file,
     })
 }
 /// Fetch the chunks of `url`'s file that the store lacks, on this thread,
@@ -281,6 +305,7 @@ struct Lazy {
     pipeline: Option<Pipeline>,
     store: Option<crate::audio_cache::MediaStore>,
     bitrate: Bitrate,
+    plain_file: PlainFile,
 }
 impl Read for Lazy {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
@@ -305,6 +330,10 @@ impl Read for Lazy {
                     return Err(invalid());
                 }
             };
+            // A playlist has no size in bytes; a file always does.
+            if source.byte_len().is_some() {
+                self.plain_file.0.store(true, Ordering::Release);
+            }
             let mut pipeline = Pipeline::new(source, origin, self.offset, self.canceled.clone())?;
             pipeline.bitrate = self.bitrate.clone();
             self.pipeline = Some(pipeline);

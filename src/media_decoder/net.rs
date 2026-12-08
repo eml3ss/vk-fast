@@ -243,6 +243,16 @@ impl Net {
                 .and_then(|v| v.to_str().ok())
                 .and_then(|v| v.rsplit('/').next())
                 .and_then(|v| v.parse().ok());
+            // A part of the file must be its start, as asked.
+            if ranged
+                && !response
+                    .headers()
+                    .get(CONTENT_RANGE)
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|v| v.starts_with("bytes 0-"))
+            {
+                return Err(invalid());
+            }
             let mut data = Vec::new();
             let mut file = None;
             let mut received = 0u64;

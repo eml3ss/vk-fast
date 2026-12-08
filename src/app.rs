@@ -422,6 +422,8 @@ enum CacheAction {
     Info,
     Apply(u64),
     Clear,
+    /// Remove the tracks not played for these many days.
+    Sweep(u16),
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -1750,6 +1752,10 @@ pub struct MusicApp {
     instance_activation: Option<crate::single_instance::Activation>,
     audio_cache: Option<AudioCache>,
     cache_limit_mb: u32,
+    /// Days a cached track may go unplayed (0: no limit), and when the
+    /// cache was last swept for such tracks.
+    cache_max_age_days: u16,
+    cache_swept_at: Option<Instant>,
     cache_stats: Option<CacheStats>,
     cache_pending: Option<Receiver<Result<CacheStats, ()>>>,
     storage: StorageInfo,
@@ -1990,6 +1996,11 @@ impl MusicApp {
         };
         ctx.set_zoom_factor(f32::from(ui_scale) / 100.0);
         let cache_limit_mb = preferences::load_cache_limit_mb();
+        let cache_max_age_days = if cfg!(test) {
+            preferences::DEFAULT_CACHE_AGE_DAYS
+        } else {
+            preferences::load_cache_max_age_days()
+        };
         let search_lists = if cfg!(test) {
             (true, true)
         } else {
@@ -2297,6 +2308,8 @@ impl MusicApp {
             instance_activation: None,
             audio_cache,
             cache_limit_mb,
+            cache_max_age_days,
+            cache_swept_at: None,
             cache_stats: None,
             cache_pending: None,
             storage: StorageInfo::default(),
@@ -2413,6 +2426,9 @@ impl MusicApp {
         }
         if has("--appearance") {
             self.settings_section = SettingsSection::Appearance;
+        }
+        if has("--cache") {
+            self.settings_section = SettingsSection::Cache;
         }
         if has("--equalizer") {
             self.settings_section = SettingsSection::Equalizer;
@@ -11690,6 +11706,60 @@ impl MusicApp {
         Some(output.layout)
     }
 
+    /// The choice of how long an unplayed track stays in the audio cache.
+    fn cache_age_setting(&mut self, ui: &mut egui::Ui) {
+        let language = self.language;
+        let name = |days: u16| match days {
+            0 => language.text("Никогда", "Never").to_owned(),
+            days => match language {
+                Language::Russian => format!("{days} дней"),
+                Language::English => format!("{days} days"),
+            },
+        };
+        ui.label(language.text(
+            "Удалять треки, которые не слушали",
+            "Remove tracks not played",
+        ));
+        let previous = self.cache_max_age_days;
+        ui.add_enabled_ui(self.audio_cache.is_some(), |ui| {
+            egui::ComboBox::from_id_salt("settings-cache-age")
+                .width(200.0)
+                .selected_text(name(self.cache_max_age_days))
+                .show_ui(ui, |ui| {
+                    for days in preferences::CACHE_AGE_CHOICES {
+                        ui.selectable_value(&mut self.cache_max_age_days, days, name(days));
+                    }
+                });
+        });
+        if self.cache_max_age_days != previous {
+            crate::diagnostics::event(
+                "settings",
+                &format!("cache age days={}", self.cache_max_age_days),
+            );
+            self.cache_save_failed =
+                preferences::save_cache_max_age_days(self.cache_max_age_days).is_err();
+            // The new age applies at once; info is refreshed with it.
+            self.cache_swept_at = None;
+            self.sweep_audio_cache(ui.ctx());
+        }
+    }
+
+    /// Remove the cached tracks left unplayed past the chosen age: at start,
+    /// then twice a day while the app runs (in the tray, too), off the UI
+    /// thread.
+    fn sweep_audio_cache(&mut self, ctx: &egui::Context) {
+        const EVERY: Duration = Duration::from_secs(12 * 3600);
+        if self.cache_max_age_days == 0
+            || self.audio_cache.is_none()
+            || self.cache_pending.is_some()
+            || self.cache_swept_at.is_some_and(|at| at.elapsed() < EVERY)
+        {
+            return;
+        }
+        self.cache_swept_at = Some(Instant::now());
+        self.start_cache_job(ctx, CacheAction::Sweep(self.cache_max_age_days));
+    }
+
     fn start_cache_job(&mut self, ctx: &egui::Context, action: CacheAction) {
         if self.cache_pending.is_some() {
             return;
@@ -11708,6 +11778,14 @@ impl MusicApp {
                     CacheAction::Info => Ok(()),
                     CacheAction::Apply(limit) => cache.set_limit(limit),
                     CacheAction::Clear => cache.clear(),
+                    CacheAction::Sweep(days) => cache
+                        .remove_unused_for(Duration::from_secs(u64::from(days) * 86_400))
+                        .map(|removed| {
+                            crate::diagnostics::event(
+                                "cache",
+                                &format!("unused tracks removed count={removed} days={days}"),
+                            );
+                        }),
                 }
                 .map(|()| cache.stats())
                 .map_err(|_| ());
@@ -13912,6 +13990,8 @@ impl MusicApp {
                     });
                     ui.label(RichText::new(if self.cache_limit_mb==0 { t("Кэш выключен","Cache is off") }
                         else { t("При достижении лимита старые записи удаляются автоматически.","Older entries are removed automatically when the limit is reached.") }).small().color(theme::muted()));
+                    ui.add_space(16.0);
+                    self.cache_age_setting(ui);
                     if query.matches(Setting::CacheStatus) || query.matches(Setting::CacheClear) {
                         ui.add_space(16.0);
                     }
@@ -14472,6 +14552,7 @@ impl MusicApp {
             }
         }
         self.save_session_cookies();
+        self.sweep_audio_cache(ctx);
         crate::ui_fonts::refresh(ctx);
         self.poll_volume_keys();
         self.poll_system_tray(ctx, frame);
@@ -15406,6 +15487,8 @@ mod tests {
             instance_activation: None,
             audio_cache: None,
             cache_limit_mb: preferences::DEFAULT_CACHE_MB,
+            cache_max_age_days: preferences::DEFAULT_CACHE_AGE_DAYS,
+            cache_swept_at: None,
             cache_stats: None,
             cache_pending: None,
             storage: StorageInfo::default(),

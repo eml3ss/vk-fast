@@ -141,7 +141,6 @@ impl TrackGain {
             self.frozen.store(true, Ordering::Release);
         }
     }
-    #[cfg(test)]
     pub fn target_db(&self) -> f64 {
         20.0 * f64::from(f32::from_bits(self.target.load(Ordering::Relaxed))).log10()
     }
@@ -521,6 +520,18 @@ fn pieces(total: u64) -> Vec<u64> {
     indices
 }
 
+/// The level to play after `measured` of `pieces` pieces, which together
+/// ask for `wanted_db`. The first pieces may all be quiet parts of a loud
+/// track: until most of them are in, the level only goes down from
+/// `start_db`, so a track is never loud for a moment and then turned down.
+fn piece_gain_db(wanted_db: f64, start_db: f64, measured: usize, pieces: usize) -> f64 {
+    if measured >= pieces.div_ceil(2).max(1) {
+        wanted_db
+    } else {
+        wanted_db.min(start_db)
+    }
+}
+
 /// Fetches and measures the pieces, refining `gain` after each one.
 fn sample(
     url: Option<&str>,
@@ -536,6 +547,17 @@ fn sample(
     let mut meter = Meter::default();
     let mut measured = 0;
     let mut refined = 0;
+    let start_db = gain.target_db();
+    let step = |level: &Level, measured: usize, refined: &mut usize| {
+        let wanted = piece_gain_db(level.gain_db(), start_db, measured, indices.len());
+        if gain.refine(wanted) {
+            *refined += 1;
+            crate::diagnostics::event(
+                "loudness",
+                &format!("step pieces={measured} gain_db={wanted:.1}"),
+            );
+        }
+    };
     thread::scope(|scope| {
         for _ in 0..PARALLEL.min(indices.len()) {
             let sender = sender.clone();
@@ -568,10 +590,8 @@ fn sample(
             };
             meter.run(PIECE_SKIP_FRAMES).add(&pcm);
             measured += 1;
-            if let Some(level) = Level::of(&meter, false)
-                && gain.refine(level.gain_db())
-            {
-                refined += 1;
+            if let Some(level) = Level::of(&meter, false) {
+                step(&level, measured, &mut refined);
             }
         }
     });
@@ -701,6 +721,18 @@ mod tests {
         assert!(gain.frozen());
         assert!(!gain.refine(-9.0));
         assert!((gain.target_db() + 2.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn early_pieces_only_turn_a_track_down() {
+        // One or two quiet pieces of six would boost the track: not yet.
+        assert_eq!(piece_gain_db(9.0, FALLBACK_DB, 1, 6), FALLBACK_DB);
+        assert_eq!(piece_gain_db(4.0, FALLBACK_DB, 2, 6), FALLBACK_DB);
+        // Turning down is never held back.
+        assert_eq!(piece_gain_db(-9.0, FALLBACK_DB, 1, 6), -9.0);
+        // With half of them in, a quiet track gets its boost.
+        assert_eq!(piece_gain_db(4.0, FALLBACK_DB, 3, 6), 4.0);
+        assert_eq!(piece_gain_db(4.0, FALLBACK_DB, 1, 1), 4.0);
     }
 
     #[test]

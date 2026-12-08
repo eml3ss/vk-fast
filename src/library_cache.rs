@@ -11,7 +11,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::model::{
-    AlbumRef, ArtistRef, Track, valid_artist_id, valid_cover_url, valid_release_key,
+    AlbumRef, ArtistRef, Track, stored_cover_url, valid_artist_id, valid_cover_url,
+    valid_release_key,
 };
 
 const FORMAT_VERSION: u8 = 1;
@@ -623,7 +624,7 @@ pub(crate) fn decode_bounded(
                 subtitle: track.subtitle,
                 duration: track.duration,
                 url: None,
-                cover_url: track.cover_url.as_deref().and_then(valid_cover_url),
+                cover_url: track.cover_url.as_deref().and_then(stored_cover_url),
                 artists: track
                     .artists
                     .into_iter()
@@ -637,7 +638,7 @@ pub(crate) fn decode_bounded(
                     owner_id: album.owner_id,
                     title: album.title,
                     access_key: None,
-                    cover_url: album.cover_url.as_deref().and_then(valid_cover_url),
+                    cover_url: album.cover_url.as_deref().and_then(stored_cover_url),
                 }),
                 library_liked: track.library_liked.filter(|liked| {
                     !liked || track.membership_revision == Some(MEMBERSHIP_REVISION)
@@ -1214,6 +1215,31 @@ mod tests {
         injected["tracks"][0]["album"]["access_key"] = "forbidden".into();
         fs::write(&path, serde_json::to_vec(&injected).unwrap()).unwrap();
         assert!(load_at(&path, 42).is_err());
+    }
+
+    #[test]
+    fn a_cover_kept_without_its_signature_is_dropped_but_its_row_stays() {
+        let fixture = Fixture::new();
+        let path = fixture.path(42);
+        let mut item = track(8);
+        let cut = "https://sun9-1.example.test/impg/a/b.jpg?size=300x300&quality=95&crop=8";
+        item.cover_url = Some(cut.into());
+        item.album = Some(AlbumRef {
+            id: 19,
+            owner_id: -42,
+            title: "Album".into(),
+            access_key: None,
+            cover_url: Some(cut.into()),
+        });
+        let mut whole = track(9);
+        let signed = "https://sun9-1.example.test/impg/a/b.jpg?size=300x300&crop=8,0,9,9&sign=0f";
+        whole.cover_url = Some(signed.into());
+        save_at(&path, 42, &[item, whole]).unwrap();
+        let restored = load_at(&path, 42).unwrap().unwrap();
+        assert_eq!(restored.len(), 2);
+        assert!(restored[0].cover_url.is_none());
+        assert!(restored[0].album.as_ref().unwrap().cover_url.is_none());
+        assert_eq!(restored[1].cover_url.as_deref(), Some(signed));
     }
 
     #[test]
