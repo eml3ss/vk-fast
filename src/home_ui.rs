@@ -373,7 +373,7 @@ fn tile_shade(color: Option<Color32>) -> Vec<Color32> {
 /// fading to transparent over the lower third so the cover stays vivid.
 fn top_shade(color: Option<Color32>) -> Vec<Color32> {
     shade_stops(color, |y| {
-        0.55 * smoothstep(((0.7 - y) / 0.7).clamp(0.0, 1.0))
+        0.70 * smoothstep(((0.7 - y) / 0.7).clamp(0.0, 1.0))
     })
 }
 
@@ -3555,7 +3555,9 @@ mod recent_preview_tests {
             .shapes
             .iter()
             .find_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) if text.galley.text() == "Плейлист дня 1" => Some(text),
+                egui::Shape::Text(text) if text.galley.text() == "Плейлист дня 1" => {
+                    Some(text)
+                }
                 _ => None,
             })
             .expect("title drawn");
