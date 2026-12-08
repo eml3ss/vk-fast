@@ -829,12 +829,20 @@ impl MusicApp {
             Scan::Missing => language
                 .text("Папка не найдена", "Folder not found")
                 .to_owned(),
-            _ => crate::release_info::counted(
-                self.local.tracks.len() as u64,
-                language,
-                ["трек", "трека", "треков"],
-                ["track", "tracks"],
-            ),
+            // Like a playlist of the account's own: its VK page's name.
+            _ => self
+                .session
+                .as_ref()
+                .map(|session| session.profile.display_name())
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| {
+                    crate::release_info::counted(
+                        self.local.tracks.len() as u64,
+                        language,
+                        ["трек", "трека", "треков"],
+                        ["track", "tracks"],
+                    )
+                }),
         }
     }
 

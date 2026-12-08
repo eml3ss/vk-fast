@@ -227,7 +227,10 @@ fn the_local_files_row_keeps_its_place_among_collections_and_is_pinned_and_moved
     app.sync_playlist_pins();
     assert_eq!(sidebar_keys(&mut app), [local, (42, 1), (42, 2)]);
     let row = app.local.sidebar.as_ref().unwrap().1[0].clone();
-    assert!(!row.pinned && row.subtitle == "2 tracks");
+    // Its subtitle names the account's VK page, as its own playlists do.
+    let name = app.session.as_ref().unwrap().profile.display_name();
+    assert!(!name.is_empty());
+    assert!(!row.pinned && row.subtitle == name);
     let reference = row.reference.clone();
     app.playlist_sidebar_action(&ctx, playlist_ui::Action::TogglePin(reference.clone()));
     assert_eq!(sidebar_keys(&mut app), [local, (42, 1), (42, 2)]);
