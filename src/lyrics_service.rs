@@ -1,17 +1,26 @@
-//! One worker with a coalesced latest-track slot; rapid skips do not fan out HTTP.
+//! Lyrics run beside the window: one thread applies settings, and each
+//! search runs on a fetch thread of its own (at most `MAX_FETCHERS`), so a
+//! slow source never holds up a change of settings or the next search. A
+//! search a newer one replaced may still be waiting on its source; its
+//! answer is dropped. Fetches take one coalesced latest-track slot, so
+//! rapid skips do not fan out HTTP.
 use super::{Error, Lyrics, Provider, Query, Source, Status, store};
 use crate::repaint_target::RepaintTarget;
 use std::{
     collections::VecDeque,
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
-        mpsc::{self, Receiver, SyncSender},
+        mpsc::{self, Receiver, Sender, SyncSender},
     },
     thread,
     time::{Duration, Instant},
 };
 use zeroize::Zeroize;
+
+/// Fetch threads at most: the current search and the ones it replaced that
+/// still wait on a source.
+const MAX_FETCHERS: usize = 3;
 
 pub enum ConfigAction {
     Reload,
@@ -49,195 +58,111 @@ struct Jobs {
     config: Option<ConfigAction>,
     fetch: Option<Fetch>,
     cancel: Option<Arc<AtomicBool>>,
+    /// The settings are read: fetches may start.
+    loaded: bool,
+    /// Fetch threads alive, and those waiting for work.
+    fetchers: usize,
+    idle: usize,
+}
+
+type Cache = VecDeque<(Query, Instant, Arc<Lyrics>, Option<i64>)>;
+
+/// What the settings thread and the fetch threads share.
+struct Shared {
+    jobs: Mutex<Jobs>,
+    /// Wakes fetch threads: a fetch to run, or the settings read.
+    ready: Condvar,
+    /// `None` until read on the settings thread.
+    config: Mutex<Option<Result<store::Config, Error>>>,
+    cache: Mutex<Cache>,
+    latest: AtomicU64,
+    canceled: AtomicBool,
+    reply: Mutex<Sender<Event>>,
+    repaint: RepaintTarget,
+}
+
+impl Shared {
+    fn send(&self, event: Event) {
+        if let Ok(reply) = self.reply.lock() {
+            let _ = reply.send(event);
+        }
+        self.repaint.request_repaint();
+    }
+
+    fn status(&self) -> Option<Result<Status, Error>> {
+        let config = self.config.lock().ok()?;
+        Some(
+            config
+                .as_ref()?
+                .as_ref()
+                .map(store::Config::status)
+                .map_err(|error| *error),
+        )
+    }
+
+    /// What a fetch learned (a pause after a refusal, a new or rejected
+    /// token) joins the settings as they are now and is saved; the source
+    /// and fallbacks chosen meanwhile stay.
+    fn persist(&self, learned: &store::Config) -> Result<(), Error> {
+        let mut config = self.config.lock().map_err(|_| Error::Storage)?;
+        let Some(Ok(current)) = config.as_mut() else {
+            return Err(Error::Storage);
+        };
+        let mut candidate = current.clone();
+        candidate.adopt_service_state(learned);
+        store::save(&candidate)?;
+        *current = candidate;
+        Ok(())
+    }
 }
 
 pub struct Service {
-    jobs: Arc<Mutex<Jobs>>,
+    shared: Arc<Shared>,
     wake: SyncSender<()>,
     replies: Receiver<Event>,
-    latest: Arc<AtomicU64>,
-    canceled: Arc<AtomicBool>,
-    repaint: RepaintTarget,
 }
 impl Drop for Service {
     fn drop(&mut self) {
-        self.canceled.store(true, Ordering::Release);
+        self.shared.canceled.store(true, Ordering::Release);
         self.cancel_fetch();
+        self.shared.ready.notify_all();
         let _ = self.wake.try_send(());
     }
 }
 impl Service {
     pub fn new(ctx: &eframe::egui::Context) -> Result<Self, Error> {
-        let jobs = Arc::new(Mutex::new(Jobs::default()));
         let (wake, wakes) = mpsc::sync_channel(1);
         let (reply, replies) = mpsc::channel();
-        let latest = Arc::new(AtomicU64::new(0));
-        let canceled = Arc::new(AtomicBool::new(false));
         let repaint = RepaintTarget::default();
         repaint.set_context(ctx);
-        let worker_jobs = jobs.clone();
-        let worker_latest = latest.clone();
-        let worker_cancel = canceled.clone();
-        let worker_repaint = repaint.clone();
+        let shared = Arc::new(Shared {
+            jobs: Mutex::new(Jobs::default()),
+            ready: Condvar::new(),
+            config: Mutex::new(None),
+            cache: Mutex::new(VecDeque::new()),
+            latest: AtomicU64::new(0),
+            canceled: AtomicBool::new(false),
+            reply: Mutex::new(reply),
+            repaint,
+        });
+        let worker = shared.clone();
         thread::Builder::new()
             .name("vk-lyrics".into())
-            .spawn(move || {
-                let provider = Provider::new();
-                let mut config = store::load();
-                let _ = reply.send(Event::Settings {
-                    result: config
-                        .as_ref()
-                        .map(|config| config.status())
-                        .map_err(|error| *error),
-                    completed: false,
-                });
-                worker_repaint.request_repaint();
-                let mut cache: VecDeque<(Query, Instant, Arc<Lyrics>, Option<i64>)> =
-                    VecDeque::new();
-                while wakes.recv().is_ok() && !worker_cancel.load(Ordering::Acquire) {
-                    let action = worker_jobs
-                        .lock()
-                        .ok()
-                        .and_then(|mut jobs| jobs.config.take());
-                    if let Some(action) = action {
-                        let result = match action {
-                            ConfigAction::Reload => match store::load() {
-                                Ok(loaded) => {
-                                    let status = loaded.status();
-                                    config = Ok(loaded);
-                                    Ok(status)
-                                }
-                                Err(error) => Err(error),
-                            },
-                            action => match (&provider, &mut config) {
-                                (Ok(provider), Ok(config)) => {
-                                    configure(provider, config, action, &|| {
-                                        worker_cancel.load(Ordering::Acquire)
-                                    })
-                                }
-                                (Err(error), _) => Err(*error),
-                                (_, Err(error)) => Err(*error),
-                            },
-                        };
-                        if result.is_ok() {
-                            cache.clear();
-                        }
-                        let _ = reply.send(Event::Settings {
-                            result,
-                            completed: true,
-                        });
-                        if result.is_err()
-                            && let Ok(config) = &config
-                        {
-                            let _ = reply.send(Event::Settings {
-                                result: Ok(config.status()),
-                                completed: false,
-                            });
-                        }
-                        worker_repaint.request_repaint();
-                    }
-                    let request = worker_jobs
-                        .lock()
-                        .ok()
-                        .and_then(|mut jobs| jobs.fetch.take());
-                    let Some(request) = request else {
-                        continue;
-                    };
-                    let stop = || {
-                        worker_cancel.load(Ordering::Acquire)
-                            || worker_latest.load(Ordering::Acquire) != request.id
-                            || request.cancel.load(Ordering::Acquire)
-                    };
-                    if stop() {
-                        continue;
-                    }
-                    let owner = request.vk.as_ref().map(|vk| vk.owner);
-                    let cached = cache.iter().position(|(query, at, _, account)| {
-                        !request.fresh
-                            && query == &request.query
-                            && *account == owner
-                            && at.elapsed().as_secs() < 900
-                    });
-                    let result = if let Some(index) = cached {
-                        let entry = cache.remove(index).unwrap();
-                        let lyrics = entry.2.clone();
-                        cache.push_back(entry);
-                        Ok(lyrics)
-                    } else {
-                        match (&provider, &mut config) {
-                            (Ok(provider), Ok(config)) => {
-                                let result = resolve_sources(
-                                    config.source,
-                                    config.status().fallbacks,
-                                    &stop,
-                                    |source| {
-                                        fetch_source(
-                                            provider,
-                                            config,
-                                            source,
-                                            &request,
-                                            &stop,
-                                            &|| worker_cancel.load(Ordering::Acquire),
-                                        )
-                                    },
-                                );
-                                let _ = reply.send(Event::Settings {
-                                    result: Ok(config.status()),
-                                    completed: false,
-                                });
-                                worker_repaint.request_repaint();
-                                result
-                            }
-                            (Err(error), _) => Err(*error),
-                            (_, Err(error)) => Err(*error),
-                        }
-                    };
-                    if stop() {
-                        continue;
-                    }
-                    if let Ok(lyrics) = &result {
-                        cache.retain(|(query, _, _, account)| {
-                            query != &request.query || *account != owner
-                        });
-                        cache.push_back((
-                            request.query.clone(),
-                            Instant::now(),
-                            lyrics.clone(),
-                            owner,
-                        ));
-                        while cache.len() > 32 {
-                            cache.pop_front();
-                        }
-                    }
-                    let displayed = result.as_ref().ok().cloned();
-                    let _ = reply.send(Event::Lyrics {
-                        id: request.id,
-                        query: request.query,
-                        result,
-                    });
-                    worker_repaint.request_repaint();
-                    if let (Ok(provider), Some(lyrics)) = (&provider, displayed) {
-                        provider.record_display(&lyrics, &stop);
-                    }
-                }
-            })
+            .spawn(move || settings_thread(&worker, &wakes))
             .map_err(|_| Error::Network)?;
         Ok(Self {
-            jobs,
+            shared,
             wake,
             replies,
-            latest,
-            canceled,
-            repaint,
         })
     }
 
     pub fn rebind(&self, ctx: &eframe::egui::Context) {
-        self.repaint.set_context(ctx);
+        self.shared.repaint.set_context(ctx);
     }
     pub fn configure(&self, action: ConfigAction) {
-        self.latest.fetch_add(1, Ordering::AcqRel);
-        if let Ok(mut jobs) = self.jobs.lock() {
+        self.shared.latest.fetch_add(1, Ordering::AcqRel);
+        if let Ok(mut jobs) = self.shared.jobs.lock() {
             if let Some(cancel) = jobs.cancel.take() {
                 cancel.store(true, Ordering::Release);
             }
@@ -254,8 +179,9 @@ impl Service {
         self.fetch_with(query, vk, true)
     }
     fn fetch_with(&self, query: Query, vk: Option<VkSession>, fresh: bool) -> u64 {
-        let id = self.latest.fetch_add(1, Ordering::AcqRel) + 1;
-        if let Ok(mut jobs) = self.jobs.lock() {
+        let id = self.shared.latest.fetch_add(1, Ordering::AcqRel) + 1;
+        let mut spawn = false;
+        if let Ok(mut jobs) = self.shared.jobs.lock() {
             if let Some(cancel) = jobs.cancel.take() {
                 cancel.store(true, Ordering::Release);
             }
@@ -268,13 +194,30 @@ impl Service {
                 cancel,
                 fresh,
             });
+            // Every thread still waits on an older search: one more starts
+            // this one at once.
+            if jobs.idle == 0 && jobs.fetchers < MAX_FETCHERS {
+                jobs.fetchers += 1;
+                spawn = true;
+            }
         }
-        let _ = self.wake.try_send(());
+        if spawn {
+            let worker = self.shared.clone();
+            let started = thread::Builder::new()
+                .name("vk-lyrics-fetch".into())
+                .spawn(move || fetch_thread(&worker));
+            if started.is_err()
+                && let Ok(mut jobs) = self.shared.jobs.lock()
+            {
+                jobs.fetchers -= 1;
+            }
+        }
+        self.shared.ready.notify_one();
         id
     }
     pub fn cancel_fetch(&self) {
-        self.latest.fetch_add(1, Ordering::AcqRel);
-        if let Ok(mut jobs) = self.jobs.lock() {
+        self.shared.latest.fetch_add(1, Ordering::AcqRel);
+        if let Ok(mut jobs) = self.shared.jobs.lock() {
             if let Some(cancel) = jobs.cancel.take() {
                 cancel.store(true, Ordering::Release);
             }
@@ -283,6 +226,201 @@ impl Service {
     }
     pub fn poll(&self) -> Option<Event> {
         self.replies.try_recv().ok()
+    }
+}
+
+/// Reads the settings, then applies every change as it comes: a few
+/// milliseconds to save, never behind a search.
+fn settings_thread(shared: &Shared, wakes: &Receiver<()>) {
+    let provider = Provider::new();
+    let loaded = store::load();
+    let status = loaded
+        .as_ref()
+        .map(store::Config::status)
+        .map_err(|error| *error);
+    if let Ok(mut config) = shared.config.lock() {
+        *config = Some(loaded);
+    }
+    if let Ok(mut jobs) = shared.jobs.lock() {
+        jobs.loaded = true;
+    }
+    shared.ready.notify_all();
+    shared.send(Event::Settings {
+        result: status,
+        completed: false,
+    });
+    let shutdown = || shared.canceled.load(Ordering::Acquire);
+    while wakes.recv().is_ok() && !shutdown() {
+        let Some(action) = shared
+            .jobs
+            .lock()
+            .ok()
+            .and_then(|mut jobs| jobs.config.take())
+        else {
+            continue;
+        };
+        let Ok(mut guard) = shared.config.lock() else {
+            continue;
+        };
+        let Some(config) = guard.as_mut() else {
+            continue;
+        };
+        let result = match action {
+            ConfigAction::Reload => match store::load() {
+                Ok(loaded) => {
+                    let status = loaded.status();
+                    *config = Ok(loaded);
+                    Ok(status)
+                }
+                Err(error) => Err(error),
+            },
+            action => match (&provider, &mut *config) {
+                (Ok(provider), Ok(config)) => configure(provider, config, action, &shutdown),
+                (Err(error), _) => Err(*error),
+                (_, Err(error)) => Err(*error),
+            },
+        };
+        let current = config
+            .as_ref()
+            .map(store::Config::status)
+            .map_err(|error| *error);
+        drop(guard);
+        if result.is_ok()
+            && let Ok(mut cache) = shared.cache.lock()
+        {
+            cache.clear();
+        }
+        let failed = result.is_err();
+        shared.send(Event::Settings {
+            result,
+            completed: true,
+        });
+        if failed && let Ok(status) = current {
+            shared.send(Event::Settings {
+                result: Ok(status),
+                completed: false,
+            });
+        }
+    }
+}
+
+/// Runs searches until the service goes. A search answers only if it is
+/// still the latest one.
+fn fetch_thread(shared: &Shared) {
+    let provider = Provider::new();
+    let shutdown = || shared.canceled.load(Ordering::Acquire);
+    loop {
+        let request = {
+            let Ok(mut jobs) = shared.jobs.lock() else {
+                return;
+            };
+            loop {
+                if shutdown() {
+                    jobs.fetchers -= 1;
+                    return;
+                }
+                if jobs.loaded
+                    && let Some(fetch) = jobs.fetch.take()
+                {
+                    break fetch;
+                }
+                jobs.idle += 1;
+                jobs = match shared.ready.wait(jobs) {
+                    Ok(jobs) => jobs,
+                    Err(_) => return,
+                };
+                jobs.idle -= 1;
+            }
+        };
+        run_fetch(shared, &provider, request, &shutdown);
+    }
+}
+
+fn run_fetch(
+    shared: &Shared,
+    provider: &Result<Provider, Error>,
+    request: Fetch,
+    shutdown: &impl Fn() -> bool,
+) {
+    let stop = || {
+        shutdown()
+            || shared.latest.load(Ordering::Acquire) != request.id
+            || request.cancel.load(Ordering::Acquire)
+    };
+    if stop() {
+        return;
+    }
+    let owner = request.vk.as_ref().map(|vk| vk.owner);
+    let cached = shared.cache.lock().ok().and_then(|mut cache| {
+        let index = cache.iter().position(|(query, at, _, account)| {
+            !request.fresh
+                && query == &request.query
+                && *account == owner
+                && at.elapsed().as_secs() < 900
+        })?;
+        let entry = cache.remove(index)?;
+        let lyrics = entry.2.clone();
+        cache.push_back(entry);
+        Some(lyrics)
+    });
+    let result = if let Some(lyrics) = cached {
+        Ok(lyrics)
+    } else {
+        // The settings as they are when the search starts: a change cancels
+        // it and starts another.
+        let config = shared
+            .config
+            .lock()
+            .ok()
+            .and_then(|config| config.clone())
+            .unwrap_or(Err(Error::Storage));
+        match (provider, config) {
+            (Ok(provider), Ok(mut config)) => {
+                let result =
+                    resolve_sources(config.source, config.status().fallbacks, &stop, |source| {
+                        fetch_source(
+                            provider,
+                            &mut config,
+                            source,
+                            &request,
+                            &stop,
+                            shutdown,
+                            &|learned| shared.persist(learned),
+                        )
+                    });
+                config.user_token.zeroize();
+                if let Some(status) = shared.status() {
+                    shared.send(Event::Settings {
+                        result: status,
+                        completed: false,
+                    });
+                }
+                result
+            }
+            (Err(error), _) => Err(*error),
+            (_, Err(error)) => Err(error),
+        }
+    };
+    if stop() {
+        return;
+    }
+    if let Ok(lyrics) = &result
+        && let Ok(mut cache) = shared.cache.lock()
+    {
+        cache.retain(|(query, _, _, account)| query != &request.query || *account != owner);
+        cache.push_back((request.query.clone(), Instant::now(), lyrics.clone(), owner));
+        while cache.len() > 32 {
+            cache.pop_front();
+        }
+    }
+    let displayed = result.as_ref().ok().cloned();
+    shared.send(Event::Lyrics {
+        id: request.id,
+        query: request.query,
+        result,
+    });
+    if let (Ok(provider), Some(lyrics)) = (provider, displayed) {
+        provider.record_display(&lyrics, &stop);
     }
 }
 
@@ -348,12 +486,15 @@ fn fetch_source(
     request: &Fetch,
     canceled: &impl Fn() -> bool,
     shutdown: &impl Fn() -> bool,
+    persist: &impl Fn(&store::Config) -> Result<(), Error>,
 ) -> Result<Arc<Lyrics>, Error> {
     if canceled() {
         return Err(Error::Canceled);
     }
     let started = Instant::now();
-    let result = fetch_source_now(provider, config, source, request, canceled, shutdown);
+    let result = fetch_source_now(
+        provider, config, source, request, canceled, shutdown, persist,
+    );
     if crate::diagnostics::enabled() {
         let outcome = match &result {
             Ok(lyrics) if lyrics.instrumental => "instrumental".into(),
@@ -379,6 +520,7 @@ fn fetch_source_now(
     request: &Fetch,
     canceled: &impl Fn() -> bool,
     shutdown: &impl Fn() -> bool,
+    persist: &impl Fn(&store::Config) -> Result<(), Error>,
 ) -> Result<Arc<Lyrics>, Error> {
     let now = store::now();
     let retry = match source {
@@ -392,7 +534,7 @@ fn fetch_source_now(
         return Err(Error::RateLimited(retry - now));
     }
     let result = match source {
-        Source::Musixmatch => prepare(provider, config, shutdown).and_then(|()| {
+        Source::Musixmatch => prepare(provider, config, shutdown, persist).and_then(|()| {
             let delays: &[Duration] = if cfg!(test) {
                 &[]
             } else {
@@ -436,7 +578,7 @@ fn fetch_source_now(
             *slot = now + wait;
         }
         if wait > 0 || error == Error::Auth {
-            let _ = store::save(config);
+            let _ = persist(config);
         }
     }
     result
@@ -483,6 +625,7 @@ fn generate(
     provider: &Provider,
     config: &mut store::Config,
     canceled: &impl Fn() -> bool,
+    persist: &impl Fn(&store::Config) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let now = store::now();
     let next = config.token_retry_after.max(config.anonymous_retry_after);
@@ -490,7 +633,7 @@ fn generate(
         return Err(Error::RateLimited(next - now));
     }
     config.token_retry_after = now + 300;
-    store::save(config)?;
+    persist(config)?;
     let token = provider.token(canceled)?;
     if canceled() {
         return Err(Error::Canceled);
@@ -501,7 +644,7 @@ fn generate(
     candidate.token_app_id = super::APP_ID.into();
     candidate.token_created = now;
     candidate.token_rejected = false;
-    store::save(&candidate)?;
+    persist(&candidate)?;
     *config = candidate;
     Ok(())
 }
@@ -510,6 +653,7 @@ fn prepare(
     provider: &Provider,
     config: &mut store::Config,
     canceled: &impl Fn() -> bool,
+    persist: &impl Fn(&store::Config) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let now = store::now();
     let retry = config.anonymous_retry_after;
@@ -519,7 +663,7 @@ fn prepare(
     if config.token_rejected {
         Err(Error::Auth)
     } else if !config.has_current_token() {
-        generate(provider, config, canceled)
+        generate(provider, config, canceled, persist)
     } else {
         Ok(())
     }
@@ -546,7 +690,7 @@ fn configure(
             *config = candidate;
         }
         ConfigAction::Generate => {
-            generate(provider, config, canceled)?;
+            generate(provider, config, canceled, &store::save)?;
         }
     }
     Ok(config.status())
@@ -782,16 +926,23 @@ mod tests {
     }
     #[test]
     fn rapid_track_changes_keep_only_the_latest_fetch_and_configuration_cancels_old_work() {
-        let jobs = Arc::new(Mutex::new(Jobs::default()));
         let (wake, _receive) = mpsc::sync_channel(1);
-        let (_reply, replies) = mpsc::channel();
+        let (reply, replies) = mpsc::channel();
+        let shared = Arc::new(Shared {
+            jobs: Mutex::new(Jobs::default()),
+            ready: Condvar::new(),
+            config: Mutex::new(None),
+            cache: Mutex::new(VecDeque::new()),
+            latest: AtomicU64::new(0),
+            canceled: AtomicBool::new(false),
+            reply: Mutex::new(reply),
+            repaint: RepaintTarget::default(),
+        });
+        let jobs = &shared.jobs;
         let service = Service {
-            jobs: jobs.clone(),
+            shared: shared.clone(),
             wake,
             replies,
-            latest: Arc::new(AtomicU64::new(0)),
-            canceled: Arc::new(AtomicBool::new(false)),
-            repaint: RepaintTarget::default(),
         };
         let mut query = Query {
             key: (42, 1),
@@ -819,6 +970,51 @@ mod tests {
         ));
     }
     #[test]
+    fn a_search_stuck_on_its_source_holds_up_neither_settings_nor_the_next_search() {
+        let service = Service::new(&eframe::egui::Context::default()).unwrap();
+        let wait = |until: &dyn Fn(&Event) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                while let Some(event) = service.poll() {
+                    if until(&event) {
+                        return true;
+                    }
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            false
+        };
+        assert!(wait(&|event| matches!(
+            event,
+            Event::Settings {
+                completed: false,
+                ..
+            }
+        )));
+        // A fetch thread busy with a source that does not answer.
+        service.shared.jobs.lock().unwrap().fetchers += 1;
+        service.configure(ConfigAction::Source(Source::Genius));
+        assert!(wait(&|event| matches!(
+            event,
+            Event::Settings { result: Ok(status), completed: true } if status.source == Source::Genius
+        )));
+        let query = Query {
+            key: (42, 1),
+            title: "Synthetic".into(),
+            artist: "Test".into(),
+            artists: "Test".into(),
+            album: String::new(),
+            duration: 180,
+            speed_variant: false,
+        };
+        let id = service.fetch(query, None);
+        assert!(wait(
+            &|event| matches!(event, Event::Lyrics { id: answered, .. } if *answered == id)
+        ));
+        // Another thread took it; the stuck one was not waited for.
+        assert_eq!(service.shared.jobs.lock().unwrap().fetchers, 2);
+    }
+    #[test]
     fn generation_and_credentials_respect_backoff_without_rotating_tokens_or_exposing_secrets() {
         let provider = Provider::new().unwrap();
         let mut config = store::Config::default();
@@ -826,19 +1022,22 @@ mod tests {
         config.token_app_id = super::super::APP_ID.into();
         config.token_retry_after = store::now() + 300;
         assert!(matches!(
-            generate(&provider, &mut config, &|| false),
+            generate(&provider, &mut config, &|| false, &|_| Ok(())),
             Err(Error::RateLimited(_))
         ));
         assert_eq!(config.user_token, "synthetic-current-token");
         // Moving away from the retired API must not reset an existing quota.
         config.token_app_id.clear();
         assert!(matches!(
-            prepare(&provider, &mut config, &|| false),
+            prepare(&provider, &mut config, &|| false, &|_| Ok(())),
             Err(Error::RateLimited(_))
         ));
         assert_eq!(config.user_token, "synthetic-current-token");
         config.token_rejected = true;
-        assert_eq!(prepare(&provider, &mut config, &|| false), Err(Error::Auth));
+        assert_eq!(
+            prepare(&provider, &mut config, &|| false, &|_| Ok(())),
+            Err(Error::Auth)
+        );
         let public = format!("{:?}", config.status());
         assert!(!public.contains("synthetic"));
         assert_eq!(config.user_token, "synthetic-current-token");

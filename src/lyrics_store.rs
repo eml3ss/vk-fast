@@ -103,6 +103,27 @@ pub(super) struct Config {
     #[serde(default)]
     pub token_rejected: bool,
 }
+impl Config {
+    /// Takes what a search learned — pauses after refusals and the
+    /// Musixmatch token — and keeps the choices made here (source,
+    /// fallbacks), which may have changed while it ran.
+    pub(super) fn adopt_service_state(&mut self, learned: &Config) {
+        self.genius_retry_after = learned.genius_retry_after;
+        self.lrclib_retry_after = learned.lrclib_retry_after;
+        self.netease_retry_after = learned.netease_retry_after;
+        self.vk_retry_after = learned.vk_retry_after;
+        self.anonymous_retry_after = learned.anonymous_retry_after;
+        self.token_retry_after = learned.token_retry_after;
+        if self.user_token != learned.user_token {
+            self.user_token.zeroize();
+            self.user_token = learned.user_token.clone();
+        }
+        self.token_app_id = learned.token_app_id.clone();
+        self.token_created = learned.token_created;
+        self.token_rejected = learned.token_rejected;
+    }
+}
+
 fn genius_fallback_default() -> bool {
     true
 }
@@ -382,6 +403,24 @@ pub(super) fn save(config: &Config) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn what_a_search_learned_keeps_the_source_chosen_while_it_ran() {
+        let mut now = Config::default();
+        now.source = Source::Genius;
+        now.fallback_to_lrclib = false;
+        let mut learned = Config::default();
+        learned.source = Source::Musixmatch;
+        learned.anonymous_retry_after = 1234;
+        learned.user_token = "synthetic-new-token".into();
+        learned.token_rejected = true;
+        now.adopt_service_state(&learned);
+        assert_eq!(now.source, Source::Genius);
+        assert!(!now.fallback_to_lrclib);
+        assert_eq!(now.anonymous_retry_after, 1234);
+        assert_eq!(now.user_token, "synthetic-new-token");
+        assert!(now.token_rejected);
+    }
+
     #[test]
     fn legacy_and_placeholder_tokens_are_not_reported_as_ready() {
         let mut config: Config =
