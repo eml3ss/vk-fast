@@ -8276,8 +8276,14 @@ impl MusicApp {
             self.detail_error = None;
             return;
         };
+        // An artist page left before its discography finished (its request
+        // dropped for the next page's) is loaded again: kept as it was, its
+        // discography would spin for ever.
+        let complete = self.details.get(&key).is_some_and(
+            |page| !matches!(page.as_ref(), DetailPage::Artist(artist) if artist.releases_pending),
+        );
         if !reload
-            && (self.details.contains_key(&key)
+            && (complete
                 || self
                     .detail_request
                     .as_ref()
@@ -8462,6 +8468,15 @@ impl MusicApp {
             }
             Err(WebAudioError::Canceled) => {}
             Err(error) => {
+                // Failed after part of an artist page came: its discography
+                // stops loading, with the error and its Retry.
+                if let Some(cached) = self.details.get_mut(&key)
+                    && let DetailPage::Artist(artist) = Arc::make_mut(cached)
+                    && artist.releases_pending
+                {
+                    artist.releases_pending = false;
+                    artist.releases_error.get_or_insert(error.clone());
+                }
                 let query = if self.settings_open {
                     None
                 } else {
@@ -22080,6 +22095,42 @@ mod tests {
             related: Vec::new(),
             featuring: Vec::new(),
         })
+    }
+
+    #[test]
+    fn an_artist_page_left_before_its_discography_finished_loads_again() {
+        let ctx = egui::Context::default();
+        let mut app = search_test_app(&ctx);
+        let artist = ArtistRef {
+            id: "artist-7".into(),
+            name: "Synthetic Artist".into(),
+        };
+        app.navigate_music(&ctx, MusicPage::Artist(artist.clone()));
+        let key = app.page.data_key().unwrap();
+        for (pending, loads) in [(true, true), (false, false)] {
+            app.details.insert(
+                key.clone(),
+                Arc::new(artist_test_page(artist.clone(), pending)),
+            );
+            app.detail_request = None;
+            // Stands for a request under way: only a new one clears it.
+            app.detail_error = Some(WebAudioError::Network);
+            app.ensure_detail(&ctx, false);
+            assert_eq!(app.detail_error.is_none(), loads, "pending {pending}");
+        }
+        // A request failing after part of the page came stops its spinner.
+        app.details.insert(
+            key.clone(),
+            Arc::new(artist_test_page(artist.clone(), true)),
+        );
+        let detail = app.page.detail_key().unwrap();
+        detail_test_error(&mut app, 42, detail, WebAudioError::Network);
+        app.poll_detail(&ctx);
+        assert!(matches!(
+            app.details.get(&key).map(|page| page.as_ref()),
+            Some(DetailPage::Artist(page))
+                if !page.releases_pending && page.releases_error == Some(WebAudioError::Network)
+        ));
     }
 
     #[test]
