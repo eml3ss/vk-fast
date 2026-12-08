@@ -1,4 +1,4 @@
-//! Music files from a folder on this computer, shown as the "Local files"
+//! Music files from a folder on this computer, shown as the "Local tracks"
 //! playlist in the sidebar library and played like any other track.
 //!
 //! A scan walks the chosen folder on a worker thread, reads each audio

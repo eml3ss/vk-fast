@@ -1653,7 +1653,7 @@ fn controls(
                 action = Some(mix);
             }
         }
-        // Local files have no link: their button opens the folder instead.
+        // Local tracks have no link: their button opens the folder instead.
         if local {
             let label = language.text("Открыть папку", "Open folder");
             if square_button(ui, Icon::Folder, label, true).clicked() {

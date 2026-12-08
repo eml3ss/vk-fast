@@ -1,8 +1,8 @@
 //! Local music in the app: the switch and the folder in the settings, the
-//! scanner's updates, and «Локальные файлы», a playlist of the tracks found
+//! scanner's updates, and «Локальные треки», a playlist of the tracks found
 //! in the folder, among the sidebar's collections. The folder is scanned
 //! again only when the system reports a change in it
-//! (`local_music::Library`); paths never reach the log. Local files can be
+//! (`local_music::Library`); paths never reach the log. Local tracks can be
 //! saved to My music on this computer: they stand above VK's tracks there.
 use super::*;
 use std::path::PathBuf;
@@ -36,7 +36,7 @@ pub(super) struct LocalMusic {
     /// subtitle they were made with (`refresh_local_sidebar`).
     pub(super) sidebar: Option<(String, Vec<crate::playlist_ui::PlaylistItem>)>,
     pub(super) sidebar_dirty: bool,
-    /// Local files saved to My music, newest first, and the same as a set.
+    /// Local tracks saved to My music, newest first, and the same as a set.
     pub(super) likes: Vec<crate::local_music::Like>,
     liked: HashSet<(i64, i64)>,
     likes_revision: u64,
@@ -137,7 +137,7 @@ impl MusicApp {
         self.local.editor = Some(CoverEditor {
             name: self
                 .language
-                .text("Локальные файлы", "Local files")
+                .text("Локальные треки", "Local tracks")
                 .to_owned(),
             ..CoverEditor::default()
         });
@@ -861,8 +861,8 @@ impl MusicApp {
         }
         ui.label(
             RichText::new(language.text(
-                "Треки из папки на этом компьютере — плейлист «Локальные файлы» в библиотеке. Папка проверяется снова, только когда в ней что-то меняется.",
-                "Tracks from a folder on this computer, as the Local files playlist in your library. The folder is looked at again only when something in it changes.",
+                "Треки из папки на этом компьютере — плейлист «Локальные треки» в библиотеке. Папка проверяется снова, только когда в ней что-то меняется.",
+                "Tracks from a folder on this computer, as the Local tracks playlist in your library. The folder is looked at again only when something in it changes.",
             ))
             .small()
             .color(theme::muted()),
@@ -911,7 +911,7 @@ impl MusicApp {
         }
     }
 
-    /// «Локальные файлы»: a playlist's header and its track list.
+    /// «Локальные треки»: a playlist's header and its track list.
     pub(super) fn local_files_content(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let language = self.language;
@@ -976,7 +976,7 @@ impl MusicApp {
                     detail_ui::AlbumView {
                         cover_key: None,
                         language,
-                        title: language.text("Локальные файлы", "Local files"),
+                        title: language.text("Локальные треки", "Local tracks"),
                         artists: &[],
                         creator: None,
                         image_url: cover_url.as_deref(),

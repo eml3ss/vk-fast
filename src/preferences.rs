@@ -949,7 +949,7 @@ pub fn save_blocked_artists(blocked: &crate::blocked_artists::Blocked) -> io::Re
     save_blocked_artists_at(&blocked_artists_path()?, blocked)
 }
 
-/// Local files saved to My music (`local_music_app`), newest first, beside
+/// Local tracks saved to My music (`local_music_app`), newest first, beside
 /// the preferences: keys only, made from the files' paths.
 const LOCAL_LIKES_BYTES: u64 = 1024 * 1024;
 const LOCAL_LIKES_MAX: usize = 20_000;

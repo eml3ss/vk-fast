@@ -29,7 +29,7 @@ pub fn local_item(
         reference: AlbumRef {
             id: LOCAL_FILES.1,
             owner_id: LOCAL_FILES.0,
-            title: language.text("Локальные файлы", "Local files").to_owned(),
+            title: language.text("Локальные треки", "Local tracks").to_owned(),
             access_key: None,
             cover_url,
         },

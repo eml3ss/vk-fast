@@ -97,7 +97,7 @@ fn the_local_files_page_is_a_playlist_whose_tracks_play_without_vk() {
     // The album column shows the file's tag.
     assert!(shown.iter().any(|shown| shown == "Synthetic album"));
     // Without VK the sidebar still leads to the page.
-    assert!(account_ui_text_rect(&output, "Local files").is_some());
+    assert!(account_ui_text_rect(&output, "Local tracks").is_some());
     assert_eq!(app.view_tracks().len(), 2);
 
     let key = tracks[1].key();

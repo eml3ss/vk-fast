@@ -8109,7 +8109,7 @@ impl MusicApp {
         let mut unique = HashSet::new();
         let keys: Vec<_> = keys
             .into_iter()
-            // Local files are not VK's to describe.
+            // Local tracks are not VK's to describe.
             .filter(|key| {
                 !crate::local_music::is_local_key(*key)
                     && !self.metadata_attempted.contains(key)
@@ -9830,7 +9830,7 @@ impl MusicApp {
                 && Self::nav_item(
                     ui,
                     Icon::Folder,
-                    language.text("Локальные файлы", "Local files"),
+                    language.text("Локальные треки", "Local tracks"),
                     self.page == MusicPage::LocalFiles,
                 )
                 .clicked()
