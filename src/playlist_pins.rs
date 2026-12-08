@@ -40,7 +40,10 @@ fn normalized(keys: &[(i64, i64)], max_keys: usize) -> io::Result<Vec<(i64, i64)
     let mut seen = HashSet::with_capacity(keys.len());
     let mut result = Vec::with_capacity(keys.len());
     for &(owner, id) in keys {
-        if owner == 0 || owner.checked_abs().is_none() || id <= 0 {
+        // The local files' row is pinned and ordered by its own key.
+        if (owner, id) != crate::playlist_ui::LOCAL_FILES
+            && (owner == 0 || owner.checked_abs().is_none() || id <= 0)
+        {
             return Err(invalid());
         }
         if seen.insert((owner, id)) {
@@ -317,6 +320,17 @@ mod tests {
         let limit: Vec<_> = (1..=MAX_KEYS as i64).map(|id| (-9, id)).collect();
         save_to(&first, 42, &limit).unwrap();
         assert_eq!(load_from(&first, 42).unwrap(), limit);
+    }
+
+    #[test]
+    fn the_local_files_row_is_pinned_by_its_own_key_and_no_other_zero_key_is() {
+        let directory = Directory::new();
+        let path = directory.path(42);
+        let local = crate::playlist_ui::LOCAL_FILES;
+        save_to(&path, 42, &[(42, 2), local]).unwrap();
+        assert_eq!(load_from(&path, 42).unwrap(), [(42, 2), local]);
+        assert!(save_to(&path, 42, &[(0, 1)]).is_err());
+        assert!(save_to(&path, 42, &[(42, 0)]).is_err());
     }
 
     #[test]

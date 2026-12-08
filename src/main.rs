@@ -40,6 +40,7 @@ mod image_menu;
 mod keybinds;
 mod library_cache;
 mod link_router;
+mod local_music;
 mod loudness;
 mod lyrics;
 mod lyrics_ui;

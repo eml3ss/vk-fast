@@ -261,57 +261,27 @@ impl Player {
         }
     }
     pub fn play(&mut self, url: String, duration: u32, offset: f64) {
-        self.play_source(
-            Source {
-                url: Some(Zeroizing::new(url)),
-                duration,
-                key: None,
-                store: None,
-                gain: Arc::default(),
-            },
-            offset,
-        );
+        self.play_source(Source::new(Some(url), duration, None), offset);
     }
     pub fn play_cached(&mut self, key: CacheKey, url: Option<String>, offset: f64) {
-        self.play_source(
-            Source {
-                url: url.map(Zeroizing::new),
-                duration: key.duration,
-                key: Some(key),
-                store: None,
-                gain: Arc::default(),
-            },
-            offset,
-        );
+        self.play_source(Source::new(url, key.duration, Some(key)), offset);
     }
 
     /// Starts the next track while the playing one fades out over
     /// `seconds`: the new one only starts loading now, and the old one fades
     /// once the new one is heard (sooner if it ends first).
     pub fn crossfade_cached(&mut self, key: CacheKey, url: Option<String>, seconds: f32) {
-        self.play_source_with(
-            Source {
-                url: url.map(Zeroizing::new),
-                duration: key.duration,
-                key: Some(key),
-                store: None,
-                gain: Arc::default(),
-            },
-            0.0,
-            seconds,
-        );
+        self.play_source_with(Source::new(url, key.duration, Some(key)), 0.0, seconds);
     }
 
     /// Opens the next track paused and decodes its first seconds, so the
     /// crossfade into it (`crossfade_cached` with the same key) starts at once.
     pub fn preload_cached(&mut self, key: CacheKey, url: Option<String>) {
-        self.send(Command::Preload(Some(Source {
-            url: url.map(Zeroizing::new),
-            duration: key.duration,
-            key: Some(key),
-            store: None,
-            gain: Arc::default(),
-        })));
+        self.send(Command::Preload(Some(Source::new(
+            url,
+            key.duration,
+            Some(key),
+        ))));
     }
 
     /// Drops a preloaded next track.
@@ -481,18 +451,41 @@ struct Source {
     store: Option<MediaStore>,
     /// The track's normalization level, the same through its seeks.
     gain: Arc<crate::loudness::TrackGain>,
+    /// A file on this computer (`local_music`): played from disk as it is,
+    /// with no cache, download or loudness measure.
+    file: Option<std::path::PathBuf>,
+}
+impl Source {
+    /// A track's audio at `url`; a local file's link (`local_music`) plays
+    /// that file.
+    fn new(url: Option<String>, duration: u32, key: Option<CacheKey>) -> Self {
+        let file = url.as_deref().and_then(crate::local_music::file_of);
+        Self {
+            url: url.filter(|_| file.is_none()).map(Zeroizing::new),
+            duration,
+            key,
+            store: None,
+            gain: Arc::default(),
+            file,
+        }
+    }
 }
 /// Give `source` its normalization level: the measured one when known, a
 /// careful one until measured, none when normalization is off.
 fn prepare_gain(mut source: Source, output: &Output) -> Source {
-    source.gain = Arc::new(match (&output.levels, source.key) {
-        (Some(levels), Some(key)) if output.normalize.load(Ordering::Relaxed) => {
-            crate::loudness::TrackGain::new(
-                levels
-                    .get(key)
-                    .map_or(crate::loudness::FALLBACK_DB, |level| level.gain_db()),
-            )
-        }
+    let normalize = output.normalize.load(Ordering::Relaxed);
+    source.gain = Arc::new(match (&output.levels, source.key, &source.file) {
+        // A local file's level is kept by the file itself, not by a VK key.
+        (Some(levels), _, Some(path)) if normalize => crate::loudness::TrackGain::new(
+            crate::loudness::file_id(path)
+                .and_then(|id| levels.get_file(&id))
+                .map_or(crate::loudness::FALLBACK_DB, |level| level.gain_db()),
+        ),
+        (Some(levels), Some(key), None) if normalize => crate::loudness::TrackGain::new(
+            levels
+                .get(key)
+                .map_or(crate::loudness::FALLBACK_DB, |level| level.gain_db()),
+        ),
         _ => crate::loudness::TrackGain::unity(),
     });
     source
@@ -500,7 +493,7 @@ fn prepare_gain(mut source: Source, output: &Output) -> Source {
 /// Give `source` its original-file store when it is a plain file: a link
 /// that is not an HLS playlist, or, without a link, a file stored whole.
 fn attach_store(mut source: Source, cache: Option<&AudioCache>) -> Source {
-    let (Some(cache), Some(key)) = (cache, source.key) else {
+    let (Some(cache), Some(key), None) = (cache, source.key, &source.file) else {
         return source;
     };
     let store = MediaStore::new(cache.clone(), key);
@@ -931,6 +924,10 @@ impl CacheBinding {
     }
 }
 fn binding(source: &Source, cache: Option<&AudioCache>) -> Option<CacheBinding> {
+    // A local file is on disk already: no decoded copy of it is kept.
+    if source.file.is_some() {
+        return None;
+    }
     Some(CacheBinding {
         cache: cache?.clone(),
         key: source.key?,
@@ -1204,7 +1201,7 @@ fn pump_mode(
             }
         }
         let url = source.url.as_deref();
-        if source.store.is_none() && url.is_none() {
+        if source.store.is_none() && url.is_none() && source.file.is_none() {
             return Err(PlaybackError::CacheMiss);
         }
         if url.is_some_and(|url| !valid_url(url)) {
@@ -1225,6 +1222,11 @@ fn pump_mode(
             source.duration,
         );
         let stream = match (&source.store, url) {
+            // A file on this computer.
+            _ if source.file.is_some() => source.file.as_deref().map_or_else(
+                || Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+                |path| crate::media_decoder::open_file(path, frame_time(frame)),
+            ),
             // The original file: from disk where stored, from VK otherwise.
             (Some(store), url) => crate::media_decoder::open_stored(
                 url.map(String::as_str),
@@ -1941,6 +1943,7 @@ fn start(
     if bytes.is_empty()
         && source.url.is_none()
         && source.store.is_none()
+        && source.file.is_none()
         && cache
             .as_ref()
             .and_then(CacheBinding::complete)
@@ -1948,16 +1951,25 @@ fn start(
     {
         return Err(PlaybackError::CacheMiss);
     }
-    let loudness = match (&output.levels, source.key, &source.store) {
-        (Some(levels), Some(key), Some(store)) if output.normalize.load(Ordering::Relaxed) => {
-            crate::loudness::Job::start(
-                levels.clone(),
-                key,
-                source.url.clone(),
-                store.clone(),
-                source.gain.clone(),
-            )
+    let normalize = output.normalize.load(Ordering::Relaxed);
+    let loudness = match (&output.levels, source.key, &source.store, &source.file) {
+        (Some(levels), _, _, Some(path)) if normalize => {
+            crate::loudness::file_id(path).and_then(|id| {
+                crate::loudness::Job::start_file(
+                    levels.clone(),
+                    id,
+                    path.clone(),
+                    source.gain.clone(),
+                )
+            })
         }
+        (Some(levels), Some(key), Some(store), None) if normalize => crate::loudness::Job::start(
+            levels.clone(),
+            key,
+            source.url.clone(),
+            store.clone(),
+            source.gain.clone(),
+        ),
         _ => None,
     };
     let pcm = Arc::new(Pcm {
@@ -3178,6 +3190,7 @@ mod tests {
             key: Some(key),
             store: None,
             gain: Arc::default(),
+            file: None,
         };
         let pcm = pcm(2);
         let control = Control::default();
@@ -3216,6 +3229,7 @@ mod tests {
             key: Some(key),
             store: None,
             gain: Arc::default(),
+            file: None,
         };
         let pcm = pcm(2);
         let control = Control::default();
@@ -3329,6 +3343,7 @@ mod tests {
             key: Some(key),
             store: None,
             gain: Arc::default(),
+            file: None,
         };
         (
             source,
@@ -3710,6 +3725,7 @@ mod tests {
             key: Some(key),
             store: None,
             gain: Arc::default(),
+            file: None,
         };
         let mp3 = attach_store(
             source(Some("https://cs.example.test/audios/a.mp3?extra=1")),

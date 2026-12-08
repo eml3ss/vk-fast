@@ -320,8 +320,9 @@ impl CoverCache {
         if self.entries.len() >= MAX_ENTRIES && !self.evict_oldest(false, false) {
             return;
         }
-        let valid =
-            key.url.len() <= 16_384 && Url::parse(&key.url).is_ok_and(|url| valid_url(&url));
+        let valid = key.url.len() <= 16_384
+            && Url::parse(&key.url)
+                .is_ok_and(|url| valid_url(&url) || crate::local_music::cover_allowed(&url));
         let state = if valid {
             match &self.jobs {
                 Some(jobs) => match jobs.try_send(Job {
@@ -903,15 +904,19 @@ fn worker(
             break;
         }
         let started = std::time::Instant::now();
-        let loaded = load_cover_traced(&disk, &job.key.url, job.key.edge, || {
-            fetch_traced(
-                client.as_ref().ok_or("no HTTP client")?,
-                // A found cover is fetched at about the size it is shown;
-                // the cache still keys it by its own address.
-                &crate::cover_lookup::sized(&job.key.url, job.key.edge),
-                job.key.edge,
-            )
-        });
+        let loaded = if let Some(local) = local_cover(&job.key.url, job.key.edge) {
+            local
+        } else {
+            load_cover_traced(&disk, &job.key.url, job.key.edge, || {
+                fetch_traced(
+                    client.as_ref().ok_or("no HTTP client")?,
+                    // A found cover is fetched at about the size it is shown;
+                    // the cache still keys it by its own address.
+                    &crate::cover_lookup::sized(&job.key.url, job.key.edge),
+                    job.key.edge,
+                )
+            })
+        };
         let ms = started.elapsed().as_millis();
         let what = kind(job.key.edge);
         if job.preload {
@@ -1092,6 +1097,29 @@ pub(crate) fn check(value: &str) -> bool {
 
 pub(crate) fn fetch(client: &Client, value: &str) -> Result<ColorImage, ()> {
     fetch_sized(client, value, TEXTURE_SIZE)
+}
+
+/// A local file's cover, which the scan already copied into the cache: it
+/// is read straight from there, not kept a second time. `None` for any
+/// other address.
+fn local_cover(value: &str, edge: u32) -> Option<Result<(ColorImage, Loaded), String>> {
+    let url = Url::parse(value).ok()?;
+    if !crate::local_music::cover_allowed(&url) {
+        return None;
+    }
+    let limit = if edge > TEXTURE_SIZE {
+        MAX_HIGH_RES_BODY
+    } else {
+        MAX_BODY
+    };
+    Some(
+        crate::local_music::read_cover(&url, limit)
+            .ok_or_else(|| "local cover unreadable".to_owned())
+            .and_then(|bytes| {
+                decode_sized(&bytes, edge).map_err(|()| "not a picture it can read".to_owned())
+            })
+            .map(|image| (image, Loaded::Disk)),
+    )
 }
 
 fn fetch_sized(client: &Client, value: &str, edge: u32) -> Result<ColorImage, ()> {

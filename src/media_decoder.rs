@@ -119,6 +119,31 @@ pub fn open_stored(
             canceled: cancellation.0.clone(),
             pipeline: None,
             store,
+            file: None,
+            bitrate: bitrate.clone(),
+            plain_file: plain_file.clone(),
+        }),
+        cancellation,
+        bitrate,
+        plain_file,
+    })
+}
+/// Decode a file on this computer (`local_music`), from `offset` seconds.
+pub fn open_file(path: &std::path::Path, offset: f64) -> io::Result<Stream> {
+    if !offset.is_finite() || offset < 0.0 || !path.is_absolute() {
+        return Err(invalid());
+    }
+    let cancellation = Cancellation::default();
+    let bitrate = Bitrate::default();
+    let plain_file = PlainFile::default();
+    Ok(Stream {
+        reader: Box::new(Lazy {
+            url: None,
+            offset,
+            canceled: cancellation.0.clone(),
+            pipeline: None,
+            store: None,
+            file: Some(path.to_path_buf()),
             bitrate: bitrate.clone(),
             plain_file: plain_file.clone(),
         }),
@@ -197,6 +222,21 @@ pub fn decode_stored(
 ) -> io::Result<()> {
     let input = source::stored_quietly(store.clone()).ok_or_else(|| invalid())?;
     let mut pipeline = Pipeline::quiet(input, cancellation.0.clone(), None)?;
+    drain(&mut pipeline, &mut each)
+}
+/// Decodes a file on this computer from its start for measuring, with
+/// nothing in the log: the same PCM as `decode_stored`.
+pub fn decode_file(
+    path: &std::path::Path,
+    cancellation: &Cancellation,
+    mut each: impl FnMut(&[f32]),
+) -> io::Result<()> {
+    let input: Box<dyn MediaSource> = Box::new(std::fs::File::open(path)?);
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase);
+    let mut pipeline = Pipeline::quiet(input, cancellation.0.clone(), extension.as_deref())?;
     drain(&mut pipeline, &mut each)
 }
 /// Reads a quiet decode to its end (at most an hour of audio).
@@ -304,6 +344,8 @@ struct Lazy {
     canceled: Arc<AtomicBool>,
     pipeline: Option<Pipeline>,
     store: Option<crate::audio_cache::MediaStore>,
+    /// A file on this computer, opened as it is.
+    file: Option<std::path::PathBuf>,
     bitrate: Bitrate,
     plain_file: PlainFile,
 }
@@ -320,7 +362,14 @@ impl Read for Lazy {
                 .store
                 .clone()
                 .and_then(|store| source::stored(store, self.offset));
-            let (source, origin) = match (stored, &self.url) {
+            let local = match &self.file {
+                Some(path) => {
+                    crate::diagnostics::event("decoder", "source=local file");
+                    Some(Box::new(std::fs::File::open(path)?) as Box<dyn MediaSource>)
+                }
+                None => None,
+            };
+            let (source, origin) = match (local.or(stored), &self.url) {
                 (Some(stored), _) => (stored, 0.0),
                 (None, Some(url)) => {
                     source::open(url, self.offset, self.canceled.clone(), self.store.clone())?

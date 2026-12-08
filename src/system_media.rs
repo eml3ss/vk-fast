@@ -305,6 +305,12 @@ fn direction_sign(direction: SeekDirection) -> f64 {
     }
 }
 
+/// A cover the controls may show: VK's (or a found one) over HTTPS, or a
+/// local file's kept cover. Any other file stays private.
+pub(crate) fn cover_url(value: &str) -> Option<String> {
+    crate::model::valid_cover_url(value).or_else(|| crate::local_music::system_cover(value))
+}
+
 fn normalize(snapshot: &Snapshot) -> Result<Snapshot, Error> {
     let mut snapshot = snapshot.clone();
     if let Some(track) = &mut snapshot.track {
@@ -314,7 +320,7 @@ fn normalize(snapshot: &Snapshot) -> Result<Snapshot, Error> {
         track.cover_url = track
             .cover_url
             .as_deref()
-            .and_then(crate::model::valid_cover_url);
+            .and_then(crate::system_media::cover_url);
         track.duration = track.duration.map(|duration| duration.min(MAX_DURATION));
         snapshot.position = track.duration.map_or(snapshot.position, |duration| {
             snapshot.position.min(duration)

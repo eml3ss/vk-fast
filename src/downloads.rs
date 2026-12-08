@@ -11,13 +11,45 @@ use std::{
 /// may be localized, e.g. "Загрузки"), the shell folder on Windows; the
 /// `Downloads` folder in the home directory where neither says.
 pub fn default_dir() -> PathBuf {
+    user_dir(UserDir::Downloads)
+}
+
+/// A user folder the system names.
+#[derive(Clone, Copy)]
+pub enum UserDir {
+    Downloads,
+    Music,
+}
+
+impl UserDir {
+    #[cfg(any(not(windows), test))]
+    fn xdg_key(self) -> &'static str {
+        match self {
+            Self::Downloads => "XDG_DOWNLOAD_DIR=",
+            Self::Music => "XDG_MUSIC_DIR=",
+        }
+    }
+
+    fn fallback(self) -> &'static str {
+        match self {
+            Self::Downloads => "Downloads",
+            Self::Music => "Music",
+        }
+    }
+}
+
+/// The system's folder for `which`: the XDG user directory on Linux, the
+/// shell folder on Windows; the English-named folder in the home directory
+/// where neither says.
+pub fn user_dir(which: UserDir) -> PathBuf {
     #[cfg(windows)]
     {
-        windows_downloads()
+        windows_user_dir(which)
             .or_else(|| {
-                std::env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join("Downloads"))
+                std::env::var_os("USERPROFILE")
+                    .map(|home| PathBuf::from(home).join(which.fallback()))
             })
-            .unwrap_or_else(|| PathBuf::from("Downloads"))
+            .unwrap_or_else(|| PathBuf::from(which.fallback()))
     }
     #[cfg(not(windows))]
     {
@@ -31,20 +63,20 @@ pub fn default_dir() -> PathBuf {
         config
             .and_then(|config| std::fs::read_to_string(config.join("user-dirs.dirs")).ok())
             .zip(home.clone())
-            .and_then(|(text, home)| xdg_download_dir(&text, &home))
-            .or_else(|| home.map(|home| home.join("Downloads")))
-            .unwrap_or_else(|| PathBuf::from("Downloads"))
+            .and_then(|(text, home)| xdg_user_dir(&text, which, &home))
+            .or_else(|| home.map(|home| home.join(which.fallback())))
+            .unwrap_or_else(|| PathBuf::from(which.fallback()))
     }
 }
 
-/// `XDG_DOWNLOAD_DIR` from a `user-dirs.dirs` file: `"$HOME/…"` or an
-/// absolute path; a bare `$HOME` means no folder of its own.
+/// `which` from a `user-dirs.dirs` file: `"$HOME/…"` or an absolute path; a
+/// bare `$HOME` means no folder of its own.
 #[cfg(any(not(windows), test))]
-fn xdg_download_dir(text: &str, home: &Path) -> Option<PathBuf> {
+fn xdg_user_dir(text: &str, which: UserDir, home: &Path) -> Option<PathBuf> {
     let value = text
         .lines()
         .map(str::trim)
-        .find_map(|line| line.strip_prefix("XDG_DOWNLOAD_DIR="))?;
+        .find_map(|line| line.strip_prefix(which.xdg_key()))?;
     let value = value.trim().trim_matches('"');
     let path = if let Some(rest) = value.strip_prefix("$HOME") {
         let rest = rest.trim_start_matches('/');
@@ -59,14 +91,16 @@ fn xdg_download_dir(text: &str, home: &Path) -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
-fn windows_downloads() -> Option<PathBuf> {
-    // The Downloads known folder as Explorer keeps it, %USERPROFILE% and all.
+fn windows_user_dir(which: UserDir) -> Option<PathBuf> {
+    // The known folder as Explorer keeps it, %USERPROFILE% and all.
     let key = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
         .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders")
         .ok()?;
-    let value: String = key
-        .get_value("{374DE290-123F-4565-9164-39C4925E467B}")
-        .ok()?;
+    let name = match which {
+        UserDir::Downloads => "{374DE290-123F-4565-9164-39C4925E467B}",
+        UserDir::Music => "My Music",
+    };
+    let value: String = key.get_value(name).ok()?;
     let expanded = match std::env::var("USERPROFILE") {
         Ok(home) => value.replace("%USERPROFILE%", &home),
         Err(_) => value,
@@ -351,15 +385,26 @@ mod tests {
     fn the_downloads_folder_follows_the_users_xdg_setting() {
         let home = Path::new("/home/someone");
         let text = "# comment\nXDG_DESKTOP_DIR=\"$HOME/Рабочий стол\"\nXDG_DOWNLOAD_DIR=\"$HOME/Загрузки\"\n";
-        assert_eq!(xdg_download_dir(text, home), Some(home.join("Загрузки")));
+        let downloads = UserDir::Downloads;
         assert_eq!(
-            xdg_download_dir("XDG_DOWNLOAD_DIR=\"/data/dl\"", home),
+            xdg_user_dir(text, downloads, home),
+            Some(home.join("Загрузки"))
+        );
+        assert_eq!(
+            xdg_user_dir("XDG_DOWNLOAD_DIR=\"/data/dl\"", downloads, home),
             Some(PathBuf::from("/data/dl"))
         );
-        assert_eq!(xdg_download_dir("XDG_DOWNLOAD_DIR=\"$HOME/\"", home), None);
         assert_eq!(
-            xdg_download_dir("XDG_MUSIC_DIR=\"$HOME/Music\"", home),
+            xdg_user_dir("XDG_DOWNLOAD_DIR=\"$HOME/\"", downloads, home),
             None
+        );
+        assert_eq!(
+            xdg_user_dir("XDG_MUSIC_DIR=\"$HOME/Music\"", downloads, home),
+            None
+        );
+        assert_eq!(
+            xdg_user_dir("XDG_MUSIC_DIR=\"$HOME/Музыка\"", UserDir::Music, home),
+            Some(home.join("Музыка"))
         );
     }
 

@@ -36,6 +36,8 @@ mod library_app;
 #[cfg(test)]
 #[path = "library_membership_tests.rs"]
 mod library_membership_tests;
+#[path = "local_music_app.rs"]
+mod local_music_app;
 #[path = "lyrics_app.rs"]
 mod lyrics_app;
 #[path = "mix_prepare.rs"]
@@ -450,6 +452,9 @@ enum MusicPage {
     /// An artist's whole discography with every release laid open, opened
     /// by "Open list" beside the artist page's latest releases.
     ArtistDiscography(ArtistRef),
+    /// Tracks from a folder on this computer, a playlist pinned first in
+    /// the sidebar library.
+    LocalFiles,
 }
 
 impl MusicPage {
@@ -1612,6 +1617,8 @@ pub struct MusicApp {
     /// The buttons beside a track in the player and in track lists.
     track_buttons_player: crate::track_buttons::Set,
     track_buttons_lists: crate::track_buttons::Set,
+    /// Tracks from a folder on this computer (`local_music_app`).
+    local: local_music_app::LocalMusic,
     track_buttons_save_failed: bool,
     /// The folder for downloads; empty for the system's Downloads.
     download_dir: String,
@@ -2228,6 +2235,7 @@ impl MusicApp {
             search_history_writer: Default::default(),
             track_buttons_player: track_buttons.0,
             track_buttons_lists: track_buttons.1,
+            local: local_music_app::LocalMusic::load(),
             track_buttons_save_failed: false,
             download_dir,
             download_dir_save_failed: false,
@@ -2837,24 +2845,39 @@ impl MusicApp {
     }
 
     fn restore_playback_resume(&mut self, owner: i64, saved: Option<playback_resume::Snapshot>) {
-        let Some(mut saved) = saved else { return };
+        let Some(saved) = saved else { return };
+        let local = crate::local_music::is_local_key(saved.track.key());
         if self.demo
             || self
                 .session
                 .as_ref()
                 .is_none_or(|session| session.profile.id != owner)
-            || saved.track.id <= 0
-            || saved.track.owner_id == 0
+            || (!local && (saved.track.id <= 0 || saved.track.owner_id == 0))
             || !saved.position.is_finite()
             || saved.position < 0.0
         {
             return;
         }
+        if local {
+            // Known by its key alone: the scanned folder gives the track, now
+            // or once the scan is done (`resume_local_file`).
+            self.local.resume = Some(saved);
+            self.resume_local_file();
+            return;
+        }
+        self.resume_saved(saved);
+    }
+
+    /// Reopens with `saved`: its track paused at its place, and its queue.
+    pub(super) fn resume_saved(&mut self, mut saved: playback_resume::Snapshot) {
         let right_panel = self.right_panel_state();
         self.stop_playback();
         self.restore_right_panel_state(right_panel);
-        // Credentials and stream URLs are always resolved afresh after Play.
-        saved.track.url = None;
+        // Credentials and stream URLs are always resolved afresh after Play;
+        // a local file's link is its path.
+        if !crate::local_music::is_local_key(saved.track.key()) {
+            saved.track.url = None;
+        }
         if let Some(album) = &mut saved.track.album {
             album.access_key = None;
         }
@@ -2949,7 +2972,8 @@ impl MusicApp {
         }
         let owner = self.session.as_ref()?.profile.id;
         let track = self.playing.clone()?;
-        if owner <= 0 || track.id <= 0 || track.owner_id == 0 {
+        let local = crate::local_music::is_local_key(track.key());
+        if owner <= 0 || (!local && (track.id <= 0 || track.owner_id == 0)) {
             return None;
         }
         let position = self
@@ -3024,8 +3048,11 @@ impl MusicApp {
         if self.demo {
             return;
         }
-        let Some(session) = &self.session else {
-            return;
+        // A local file plays without VK.
+        let account_id = match &self.session {
+            Some(session) => session.profile.id,
+            None if crate::local_music::is_local_key(key) => 0,
+            None => return,
         };
         let Some(track) = self.known_track(key) else {
             return;
@@ -3048,7 +3075,7 @@ impl MusicApp {
         self.play_order.sync(&keys, Some(key));
         self.play_order.record_played(key);
         let cache_key = CacheKey {
-            account_id: session.profile.id,
+            account_id,
             owner_id: key.0,
             track_id: key.1,
             duration: track.duration,
@@ -3101,6 +3128,7 @@ impl MusicApp {
             .iter()
             .flat_map(|tracks| tracks.iter())
             .chain(self.library.tracks.iter())
+            .chain(self.local.tracks.iter())
             .chain(self.recent.iter())
             .chain(self.queued_tracks.get(&key))
             .chain(self.playing.iter())
@@ -3140,6 +3168,18 @@ impl MusicApp {
             .name("vk-resolve-audio".into())
             .spawn(move || {
                 let result = (|| {
+                    // A file on this computer plays as it is: no cache, no VK.
+                    if crate::local_music::is_local(&track) {
+                        crate::diagnostics::event("playback", "resolve: local_file");
+                        return match track.url.clone() {
+                            Some(url) => Ok(ResolvedTrack {
+                                track,
+                                url: Some(url),
+                                cache_key,
+                            }),
+                            None => Err(UiError::NoStream),
+                        };
+                    }
                     let complete = cache.as_ref().is_some_and(|cache| {
                         cache
                             .complete_frames(&cache_key)
@@ -3260,6 +3300,7 @@ impl MusicApp {
             MusicPage::ArtistDiscography(artist) => {
                 format!("artist-discography:{}", artist.id)
             }
+            MusicPage::LocalFiles => "local".into(),
         }
     }
 
@@ -3482,6 +3523,11 @@ impl MusicApp {
             | MusicPage::TrackAlbum(..) => {
                 if self.detail_request.is_none() {
                     self.ensure_detail(ctx, true);
+                }
+            }
+            MusicPage::LocalFiles => {
+                if self.local.enabled {
+                    self.restart_local_scan();
                 }
             }
             MusicPage::Search(_) | MusicPage::Recent => {}
@@ -3868,7 +3914,10 @@ impl MusicApp {
                         self.recent.truncate(recent_cache::MAX_RECENT);
                         self.save_recent(ctx);
                         if self.broadcast {
-                            self.send_broadcast(Some(resolved.track.key()));
+                            let key = resolved.track.key();
+                            self.send_broadcast(
+                                Some(key).filter(|key| !crate::local_music::is_local_key(*key)),
+                            );
                         }
                         self.playing_offline = resolved.url.is_none();
                         let position = self.resume_position.take().unwrap_or(0.0);
@@ -5171,6 +5220,7 @@ impl MusicApp {
             }
             // Each release plays as its own queue; the page has no one list.
             MusicPage::ArtistDiscography(_) => &[],
+            MusicPage::LocalFiles => &self.local.tracks,
             MusicPage::Recent => &self.recent,
             MusicPage::Search(query) => self
                 .search
@@ -5197,7 +5247,9 @@ impl MusicApp {
                 .and_then(|key| self.details.get(&key))
                 .map_or(&[], |page| page.tracks()),
             MusicPage::Library if self.library_tail_mode() => &self.library_tail,
-            MusicPage::Home | MusicPage::Library => &self.library.tracks,
+            // Saved local files stand above VK's tracks.
+            MusicPage::Library => self.local_library_view().unwrap_or(&self.library.tracks),
+            MusicPage::Home => &self.library.tracks,
         }
     }
 
@@ -5238,19 +5290,27 @@ impl MusicApp {
     }
 
     fn prepare_view_queue(&mut self) {
-        let queue = if matches!(
-            self.page,
-            MusicPage::Recent
-                | MusicPage::Search(_)
-                | MusicPage::Collection(_)
-                | MusicPage::Artist(_)
-                | MusicPage::Album(_)
-                | MusicPage::Playlist(_)
-                | MusicPage::Owner(_)
-                | MusicPage::TrackAlbum(_, _)
-                | MusicPage::ArtistLibrary(_)
-                | MusicPage::ArtistPopular(_)
-        ) {
+        self.refresh_library_view();
+        // My music with local files in it plays as its own list, which new
+        // pages of VK's still join (origin `library`).
+        let local_library = self.page == MusicPage::Library
+            && !self.library_tail_mode()
+            && self.local_library_view().is_some();
+        let queue = if local_library
+            || matches!(
+                self.page,
+                MusicPage::Recent
+                    | MusicPage::Search(_)
+                    | MusicPage::Collection(_)
+                    | MusicPage::Artist(_)
+                    | MusicPage::Album(_)
+                    | MusicPage::Playlist(_)
+                    | MusicPage::Owner(_)
+                    | MusicPage::TrackAlbum(_, _)
+                    | MusicPage::ArtistLibrary(_)
+                    | MusicPage::ArtistPopular(_)
+                    | MusicPage::LocalFiles
+            ) {
             Some(self.view_tracks().to_vec())
         } else {
             None
@@ -7437,6 +7497,10 @@ impl MusicApp {
     }
 
     fn track_is_liked(&self, track: &Track) -> bool {
+        // A local file is saved on this computer, not in VK.
+        if crate::local_music::is_local(track) {
+            return self.local_liked(track.key());
+        }
         let Some(session) = &self.session else {
             return false;
         };
@@ -7475,9 +7539,10 @@ impl MusicApp {
                 },
             ),
             !self.demo
-                && self.vk_connected()
-                && self.like_request.is_none()
-                && self.playlist_add_request.is_none(),
+                && (crate::local_music::is_local(track)
+                    || (self.vk_connected()
+                        && self.like_request.is_none()
+                        && self.playlist_add_request.is_none())),
             liked,
             pending,
         );
@@ -7529,7 +7594,11 @@ impl MusicApp {
     /// Mark or unmark VK's "Не нравится" for a track. Like VK's player, a
     /// disliked track that is playing is skipped.
     fn toggle_dislike(&mut self, ctx: &egui::Context, track: &Track) {
-        if self.demo || self.dislike_request.is_some() || !self.vk_connected() {
+        if self.demo
+            || self.dislike_request.is_some()
+            || !self.vk_connected()
+            || crate::local_music::is_local(track)
+        {
             return;
         }
         let Some((owner, client)) = self
@@ -7608,6 +7677,10 @@ impl MusicApp {
     }
 
     fn toggle_like(&mut self, ctx: &egui::Context, source: Track) {
+        if crate::local_music::is_local(&source) {
+            self.toggle_local_like(ctx, &source);
+            return;
+        }
         if self.demo
             || self.like_request.is_some()
             || self.playlist_add_request.is_some()
@@ -8036,7 +8109,12 @@ impl MusicApp {
         let mut unique = HashSet::new();
         let keys: Vec<_> = keys
             .into_iter()
-            .filter(|key| !self.metadata_attempted.contains(key) && unique.insert(*key))
+            // Local files are not VK's to describe.
+            .filter(|key| {
+                !crate::local_music::is_local_key(*key)
+                    && !self.metadata_attempted.contains(key)
+                    && unique.insert(*key)
+            })
             .take(100)
             .collect();
         if keys.is_empty() {
@@ -9723,6 +9801,7 @@ impl MusicApp {
                     | MusicPage::Playlist(_)
                     | MusicPage::Album(_)
                     | MusicPage::Artist(_)
+                    | MusicPage::LocalFiles
             ),
         )
         .clicked()
@@ -9754,6 +9833,18 @@ impl MusicApp {
             .as_ref()
             .is_none_or(|session| session.music.is_none())
         {
+            // Without VK there is no library list: local files stand alone.
+            if self.local.enabled
+                && Self::nav_item(
+                    ui,
+                    Icon::Folder,
+                    language.text("Локальные файлы", "Local files"),
+                    self.page == MusicPage::LocalFiles,
+                )
+                .clicked()
+            {
+                open = Some(MusicPage::LocalFiles);
+            }
             return open;
         }
         ui.add_space(12.0);
@@ -9767,17 +9858,19 @@ impl MusicApp {
             egui::Stroke::new(1.0, theme::tone(Color32::from_rgb(57, 65, 77))),
         );
         ui.add_space(0.0);
-        let selected =
-            if let MusicPage::Playlist(playlist) | MusicPage::Album(playlist) = &self.page {
+        let selected = match &self.page {
+            MusicPage::Playlist(playlist) | MusicPage::Album(playlist) => {
                 Some((playlist.owner_id, playlist.id))
-            } else {
-                None
-            };
+            }
+            MusicPage::LocalFiles => Some(playlist_ui::LOCAL_FILES),
+            _ => None,
+        };
         let error = self
             .playlist_error
             .as_ref()
             .or(self.library_browser.error.as_ref())
             .map(|error| error.localized(language));
+        self.refresh_local_sidebar();
         let library_loading = self.playlist_request.is_some()
             || !self.playlists_requested
             || self.library_browser.loading();
@@ -9787,7 +9880,11 @@ impl MusicApp {
             &mut self.library_browser.sidebar,
             playlist_ui::SidebarView {
                 language,
-                items: &self.playlist_items,
+                items: self
+                    .local
+                    .sidebar
+                    .as_ref()
+                    .map_or(&self.playlist_items, |(_, items)| items),
                 artists: &self.library_browser.artists,
                 selected,
                 selected_artist: match &self.page {
@@ -9810,6 +9907,7 @@ impl MusicApp {
         let pagination_id = ui.make_persistent_id("track-autopage");
         let is_library = self.page == MusicPage::Library;
         let rendered_page = self.page.clone();
+        self.refresh_library_view();
         if let MusicPage::ArtistLibrary(artist) = &rendered_page {
             self.library_tracks_by(artist);
         }
@@ -9852,7 +9950,10 @@ impl MusicApp {
                 |ui| {
                     theme::inset_heading(ui, |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        let count = is_library.then_some(self.library.total).flatten();
+                        let count = is_library
+                            .then_some(self.library.total)
+                            .flatten()
+                            .map(|total| total + self.local_liked_shown());
                         let number = count.map(|total| {
                             ui.fonts_mut(|fonts| {
                                 fonts.layout_no_wrap(
@@ -10442,9 +10543,10 @@ impl MusicApp {
                 language: self.language,
                 track,
                 liked: self.track_is_liked(track),
-                like_enabled: connected
-                    && self.like_request.is_none()
-                    && self.playlist_add_request.is_none(),
+                like_enabled: crate::local_music::is_local(track)
+                    || (connected
+                        && self.like_request.is_none()
+                        && self.playlist_add_request.is_none()),
                 like_pending: self
                     .like_request
                     .as_ref()
@@ -10474,6 +10576,19 @@ impl MusicApp {
         match action {
             track_menu::Action::AddToQueue => self.add_to_queue(ctx, track.clone(), true),
             track_menu::Action::PlayNext => self.add_to_queue(ctx, track.clone(), false),
+            track_menu::Action::ShowInFolder => {
+                // Opened by the system, as the logs folder is; the path
+                // never reaches the log.
+                if let Some(folder) = track
+                    .url
+                    .as_deref()
+                    .and_then(crate::local_music::file_of)
+                    .and_then(|file| file.parent().map(std::path::Path::to_path_buf))
+                {
+                    crate::diagnostics::event("local music", "show in folder");
+                    let _ = open::that(folder);
+                }
+            }
             track_menu::Action::ToggleLike => self.toggle_like(ctx, track.clone()),
             track_menu::Action::ToggleDislike => self.toggle_dislike(ctx, track),
             track_menu::Action::AddToPlaylist(playlist) => {
@@ -10575,6 +10690,7 @@ impl MusicApp {
 
     fn add_track_to_playlist(&mut self, ctx: &egui::Context, source: Track, target: AlbumRef) {
         if self.demo
+            || crate::local_music::is_local(&source)
             || !self.search_ready()
             || self.playlist_add_request.is_some()
             || self.like_request.is_some()
@@ -10751,6 +10867,10 @@ impl MusicApp {
                 + self.row_number_offset,
         );
         let unavailable = self.unplayable(track);
+        // A local track has only the heart: the other buttons reach VK. The
+        // space stays where VK's tracks share the list, so columns line up.
+        let local = crate::local_music::is_local(track);
+        let buttons = self.list_buttons();
         let mut action = None;
         let mut controls_contain_pointer = false;
         let mut menu_target = None;
@@ -10807,9 +10927,8 @@ impl MusicApp {
                 }
                 self.covers
                     .show(ui, crate::cover_lookup::cover(track).as_deref(), 40.0);
-                let columns = show_date.fit(
-                    ui.available_width() - download_app::controls_width(self.track_buttons_lists),
-                );
+                let columns =
+                    show_date.fit(ui.available_width() - download_app::controls_width(buttons));
                 let width = columns.title;
                 ui.allocate_ui_with_layout(
                     egui::vec2(width, 40.0),
@@ -10897,6 +11016,13 @@ impl MusicApp {
                                 if link.clicked() {
                                     action = Some(TrackAction::Album(album));
                                 }
+                            } else if let Some(album) = self.local_album(track) {
+                                // A file's album tag: no page to open.
+                                ui.add(
+                                    egui::Label::new(RichText::new(album).color(theme::muted()))
+                                        .truncate()
+                                        .selectable(false),
+                                );
                             }
                         },
                     );
@@ -10919,8 +11045,13 @@ impl MusicApp {
                         },
                     );
                 }
+                let buttons = if local {
+                    local_music_app::local_buttons(buttons)
+                } else {
+                    buttons
+                };
                 for button in crate::track_buttons::Button::ROW {
-                    if !self.track_buttons_lists.has(button) {
+                    if !buttons.has(button) {
                         continue;
                     }
                     let response = self.track_button(ui, track, button);
@@ -11050,6 +11181,12 @@ impl MusicApp {
             })
             .map(|kbps| kbps.to_string());
         let has_track = track.is_some();
+        // A local file has only the heart: the others reach VK.
+        let player_buttons = if track.is_some_and(crate::local_music::is_local) {
+            local_music_app::local_buttons(self.track_buttons_player)
+        } else {
+            self.track_buttons_player
+        };
         let track_key = track.map(Track::key);
         let artists = track.map_or_else(Vec::new, |track| track.artists.clone());
         let album = track.and_then(|track| track.album.clone());
@@ -11173,7 +11310,7 @@ impl MusicApp {
                 let cover_gap = ui.spacing().item_spacing.x;
                 let heart_gap = 10.0;
                 let action_gap = 6.0;
-                let shown = self.track_buttons_player.count() as f32;
+                let shown = player_buttons.count() as f32;
                 let actions_width = (shown * 22.0 + (shown - 1.0).max(0.0) * action_gap).max(0.0);
                 let max_text_width = (metadata.width()
                     - artwork_size
@@ -11362,7 +11499,7 @@ impl MusicApp {
                         |ui| {
                             ui.spacing_mut().item_spacing.x = action_gap;
                             for button in crate::track_buttons::Button::ALL {
-                                if self.track_buttons_player.has(button)
+                                if player_buttons.has(button)
                                     && self.track_button(ui, track, button).clicked()
                                 {
                                     metadata_action =
@@ -13052,6 +13189,7 @@ impl MusicApp {
                 Setting::Broadcast,
                 Setting::Logging,
                 Setting::DownloadFolder,
+                Setting::LocalMusic,
             ],
             SettingsSection::Appearance => &[Setting::Theme, Setting::Accent],
             SettingsSection::Interface => &[
@@ -13142,6 +13280,7 @@ impl MusicApp {
                         || query.matches(Setting::Broadcast)
                         || query.matches(Setting::Logging)
                         || query.matches(Setting::DownloadFolder)
+                        || query.matches(Setting::LocalMusic)
                     {
                         ui.add_space(16.0);
                     }
@@ -13185,6 +13324,7 @@ impl MusicApp {
                         || query.matches(Setting::Broadcast)
                         || query.matches(Setting::Logging)
                         || query.matches(Setting::DownloadFolder)
+                        || query.matches(Setting::LocalMusic)
                     {
                         ui.add_space(16.0);
                     }
@@ -13195,6 +13335,7 @@ impl MusicApp {
                         || query.matches(Setting::Broadcast)
                         || query.matches(Setting::Logging)
                         || query.matches(Setting::DownloadFolder)
+                        || query.matches(Setting::LocalMusic)
                     {
                         ui.add_space(16.0);
                     }
@@ -13224,13 +13365,17 @@ impl MusicApp {
                     if query.matches(Setting::Broadcast)
                         || query.matches(Setting::Logging)
                         || query.matches(Setting::DownloadFolder)
+                        || query.matches(Setting::LocalMusic)
                     {
                         ui.add_space(16.0);
                     }
                 }
                 if query.matches(Setting::Broadcast) {
                     self.broadcast_settings(ui);
-                    if query.matches(Setting::Logging) || query.matches(Setting::DownloadFolder) {
+                    if query.matches(Setting::Logging)
+                        || query.matches(Setting::DownloadFolder)
+                        || query.matches(Setting::LocalMusic)
+                    {
                         ui.add_space(16.0);
                     }
                 }
@@ -13273,12 +13418,19 @@ impl MusicApp {
                             ),
                         );
                     }
-                    if query.matches(Setting::DownloadFolder) {
+                    if query.matches(Setting::DownloadFolder) || query.matches(Setting::LocalMusic)
+                    {
                         ui.add_space(16.0);
                     }
                 }
                 if query.matches(Setting::DownloadFolder) {
                     self.download_folder_settings(ui, &ctx);
+                    if query.matches(Setting::LocalMusic) {
+                        ui.add_space(16.0);
+                    }
+                }
+                if query.matches(Setting::LocalMusic) {
+                    self.local_music_settings(ui, &ctx);
                 }
             }
             SettingsSection::Appearance => {
@@ -14432,6 +14584,8 @@ impl MusicApp {
                     self.search_content(ui);
                 } else if matches!(self.page, MusicPage::ArtistDiscography(_)) {
                     self.discography_content(ui);
+                } else if self.page == MusicPage::LocalFiles {
+                    self.local_files_content(ui);
                 } else if self.page.detail_key().is_some() {
                     self.detail_content(ui);
                 } else {
@@ -14447,6 +14601,7 @@ impl MusicApp {
         self.add_tracks_window(ui.ctx());
         self.playlist_create_window(ui.ctx());
         self.playlist_manage_window(ui.ctx());
+        self.local_cover_window(ui.ctx());
         self.audio_upload_window(ui.ctx());
         if !self.system_titlebar
             && !self.qr_open
@@ -14714,6 +14869,8 @@ impl MusicApp {
         self.drive_search(ctx);
         self.poll_downloads();
         self.poll_download_dir();
+        self.poll_local_music(ctx);
+        self.refresh_library_view();
         self.poll_detail(ctx);
         self.poll_artist_popular(ctx);
         self.poll_discography(ctx);
@@ -15529,6 +15686,7 @@ mod tests {
             search_history_writer: Default::default(),
             track_buttons_player: crate::track_buttons::Set::PLAYER,
             track_buttons_lists: crate::track_buttons::Set::LISTS,
+            local: local_music_app::LocalMusic::default(),
             track_buttons_save_failed: false,
             download_dir: String::new(),
             download_dir_save_failed: false,
@@ -17925,7 +18083,7 @@ mod tests {
         }
     }
 
-    fn resume_test_app(ctx: &egui::Context) -> MusicApp {
+    pub(crate) fn resume_test_app(ctx: &egui::Context) -> MusicApp {
         let mut app = account_ui_app(ctx, Language::English);
         app.session = Some(Session {
             profile: Profile {

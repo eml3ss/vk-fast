@@ -64,7 +64,7 @@ impl MusicApp {
     /// Adds `track` to the end of the queue (`at_end`, after the source's
     /// last track) or to play next, right after the current track.
     pub(super) fn add_to_queue(&mut self, ctx: &egui::Context, track: Track, at_end: bool) {
-        if self.session.is_none() || self.demo {
+        if (self.session.is_none() && !crate::local_music::is_local(&track)) || self.demo {
             return;
         }
         if self.unplayable(&track) {
@@ -104,7 +104,10 @@ impl MusicApp {
     /// Queues a track carried in from a list, without a notice: it shows up
     /// right under the pointer. Returns its entry.
     fn enqueue_carried(&mut self, track: &Track) -> Option<u64> {
-        if self.session.is_none() || self.demo || self.unplayable(track) {
+        if (self.session.is_none() && !crate::local_music::is_local(track))
+            || self.demo
+            || self.unplayable(track)
+        {
             return None;
         }
         self.synchronize_order();

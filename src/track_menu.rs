@@ -40,6 +40,8 @@ pub enum Action {
     AddToQueue,
     /// Right after the current track.
     PlayNext,
+    /// A local file's folder, opened by the system.
+    ShowInFolder,
     ToggleLike,
     AddToPlaylist(AlbumRef),
     RemoveFromPlaylist(AlbumRef),
@@ -219,7 +221,9 @@ pub fn show(ui: &mut egui::Ui, view: View<'_>) -> Option<Action> {
     ui.spacing_mut().item_spacing.y = 2.0;
     ui.style_mut().interaction.selectable_labels = false;
 
-    let queueable = view.connected && view.track.unavailable != Some(true);
+    // A file on this computer: only what needs no VK.
+    let local = crate::local_music::is_local(view.track);
+    let queueable = (view.connected || local) && view.track.unavailable != Some(true);
     if row(
         ui,
         Icon::PlayNext,
@@ -267,6 +271,9 @@ pub fn show(ui: &mut egui::Ui, view: View<'_>) -> Option<Action> {
     }
     let playlist_enabled = view.connected && !view.playlist_busy;
     ui.add_enabled_ui(playlist_enabled, |ui| {
+        if local {
+            return;
+        }
         let response = row(
             ui,
             Icon::PlaylistAdd,
@@ -368,37 +375,39 @@ pub fn show(ui: &mut egui::Ui, view: View<'_>) -> Option<Action> {
     {
         action = Some(Action::RemoveFromPlaylist(playlist.clone()));
     }
-    if row(
-        ui,
-        if view.disliked {
-            Icon::DislikeFilled
-        } else {
-            Icon::Dislike
-        },
-        if view.disliked {
-            language.text("Убрать из «Не нравится»", "Remove dislike")
-        } else {
-            language.text("Не нравится", "Dislike")
-        },
-        view.connected && !view.dislike_pending && view.track.unavailable != Some(true),
-        false,
-        view.dislike_pending,
-    )
-    .clicked()
+    if !local
+        && row(
+            ui,
+            if view.disliked {
+                Icon::DislikeFilled
+            } else {
+                Icon::Dislike
+            },
+            if view.disliked {
+                language.text("Убрать из «Не нравится»", "Remove dislike")
+            } else {
+                language.text("Не нравится", "Dislike")
+            },
+            view.connected && !view.dislike_pending && view.track.unavailable != Some(true),
+            false,
+            view.dislike_pending,
+        )
+        .clicked()
     {
         action = Some(Action::ToggleDislike);
     }
 
     separator(ui);
-    if row(
-        ui,
-        Icon::Radio,
-        language.text("Микс по треку", "Go to track mix"),
-        view.connected,
-        false,
-        false,
-    )
-    .clicked()
+    if !local
+        && row(
+            ui,
+            Icon::Radio,
+            language.text("Микс по треку", "Go to track mix"),
+            view.connected,
+            false,
+            false,
+        )
+        .clicked()
     {
         action = Some(Action::TrackMix);
     }
@@ -432,28 +441,43 @@ pub fn show(ui: &mut egui::Ui, view: View<'_>) -> Option<Action> {
     {
         action = Some(Action::Artist(artist.clone()));
     }
-    if row(
-        ui,
-        Icon::Album,
-        language.text("К альбому", "Go to album"),
-        true,
-        false,
-        false,
-    )
-    .clicked()
+    if !local
+        && row(
+            ui,
+            Icon::Album,
+            language.text("К альбому", "Go to album"),
+            true,
+            false,
+            false,
+        )
+        .clicked()
     {
         action = Some(Action::Album);
     }
     separator(ui);
-    if row(
-        ui,
-        Icon::Save,
-        language.text("Скачать", "Download"),
-        view.connected && view.track.unavailable != Some(true) && !view.downloading,
-        false,
-        view.downloading,
-    )
-    .clicked()
+    if local
+        && row(
+            ui,
+            Icon::Folder,
+            language.text("Показать в папке", "Show in folder"),
+            true,
+            false,
+            false,
+        )
+        .clicked()
+    {
+        action = Some(Action::ShowInFolder);
+    }
+    if !local
+        && row(
+            ui,
+            Icon::Save,
+            language.text("Скачать", "Download"),
+            view.connected && view.track.unavailable != Some(true) && !view.downloading,
+            false,
+            view.downloading,
+        )
+        .clicked()
     {
         action = Some(Action::Download);
     }
@@ -488,15 +512,16 @@ pub fn show(ui: &mut egui::Ui, view: View<'_>) -> Option<Action> {
     }) {
         action = result.inner.or(action.take());
     }
-    if row(
-        ui,
-        Icon::CopyLink,
-        language.text("Копировать ссылку", "Copy link"),
-        true,
-        false,
-        false,
-    )
-    .clicked()
+    if !local
+        && row(
+            ui,
+            Icon::CopyLink,
+            language.text("Копировать ссылку", "Copy link"),
+            true,
+            false,
+            false,
+        )
+        .clicked()
     {
         action = Some(Action::CopyLink);
     }

@@ -20,6 +20,8 @@ pub struct View<'a> {
     pub picking_cover: bool,
     pub error: Option<&'a str>,
     pub focus_name: bool,
+    /// Only the cover: the local files playlist keeps its name.
+    pub cover_only: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,6 +118,12 @@ pub fn show(ctx: &egui::Context, covers: &mut CoverCache, mut view: View<'_>) ->
                             language.text("Загружаем плейлист…", "Loading playlist…"),
                         );
                     }
+                    if let Some(error) = view.error.filter(|_| view.cover_only) {
+                        error_label(ui, error);
+                    }
+                    if view.cover_only {
+                        return;
+                    }
                     ui.add_space(4.0);
                     label(ui, language.text("Название", "Name"));
                     let name = ui
@@ -193,7 +201,9 @@ pub fn show(ctx: &egui::Context, covers: &mut CoverCache, mut view: View<'_>) ->
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .add_enabled_ui(
-                        enabled && valid_name(view.name) && valid_description(view.description),
+                        enabled
+                            && (view.cover_only
+                                || (valid_name(view.name) && valid_description(view.description))),
                         |ui| {
                             ui.add_sized(
                                 egui::vec2(104.0, 34.0),
@@ -379,6 +389,7 @@ mod tests {
                             picking_cover: self.picking_cover,
                             error: self.error.as_deref(),
                             focus_name: self.tick == 1,
+                            cover_only: false,
                         },
                     );
                 },

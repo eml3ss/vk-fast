@@ -14,6 +14,37 @@ use crate::{
 
 use crate::artist_releases::Kind;
 
+/// The key of the local files' row: a playlist of this computer's tracks
+/// that VK never sees, pinned and ordered like the others.
+pub const LOCAL_FILES: (i64, i64) = (0, 0);
+
+/// The local files' row among the collections.
+pub fn local_item(
+    language: Language,
+    subtitle: String,
+    pinned: bool,
+    cover_url: Option<String>,
+) -> PlaylistItem {
+    PlaylistItem {
+        reference: AlbumRef {
+            id: LOCAL_FILES.1,
+            owner_id: LOCAL_FILES.0,
+            title: language.text("Локальные файлы", "Local files").to_owned(),
+            access_key: None,
+            cover_url,
+        },
+        kind: CollectionKind::Playlist,
+        release: Kind::Unknown,
+        subtitle,
+        can_edit: false,
+        pinned,
+    }
+}
+
+pub fn is_local(item: &PlaylistItem) -> bool {
+    playlist_key(item) == LOCAL_FILES
+}
+
 #[derive(Clone)]
 pub struct PlaylistItem {
     pub reference: AlbumRef,
@@ -712,6 +743,7 @@ fn playlist_menu(ui: &mut egui::Ui, language: Language, item: &PlaylistItem) -> 
     ui.spacing_mut().item_spacing.y = 2.0;
     ui.style_mut().interaction.selectable_labels = false;
     let reference = &item.reference;
+    let local = is_local(item);
     let mut action = None;
     for (icon, label, visible, intent) in [
         (
@@ -739,7 +771,7 @@ fn playlist_menu(ui: &mut egui::Ui, language: Language, item: &PlaylistItem) -> 
         (
             Icon::Edit,
             language.text("Редактировать", "Edit details"),
-            item.can_edit,
+            item.can_edit || local,
             Action::Edit(reference.clone()),
         ),
         (
@@ -753,7 +785,7 @@ fn playlist_menu(ui: &mut egui::Ui, language: Language, item: &PlaylistItem) -> 
             } else {
                 language.text("Удалить из библиотеки", "Remove from Your Library")
             },
-            true,
+            !local,
             Action::Delete(reference.clone()),
         ),
     ] {
@@ -763,6 +795,13 @@ fn playlist_menu(ui: &mut egui::Ui, language: Language, item: &PlaylistItem) -> 
         if menu_row(ui, icon, label, true).clicked() {
             action = Some(intent);
         }
+    }
+    // The local files have no mix or link: VK does not know them.
+    if local {
+        if action.is_some() {
+            ui.close();
+        }
+        return action;
     }
     ui.add_space(5.0);
     ui.separator();
@@ -1043,6 +1082,9 @@ struct Entry<'a> {
     artist: bool,
     /// Pinned rows show a pin before the subtitle.
     pinned: bool,
+    /// The local files: a folder where a playlist without a cover shows
+    /// headphones.
+    folder: bool,
 }
 
 /// What the row is: a playlist, an album, or VK's single or EP.
@@ -1086,6 +1128,7 @@ fn paint_playlist_row(
             image: item.reference.cover_url.as_deref(),
             artist: false,
             pinned: item.pinned,
+            folder: is_local(item),
         },
     )
 }
@@ -1124,7 +1167,16 @@ fn paint_entry(
         return false;
     }
     let art = egui::Rect::from_min_size(rect.min + egui::vec2(6.0, 8.0), egui::vec2(32.0, 32.0));
-    if entry.artist && entry.image.is_none() {
+    if entry.folder && entry.image.is_none() {
+        let radius = 6.0;
+        ui.painter().rect_filled(art, radius, theme::selected());
+        icons::paint(
+            ui.painter(),
+            art.shrink(32.0 * 0.27),
+            Icon::Folder,
+            theme::muted(),
+        );
+    } else if entry.artist && entry.image.is_none() {
         ui.painter()
             .circle_filled(art.center(), 16.0, theme::selected());
         icons::paint(ui.painter(), art.shrink(7.0), Icon::Account, theme::muted());
@@ -1227,6 +1279,7 @@ fn artist_rows(
                 image: item.image_url.as_deref(),
                 artist: true,
                 pinned: false,
+                folder: false,
             },
         );
         response.widget_info(|| {
@@ -1667,6 +1720,26 @@ mod tests {
             }
             _ => None,
         })
+    }
+
+    #[test]
+    fn the_local_files_menu_plays_shuffles_pins_and_edits_only() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let item = local_item(Language::English, "2 tracks".into(), false, None);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            playlist_menu(ui, Language::English, &item);
+        });
+        output.textures_delta.clear();
+        let shown: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(shown, ["Play", "Shuffle play", "Pin", "Edit details"]);
     }
 
     #[test]

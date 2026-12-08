@@ -502,6 +502,10 @@ impl MusicApp {
     /// none is shown, so the song's title does not flash first; the song
     /// stands in only when VK gives no title or cannot be asked.
     pub(super) fn player_album(&self, track: &Track) -> Option<String> {
+        // A local file's album is its tag.
+        if crate::local_music::is_local(track) {
+            return self.local_album(track).map(str::to_owned);
+        }
         let album = track.album.as_ref()?;
         let key = (album.owner_id, album.id);
         if let Some(name) = self.album_titles.names.get(&key) {

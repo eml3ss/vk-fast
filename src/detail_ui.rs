@@ -78,6 +78,8 @@ pub enum Action {
     ReloadReleases,
     /// "Open list" by "Latest releases": the artist's whole discography.
     OpenDiscography,
+    /// The folder button of the local files' header.
+    OpenLocalFolder,
 }
 
 /// The names remain separate click targets even when VK supplies one combined
@@ -272,6 +274,7 @@ pub fn artist_header(
         view.follow,
         Some((MixKind::Artist, view.mix)),
         false,
+        false,
     )
 }
 
@@ -297,7 +300,7 @@ pub fn album_header_of(
         kind => kind,
     };
     let label = kind.label(view.language).to_uppercase();
-    collection_header(ui, covers, view, &label, false, false)
+    collection_header(ui, covers, view, &label, false, false, false)
 }
 
 /// An artist's release in their discography: the album page's header, its
@@ -308,7 +311,7 @@ pub fn release_header(
     view: AlbumView<'_>,
     kind: &str,
 ) -> Option<Action> {
-    collection_header(ui, covers, view, kind, false, true)
+    collection_header(ui, covers, view, kind, false, true, false)
 }
 
 /// How tall an album or playlist header is at this width; `compact` is a
@@ -327,7 +330,18 @@ pub fn playlist_header(
     view: AlbumView<'_>,
 ) -> Option<Action> {
     let label = view.language.text("ПЛЕЙЛИСТ", "PLAYLIST");
-    collection_header(ui, covers, view, label, true, false)
+    collection_header(ui, covers, view, label, true, false, false)
+}
+
+/// The local files' header: a playlist's, with a folder for its cover and
+/// the folder button in place of the mix and the link.
+pub fn local_header(
+    ui: &mut egui::Ui,
+    covers: &mut CoverCache,
+    view: AlbumView<'_>,
+) -> Option<Action> {
+    let label = view.language.text("ПЛЕЙЛИСТ", "PLAYLIST");
+    collection_header(ui, covers, view, label, true, false, true)
 }
 
 /// VK descriptions stay plain text, with their paragraph breaks intact. The
@@ -414,6 +428,7 @@ fn collection_header(
     kind: &str,
     playlist: bool,
     compact: bool,
+    local: bool,
 ) -> Option<Action> {
     let width = ui.available_width();
     let wide = width >= 520.0;
@@ -455,7 +470,26 @@ fn collection_header(
                 art,
             )
         });
-    if !arriving {
+    if local && view.image_url.is_none() {
+        // Tracks from this computer: a playlist without a cover's colours,
+        // with a folder where it shows headphones.
+        ui.painter().add(
+            egui::Shadow {
+                offset: [0, 7],
+                blur: 24,
+                spread: 0,
+                color: Color32::from_black_alpha(130),
+            }
+            .as_shape(art, 6),
+        );
+        ui.painter().rect_filled(art, 6.0, theme::selected());
+        icons::paint(
+            ui.painter(),
+            art.shrink(art.width() * 0.27),
+            Icon::Folder,
+            theme::muted(),
+        );
+    } else if !arriving {
         // The cover rests on the card with a soft shadow beneath it.
         ui.painter().add(
             egui::Shadow {
@@ -468,7 +502,9 @@ fn collection_header(
         );
         artwork(ui, covers, art, view.image_url, "album-cover");
     }
-    if let Some(url) = view.image_url.filter(|url| !url.is_empty()) {
+    // The local files' own cover is a file of this computer: nothing to
+    // open large, copy or save.
+    if let Some(url) = view.image_url.filter(|url| !url.is_empty() && !local) {
         cover_viewer(ui, covers, art, url, view.title, view.language);
     }
     let text_origin = if wide {
@@ -571,7 +607,7 @@ fn collection_header(
         } else {
             None
         },
-        Some((
+        (!local).then_some((
             if playlist {
                 MixKind::Playlist
             } else {
@@ -579,7 +615,8 @@ fn collection_header(
             },
             view.mix,
         )),
-        playlist && view.can_edit_playlist,
+        playlist && view.can_edit_playlist && !local,
+        local,
     )
     .or(action);
     if playlist && view.can_edit_playlist {
@@ -1408,6 +1445,7 @@ fn controls(
     follow: Option<FollowView>,
     mix: Option<(MixKind, bool)>,
     add_tracks: bool,
+    local: bool,
 ) -> Option<Action> {
     let mut action = None;
     ui.horizontal(|ui| {
@@ -1565,9 +1603,17 @@ fn controls(
                 action = Some(mix);
             }
         }
-        let label = language.text("Копировать ссылку", "Copy link");
-        if square_button(ui, Icon::CopyLink, label, true).clicked() {
-            action = Some(Action::CopyLink);
+        // Local files have no link: their button opens the folder instead.
+        if local {
+            let label = language.text("Открыть папку", "Open folder");
+            if square_button(ui, Icon::Folder, label, true).clicked() {
+                action = Some(Action::OpenLocalFolder);
+            }
+        } else {
+            let label = language.text("Копировать ссылку", "Copy link");
+            if square_button(ui, Icon::CopyLink, label, true).clicked() {
+                action = Some(Action::CopyLink);
+            }
         }
     });
     action
@@ -1638,8 +1684,17 @@ mod tests {
                     },
                     |ui| {
                         let mix = Some((MixKind::Playlist, true));
-                        let chosen =
-                            controls(ui, Language::English, 3, false, false, None, mix, true);
+                        let chosen = controls(
+                            ui,
+                            Language::English,
+                            3,
+                            false,
+                            false,
+                            None,
+                            mix,
+                            true,
+                            false,
+                        );
                         action = action.take().or(chosen);
                     },
                 );
@@ -1704,8 +1759,17 @@ mod tests {
                             saved: false,
                             busy: false,
                         });
-                        let chosen =
-                            controls(ui, Language::English, 3, false, false, follow, mix, false);
+                        let chosen = controls(
+                            ui,
+                            Language::English,
+                            3,
+                            false,
+                            false,
+                            follow,
+                            mix,
+                            false,
+                            false,
+                        );
                         action = action.take().or(chosen);
                     },
                 );
@@ -1769,6 +1833,7 @@ mod tests {
                                     busy: false,
                                 }),
                                 None,
+                                false,
                                 false,
                             );
                         },

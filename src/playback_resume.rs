@@ -44,9 +44,15 @@ pub struct Queue {
 struct StoredResume {
     format_version: u8,
     position: f64,
+    /// VK's track; none for a local file, named by `local` alone.
+    #[serde(default)]
     metadata: serde_json::Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     queue: Option<StoredQueue>,
+    /// A local file's key (a hash of its path; the path is not kept): the
+    /// app finds the track again in the scanned folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local: Option<(i64, i64)>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -127,13 +133,18 @@ fn position_for(track: &Track, position: f64) -> io::Result<f64> {
 
 fn encode(account_id: i64, snapshot: &Snapshot) -> io::Result<Vec<u8>> {
     let position = position_for(&snapshot.track, snapshot.position)?;
-    let metadata = library_cache::encode_bounded(
-        account_id,
-        std::slice::from_ref(&snapshot.track),
-        TRACK_BYTES,
-        1,
-    )?;
-    let metadata = serde_json::from_slice(&metadata).map_err(|_| invalid())?;
+    let local = Some(snapshot.track.key()).filter(|key| crate::local_music::is_local_key(*key));
+    let metadata = if local.is_some() {
+        serde_json::Value::Null
+    } else {
+        let metadata = library_cache::encode_bounded(
+            account_id,
+            std::slice::from_ref(&snapshot.track),
+            TRACK_BYTES,
+            1,
+        )?;
+        serde_json::from_slice(&metadata).map_err(|_| invalid())?
+    };
     // A queue that cannot be stored never costs the track and position.
     let queue = snapshot.queue.as_ref().and_then(|queue| {
         if !valid_origin(&queue.origin)
@@ -159,6 +170,7 @@ fn encode(account_id: i64, snapshot: &Snapshot) -> io::Result<Vec<u8>> {
         position,
         metadata,
         queue,
+        local,
     })
     .map_err(|_| invalid())?;
     if bytes.len() as u64 > MAX_BYTES {
@@ -177,12 +189,17 @@ fn decode(account_id: i64, bytes: &[u8]) -> io::Result<Snapshot> {
     {
         return Err(invalid());
     }
-    let metadata = serde_json::to_vec(&stored.metadata).map_err(|_| invalid())?;
-    let mut tracks = library_cache::decode_bounded(&metadata, account_id, TRACK_BYTES, 1)?;
-    if tracks.len() != 1 {
-        return Err(invalid());
-    }
-    let track = tracks.remove(0);
+    let track = match stored.local {
+        Some(key) => local_stand_in(key)?,
+        None => {
+            let metadata = serde_json::to_vec(&stored.metadata).map_err(|_| invalid())?;
+            let mut tracks = library_cache::decode_bounded(&metadata, account_id, TRACK_BYTES, 1)?;
+            if tracks.len() != 1 {
+                return Err(invalid());
+            }
+            tracks.remove(0)
+        }
+    };
     let position = position_for(&track, stored.position)?;
     // A damaged queue only loses the queue.
     let queue = stored.queue.and_then(|queue| {
@@ -206,6 +223,18 @@ fn decode(account_id: i64, bytes: &[u8]) -> io::Result<Snapshot> {
         position,
         queue,
     })
+}
+
+/// A local file known only by its key: the app takes the scanned track in
+/// its place.
+fn local_stand_in(key: (i64, i64)) -> io::Result<Track> {
+    if !crate::local_music::is_local_key(key) {
+        return Err(invalid());
+    }
+    serde_json::from_value(serde_json::json!({
+        "id": key.1, "owner_id": key.0, "title": "", "duration": 0,
+    }))
+    .map_err(|_| invalid())
 }
 
 fn load_at(path: &Path, account_id: i64) -> io::Result<Option<Snapshot>> {
@@ -322,6 +351,32 @@ mod tests {
         assert_eq!(restored.track.release_key, Some((-7, 8)));
         assert!(restored.track.url.is_none());
         assert!(restored.track.album.unwrap().access_key.is_none());
+    }
+
+    #[test]
+    fn a_local_file_is_kept_by_its_key_without_its_path_or_tags() {
+        let fixture = Fixture::new();
+        let path = fixture.path(42);
+        let mut local = snapshot(8, 33.5);
+        local.track.owner_id = 0;
+        local.track.id = -12_345;
+        local.track.url = Some("local-file:/synthetic/private/song.mp3".into());
+        local.track.cover_url = Some("file:///synthetic/private/cover.jpg".into());
+        local.queue = Some(Queue {
+            origin: "local".into(),
+            tracks: vec![local.track.clone()],
+            ..Queue::default()
+        });
+        save_at(&path, 42, &local).unwrap();
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(!raw.contains("synthetic/private") && !raw.contains(&local.track.title));
+        let restored = load_at(&path, 42).unwrap().unwrap();
+        assert_eq!(restored.track.key(), (0, -12_345));
+        assert!(restored.track.url.is_none());
+        assert_eq!(restored.position, 33.5);
+        let queue = restored.queue.unwrap();
+        assert_eq!(queue.origin, "local");
+        assert!(queue.tracks.is_empty());
     }
 
     #[test]

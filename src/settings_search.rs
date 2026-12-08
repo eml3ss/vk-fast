@@ -38,6 +38,7 @@ pub enum Setting {
     LinkHandler,
     Logging,
     DownloadFolder,
+    LocalMusic,
     DiscordRpc,
     CacheLimit,
     CacheClear,
@@ -132,6 +133,9 @@ impl Query {
             }
             Setting::TrackButtons => {
                 "интерфейс кнопки у трека справа плеер списки сердечко лайк нравится не нравится дизлайк микс по треку скачать загрузить показывать скрыть interface track buttons player lists heart like dislike mix download show hide"
+            }
+            Setting::LocalMusic => {
+                "общие локальная музыка локальные файлы треки с компьютера папка путь сканировать mp3 flac диск general local music files tracks computer folder path scan disk library"
             }
             Setting::DownloadFolder => {
                 "общие папка сохранения скачивание скачать загрузки загрузить треки музыка файлы путь general download folder save location downloads tracks music files path"

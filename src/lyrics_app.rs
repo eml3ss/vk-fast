@@ -202,12 +202,17 @@ impl MusicApp {
         {
             self.ensure_lyrics_service(ctx);
             if let Some(service) = &self.lyrics.service {
-                let vk = self.session.as_ref().and_then(|session| {
-                    session.music.clone().map(|client| VkSession {
-                        owner: session.profile.id,
-                        client,
-                    })
-                });
+                // VK knows no local file: it is not asked about one.
+                let vk = self
+                    .session
+                    .as_ref()
+                    .filter(|_| !crate::local_music::is_local_key(query.key))
+                    .and_then(|session| {
+                        session.music.clone().map(|client| VkSession {
+                            owner: session.profile.id,
+                            client,
+                        })
+                    });
                 self.lyrics.pending = Some(service.fetch(query, vk));
             }
         }
@@ -600,12 +605,16 @@ impl MusicApp {
                 if let (Some(service), Some(query)) =
                     (&self.lyrics.service, self.lyrics.query.clone())
                 {
-                    let vk = self.session.as_ref().and_then(|session| {
-                        session.music.clone().map(|client| VkSession {
-                            owner: session.profile.id,
-                            client,
-                        })
-                    });
+                    let vk = self
+                        .session
+                        .as_ref()
+                        .filter(|_| !crate::local_music::is_local_key(query.key))
+                        .and_then(|session| {
+                            session.music.clone().map(|client| VkSession {
+                                owner: session.profile.id,
+                                client,
+                            })
+                        });
                     self.lyrics.pending = Some(service.reload(query, vk));
                 }
             }

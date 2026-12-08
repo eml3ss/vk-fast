@@ -1,0 +1,451 @@
+use super::*;
+use crate::app::tests::{account_ui_app, account_ui_frame, account_ui_text_rect, page};
+
+/// Synthetic local tracks: paths that exist nowhere, keyed as the scan
+/// keys them.
+fn local_tracks() -> Vec<Track> {
+    page(2, &[1, 2])
+        .items
+        .into_iter()
+        .enumerate()
+        .map(|(index, mut track)| {
+            let path = format!("/synthetic/music/song-{index}.mp3");
+            (track.owner_id, track.id) = crate::local_music::key_of(&path);
+            track.url = Some(format!("local-file:{path}"));
+            track.title = format!("Local song {index}");
+            track.duration = 180;
+            track
+        })
+        .collect()
+}
+
+fn texts(output: &egui::FullOutput) -> Vec<String> {
+    output
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_local_files_page_is_a_playlist_whose_tracks_play_without_vk() {
+    let ctx = egui::Context::default();
+    let mut app = account_ui_app(&ctx, Language::English);
+    assert!(app.session.is_none());
+    let tracks = local_tracks();
+    app.local.enabled = true;
+    app.local.dir = "/synthetic/music".into();
+    app.local.tracks = tracks.clone().into();
+    app.local.albums = Arc::new(
+        tracks
+            .iter()
+            .map(|track| (track.key(), "Synthetic album".to_owned()))
+            .collect(),
+    );
+    app.local.scan = Scan::Done {
+        unreadable: 1,
+        capped: false,
+    };
+    app.page = MusicPage::LocalFiles;
+    let mut frame = 0;
+    let size = egui::vec2(1200.0, 800.0);
+    account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    let output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    let shown = texts(&output);
+    for text in [
+        "PLAYLIST",
+        "Tracks",
+        "Local song 0",
+        "Local song 1",
+        "Listen",
+    ] {
+        assert!(shown.iter().any(|shown| shown == text), "Missing {text}");
+    }
+    assert!(account_ui_text_rect(&output, "1 file could not be read").is_some());
+    // The album column shows the file's tag.
+    assert!(shown.iter().any(|shown| shown == "Synthetic album"));
+    // Without VK the sidebar still leads to the page.
+    assert!(account_ui_text_rect(&output, "Local files").is_some());
+    assert_eq!(app.view_tracks().len(), 2);
+
+    let key = tracks[1].key();
+    app.play_from_view(&ctx, key);
+    assert_eq!(app.queue_origin.as_deref(), Some("local"));
+    assert_eq!(app.playing.as_ref().map(Track::key), Some(key));
+    assert!(app.playback_pending.is_some(), "The file was not asked for");
+}
+
+#[test]
+fn a_local_tracks_menu_offers_only_what_needs_no_vk_and_the_heart() {
+    let ctx = egui::Context::default();
+    theme::install(&ctx);
+    let track = local_tracks().remove(0);
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 600.0),
+            )),
+            ..Default::default()
+        },
+        |ui| {
+            track_menu::show(
+                ui,
+                track_menu::View {
+                    language: Language::English,
+                    track: &track,
+                    liked: false,
+                    like_enabled: true,
+                    like_pending: false,
+                    playlists: &[],
+                    playlists_loading: false,
+                    playlist_busy: false,
+                    connected: false,
+                    disliked: false,
+                    dislike_pending: false,
+                    removable_from: None,
+                    downloading: false,
+                },
+            );
+        },
+    );
+    output.textures_delta.clear();
+    let shown = texts(&output);
+    for text in [
+        "Play next",
+        "Add to queue",
+        "Add to My music",
+        "Show in folder",
+        "Copy details",
+    ] {
+        assert!(shown.iter().any(|shown| shown == text), "Missing {text}");
+    }
+    for text in [
+        "Add to playlist",
+        "Dislike",
+        "Go to track mix",
+        "Go to album",
+        "Download",
+        "Copy link",
+    ] {
+        assert!(!shown.iter().any(|shown| shown == text), "VK item {text}");
+    }
+}
+
+#[test]
+fn turning_local_music_off_empties_the_list_and_never_scans_in_tests() {
+    let ctx = egui::Context::default();
+    let mut app = account_ui_app(&ctx, Language::English);
+    app.local.enabled = true;
+    app.local.tracks = local_tracks().into();
+    app.poll_local_music(&ctx);
+    assert!(app.local.library.is_none(), "Tests scan no folder");
+    app.set_local_music(false, String::new());
+    assert!(!app.local.enabled && app.local.tracks.is_empty());
+    assert!(!app.local.save_failed);
+}
+
+fn collection(id: i64) -> crate::playlist_ui::PlaylistItem {
+    crate::playlist_ui::PlaylistItem {
+        reference: AlbumRef {
+            id,
+            owner_id: 42,
+            title: format!("Playlist {id}"),
+            access_key: None,
+            cover_url: None,
+        },
+        kind: crate::web_audio::CollectionKind::Playlist,
+        release: Default::default(),
+        subtitle: String::new(),
+        can_edit: true,
+        pinned: false,
+    }
+}
+
+fn sidebar_keys(app: &mut MusicApp) -> Vec<(i64, i64)> {
+    app.refresh_local_sidebar();
+    app.local
+        .sidebar
+        .as_ref()
+        .unwrap()
+        .1
+        .iter()
+        .map(|item| (item.reference.owner_id, item.reference.id))
+        .collect()
+}
+
+#[test]
+fn the_local_files_row_keeps_its_place_among_collections_and_is_pinned_and_moved_like_them() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::search_test_app(&ctx);
+    app.demo = false;
+    app.local.enabled = true;
+    app.local.tracks = local_tracks().into();
+    app.local.scan = Scan::Done {
+        unreadable: 0,
+        capped: false,
+    };
+    app.playlist_items = vec![collection(1), collection(2)];
+    app.sync_playlist_pins();
+    let local = crate::playlist_ui::LOCAL_FILES;
+    // Not moved yet: first among the unpinned, as a new playlist, not pinned.
+    assert_eq!(sidebar_keys(&mut app), [local, (42, 1), (42, 2)]);
+    // VK's list loads again (each start): the row keeps its place.
+    app.remember_playlist_order();
+    app.sync_playlist_pins();
+    assert_eq!(sidebar_keys(&mut app), [local, (42, 1), (42, 2)]);
+    let row = app.local.sidebar.as_ref().unwrap().1[0].clone();
+    assert!(!row.pinned && row.subtitle == "2 tracks");
+    let reference = row.reference.clone();
+    app.playlist_sidebar_action(&ctx, playlist_ui::Action::TogglePin(reference.clone()));
+    assert_eq!(sidebar_keys(&mut app), [local, (42, 1), (42, 2)]);
+    assert!(app.local.sidebar.as_ref().unwrap().1[0].pinned);
+    app.playlist_sidebar_action(&ctx, playlist_ui::Action::TogglePin(reference.clone()));
+    assert_eq!(sidebar_keys(&mut app), [local, (42, 1), (42, 2)]);
+    app.playlist_sidebar_action(
+        &ctx,
+        playlist_ui::Action::Reorder {
+            playlist: reference.clone(),
+            before: Some(collection(2).reference),
+        },
+    );
+    assert_eq!(sidebar_keys(&mut app), [(42, 1), local, (42, 2)]);
+    // Moved, it stays there when VK's list loads again, a new playlist and all.
+    app.playlist_items = vec![collection(1), collection(2), collection(3)];
+    app.remember_playlist_order();
+    app.sync_playlist_pins();
+    assert_eq!(sidebar_keys(&mut app), [(42, 3), (42, 1), local, (42, 2)]);
+    app.playlist_sidebar_action(&ctx, playlist_ui::Action::Open(reference.clone()));
+    assert!(app.page == MusicPage::LocalFiles);
+    app.playlist_sidebar_action(&ctx, playlist_ui::Action::Shuffle(reference));
+    assert_eq!(app.queue_origin.as_deref(), Some("local"));
+    // Off: the collections alone.
+    app.set_local_music(false, String::new());
+    app.refresh_local_sidebar();
+    assert!(app.local.sidebar.is_none());
+}
+
+#[test]
+fn a_local_track_goes_into_the_queue_next_or_at_the_end() {
+    let ctx = egui::Context::default();
+    let mut app = account_ui_app(&ctx, Language::English);
+    app.demo = false;
+    let tracks = local_tracks();
+    app.local.enabled = true;
+    app.local.tracks = tracks.clone().into();
+    app.add_to_queue(&ctx, tracks[0].clone(), false);
+    app.add_to_queue(&ctx, tracks[1].clone(), true);
+    let notice = app.track_menu_notice.as_ref().map(|(text, _)| text.clone());
+    assert_eq!(notice.as_deref(), Some("Added to the end of the queue"));
+    assert!(app.queued_tracks.contains_key(&tracks[0].key()));
+    assert!(app.queued_tracks.contains_key(&tracks[1].key()));
+}
+
+#[test]
+fn a_liked_local_track_keeps_the_place_in_my_music_it_was_liked_at_until_unliked() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::search_test_app(&ctx);
+    app.demo = false;
+    let vk = page(2, &[7, 8]).items;
+    app.library.tracks = vk.clone();
+    app.library.total = Some(2);
+    let tracks = local_tracks();
+    app.local.enabled = true;
+    app.local.tracks = tracks.clone().into();
+    app.page = MusicPage::Library;
+    app.refresh_library_view();
+    assert_eq!(app.view_tracks().len(), 2);
+    assert!(!app.track_is_liked(&tracks[1]));
+    app.toggle_like(&ctx, tracks[1].clone());
+    app.toggle_like(&ctx, tracks[0].clone());
+    assert!(app.track_is_liked(&tracks[1]));
+    let keys: Vec<_> = app.view_tracks().iter().map(Track::key).collect();
+    // Newest first, then VK's.
+    assert_eq!(
+        keys,
+        [tracks[0].key(), tracks[1].key(), vk[0].key(), vk[1].key()]
+    );
+    assert_eq!(app.local_liked_shown(), 2);
+    // A track of VK's liked later comes above them, as in VK: they keep
+    // the place My music began at when they were liked.
+    let newer = page(1, &[9]).items.remove(0);
+    app.library.tracks.insert(0, newer.clone());
+    app.track_view_cache.invalidate();
+    app.refresh_library_view();
+    let keys: Vec<_> = app.view_tracks().iter().map(Track::key).collect();
+    assert_eq!(
+        keys,
+        [
+            newer.key(),
+            tracks[0].key(),
+            tracks[1].key(),
+            vk[0].key(),
+            vk[1].key()
+        ]
+    );
+    // Its track gone from My music, a like goes by VK's dates.
+    for (track, added) in app.library.tracks.iter_mut().zip([300, 200, 100]) {
+        track.added = Some(added);
+    }
+    app.local.likes[1].above = Some((5, 5));
+    app.local.likes[1].at = 150;
+    app.track_view_cache.invalidate();
+    app.refresh_library_view();
+    let keys: Vec<_> = app.view_tracks().iter().map(Track::key).collect();
+    assert_eq!(
+        keys,
+        [
+            newer.key(),
+            tracks[0].key(),
+            vk[0].key(),
+            tracks[1].key(),
+            vk[1].key()
+        ]
+    );
+    app.library.tracks.remove(0);
+    for track in &mut app.library.tracks {
+        track.added = None;
+    }
+    app.local.likes[1].above = Some(vk[0].key());
+    app.track_view_cache.invalidate();
+    app.refresh_library_view();
+    // Played from My music, the queue has them too.
+    app.play_from_view(&ctx, tracks[1].key());
+    assert_eq!(app.play_queue.as_ref().map(Vec::len), Some(4));
+    assert_eq!(app.queue_origin.as_deref(), Some("library"));
+    app.toggle_like(&ctx, tracks[0].clone());
+    let keys: Vec<_> = app.view_tracks().iter().map(Track::key).collect();
+    assert_eq!(keys, [tracks[1].key(), vk[0].key(), vk[1].key()]);
+    let liked: Vec<_> = app.local.likes.iter().map(|like| like.key).collect();
+    assert_eq!(liked, [tracks[1].key()]);
+    // Without local music, My music is VK's alone again.
+    app.set_local_music(false, String::new());
+    app.refresh_library_view();
+    assert_eq!(app.view_tracks().len(), 2);
+}
+
+#[test]
+fn the_local_files_edit_window_changes_only_the_cover() {
+    let ctx = egui::Context::default();
+    let mut app = account_ui_app(&ctx, Language::English);
+    app.local.enabled = true;
+    app.open_local_cover_editor();
+    let mut frame = 0;
+    let size = egui::vec2(1200.0, 800.0);
+    account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    let output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    let shown = texts(&output);
+    assert!(shown.iter().any(|text| text == "Change cover"));
+    assert!(shown.iter().any(|text| text == "Save"));
+    for text in ["Name", "Description", "Private playlist"] {
+        assert!(!shown.iter().any(|shown| shown == text), "{text}");
+    }
+    // Saved with nothing chosen, it simply closes.
+    app.save_local_cover(&ctx);
+    assert!(app.local.editor.is_none());
+}
+
+#[test]
+fn liked_local_tracks_are_moved_in_my_music_without_vk_and_show_their_like_date() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::search_test_app(&ctx);
+    app.demo = false;
+    let vk = page(2, &[7, 8]).items;
+    app.library.tracks = vk.clone();
+    let tracks = local_tracks();
+    app.local.enabled = true;
+    app.local.tracks = tracks.clone().into();
+    app.page = MusicPage::Library;
+    app.toggle_like(&ctx, tracks[1].clone());
+    app.toggle_like(&ctx, tracks[0].clone());
+    let (t0, t1, v7, v8) = (tracks[0].key(), tracks[1].key(), vk[0].key(), vk[1].key());
+    let keys = |app: &MusicApp| -> Vec<_> { app.view_tracks().iter().map(Track::key).collect() };
+    assert_eq!(keys(&app), [t0, t1, v7, v8]);
+    // The date column shows when each was saved.
+    assert!(
+        app.view_tracks()[0]
+            .added
+            .is_some_and(|added| added > 1_600_000_000)
+    );
+    // To the very end, then between VK's two.
+    app.place_local_likes(&[t1, v7, v8, t0]);
+    assert_eq!(keys(&app), [t1, v7, v8, t0]);
+    app.place_local_likes(&[v7, t1, v8, t0]);
+    assert_eq!(keys(&app), [v7, t1, v8, t0]);
+    // A track of VK's liked later still comes on top, and the files keep
+    // their places among the others.
+    let newer = page(1, &[9]).items.remove(0);
+    app.library.tracks.insert(0, newer.clone());
+    app.track_view_cache.invalidate();
+    app.refresh_library_view();
+    assert_eq!(keys(&app), [newer.key(), v7, t1, v8, t0]);
+    // Two at one place keep the order they were dropped in.
+    app.place_local_likes(&[newer.key(), v7, t0, t1, v8]);
+    assert_eq!(keys(&app), [newer.key(), v7, t0, t1, v8]);
+    let places: Vec<_> = app.local.likes.iter().map(|like| like.above).collect();
+    assert_eq!(places, [Some(v8), Some(v8)]);
+}
+
+#[test]
+fn local_files_are_reordered_on_their_page_and_keep_that_order_on_rescan() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::search_test_app(&ctx);
+    app.demo = false;
+    let tracks = local_tracks();
+    let keys: Vec<_> = tracks.iter().map(Track::key).collect();
+    app.local.enabled = true;
+    app.local.tracks = tracks.clone().into();
+    app.page = MusicPage::LocalFiles;
+    assert!(app.local_reorderable());
+    app.reorder_view(&ctx, crate::app::row_drag::Move { from: 0, to: 1 });
+    let shown = |app: &MusicApp| -> Vec<_> { app.view_tracks().iter().map(Track::key).collect() };
+    assert_eq!(shown(&app), [keys[1], keys[0]]);
+    assert_eq!(app.local.order, [keys[1], keys[0]]);
+    // A rescan keeps it, with a file new since then after the others.
+    let mut new = tracks[0].clone();
+    new.id = -99;
+    let scanned: Arc<[Track]> = vec![new.clone(), tracks[0].clone(), tracks[1].clone()].into();
+    let order = super::local_music_app::ordered(scanned, &app.local.order);
+    let order: Vec<_> = order.iter().map(Track::key).collect();
+    assert_eq!(order, [keys[1], keys[0], new.key()]);
+    // A sorted list keeps its rows in place.
+    app.set_sort(track_sort::Column::Title);
+    assert!(!app.local_reorderable());
+}
+
+#[test]
+fn a_local_file_playing_at_exit_reopens_paused_at_its_place_once_scanned() {
+    let ctx = egui::Context::default();
+    let tracks = local_tracks();
+    let mut app = crate::app::tests::resume_test_app(&ctx);
+    app.local.enabled = true;
+    app.local.tracks = tracks.clone().into();
+    app.play_queue = Some(tracks.clone());
+    app.queue_origin = Some("local".into());
+    app.playing = Some(tracks[1].clone());
+    app.resume_position = Some(61.5);
+    let (owner, saved) = app.playback_resume_snapshot().unwrap();
+    // A fresh start: the folder is not scanned yet.
+    let mut restarted = crate::app::tests::resume_test_app(&ctx);
+    restarted.local.enabled = true;
+    restarted.restore_playback_resume(owner, Some(saved));
+    assert!(restarted.playing.is_none() && restarted.local.resume.is_some());
+    restarted.local.tracks = tracks.clone().into();
+    restarted.local.scan = Scan::Done {
+        unreadable: 0,
+        capped: false,
+    };
+    restarted.resume_local_file();
+    let playing = restarted.playing.clone().unwrap();
+    assert_eq!(playing.key(), tracks[1].key());
+    assert_eq!(playing.url, tracks[1].url, "plays from its file");
+    assert_eq!(restarted.queue_origin.as_deref(), Some("local"));
+    assert_eq!(restarted.play_queue.as_ref().unwrap().len(), 2);
+    let shown = restarted.playback_snapshot();
+    assert_eq!(shown.state, PlaybackState::Paused);
+    assert_eq!(shown.position, 61.5);
+    assert!(restarted.local.resume.is_none() && restarted.workers.is_empty());
+}

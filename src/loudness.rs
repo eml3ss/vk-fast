@@ -338,9 +338,15 @@ impl Levels {
         Some(use_it(stored))
     }
     pub fn get(&self, key: CacheKey) -> Option<Level> {
-        let id = key.loudness_id().ok()?;
+        self.get_id(&key.loudness_id().ok()?)
+    }
+    /// A local file's level, kept by `file_id`.
+    pub fn get_file(&self, id: &str) -> Option<Level> {
+        self.get_id(id)
+    }
+    fn get_id(&self, id: &str) -> Option<Level> {
         self.with(|stored| {
-            stored.levels.get(&id).map(|(lufs, peak, exact, _)| Level {
+            stored.levels.get(id).map(|(lufs, peak, exact, _)| Level {
                 lufs: lufs.map(f64::from),
                 peak_db: f64::from(*peak),
                 exact: *exact == 1,
@@ -350,9 +356,14 @@ impl Levels {
     }
     /// Keeps `level` and writes the file (never an estimate over an exact one).
     pub fn put(&self, key: CacheKey, level: Level) {
-        let Ok(id) = key.loudness_id() else {
-            return;
-        };
+        if let Ok(id) = key.loudness_id() {
+            self.put_id(id, level);
+        }
+    }
+    pub fn put_file(&self, id: String, level: Level) {
+        self.put_id(id, level);
+    }
+    fn put_id(&self, id: String, level: Level) {
         let bytes = self.with(|stored| {
             if !level.exact
                 && stored
@@ -403,7 +414,82 @@ impl Drop for Job {
         self.cancellation.cancel();
     }
 }
+/// A local file's id among the levels: a hash of its path, size and
+/// modification time, so a changed file is measured again; the path itself
+/// is never kept.
+pub fn file_id(path: &std::path::Path) -> Option<String> {
+    use sha2::Digest;
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    let mut hash = sha2::Sha256::new();
+    hash.update(b"vk-fast-loudness-file-v1");
+    hash.update(path.as_os_str().as_encoded_bytes());
+    hash.update(meta.len().to_le_bytes());
+    hash.update(modified.as_nanos().to_le_bytes());
+    let digest = hash.finalize();
+    Some(
+        digest
+            .iter()
+            .take(8)
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
+    )
+}
+
 impl Job {
+    /// Measures a local file whole, straight from the disk, and refines
+    /// `gain` with what it finds; nothing to do once its level is known.
+    pub fn start_file(
+        levels: Arc<Levels>,
+        id: String,
+        path: PathBuf,
+        gain: Arc<TrackGain>,
+    ) -> Option<Self> {
+        if levels.get_file(&id).is_some_and(|level| level.exact) {
+            return None;
+        }
+        let cancellation = Cancellation::default();
+        let canceled = cancellation.clone();
+        thread::Builder::new()
+            .name("vk-loudness".into())
+            .spawn(move || {
+                let started = Instant::now();
+                let mut meter = Meter::default();
+                let result = {
+                    let mut run = meter.run(0);
+                    crate::media_decoder::decode_file(&path, &canceled, |pcm| run.add(pcm))
+                };
+                match result {
+                    Ok(()) => {
+                        if let Some(level) = Level::of(&meter, true) {
+                            let refined = gain.refine(level.gain_db());
+                            levels.put_file(id, level);
+                            crate::diagnostics::event(
+                                "loudness",
+                                &format!(
+                                    "local file lufs={:.1} gain_db={:.1} applied={refined} ms={}",
+                                    level.lufs.unwrap_or(-99.0),
+                                    level.gain_db(),
+                                    started.elapsed().as_millis()
+                                ),
+                            );
+                        }
+                    }
+                    Err(_) if canceled.is_canceled() => {}
+                    Err(error) => crate::diagnostics::event(
+                        "loudness",
+                        &format!("local file failed kind={:?}", error.kind()),
+                    ),
+                }
+            })
+            .ok()?;
+        Some(Self { cancellation })
+    }
+
     /// Measures the track `store` keeps (fetching from `url` what it lacks)
     /// and refines `gain` with what it finds. Nothing to do for a track
     /// whose exact level is known.
@@ -760,6 +846,61 @@ mod tests {
         assert_eq!(first_frame(&bytes), Some(6));
         assert_eq!(first_frame(&bytes[..6 + 417 * 2]), None);
         assert_eq!(first_frame(&[0u8; 2000]), None);
+    }
+
+    /// A 16-bit stereo WAV file of `pcm` at the meter's rate.
+    fn wav(pcm: &[f32]) -> Vec<u8> {
+        let data: Vec<u8> = pcm
+            .iter()
+            .flat_map(|sample| ((sample * 32767.0).round() as i16).to_le_bytes())
+            .collect();
+        let mut out = b"RIFF".to_vec();
+        out.extend((36 + data.len() as u32).to_le_bytes());
+        out.extend(b"WAVEfmt ");
+        out.extend(16u32.to_le_bytes());
+        out.extend(1u16.to_le_bytes()); // PCM
+        out.extend(2u16.to_le_bytes());
+        out.extend((RATE as u32).to_le_bytes());
+        out.extend((RATE as u32 * 4).to_le_bytes());
+        out.extend(4u16.to_le_bytes());
+        out.extend(16u16.to_le_bytes());
+        out.extend(b"data");
+        out.extend((data.len() as u32).to_le_bytes());
+        out.extend(data);
+        out
+    }
+
+    #[test]
+    fn a_local_file_is_measured_whole_and_kept_by_the_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("tone.wav");
+        std::fs::write(&file, wav(&sine(db_to_gain(-23.0), 6.0))).unwrap();
+        let levels = Arc::new(Levels::at(directory.path().join("loudness/levels.json")));
+        let id = file_id(&file).unwrap();
+        let gain = Arc::new(TrackGain::new(FALLBACK_DB));
+        let job = Job::start_file(levels.clone(), id.clone(), file.clone(), gain.clone());
+        assert!(job.is_some());
+        let started = Instant::now();
+        while levels.get_file(&id).is_none() {
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "Never measured"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        let level = levels.get_file(&id).unwrap();
+        assert!(level.exact);
+        assert!((level.lufs.unwrap() + 23.0).abs() < 0.2, "{level:?}");
+        // The quiet tone is turned up as far as the rules allow.
+        assert!((gain.target_db() - level.gain_db()).abs() < 1e-6);
+        assert!(gain.target_db() > 0.0);
+        // Known exactly: no second measurement.
+        assert!(Job::start_file(levels.clone(), id.clone(), file.clone(), gain).is_none());
+        // The path is never kept, and a changed file is measured anew.
+        let text = std::fs::read_to_string(directory.path().join("loudness/levels.json")).unwrap();
+        assert!(!text.contains("tone"));
+        std::fs::write(&file, wav(&sine(db_to_gain(-10.0), 3.0))).unwrap();
+        assert_ne!(file_id(&file), Some(id));
     }
 
     #[test]

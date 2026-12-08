@@ -34,7 +34,11 @@ impl MusicApp {
 
     pub(super) fn download_track(&mut self, ctx: &egui::Context, track: &Track) {
         let key = track.key();
-        if self.demo || self.downloading(key) || track.unavailable == Some(true) {
+        if self.demo
+            || self.downloading(key)
+            || track.unavailable == Some(true)
+            || crate::local_music::is_local(track)
+        {
             return;
         }
         let Some(session) = &self.session else { return };

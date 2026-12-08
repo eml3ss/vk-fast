@@ -160,7 +160,7 @@ impl MusicApp {
                     album: self.player_album(track),
                     cover_url: crate::cover_lookup::cover(track)
                         .as_deref()
-                        .and_then(crate::model::valid_cover_url),
+                        .and_then(crate::system_media::cover_url),
                     duration: (track.duration > 0)
                         .then(|| Duration::from_secs(u64::from(track.duration))),
                 }

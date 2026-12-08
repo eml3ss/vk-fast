@@ -14,6 +14,9 @@ The local changes are intentionally limited to system-media correctness:
 - Non-finite volume values cannot pollute the MPRIS state.
 - Windows metadata clears the preceding album/artwork, and detach unregisters
   the position callback as well as the media-button callback.
+- Windows `file:///C:/...` cover addresses become real paths (drive slash
+  dropped, percent escapes decoded, backslashes) before `GetFileFromPathAsync`;
+  the original only cut off `file://`, which no Windows path survives.
 
 No media decoding, authentication, VK endpoints, or audio output was added to
 this dependency. VK Fast owns playback and applies queued OS intents itself.

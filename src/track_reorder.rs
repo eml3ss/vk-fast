@@ -52,6 +52,10 @@ impl MusicApp {
 
     /// A row dropped at a new place in the open list.
     pub(super) fn reorder_view(&mut self, ctx: &egui::Context, moved: row_drag::Move) {
+        if self.page == MusicPage::LocalFiles {
+            self.reorder_local_files(ctx, moved);
+            return;
+        }
         let playlist = if self.library_reorderable() {
             None
         } else if self.playlist_reorderable() {
@@ -72,6 +76,43 @@ impl MusicApp {
             return;
         };
         let key = key_at(moved.from);
+        // Saved local files stand among VK's tracks in My music by their
+        // own places, kept on this computer: moving one asks nothing of VK.
+        // A track of VK's dropped among them goes before the next of VK's
+        // tracks below it; either way each file then keeps the place it was
+        // dropped at or stands at (`place_local_likes`).
+        let mut local_order = None;
+        let neighbour = if playlist.is_none() && self.local_library_view().is_some() {
+            let mut order: Vec<_> = tracks
+                .iter()
+                .map(Track::key)
+                .filter(|other| *other != key)
+                .collect();
+            let at = moved.to.min(order.len());
+            order.insert(at, key);
+            if crate::local_music::is_local_key(key) {
+                self.place_local_likes(&order);
+                ctx.request_repaint();
+                return;
+            }
+            let local = |other: &&(i64, i64)| crate::local_music::is_local_key(**other);
+            let below = order[at + 1..].iter().find(|other| !local(other)).copied();
+            let before = order[..at]
+                .iter()
+                .rev()
+                .find(|other| !local(other))
+                .copied();
+            local_order = Some(order);
+            match (below, before) {
+                (Some(below), _) => Neighbour::Before(below),
+                (None, Some(before)) => Neighbour::After(before),
+                (None, None) => return,
+            }
+        } else if crate::local_music::is_local_key(key) {
+            return;
+        } else {
+            neighbour
+        };
         let Some(owner) = self.session.as_ref().map(|session| session.profile.id) else {
             return;
         };
@@ -111,6 +152,9 @@ impl MusicApp {
             }) {
             Ok(worker) => {
                 self.workers.push(worker);
+                if let Some(order) = &local_order {
+                    self.place_local_likes(order);
+                }
                 if playlist.is_none() {
                     self.save_library(ctx);
                 }

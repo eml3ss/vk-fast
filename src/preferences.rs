@@ -130,6 +130,22 @@ struct Preferences {
         skip_serializing_if = "String::is_empty"
     )]
     download_dir: String,
+    /// Off unless turned on: tracks from a folder on this computer.
+    #[serde(deserialize_with = "deserialize_off")]
+    local_music: bool,
+    /// The folder local tracks come from; empty for the system's Music.
+    #[serde(
+        deserialize_with = "deserialize_download_dir",
+        skip_serializing_if = "String::is_empty"
+    )]
+    local_music_dir: String,
+    /// The local files playlist's own cover, a file name beside the
+    /// preferences (`local_music::playlist_cover_dir`); empty for none.
+    #[serde(
+        deserialize_with = "deserialize_local_cover",
+        skip_serializing_if = "String::is_empty"
+    )]
+    local_music_cover: String,
     #[serde(deserialize_with = "deserialize_ui_scale")]
     ui_scale: u16,
     /// Off unless turned on: the scale follows the monitor's resolution.
@@ -198,6 +214,9 @@ impl Default for Preferences {
             track_buttons_player: crate::track_buttons::Set::PLAYER.bits(),
             track_buttons_lists: crate::track_buttons::Set::LISTS.bits(),
             download_dir: String::new(),
+            local_music: false,
+            local_music_dir: String::new(),
+            local_music_cover: String::new(),
             ui_scale: DEFAULT_UI_SCALE,
             auto_ui_scale: false,
             animated_backdrop: DEFAULT_ANIMATED_BACKDROP,
@@ -447,6 +466,16 @@ fn deserialize_download_dir<'de, D: serde::Deserializer<'de>>(
 
 fn valid_download_dir(path: &str) -> bool {
     path.len() <= 4096 && !path.chars().any(char::is_control) && Path::new(path).is_absolute()
+}
+
+fn deserialize_local_cover<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
+    Ok(serde_json::Value::deserialize(deserializer)?
+        .as_str()
+        .filter(|name| crate::local_music::valid_cover_name(name))
+        .map(str::to_owned)
+        .unwrap_or_default())
 }
 
 /// A switch that is on unless explicitly turned off.
@@ -920,6 +949,118 @@ pub fn save_blocked_artists(blocked: &crate::blocked_artists::Blocked) -> io::Re
     save_blocked_artists_at(&blocked_artists_path()?, blocked)
 }
 
+/// Local files saved to My music (`local_music_app`), newest first, beside
+/// the preferences: keys only, made from the files' paths.
+const LOCAL_LIKES_BYTES: u64 = 1024 * 1024;
+const LOCAL_LIKES_MAX: usize = 20_000;
+
+fn local_likes_path() -> io::Result<PathBuf> {
+    let preferences = preferences_path()?;
+    Ok(preferences
+        .parent()
+        .ok_or_else(invalid)?
+        .join("local-likes.json"))
+}
+
+fn load_local_likes_at(path: &Path) -> io::Result<Vec<crate::local_music::Like>> {
+    let Some(bytes) = read_limited_at(path, LOCAL_LIKES_BYTES)? else {
+        return Ok(Vec::new());
+    };
+    // The first version kept only keys: those have no place yet.
+    let likes: Vec<crate::local_music::Like> = serde_json::from_slice(&bytes)
+        .or_else(|_| {
+            serde_json::from_slice::<Vec<(i64, i64)>>(&bytes).map(|keys| {
+                keys.into_iter()
+                    .map(|key| crate::local_music::Like {
+                        key,
+                        at: 0,
+                        above: None,
+                        after: None,
+                    })
+                    .collect()
+            })
+        })
+        .map_err(|_| invalid())?;
+    let mut seen = std::collections::HashSet::new();
+    Ok(likes
+        .into_iter()
+        .filter(|like| crate::local_music::is_local_key(like.key) && seen.insert(like.key))
+        .map(|mut like| {
+            like.above = like
+                .above
+                .filter(|above| !crate::local_music::is_local_key(*above));
+            like.after = like
+                .after
+                .filter(|after| !crate::local_music::is_local_key(*after));
+            like
+        })
+        .take(LOCAL_LIKES_MAX)
+        .collect())
+}
+
+fn save_local_likes_at(path: &Path, keys: &[crate::local_music::Like]) -> io::Result<()> {
+    let keys = &keys[..keys.len().min(LOCAL_LIKES_MAX)];
+    let bytes = serde_json::to_vec(keys).map_err(|_| invalid())?;
+    let _guard = WRITES
+        .lock()
+        .map_err(|_| io::Error::other("Preferences writer unavailable"))?;
+    write_bytes_at(path, &bytes, LOCAL_LIKES_BYTES, true).map(|_| ())
+}
+
+/// None saved when there is no file or it cannot be read.
+pub fn load_local_likes() -> Vec<crate::local_music::Like> {
+    local_likes_path()
+        .and_then(|path| load_local_likes_at(&path))
+        .unwrap_or_default()
+}
+
+pub fn save_local_likes(keys: &[crate::local_music::Like]) -> io::Result<()> {
+    save_local_likes_at(&local_likes_path()?, keys)
+}
+
+/// The local files' own order, set by dragging their rows: keys only,
+/// beside the preferences.
+fn local_order_path() -> io::Result<PathBuf> {
+    let preferences = preferences_path()?;
+    Ok(preferences
+        .parent()
+        .ok_or_else(invalid)?
+        .join("local-order.json"))
+}
+
+fn load_local_order_at(path: &Path) -> io::Result<Vec<(i64, i64)>> {
+    let Some(bytes) = read_limited_at(path, LOCAL_LIKES_BYTES)? else {
+        return Ok(Vec::new());
+    };
+    let keys: Vec<(i64, i64)> = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    let mut seen = std::collections::HashSet::new();
+    Ok(keys
+        .into_iter()
+        .filter(|key| crate::local_music::is_local_key(*key) && seen.insert(*key))
+        .take(LOCAL_LIKES_MAX)
+        .collect())
+}
+
+fn save_local_order_at(path: &Path, keys: &[(i64, i64)]) -> io::Result<()> {
+    let keys = &keys[..keys.len().min(LOCAL_LIKES_MAX)];
+    let bytes = serde_json::to_vec(keys).map_err(|_| invalid())?;
+    let _guard = WRITES
+        .lock()
+        .map_err(|_| io::Error::other("Preferences writer unavailable"))?;
+    write_bytes_at(path, &bytes, LOCAL_LIKES_BYTES, true).map(|_| ())
+}
+
+/// None saved when there is no file or it cannot be read.
+pub fn load_local_order() -> Vec<(i64, i64)> {
+    local_order_path()
+        .and_then(|path| load_local_order_at(&path))
+        .unwrap_or_default()
+}
+
+pub fn save_local_order(keys: &[(i64, i64)]) -> io::Result<()> {
+    save_local_order_at(&local_order_path()?, keys)
+}
+
 pub fn load_volume() -> Option<f32> {
     load_at(&preferences_path().ok()?).ok().flatten()
 }
@@ -1245,6 +1386,47 @@ pub fn save_download_dir(path: &str) -> io::Result<()> {
     }
     update_at(&preferences_path()?, |preferences| {
         preferences.download_dir = path.to_owned()
+    })
+}
+
+/// Whether local music is on (off by default) and its folder (empty for
+/// the system's Music).
+pub fn load_local_music() -> (bool, String) {
+    preferences_path()
+        .ok()
+        .and_then(|path| load_preferences_at(&path).ok().flatten())
+        .map(|preferences| (preferences.local_music, preferences.local_music_dir))
+        .unwrap_or_default()
+}
+
+/// The local files playlist's own cover file, or empty.
+pub fn load_local_cover() -> String {
+    preferences_path()
+        .ok()
+        .and_then(|path| load_preferences_at(&path).ok().flatten())
+        .map(|preferences| preferences.local_music_cover)
+        .unwrap_or_default()
+}
+
+pub fn save_local_cover(name: &str) -> io::Result<()> {
+    if !name.is_empty() && !crate::local_music::valid_cover_name(name) {
+        return Err(invalid());
+    }
+    update_at(&preferences_path()?, |preferences| {
+        preferences.local_music_cover = name.to_owned()
+    })
+}
+
+pub fn save_local_music(enabled: bool, path: &str) -> io::Result<()> {
+    if !path.is_empty() && !valid_download_dir(path) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid folder",
+        ));
+    }
+    update_at(&preferences_path()?, |preferences| {
+        preferences.local_music = enabled;
+        preferences.local_music_dir = path.to_owned();
     })
 }
 
@@ -1781,6 +1963,63 @@ mod tests {
         assert_eq!(restored.track_buttons_lists, 9);
         assert_eq!(restored.track_buttons_player, default);
         assert_eq!(restored.download_dir, folder);
+    }
+
+    #[test]
+    fn local_likes_round_trip_and_keep_only_local_keys() {
+        let directory = TestDirectory::new();
+        let path = directory.0.join("local-likes.json");
+        assert!(load_local_likes_at(&path).unwrap().is_empty());
+        let like = |id, above| crate::local_music::Like {
+            key: (0, id),
+            at: 1_700_000_000,
+            above,
+            after: None,
+        };
+        let likes = [like(-5, Some((42, 9))), like(-7, None)];
+        save_local_likes_at(&path, &likes).unwrap();
+        assert_eq!(load_local_likes_at(&path).unwrap(), likes);
+        // The first version's keys still load, with no place yet.
+        std::fs::write(&path, b"[[0,-5],[42,7],[0,-5],[0,3]]").unwrap();
+        let old = load_local_likes_at(&path).unwrap();
+        assert_eq!(old.len(), 1);
+        assert_eq!((old[0].key, old[0].above), ((0, -5), None));
+        std::fs::write(&path, b"not json").unwrap();
+        assert!(load_local_likes_at(&path).is_err());
+    }
+
+    #[test]
+    fn the_local_order_round_trips_with_local_keys_only() {
+        let directory = TestDirectory::new();
+        let path = directory.0.join("local-order.json");
+        assert!(load_local_order_at(&path).unwrap().is_empty());
+        save_local_order_at(&path, &[(0, -5), (0, -7)]).unwrap();
+        assert_eq!(load_local_order_at(&path).unwrap(), [(0, -5), (0, -7)]);
+        std::fs::write(&path, b"[[0,-5],[42,7],[0,-5],[0,3],[0,-2]]").unwrap();
+        assert_eq!(load_local_order_at(&path).unwrap(), [(0, -5), (0, -2)]);
+        std::fs::write(&path, b"not json").unwrap();
+        assert!(load_local_order_at(&path).is_err());
+    }
+
+    #[test]
+    fn local_music_is_off_by_default_and_keeps_only_an_absolute_folder() {
+        let preferences: Preferences = serde_json::from_str(r#"{}"#).unwrap();
+        assert!(!preferences.local_music && preferences.local_music_dir.is_empty());
+        let preferences: Preferences =
+            serde_json::from_str(r#"{"local_music":true,"local_music_dir":"relative"}"#).unwrap();
+        assert!(preferences.local_music && preferences.local_music_dir.is_empty());
+        let directory = TestDirectory::new();
+        let path = directory.0.join("preferences.json");
+        let folder = directory.0.join("songs").to_string_lossy().into_owned();
+        update_at(&path, |preferences| {
+            preferences.local_music = true;
+            preferences.local_music_dir = folder.clone();
+        })
+        .unwrap();
+        save_at(&path, 0.5).unwrap();
+        let restored = load_preferences_at(&path).unwrap().unwrap();
+        assert!(restored.local_music);
+        assert_eq!(restored.local_music_dir, folder);
     }
 
     #[test]

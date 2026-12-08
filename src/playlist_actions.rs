@@ -424,14 +424,32 @@ impl MusicApp {
 
     pub(super) fn remember_playlist_order(&mut self) {
         self.ensure_playlist_preferences();
-        let incoming: Vec<_> = self
+        // The local files' row is not VK's: VK's list never names it, so it
+        // keeps its own place (first among the unpinned until moved).
+        let local = playlist_ui::LOCAL_FILES;
+        let local_at = self
+            .playlist_controls
+            .base_order
+            .iter()
+            .position(|key| *key == local);
+        // Without local music the row has no place, unless it had one.
+        let keep_local = self.local.enabled || local_at.is_some();
+        let local_at = local_at.unwrap_or(0);
+        let mut incoming: Vec<_> = self
             .playlist_items
             .iter()
             .map(|item| key(&item.reference))
+            .filter(|key| *key != local)
             .collect();
         if !self.playlist_controls.manual_order {
+            if keep_local {
+                incoming.insert(local_at.min(incoming.len()), local);
+            }
             self.playlist_controls.base_order = incoming;
             return;
+        }
+        if keep_local {
+            incoming.push(local);
         }
         let order = &mut self.playlist_controls.base_order;
         let incoming_keys: HashSet<_> = incoming.iter().copied().collect();
@@ -457,7 +475,69 @@ impl MusicApp {
         }
     }
 
+    /// The sidebar's collections with the local files' row among them, in
+    /// its place by the pins and the manual order (new, at the end); kept
+    /// until the list, the pins or the row's subtitle change.
+    pub(super) fn refresh_local_sidebar(&mut self) {
+        if !self.local.enabled {
+            self.local.sidebar = None;
+            return;
+        }
+        let subtitle = self.local_row_subtitle();
+        if !self.local.sidebar_dirty
+            && self
+                .local
+                .sidebar
+                .as_ref()
+                .is_some_and(|(shown, _)| *shown == subtitle)
+        {
+            return;
+        }
+        self.local.sidebar_dirty = false;
+        let state = &self.playlist_controls;
+        let pins: HashMap<_, _> = state
+            .pins
+            .iter()
+            .enumerate()
+            .map(|(index, key)| (*key, index))
+            .collect();
+        let base: HashMap<_, _> = state
+            .base_order
+            .iter()
+            .enumerate()
+            .map(|(index, key)| (*key, index))
+            .collect();
+        let place = |key: Key| {
+            (
+                pins.get(&key).copied().unwrap_or(usize::MAX),
+                base.get(&key).copied().unwrap_or(usize::MAX),
+            )
+        };
+        let local = playlist_ui::LOCAL_FILES;
+        // Not moved yet: first among the unpinned, as a new playlist is.
+        let at = match place(local) {
+            (pin, usize::MAX) => (pin, 0),
+            at => at,
+        };
+        let mut items = self.playlist_items.clone();
+        let index = items
+            .iter()
+            .position(|item| place(key(&item.reference)) >= at)
+            .unwrap_or(items.len());
+        items.insert(
+            index,
+            playlist_ui::local_item(
+                self.language,
+                subtitle.clone(),
+                pins.contains_key(&local),
+                self.local_cover_url(),
+            ),
+        );
+        self.local.sidebar = Some((subtitle, items));
+    }
+
     pub(super) fn sync_playlist_pins(&mut self) {
+        self.local.sidebar_dirty = true;
         self.ensure_playlist_preferences();
         let state = &mut self.playlist_controls;
         let known: HashSet<_> = state.base_order.iter().copied().collect();
@@ -528,6 +608,18 @@ impl MusicApp {
             playlist_ui::Action::Reorder { playlist, before } => {
                 self.reorder_sidebar_playlist(ctx, &playlist, before.as_ref());
             }
+            // The local files' row: its page and its tracks, not VK's.
+            playlist_ui::Action::Open(reference) if key(&reference) == playlist_ui::LOCAL_FILES => {
+                self.navigate_music(ctx, MusicPage::LocalFiles)
+            }
+            playlist_ui::Action::Play(reference) if key(&reference) == playlist_ui::LOCAL_FILES => {
+                self.play_local_files(ctx, false)
+            }
+            playlist_ui::Action::Shuffle(reference)
+                if key(&reference) == playlist_ui::LOCAL_FILES =>
+            {
+                self.play_local_files(ctx, true)
+            }
             playlist_ui::Action::Open(reference) => {
                 self.navigate_music(ctx, MusicPage::Playlist(reference))
             }
@@ -561,6 +653,9 @@ impl MusicApp {
             }
             playlist_ui::Action::Shuffle(reference) => {
                 self.play_sidebar_playlist(ctx, reference, true)
+            }
+            playlist_ui::Action::Edit(reference) if key(&reference) == playlist_ui::LOCAL_FILES => {
+                self.open_local_cover_editor()
             }
             playlist_ui::Action::Edit(reference) => {
                 self.open_playlist_editor(ctx, reference, false)
@@ -615,23 +710,28 @@ impl MusicApp {
             return;
         };
         let target = key(playlist);
-        let Some(item) = self
-            .playlist_items
-            .iter()
-            .find(|item| key(&item.reference) == target)
-        else {
+        // The local files' row moves like the collections it stands among.
+        let local = playlist_ui::LOCAL_FILES;
+        let local_pinned = self.playlist_controls.pins.contains(&local);
+        let pinned_of = |wanted: Key| {
+            if wanted == local && self.local.enabled {
+                Some(local_pinned)
+            } else {
+                self.playlist_items
+                    .iter()
+                    .find(|item| key(&item.reference) == wanted)
+                    .map(|item| item.pinned)
+            }
+        };
+        let Some(pinned) = pinned_of(target) else {
             return;
         };
-        let pinned = item.pinned;
         let before_key = before.map(key);
         if before_key == Some(target) {
             return;
         }
         if let Some(before) = before_key
-            && !self
-                .playlist_items
-                .iter()
-                .any(|item| key(&item.reference) == before && item.pinned == pinned)
+            && pinned_of(before) != Some(pinned)
         {
             return;
         }
@@ -931,6 +1031,7 @@ impl MusicApp {
                     picking_cover: self.playlist_controls.picker.is_some(),
                     error: form.error.as_deref(),
                     focus_name: form.focus_name,
+                    cover_only: false,
                 },
             )
         };

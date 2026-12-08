@@ -67,6 +67,8 @@ pub enum Icon {
     Save,
     /// A check mark: done, or already there.
     Check,
+    /// A folder: tracks from this computer.
+    Folder,
     /// A circle struck through: block an artist.
     Block,
 }
@@ -884,6 +886,18 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             // The slash meets the ring at its inner edge on the diagonal.
             painter.circle_stroke(point(12.0, 12.0), 8.5 * scale, stroke);
             line(&[(6.2, 6.2), (17.8, 17.8)]);
+        }
+        Icon::Folder => {
+            line(&[
+                (3.5, 18.5),
+                (3.5, 5.5),
+                (9.5, 5.5),
+                (11.5, 8.0),
+                (20.5, 8.0),
+                (20.5, 18.5),
+                (3.5, 18.5),
+            ]);
+            line(&[(3.5, 11.5), (20.5, 11.5)]);
         }
         Icon::Save => {
             line(&[(12.0, 3.5), (12.0, 15.0)]);
@@ -1773,6 +1787,7 @@ mod tests {
             Icon::Pin,
             Icon::Save,
             Icon::Check,
+            Icon::Folder,
         ];
         for size in [12.0, 19.0, 20.0, 24.0, 32.0] {
             for icon in icons {

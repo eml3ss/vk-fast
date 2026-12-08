@@ -91,11 +91,10 @@ impl PlaybackOrder {
     }
 
     fn new_entry(&mut self, key: TrackKey) -> Option<Queued> {
-        if key.0 == 0
-            || key.0.checked_abs().is_none()
-            || key.1 <= 0
-            || self.queued.len() + self.tail.len() >= QUEUE_LIMIT
-        {
+        // A VK track, or a file on this computer (owner 0, a negative ID).
+        let valid = crate::local_music::is_local_key(key)
+            || (key.0 != 0 && key.0.checked_abs().is_some() && key.1 > 0);
+        if !valid || self.queued.len() + self.tail.len() >= QUEUE_LIMIT {
             return None;
         }
         self.next_id = self.next_id.wrapping_add(1);

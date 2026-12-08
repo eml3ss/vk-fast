@@ -319,7 +319,8 @@ impl MusicApp {
                         .cover_url
                         .as_deref()
                         .and_then(crate::discord_rpc::public_cover)
-                }),
+                })
+                .or_else(|| crate::cover_lookup::public(track)),
             track_url: track_page_url(track),
             album_url: album_page_url(track),
             duration: f64::from(track.duration),

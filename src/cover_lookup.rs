@@ -185,12 +185,17 @@ fn now() -> u64 {
 
 impl State {
     fn replacement(&mut self, track: &Track) -> Option<String> {
-        if !self.enabled || !self.loaded || track.id <= 0 {
+        if !self.enabled || !self.loaded || !lookable(track) {
             return None;
         }
         if !self.stand_in(track) {
             return None;
         }
+        self.found_or_wanted(track)
+    }
+
+    /// The found cover, or the track asked about when it was not yet.
+    fn found_or_wanted(&mut self, track: &Track) -> Option<String> {
         if let Some(found) = self.found.get(&track.key()) {
             return found.url.clone();
         }
@@ -238,7 +243,7 @@ impl State {
             if self.asked.len() >= MAX_AHEAD {
                 break;
             }
-            if track.id > 0
+            if lookable(track)
                 && self.stand_in(track)
                 && !self.found.contains_key(&track.key())
                 && let Some(query) = self.query(track)
@@ -269,7 +274,8 @@ impl State {
                 Some(url) => allowed_cover(url).is_some(),
                 None => found.at >= oldest_missing && found.sources >= SOURCES,
             };
-            if valid && found.id > 0 {
+            if valid && (found.id > 0 || crate::local_music::is_local_key((found.owner, found.id)))
+            {
                 self.found.entry((found.owner, found.id)).or_insert(found);
             }
         }
@@ -334,6 +340,27 @@ fn shown_cover(track: &Track, album_first: bool) -> Option<Cow<'_, str>> {
             .or(second)
             .map(Cow::Borrowed)
     })
+}
+
+/// A cover others may fetch for a local file (Discord shows only public
+/// pictures): its own embedded or folder cover stays on this computer, so
+/// one is looked up by its tags as for a track without a cover.
+pub(crate) fn public(track: &Track) -> Option<String> {
+    if !crate::local_music::is_local_key(track.key()) {
+        return None;
+    }
+    STATE.with_borrow_mut(|state| {
+        if !state.enabled || !state.loaded {
+            return None;
+        }
+        state.found_or_wanted(track)
+    })
+}
+
+/// VK's tracks and local files (by their tags); not VK's uploads without
+/// an id.
+fn lookable(track: &Track) -> bool {
+    track.id > 0 || crate::local_music::is_local_key(track.key())
 }
 
 /// `cover_art` recognised VK's stand-in in a loaded picture.
@@ -1122,6 +1149,41 @@ mod tests {
             state.enabled = true;
             state.loaded = true;
         });
+    }
+
+    #[test]
+    fn local_files_are_looked_up_by_their_tags_and_discord_gets_a_public_cover() {
+        ready();
+        let local = |cover: Option<&str>| {
+            let mut track = track(cover);
+            track.owner_id = 0;
+            track.id = -77;
+            track
+        };
+        // VK's tracks with a cover give Discord nothing new.
+        let real = "https://sun9-1.vkuserphoto.ru/impg/CCCC/real.jpg?sign=x";
+        assert_eq!(public(&track(Some(real))), None);
+        // Without its own cover a file is looked up and shown everywhere.
+        assert_eq!(replacement(&local(None)), None);
+        let wanted = STATE.with_borrow(|state| state.wanted.clone());
+        assert_eq!(wanted.len(), 1);
+        assert_eq!(wanted[0].key, (0, -77));
+        // With its own, only Discord asks, once.
+        let own = "file:///tmp/vk-fast-test/covers/0123456789abcdef.img";
+        assert_eq!(replacement(&local(Some(own))), None);
+        assert_eq!(public(&local(Some(own))), None);
+        assert_eq!(STATE.with_borrow(|state| state.wanted.len()), 1);
+        let deezer = "https://cdn-images.dzcdn.net/images/cover/abc/1000x1000-000000-80-0-0.jpg";
+        STATE.with_borrow_mut(|state| state.remember((0, -77), Some(deezer.into()), now()));
+        assert_eq!(public(&local(Some(own))).as_deref(), Some(deezer));
+        assert_eq!(cover(&local(Some(own))).as_deref(), Some(own));
+        assert_eq!(cover(&local(None)).as_deref(), Some(deezer));
+        // Kept between runs, by the key alone.
+        let stored = STATE.with_borrow(State::stored);
+        ready();
+        STATE.with_borrow_mut(|state| state.restore(stored));
+        assert_eq!(cover(&local(None)).as_deref(), Some(deezer));
+        reset_for_test();
     }
 
     #[test]

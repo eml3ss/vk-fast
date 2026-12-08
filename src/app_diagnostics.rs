@@ -402,6 +402,7 @@ fn page_kind(page: &MusicPage) -> &'static str {
         MusicPage::ArtistLibrary(_) => "Artist in My music",
         MusicPage::ArtistPopular(_) => "Artist popular",
         MusicPage::ArtistDiscography(_) => "Artist discography",
+        MusicPage::LocalFiles => "Local files",
     }
 }
 
@@ -416,6 +417,7 @@ fn origin_kind(origin: &str) -> &'static str {
         "artist" | "artist-name" => "artist",
         "artist-library" => "artist in my music",
         "artist-popular" => "artist popular",
+        "local" => "local files",
         "album" => "album",
         "playlist" => "playlist",
         "owner" => "owner",

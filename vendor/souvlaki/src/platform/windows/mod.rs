@@ -205,7 +205,7 @@ impl MediaControls {
         if let Some(url) = metadata.cover_url {
             let stream = if url.starts_with("file://") {
                 // url is a file, load it manually
-                let path = url.trim_start_matches("file://");
+                let path = file_url_path(&url);
                 let loader =
                     windows::Storage::StorageFile::GetFileFromPathAsync(&HSTRING::from(path))?;
                 let results = loader.join()?;
@@ -230,5 +230,45 @@ impl MediaControls {
             .UpdateTimelineProperties(&self.timeline_properties)?;
         self.display_updater.Update()?;
         Ok(())
+    }
+}
+
+/// The Windows path of a `file:///C:/...` address: the slash before the
+/// drive dropped, percent escapes decoded and separators turned back.
+fn file_url_path(url: &str) -> String {
+    let rest = url.trim_start_matches("file://");
+    let rest = match rest.as_bytes() {
+        [b'/', drive, b':', ..] if drive.is_ascii_alphabetic() => &rest[1..],
+        _ => rest,
+    };
+    let bytes = rest.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let hex = |byte: u8| (byte as char).to_digit(16);
+        if bytes[index] == b'%'
+            && let (Some(high), Some(low)) = (
+                bytes.get(index + 1).copied().and_then(hex),
+                bytes.get(index + 2).copied().and_then(hex),
+            )
+        {
+            decoded.push((high * 16 + low) as u8);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8_lossy(&decoded).replace('/', "\\")
+}
+
+#[cfg(test)]
+mod file_url_tests {
+    #[test]
+    fn file_urls_become_windows_paths() {
+        assert_eq!(
+            super::file_url_path("file:///C:/Users/A%20B/VK%20Fast/cover.jpg"),
+            "C:\\Users\\A B\\VK Fast\\cover.jpg"
+        );
     }
 }
