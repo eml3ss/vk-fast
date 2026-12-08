@@ -591,7 +591,7 @@ impl CoverCache {
         self.receive(ui.ctx());
         self.clock = self.clock.wrapping_add(1);
         let pixels = rect.width().max(rect.height()) * ui.ctx().pixels_per_point();
-        let edge = if pixels > 1024.0 {
+        let edge = if pixels > 1024.0 && rect.height() >= 180.0 {
             HIGH_RES_TEXTURE_SIZE
         } else if pixels > FILL_TEXTURE_SIZE as f32 {
             1024
@@ -1330,9 +1330,11 @@ fn decode_sized(bytes: &[u8], edge: u32) -> Result<ColorImage, ()> {
     ))
 }
 
-/// Larger than a card's picture: only a few such textures stay resident.
+/// Fullscreen covers and large artist banners: only a few 2048px textures
+/// stay resident, while 512/1024px card headers stay in the ordinary pool
+/// so wide-screen / HiDPI friend cards never evict each other.
 fn high_resolution(key: &Key) -> bool {
-    key.edge & !KEEP_ASPECT > FILL_TEXTURE_SIZE
+    key.edge & !KEEP_ASPECT >= HIGH_RES_TEXTURE_SIZE
 }
 
 fn texture_edge(size: f32) -> u32 {
@@ -2173,7 +2175,11 @@ mod tests {
         let keys: Vec<_> = (0..MAX_HIGH_RES_TEXTURES + 4)
             .map(|index| Key {
                 url: format!("https://images.example.test/card-{index}.jpg"),
-                edge: FILL_TEXTURE_SIZE | KEEP_ASPECT,
+                edge: if index % 2 == 0 {
+                    FILL_TEXTURE_SIZE | KEEP_ASPECT
+                } else {
+                    1024 | KEEP_ASPECT
+                },
             })
             .collect();
         for (index, key) in keys.iter().enumerate() {
@@ -2199,10 +2205,10 @@ mod tests {
             cache.entries.get(key).map(|entry| &entry.state),
             Some(State::Ready(..))
         )));
-        // A wide banner still counts as high resolution.
+        // A 2048px banner still counts as high resolution.
         assert!(high_resolution(&Key {
             url: String::new(),
-            edge: 1024 | KEEP_ASPECT,
+            edge: HIGH_RES_TEXTURE_SIZE | KEEP_ASPECT,
         }));
     }
 
