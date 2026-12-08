@@ -1577,6 +1577,8 @@ pub struct MusicApp {
     updater: update_app::State,
     playing: Option<Track>,
     playback_pending: Option<Receiver<Result<ResolvedTrack, UiError>>>,
+    /// User toggled pause while the next track's link is still being resolved.
+    pause_after_resolve: bool,
     /// The current track plays from the audio cache, without a link: its
     /// loading needs no network, so the seek bar shows no loading glow.
     playing_offline: bool,
@@ -2215,6 +2217,7 @@ impl MusicApp {
             },
             playing: None,
             playback_pending: None,
+            pause_after_resolve: false,
             playing_offline: false,
             loading_since: None,
             playback_cancel: None,
@@ -2846,6 +2849,7 @@ impl MusicApp {
             cancel.store(true, Ordering::Release);
         }
         self.playback_pending = None;
+        self.pause_after_resolve = false;
         self.player.stop();
         self.playing = None;
         self.play_queue = None;
@@ -2944,7 +2948,7 @@ impl MusicApp {
         matches!(
             self.playback_snapshot().state,
             PlaybackState::Playing | PlaybackState::Loading
-        ) || self.playback_pending.is_some()
+        ) || (self.playback_pending.is_some() && !self.pause_after_resolve)
             || self.playback_retry.retry_due()
             || self.mix_advance
             || self.advance_on_load
@@ -2955,7 +2959,7 @@ impl MusicApp {
         if let Some(position) = self.resume_position.filter(|_| self.playing.is_some()) {
             snapshot.position = position;
             snapshot.buffered_until = position;
-            snapshot.state = if self.playback_pending.is_some() {
+            snapshot.state = if self.playback_pending.is_some() && !self.pause_after_resolve {
                 PlaybackState::Loading
             } else {
                 PlaybackState::Paused
@@ -3113,6 +3117,7 @@ impl MusicApp {
             self.player.stop();
         }
         self.playback_pending = None;
+        self.pause_after_resolve = false;
         self.playback_error = None;
         self.selected = Some(key);
         let mut track = track.clone();
@@ -3616,6 +3621,7 @@ impl MusicApp {
         self.home_autoplay = None;
         self.advance_on_load = false;
         if self.playback_pending.is_some() {
+            self.pause_after_resolve = !self.pause_after_resolve;
             return;
         }
         if self.playing.is_none() && self.play_order.has_added() {
@@ -3939,7 +3945,8 @@ impl MusicApp {
                         }
                         self.playing_offline = resolved.url.is_none();
                         let position = self.resume_position.take().unwrap_or(0.0);
-                        if position == 0.0 && self.crossfading() {
+                        let start_paused = std::mem::take(&mut self.pause_after_resolve);
+                        if !start_paused && position == 0.0 && self.crossfading() {
                             crate::diagnostics::event(
                                 "playback",
                                 &format!("crossfade: {}s", self.crossfade_seconds),
@@ -3952,6 +3959,9 @@ impl MusicApp {
                         } else {
                             self.player
                                 .play_cached(resolved.cache_key, resolved.url, position);
+                            if start_paused {
+                                self.player.pause();
+                            }
                         }
                         self.crossfade_until = None;
                         // The resolve took the track as it was when it
@@ -3963,6 +3973,7 @@ impl MusicApp {
                         self.playing = Some(track);
                     }
                     Err(UiError::NoStream | UiError::Music(WebAudioError::NoStream)) => {
+                        self.pause_after_resolve = false;
                         crate::diagnostics::event(
                             "playback",
                             "resolve_failed: no_stream; availability_unchanged",
@@ -3970,6 +3981,7 @@ impl MusicApp {
                         self.playback_error = Some(UiError::Music(WebAudioError::NoStream));
                     }
                     Err(error) => {
+                        self.pause_after_resolve = false;
                         crate::diagnostics::event(
                             "playback",
                             "resolve_failed: other; availability_unchanged",
@@ -15250,6 +15262,7 @@ impl Drop for MusicApp {
             cancel.store(true, Ordering::Release);
         }
         self.playback_pending = None;
+        self.pause_after_resolve = false;
         self.player.stop();
         // A removal whose Undo was still offered is sent; the worker below
         // is awaited like other account changes.
@@ -15769,6 +15782,7 @@ mod tests {
             updater: update_app::State::default(),
             playing: None,
             playback_pending: None,
+            pause_after_resolve: false,
             playing_offline: false,
             loading_since: None,
             playback_cancel: None,
@@ -18429,6 +18443,56 @@ mod tests {
             0,
             "The synthetic player never opens audio"
         );
+    }
+
+    #[test]
+    fn toggle_playback_works_while_track_is_resolving_and_loading() {
+        let ctx = egui::Context::default();
+        let mut app = resume_test_app(&ctx);
+        let track = page(1, &[55]).items.remove(0);
+        let (player, _commands) = Player::test_paused(track.duration, 0.0);
+        app.player = player;
+        app.player.stop();
+        app.playing = Some(track.clone());
+        let (sender, receiver) = mpsc::sync_channel(1);
+        app.playback_pending = Some(receiver);
+
+        // Resolving: shows Pause initially; toggling flips pause_after_resolve cleanly.
+        assert!(app.shows_pause());
+        app.toggle_playback(&ctx);
+        assert!(app.pause_after_resolve);
+        assert!(!app.shows_pause());
+        app.toggle_playback(&ctx);
+        assert!(!app.pause_after_resolve);
+        assert!(app.shows_pause());
+        app.toggle_playback(&ctx);
+        assert!(app.pause_after_resolve);
+
+        // Once resolved, the track starts paused and one toggle resumes it immediately.
+        sender
+            .send(Ok(ResolvedTrack {
+                track: track.clone(),
+                url: Some("https://audio.example.test/55.mp3".into()),
+                cache_key: CacheKey {
+                    account_id: 42,
+                    owner_id: track.owner_id,
+                    track_id: track.id,
+                    duration: track.duration,
+                },
+            }))
+            .ok()
+            .unwrap();
+        app.poll_playback(&ctx);
+        assert!(!app.pause_after_resolve);
+        assert_eq!(app.player.snapshot().state, PlaybackState::Paused);
+        assert!(!app.shows_pause());
+
+        app.toggle_playback(&ctx);
+        assert_eq!(app.player.snapshot().state, PlaybackState::Loading);
+        assert!(app.shows_pause());
+        app.toggle_playback(&ctx);
+        assert_eq!(app.player.snapshot().state, PlaybackState::Paused);
+        assert!(!app.shows_pause());
     }
 
     #[test]

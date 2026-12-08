@@ -112,6 +112,7 @@ struct Control {
     revision: AtomicU64,
     decoder_starts: AtomicU64,
     underruns: Arc<AtomicU64>,
+    paused: AtomicBool,
 }
 impl Control {
     fn new_source(&self) -> Epoch {
@@ -169,6 +170,7 @@ impl Player {
     #[cfg(test)]
     pub(crate) fn test_playing(duration: u32, position: f64) -> (Self, impl Send) {
         let (player, control) = Self::test_paused(duration, position);
+        player.control.paused.store(false, Ordering::Relaxed);
         player.state.lock().unwrap().state = PlaybackState::Playing;
         (player, control)
     }
@@ -177,6 +179,7 @@ impl Player {
     #[cfg(test)]
     pub(crate) fn test_failed(duration: u32, position: f64) -> (Self, impl Send) {
         let (player, control) = Self::test_paused(duration, position);
+        player.control.paused.store(false, Ordering::Relaxed);
         player.update_failure(PlaybackError::Decoder);
         (player, control)
     }
@@ -186,6 +189,7 @@ impl Player {
         let (commands, receiver) = mpsc::channel();
         let control = Arc::new(Control::default());
         control.new_source();
+        control.paused.store(true, Ordering::Relaxed);
         (
             Self {
                 commands,
@@ -296,6 +300,7 @@ impl Player {
     fn play_source_with(&mut self, source: Source, offset: f64, crossfade: f32) {
         self.source_duration = Some(source.duration);
         let epoch = self.control.new_source();
+        self.control.paused.store(false, Ordering::Release);
         if let Ok(mut s) = self.state.lock() {
             s.state = PlaybackState::Loading;
             s.position = seek_position(offset, source.duration);
@@ -313,9 +318,21 @@ impl Player {
         });
     }
     pub fn pause(&self) {
+        self.control.paused.store(true, Ordering::Release);
+        if let Ok(mut s) = self.state.lock()
+            && matches!(s.state, PlaybackState::Playing | PlaybackState::Loading)
+        {
+            s.state = PlaybackState::Paused;
+        }
         self.send(Command::Pause);
     }
     pub fn resume(&self) {
+        self.control.paused.store(false, Ordering::Release);
+        if let Ok(mut s) = self.state.lock()
+            && s.state == PlaybackState::Paused
+        {
+            s.state = PlaybackState::Loading;
+        }
         self.send(Command::Resume);
     }
     pub fn seek(&mut self, offset: f64) {
@@ -344,6 +361,7 @@ impl Player {
     pub fn stop(&mut self) {
         self.source_duration = None;
         let epoch = self.control.new_source();
+        self.control.paused.store(false, Ordering::Release);
         if let Ok(mut s) = self.state.lock() {
             s.state = PlaybackState::Stopped;
             s.position = 0.0;
@@ -2096,7 +2114,8 @@ fn controller(
                     offset == 0.0 && key.is_some() && *key == source.as_ref().and_then(|s| s.key)
                 });
                 active = epoch;
-                pause_intent = false;
+                let paused = control.paused.load(Ordering::Acquire);
+                pause_intent = paused;
                 if !control.current(epoch) {
                     continue;
                 }
@@ -2105,7 +2124,11 @@ fn controller(
                     &state,
                     &control,
                     active,
-                    PlaybackState::Loading,
+                    if paused {
+                        PlaybackState::Paused
+                    } else {
+                        PlaybackState::Loading
+                    },
                     (offset, offset),
                 );
                 if let Some((_, new)) = preloaded {
@@ -2115,7 +2138,7 @@ fn controller(
                         source.gain = new.pcm.track_gain.clone();
                     }
                     new.pcm.fade_in_len.store(fade_in, Ordering::Release);
-                    new.pcm.paused.store(false, Ordering::Release);
+                    new.pcm.paused.store(paused, Ordering::Release);
                     running = Some(new);
                     continue;
                 }
@@ -2124,7 +2147,7 @@ fn controller(
                     offset,
                     output.clone(),
                     fade_in,
-                    false,
+                    paused,
                     control.clone(),
                     cache.as_ref(),
                 ) {
@@ -2165,22 +2188,19 @@ fn controller(
                     }
                 });
             }
-            Ok(Command::Pause) => {
-                pause_intent = true;
-                // A pause ends a crossfade outright: the old track is gone
-                // and the new one resumes at full level.
-                fading = None;
-                if let Some(r) = &running {
-                    r.pcm.end_fade_in();
+            Ok(Command::Pause | Command::Resume) => {
+                let paused = control.paused.load(Ordering::Acquire);
+                pause_intent = paused;
+                if paused {
+                    // A pause ends a crossfade outright: the old track is gone
+                    // and the new one resumes at full level.
+                    fading = None;
+                    if let Some(r) = &running {
+                        r.pcm.end_fade_in();
+                    }
                 }
                 if let Some(r) = &running {
-                    r.pcm.paused.store(true, Ordering::Relaxed);
-                }
-            }
-            Ok(Command::Resume) => {
-                pause_intent = false;
-                if let Some(r) = &running {
-                    r.pcm.paused.store(false, Ordering::Relaxed);
+                    r.pcm.paused.store(paused, Ordering::Relaxed);
                 }
             }
             Ok(Command::Seek { epoch, offset }) => {
@@ -2346,7 +2366,16 @@ fn controller(
             }
             publish(&state, &control, active, completed, (position, position));
         } else {
-            let s = if r.pcm.paused.load(Ordering::Relaxed) {
+            let paused = control.paused.load(Ordering::Acquire);
+            if r.pcm.paused.load(Ordering::Relaxed) != paused {
+                pause_intent = paused;
+                if paused {
+                    fading = None;
+                    r.pcm.end_fade_in();
+                }
+                r.pcm.paused.store(paused, Ordering::Relaxed);
+            }
+            let s = if paused {
                 PlaybackState::Paused
             } else if started && ready && r.pcm.is_primed() {
                 PlaybackState::Playing
@@ -3769,5 +3798,33 @@ mod tests {
         assert_eq!(seek_position(f64::NAN, 60), 0.0);
         assert_eq!(seek_position(75.0, 60), 60.0);
         assert_eq!(seek_position(-5.0, 60), 0.0);
+    }
+
+    #[test]
+    fn pause_and_resume_toggle_immediately_while_loading_without_stacking() {
+        let (mut player, _commands) = Player::test_paused(180, 0.0);
+        player.play("https://audio.example.test/track.mp3".into(), 180, 0.0);
+        assert_eq!(player.snapshot().state, PlaybackState::Loading);
+        assert!(!player.control.paused.load(Ordering::Acquire));
+
+        // Even before the audio controller finishes starting the track,
+        // pause/resume immediately updates state so repeated clicks toggle
+        // cleanly instead of queuing multiple pauses.
+        player.pause();
+        assert_eq!(player.snapshot().state, PlaybackState::Paused);
+        assert!(player.control.paused.load(Ordering::Acquire));
+
+        player.resume();
+        assert_eq!(player.snapshot().state, PlaybackState::Loading);
+        assert!(!player.control.paused.load(Ordering::Acquire));
+
+        // Repeated pauses followed by a single resume always leave the latest intent active.
+        player.pause();
+        player.pause();
+        player.pause();
+        assert_eq!(player.snapshot().state, PlaybackState::Paused);
+        player.resume();
+        assert_eq!(player.snapshot().state, PlaybackState::Loading);
+        assert!(!player.control.paused.load(Ordering::Acquire));
     }
 }

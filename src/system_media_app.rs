@@ -257,6 +257,7 @@ impl MusicApp {
                 cancel.store(true, Ordering::Release);
             }
             self.playback_pending = None;
+            self.pause_after_resolve = false;
             self.player.stop();
             self.resume_position = Some(snapshot.position);
             self.finished_handled = false;
