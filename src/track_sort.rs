@@ -31,6 +31,8 @@ const DURATION_CENTER: f32 = 36.0;
 const TITLE_MIN: f32 = 200.0;
 const ALBUM_MIN: f32 = 140.0;
 const GAP: f32 = 6.0;
+/// Cover (40 px) and its gap before the title text inside the Title column.
+const COVER_PREFIX: f32 = 40.0 + GAP;
 
 /// The optional columns a list offers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -66,10 +68,13 @@ impl Extra {
         }
         let flexible = (rest - if date { GAP + DATE_WIDTH } else { 0.0 }).max(0.0);
         if album {
-            // Like other players: the album takes a share of the title.
-            let album = ((flexible - GAP) * 0.4).max(ALBUM_MIN);
+            // Title (with its cover) and Album share the width equally.
+            let pair = (flexible - GAP).max(0.0);
+            let album = ((pair + COVER_PREFIX) * 0.5)
+                .min((pair - TITLE_MIN).max(ALBUM_MIN))
+                .max(ALBUM_MIN);
             Columns {
-                title: (flexible - GAP - album).max(0.0),
+                title: (pair - album).max(0.0),
                 album: Some(album),
                 date,
             }
@@ -296,6 +301,7 @@ fn columns_header(
         };
         let anchor = match align {
             egui::Align2::RIGHT_CENTER => area.right_center(),
+            egui::Align2::CENTER_CENTER => area.center(),
             _ => area.left_center(),
         };
         let end = if let Some(label) = label {
@@ -360,7 +366,7 @@ fn columns_header(
         Column::Original,
         mid(inner.left(), index_width),
         Some("#"),
-        egui::Align2::RIGHT_CENTER,
+        egui::Align2::CENTER_CENTER,
         if sort.reversed() {
             t("С начала списка", "From the start")
         } else {
@@ -486,6 +492,7 @@ mod tests {
         let wide = both.fit(800.0);
         assert!(wide.date && wide.album.is_some());
         assert!((wide.title + GAP + wide.album.unwrap() + GAP + DATE_WIDTH - 800.0).abs() < 0.01);
+        assert!((wide.title + COVER_PREFIX - wide.album.unwrap()).abs() < 0.01);
         let middle = both.fit(TITLE_MIN + GAP + ALBUM_MIN + 20.0);
         assert!(!middle.date && middle.album.is_some_and(|album| album >= ALBUM_MIN));
         assert!(middle.title >= TITLE_MIN);
