@@ -10103,7 +10103,7 @@ impl MusicApp {
             Frame::new()
                 .fill(theme::surface())
                 .corner_radius(8)
-                .inner_margin(6)
+                .inner_margin(egui::Margin::symmetric(12, 7))
                 .show(ui, |ui| {
                     ui.spacing_mut().interact_size.y = 22.0;
                     ui.spacing_mut().item_spacing.x = 8.0;

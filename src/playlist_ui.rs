@@ -244,11 +244,11 @@ pub fn show_sidebar(
         egui::Frame::new()
             .fill(theme::tone(Color32::from_rgb(37, 42, 50)))
             .corner_radius(8)
-            .inner_margin(8)
+            .inner_margin(egui::Margin::symmetric(10, 8))
             .show(ui, |ui| {
                 ui.spacing_mut().interact_size.y = 22.0;
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.spacing_mut().item_spacing.x = 8.0;
                     icons::show(ui, Icon::Search, theme::muted(), 16.0);
                     let input = ui.add(
                         egui::TextEdit::singleline(&mut search.query)

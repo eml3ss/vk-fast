@@ -11,9 +11,6 @@ use crate::{
     web_audio::FollowedArtist,
 };
 
-/// VK asks for at least this many artists before recommendations are tuned.
-pub const MINIMUM: usize = 5;
-
 pub struct View<'a> {
     pub language: Language,
     /// The artists offered: VK's suggestions, or search results for `query`.
@@ -142,7 +139,7 @@ fn search_field(ui: &mut egui::Ui, query: &mut String, hint: &str) {
     egui::Frame::new()
         .fill(theme::background())
         .corner_radius(8)
-        .inner_margin(6)
+        .inner_margin(egui::Margin::symmetric(12, 7))
         .show(ui, |ui| {
             ui.spacing_mut().interact_size.y = 22.0;
             ui.spacing_mut().item_spacing.x = 8.0;
@@ -350,13 +347,38 @@ fn side(
         .inner_margin(12)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(t("Любимые исполнители", "Favourite artists"))
-                        .family(theme::semibold()),
-                );
-                ui.label(RichText::new(count.to_string()).color(theme::muted()));
-            });
+            let (header_rect, _) =
+                ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), Sense::hover());
+            let heading = t("Любимые исполнители", "Favourite artists");
+            let count_text = count.to_string();
+            let heading_galley = ui.painter().layout_no_wrap(
+                heading.to_owned(),
+                FontId::new(14.0, theme::semibold()),
+                ui.visuals().text_color(),
+            );
+            let count_galley = ui.painter().layout_no_wrap(
+                count_text,
+                FontId::new(14.0, theme::semibold()),
+                theme::muted(),
+            );
+            ui.painter().galley(
+                egui::pos2(
+                    header_rect.left(),
+                    header_rect.center().y - heading_galley.size().y * 0.5,
+                ),
+                heading_galley,
+                Color32::WHITE,
+            );
+            // Centred directly above the favourite heart column (right - 16 px).
+            let count_center_x = header_rect.right() - 16.0;
+            ui.painter().galley(
+                egui::pos2(
+                    count_center_x - count_galley.size().x * 0.5,
+                    header_rect.center().y - count_galley.size().y * 0.5,
+                ),
+                count_galley,
+                Color32::WHITE,
+            );
             ui.add_space(6.0);
             if view.picked.is_empty() {
                 ui.label(
@@ -369,7 +391,7 @@ fn side(
             }
             egui::ScrollArea::vertical()
                 .id_salt("recommendation-favourites")
-                .max_height((height - 170.0).max(120.0))
+                .max_height((height - 120.0).max(120.0))
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     for artist in view.picked {
@@ -381,24 +403,13 @@ fn side(
                     }
                 });
         });
-    ui.add_space(10.0);
-    progress(ui, count, view.language);
-    ui.add_space(10.0);
+    ui.add_space(12.0);
     let label = if view.saving {
         t("Сохраняем…", "Saving…")
     } else {
         t("Сохранить", "Save")
     };
-    if ui
-        .add_enabled(
-            view.changed && !view.saving,
-            egui::Button::new(theme::on_primary_text(label))
-                .fill(theme::primary())
-                .corner_radius(10)
-                .min_size(egui::vec2(ui.available_width(), 36.0)),
-        )
-        .clicked()
-    {
+    if save_button(ui, label, view.changed && !view.saving) {
         output = Some(Output::Save);
     }
     if let Some(error) = view.error {
@@ -406,6 +417,44 @@ fn side(
         ui.label(RichText::new(error).color(theme::error()));
     }
     output
+}
+
+fn save_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 36.0), sense);
+    let response = if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    let (fill, stroke, text_color) = if enabled {
+        let fill = if response.is_pointer_button_down_on() {
+            theme::primary().gamma_multiply(0.88)
+        } else if response.hovered() || response.has_focus() {
+            theme::accent()
+        } else {
+            theme::primary()
+        };
+        (fill, Stroke::NONE, theme::on_fill(fill, Color32::WHITE))
+    } else {
+        let visuals = ui.visuals().widgets.inactive;
+        (visuals.bg_fill, visuals.bg_stroke, theme::muted())
+    };
+    ui.painter()
+        .rect(rect, 8.0, fill, stroke, egui::StrokeKind::Inside);
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        label,
+        FontId::new(14.0, theme::semibold()),
+        text_color,
+    );
+    enabled && response.clicked()
 }
 
 fn favourite_row(
@@ -454,46 +503,4 @@ fn favourite_row(
         theme::accent(),
     );
     response.on_hover_text(label).clicked()
-}
-
-fn progress(ui: &mut egui::Ui, count: usize, language: Language) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), Sense::hover());
-    ui.painter().rect_filled(rect, 8.0, theme::background());
-    let target = (count.min(MINIMUM) as f32 / MINIMUM as f32).clamp(0.0, 1.0);
-    // The bar slides to its new length as artists are picked or dropped.
-    let share =
-        ui.ctx()
-            .animate_value_with_time(egui::Id::new("recommendation-progress"), target, 0.25);
-    if share > 0.0 {
-        let mut fill = rect;
-        fill.set_width(rect.width() * share);
-        ui.painter().rect_filled(fill, 8.0, theme::primary());
-    }
-    let text = if count >= MINIMUM {
-        language
-            .text(
-                "Рекомендации подстроятся под вас",
-                "Recommendations will follow you",
-            )
-            .to_owned()
-    } else {
-        let left = MINIMUM - count;
-        match language {
-            Language::Russian => format!("Выберите ещё {left}"),
-            Language::English => format!("Pick {left} more"),
-        }
-    };
-    // Text sits over both the filled and the empty part of the bar.
-    let color = if share >= 0.5 {
-        theme::on_fill(theme::primary(), ui.visuals().text_color())
-    } else {
-        ui.visuals().text_color()
-    };
-    ui.painter().text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        text,
-        FontId::proportional(13.0),
-        color,
-    );
 }
