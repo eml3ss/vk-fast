@@ -134,6 +134,12 @@ fn header_key() -> Id {
     Id::new("page-cover-flight-header")
 }
 
+/// The release and card the last page was opened from: the flight there is
+/// long over when Back comes, and Back returns into that card.
+fn origin_key() -> Id {
+    Id::new("page-cover-flight-origin")
+}
+
 fn enabled_key() -> Id {
     Id::new("page-cover-flight-enabled")
 }
@@ -171,6 +177,7 @@ pub fn launch(ctx: &Context, key: Key, slot: Id, url: Option<&str>, from: Rect) 
     flight.card_slot = Some(slot);
     flight.card = Some(from);
     flight.add_url(url);
+    ctx.data_mut(|data| data.insert_temp::<(Key, Id)>(origin_key(), (key, slot)));
     store(ctx, flight);
 }
 
@@ -191,7 +198,15 @@ pub fn back(ctx: &Context) {
     let now = ctx.input(|input| input.time);
     let mut flight = current(ctx)
         .filter(|flight| flight.key == header.key)
-        .unwrap_or_else(|| Flight::new(header.key, Place::Card, now));
+        .unwrap_or_else(|| {
+            let mut flight = Flight::new(header.key, Place::Card, now);
+            // Into the card the page was opened from, if it was.
+            flight.card_slot = ctx
+                .data(|data| data.get_temp::<(Key, Id)>(origin_key()))
+                .filter(|(key, _)| *key == header.key)
+                .map(|(_, slot)| slot);
+            flight
+        });
     flight.turn(Place::Card, now);
     flight.header = Some(header.at);
     flight.add_url(header.url.as_deref());
@@ -657,6 +672,42 @@ mod tests {
                 card()
             ));
             assert!(!arrive(ui.ctx(), Place::Card, tab_slot, RELEASE, url, tab));
+        });
+    }
+
+    #[test]
+    fn back_long_after_landing_still_returns_into_the_card_it_came_from() {
+        let ctx = Context::default();
+        let url = Some("https://example.invalid/cover.jpg");
+        let tab_slot = Id::new("albums-tab-card");
+        let tab = Rect::from_min_size(pos2(500.0, 900.0), vec2(200.0, 200.0));
+        frame(&ctx, 1.0, |ui| {
+            enable(ui.ctx());
+            launch(ui.ctx(), RELEASE, tab_slot, url, tab);
+        });
+        // Landed and over.
+        ctx.data_mut(|data| data.remove::<Option<Flight>>(key()));
+        frame(&ctx, 5.0, |ui| {
+            arrive(
+                ui.ctx(),
+                Place::Header,
+                Id::new("header"),
+                RELEASE,
+                url,
+                header(),
+            );
+        });
+        frame(&ctx, 5.1, |ui| {
+            back(ui.ctx());
+            assert!(!arrive(
+                ui.ctx(),
+                Place::Card,
+                card_slot(),
+                RELEASE,
+                url,
+                card()
+            ));
+            assert!(arrive(ui.ctx(), Place::Card, tab_slot, RELEASE, url, tab));
         });
     }
 }
