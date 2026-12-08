@@ -966,6 +966,54 @@ pub fn scroll_rows<R>(
     })
 }
 
+/// `scroll_rows` with `lead` points of other content (a control over the
+/// rows) above the first row, scrolling with them. `contents` also gets
+/// the lead's place while any of it is in view.
+pub fn scroll_rows_led<R>(
+    ui: &mut egui::Ui,
+    area: egui::ScrollArea,
+    lead: f32,
+    row_height: f32,
+    rows: usize,
+    contents: impl FnOnce(&mut egui::Ui, std::ops::Range<usize>, Option<egui::Rect>) -> R,
+) -> egui::scroll_area::ScrollAreaOutput<R> {
+    scrollbar_scope(ui, |ui, content_style| {
+        area.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+            .show_viewport(ui, |ui, viewport| {
+                ui.set_style(content_style);
+                // The same arithmetic as `ScrollArea::show_rows`, shifted
+                // down by the lead and its gap.
+                let spacing = ui.spacing().item_spacing.y;
+                let stride = row_height + spacing;
+                let start = if lead > 0.0 { lead + spacing } else { 0.0 };
+                ui.set_height((start + stride * rows as f32 - spacing).max(0.0));
+                let top = ui.max_rect().top();
+                let x = ui.max_rect().x_range();
+                let lead_rect = (lead > 0.0 && viewport.min.y < lead)
+                    .then(|| egui::Rect::from_x_y_ranges(x, top..=top + lead));
+                let mut min_row = ((viewport.min.y - start) / stride).floor().max(0.0) as usize;
+                let mut max_row = ((viewport.max.y - start) / stride).ceil().max(0.0) as usize + 1;
+                if max_row > rows {
+                    let diff = max_row.saturating_sub(min_row);
+                    max_row = rows;
+                    min_row = rows.saturating_sub(diff);
+                }
+                let y_min = top + start + min_row as f32 * stride;
+                let y_max = top + start + max_row as f32 * stride;
+                ui.scope_builder(
+                    egui::UiBuilder::new().max_rect(egui::Rect::from_x_y_ranges(x, y_min..=y_max)),
+                    |ui| {
+                        ui.skip_ahead_auto_ids(min_row);
+                        let inner = contents(ui, min_row..max_row, lead_rect);
+                        after_contents(ui);
+                        inner
+                    },
+                )
+                .inner
+            })
+    })
+}
+
 pub fn scroll_viewport<R>(
     ui: &mut egui::Ui,
     area: egui::ScrollArea,

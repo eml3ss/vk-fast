@@ -1051,6 +1051,7 @@ impl MusicApp {
                     self.set_sort(column);
                     ui.ctx().request_repaint();
                 }
+                let shuffle = track_sort::shuffle_row(ui, language, index_width);
                 let sort = self.current_sort();
                 let sorted = sort.active().then(|| {
                     track_sort::order(&tracks, 0..tracks.len(), sort)
@@ -1067,6 +1068,9 @@ impl MusicApp {
                     show_date,
                     sorted.is_none() && self.local_reorderable(),
                 );
+                if shuffle {
+                    track_action = Some(TrackAction::Shuffle);
+                }
             },
         );
         if let Some(action) = track_action {

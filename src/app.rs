@@ -724,6 +724,8 @@ enum TrackAction {
     Reorder(row_drag::Move),
     ToggleLike(Track),
     Play((i64, i64)),
+    /// "Shuffle" over the open list: play all of it in a fresh random order.
+    Shuffle,
     Artist(ArtistRef),
     Album(AlbumRef),
     TrackAlbum((i64, i64), String),
@@ -5319,6 +5321,26 @@ impl MusicApp {
         self.play_track(ctx, key);
     }
 
+    /// Plays the open list in a fresh random order, whatever track plays
+    /// now, and leaves Shuffle on.
+    fn shuffle_view(&mut self, ctx: &egui::Context) {
+        if self.demo {
+            return;
+        }
+        self.unavailable_playback.clear();
+        self.leave_mix();
+        self.prepare_view_queue();
+        let keys = self.playback_keys();
+        self.play_order.set_shuffle(true, &keys, None);
+        // A new bag even when the list already played shuffled.
+        self.play_order.reset_source(&keys, None);
+        self.save_playback_modes();
+        if let Some(first) = self.first_playback_key() {
+            self.play_order.select_source(first);
+            self.play_track(ctx, first);
+        }
+    }
+
     fn prepare_view_queue(&mut self) {
         self.refresh_library_view();
         // My music with local files in it plays as its own list, which new
@@ -9090,6 +9112,7 @@ impl MusicApp {
                     album: artist.is_none() && matches!(self.page, MusicPage::Playlist(_)),
                     date: artist.is_none() && self.show_date_column(),
                 };
+                let mut shuffle = false;
                 let sorted = if artist.is_none() && !tracks.is_empty() {
                     let sort = self.current_sort();
                     let index_width = track_index_width(ui, tracks.len());
@@ -9105,6 +9128,7 @@ impl MusicApp {
                         self.set_sort(column);
                         ui.ctx().request_repaint();
                     }
+                    shuffle = track_sort::shuffle_row(ui, language, index_width);
                     let sort = self.current_sort();
                     sort.active().then(|| {
                         track_sort::order(tracks, 0..tracks.len(), sort)
@@ -9125,6 +9149,9 @@ impl MusicApp {
                     show_date,
                     reorder,
                 );
+                if shuffle {
+                    track_action = Some(TrackAction::Shuffle);
+                }
                 if let Some(DetailPage::Album(release) | DetailPage::Playlist(release)) = data {
                     release_info::show(ui, language, tracks, &release.stats);
                 }
@@ -9442,6 +9469,7 @@ impl MusicApp {
                     self.set_sort(column);
                     ui.ctx().request_repaint();
                 }
+                let shuffle = track_sort::shuffle_row(ui, language, index_width);
                 let sort = self.current_sort();
                 let sorted = sort.active().then(|| {
                     track_sort::order(tracks, 0..tracks.len(), sort)
@@ -9463,6 +9491,9 @@ impl MusicApp {
                     },
                     false,
                 );
+                if shuffle {
+                    track_action = Some(TrackAction::Shuffle);
+                }
                 ui.add_space(22.0);
             },
         );
@@ -10306,8 +10337,9 @@ impl MusicApp {
             album: true,
             date: self.show_date_column(),
         };
+        let mut shuffle = false;
+        let index_width = track_index_width(ui, self.view_tracks().len());
         if !visible.is_empty() {
-            let index_width = track_index_width(ui, self.view_tracks().len());
             let sort = self.current_sort();
             if let Some(column) = track_sort::header(
                 ui,
@@ -10322,6 +10354,15 @@ impl MusicApp {
                 ui.ctx().request_repaint();
             }
         }
+        // "Shuffle" scrolls with the tracks as the list's first line, with
+        // room above it for its highlight. A filtered list would still
+        // shuffle all of it: no line then.
+        let lead = if filtering || visible.is_empty() {
+            0.0
+        } else {
+            track_sort::SHUFFLE_HOVER_REACH + track_sort::SHUFFLE_ROW_HEIGHT
+        };
+        let language = self.language;
         let visible = self.sorted_rows(visible);
         let tail_mode = self.library_tail_mode();
         if tail_mode && self.library_tail_start.is_none() {
@@ -10365,7 +10406,7 @@ impl MusicApp {
             .scope(|ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 ui.style_mut().interaction.selectable_labels = false;
-                theme::scroll_rows(
+                theme::scroll_rows_led(
                     ui,
                     egui::ScrollArea::vertical()
                         .id_salt((
@@ -10385,9 +10426,18 @@ impl MusicApp {
                         ))
                         .max_height(ui.available_height().max(row_height))
                         .auto_shrink([false, false]),
+                    lead,
                     row_height,
                     visible.len(),
-                    |ui, range| {
+                    |ui, range, lead_rect| {
+                        if let Some(place) = lead_rect {
+                            let row = egui::Rect::from_min_max(
+                                place.left_bottom()
+                                    - egui::vec2(0.0, track_sort::SHUFFLE_ROW_HEIGHT),
+                                place.right_bottom(),
+                            );
+                            shuffle = track_sort::shuffle_row_at(ui, row, language, index_width);
+                        }
                         let mut visit = |track: &Track| {
                             if track.artists.is_empty()
                                 || track.subtitle.is_none()
@@ -10427,6 +10477,9 @@ impl MusicApp {
             })
             .inner;
         self.hydrate_metadata(&ctx, metadata_keys, true);
+        if shuffle {
+            track_action = Some(TrackAction::Shuffle);
+        }
         if let Some(action) = track_action {
             self.handle_track_action(&ctx, action);
             if self.page != rendered_page {
@@ -11139,6 +11192,7 @@ impl MusicApp {
             TrackAction::TrackAlbum(key, title) => {
                 self.navigate_music(ctx, MusicPage::TrackAlbum(key, title))
             }
+            TrackAction::Shuffle => self.shuffle_view(ctx),
             TrackAction::Play(key) => {
                 if self.demo {
                     self.selected = Some(key);
@@ -16860,6 +16914,132 @@ mod tests {
     }
 
     #[test]
+    fn the_shuffle_row_scrolls_away_with_the_tracks() {
+        let ctx = egui::Context::default();
+        let mut app = search_test_app(&ctx);
+        app.library.tracks = page(40, &(1..=40).collect::<Vec<_>>()).items;
+        app.library.exhausted = true;
+        let size = egui::vec2(1040.0, 720.0);
+        let mut frame = 0;
+        let label = |output: &egui::FullOutput| {
+            account_ui_shapes(output)
+                .into_iter()
+                .find_map(|shape| match shape {
+                    egui::Shape::Text(text) if text.galley.text() == "Shuffle" => {
+                        Some(text.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+        };
+        let mut output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        for _ in 0..2 {
+            output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        }
+        let shown = label(&output).expect("Shuffle over the tracks");
+        let _ = account_ui_frame(
+            &ctx,
+            &mut app,
+            size,
+            &mut frame,
+            vec![
+                egui::Event::PointerMoved(egui::pos2(600.0, 400.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -400.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        for _ in 0..8 {
+            output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        }
+        assert!(
+            label(&output).is_none_or(|moved| moved.top() < shown.top() - 100.0),
+            "Shuffle stays pinned over the list: {:?} then {:?}",
+            shown,
+            label(&output)
+        );
+    }
+
+    #[test]
+    fn the_shuffle_row_over_my_music_plays_it_shuffled_and_is_thinner_than_a_track() {
+        let ctx = egui::Context::default();
+        let mut app = search_test_app(&ctx);
+        app.demo = false;
+        app.library.tracks = page(4, &[1, 2, 3, 4]).items;
+        app.library.exhausted = true;
+        let size = egui::vec2(1040.0, 720.0);
+        let mut frame = 0;
+        let mut output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        for _ in 0..2 {
+            output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        }
+        let label = account_ui_shapes(&output)
+            .into_iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Text(text) if text.galley.text() == "Shuffle" => {
+                    Some(text.visual_bounding_rect())
+                }
+                _ => None,
+            })
+            .expect("a Shuffle row over the tracks");
+        let first_title = account_ui_shapes(&output)
+            .into_iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Text(text)
+                    if text.galley.text() == app.library.tracks[0].title.as_str() =>
+                {
+                    Some(text.visual_bounding_rect())
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert!(
+            label.bottom() < first_title.top(),
+            "it stands over the tracks"
+        );
+        assert!(
+            (label.left() - first_title.left()).abs() < 1.0,
+            "its label lines up with the titles"
+        );
+        const { assert!(track_sort::SHUFFLE_ROW_HEIGHT < 54.0) };
+        // Starting a track starts its link request, which the account
+        // frames refuse: click in plain frames.
+        let at = label.center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        for events in [
+            vec![egui::Event::PointerMoved(at)],
+            vec![button(true)],
+            vec![button(false)],
+        ] {
+            frame += 1;
+            let _ = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    time: Some(f64::from(frame) * 0.1),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.render(ui),
+            );
+        }
+        assert!(app.play_order.shuffle());
+        let playing = app.playing.as_ref().expect("a track starts").key();
+        assert!(
+            app.library
+                .tracks
+                .iter()
+                .any(|track| track.key() == playing)
+        );
+    }
+
+    #[test]
     fn shuffle_and_loop_buttons_change_modes_without_interrupting_the_current_track() {
         let ctx = egui::Context::default();
         let mut app = search_test_app(&ctx);
@@ -22177,7 +22357,7 @@ mod tests {
             assert_eq!(scroll_style.handle_min_length, 28.0);
             let mut frame = 0;
             let mut previous_width: Option<f32> = None;
-            for count in [3, 60] {
+            for count in [2, 60] {
                 app.library.tracks = page(count, &(1..=count as i64).collect::<Vec<_>>()).items;
                 let mut output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
                 for _ in 0..4 {
@@ -22220,7 +22400,7 @@ mod tests {
                         "Only a visible scrollbar should reserve the right gutter"
                     );
                 }
-                if count == 3 {
+                if count == 2 {
                     assert!(
                         (size.x - row.right() - 8.0).abs() < 0.5,
                         "Empty scrollbar gutter must not offset short pages"
@@ -22242,7 +22422,7 @@ mod tests {
                     }
                     _ => None,
                 });
-                if count == 3 {
+                if count == 2 {
                     assert!(bar.is_none(), "Scrollbar must be hidden without overflow");
                     continue;
                 }

@@ -244,6 +244,73 @@ pub(super) fn plain_header(ui: &mut egui::Ui, language: Language, index_width: f
     );
 }
 
+/// Height of the "Shuffle" row under a list's column header: thinner than a
+/// track row (54) so it reads as a control, not as a track.
+pub(super) const SHUFFLE_ROW_HEIGHT: f32 = 30.0;
+
+/// How far the "Shuffle" highlight reaches above and below its row, into
+/// the gaps around it, so it is as roomy as a track row's.
+pub(super) const SHUFFLE_HOVER_REACH: f32 = 4.0;
+
+/// "Shuffle" over a track list, laid out like a row: the icon where the
+/// rows have their cover, the label where they have their title. Returns
+/// whether it was clicked.
+pub(super) fn shuffle_row(ui: &mut egui::Ui, language: Language, index_width: f32) -> bool {
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), SHUFFLE_ROW_HEIGHT),
+        Sense::hover(),
+    );
+    shuffle_row_at(ui, rect, language, index_width)
+}
+
+/// The same row at a place given by the list (inside its scroll area).
+pub(super) fn shuffle_row_at(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    language: Language,
+    index_width: f32,
+) -> bool {
+    let response = ui
+        .interact(rect, ui.id().with("list-shuffle"), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hovered = ui.is_enabled() && response.hovered();
+    if hovered {
+        ui.painter().rect_filled(
+            rect.expand2(egui::vec2(0.0, SHUFFLE_HOVER_REACH)),
+            5.0,
+            theme::surface(),
+        );
+    }
+    let inner = rect.shrink2(egui::vec2(4.0, 0.0));
+    let cover_left = inner.left() + index_width + 6.0;
+    // The icon over the middle of the rows' covers.
+    icons::paint(
+        ui.painter(),
+        egui::Rect::from_center_size(
+            egui::pos2(cover_left + 20.0, rect.center().y),
+            egui::vec2(20.0, 20.0),
+        ),
+        Icon::Shuffle,
+        theme::accent(),
+    );
+    let label = language.text("Перемешать", "Shuffle");
+    ui.painter().text(
+        egui::pos2(cover_left + 40.0 + 6.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::new(14.0, theme::semibold()),
+        if hovered {
+            theme::strong()
+        } else {
+            ui.visuals().text_color()
+        },
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+    });
+    response.clicked()
+}
+
 fn columns_header(
     ui: &mut egui::Ui,
     language: Language,
