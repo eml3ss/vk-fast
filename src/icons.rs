@@ -986,42 +986,296 @@ pub fn compact_button(
             ui.painter().rect_filled(rect, 19.0, fill);
         }
         let inset = if primary && matches!(icon, Icon::Play) {
-            5.0
+            PLAY_INSET
         } else if primary && matches!(icon, Icon::Pause) {
-            7.0
+            PAUSE_INSET
         } else {
             9.0
         };
-        paint(
-            ui.painter(),
-            rect.shrink(inset),
-            icon,
-            // Play/Pause stands out on its circle: white or black by theme,
-            // turned over where the accent's fill would swallow it.
-            if primary {
-                // A light icon is softened at rest and pure under the
-                // pointer: the hover shows as it brightening on its circle.
-                // A dark one is always pure: mixed with a bright circle it
-                // looked washed out, as if the circle showed through it.
-                let pure = crate::palette::current().play_icon_on(fill);
-                if pure.intensity() < 0.5
-                    || response.hovered()
-                    || response.is_pointer_button_down_on()
-                {
-                    pure
-                } else {
-                    egui::lerp(egui::Rgba::from(pure)..=egui::Rgba::from(fill), 0.35).into()
-                }
+        let morph = primary && matches!(icon, Icon::Play | Icon::Pause);
+        // Play/Pause stands out on its circle: white or black by theme,
+        // turned over where the accent's fill would swallow it.
+        let color = if primary {
+            // A light icon is softened at rest and pure under the
+            // pointer: the hover shows as it brightening on its circle.
+            // A dark one is always pure: mixed with a bright circle it
+            // looked washed out, as if the circle showed through it.
+            let pure = crate::palette::current().play_icon_on(fill);
+            if pure.intensity() < 0.5 || response.hovered() || response.is_pointer_button_down_on()
+            {
+                pure
             } else {
-                visuals.fg_stroke.color
-            },
-        );
+                egui::lerp(egui::Rgba::from(pure)..=egui::Rgba::from(fill), 0.35).into()
+            }
+        } else {
+            visuals.fg_stroke.color
+        };
+        if morph {
+            play_pause(
+                ui.painter(),
+                response.id.with("play-pause-morph"),
+                rect.shrink(PAUSE_INSET),
+                matches!(icon, Icon::Pause),
+                color,
+            );
+        } else {
+            paint(ui.painter(), rect.shrink(inset), icon, color);
+        }
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
         });
         response.on_hover_text(label)
     })
     .inner
+}
+
+/// Where Play and Pause sit in the player's 38-point circle.
+const PLAY_INSET: f32 = 5.0;
+const PAUSE_INSET: f32 = 7.0;
+/// How long Play takes to become Pause and back, in seconds.
+const PLAY_PAUSE_MORPH: f32 = 0.22;
+/// Points along each corner of the morphing shapes.
+const CORNER_POINTS: usize = 13;
+
+/// Play's box for Pause's `rect`: a twelfth larger on each side, as the
+/// player gives them (28 and 24 points), so the triangle looks as large as
+/// the bars.
+fn play_box(pause: Rect) -> Rect {
+    pause.expand(pause.width() / 12.0)
+}
+
+/// Play or Pause, without the morph, at the sizes [`play_pause`] uses:
+/// `rect` is Pause's box, Play's is a little larger.
+pub fn paint_play_pause_icon(painter: &egui::Painter, rect: Rect, pause: bool, color: Color32) {
+    if pause {
+        paint(painter, rect, Icon::Pause, color);
+    } else {
+        paint(painter, play_box(rect), Icon::Play, color);
+    }
+}
+
+/// Play or Pause in `rect` (Pause's box; Play's is a little larger, see
+/// [`play_box`]), flowing into each other when `pause` changes for the same
+/// `id`, as the player's button does. A place not drawn in the previous
+/// frame (scrolled away, hidden) shows its state without a morph.
+pub fn play_pause(painter: &egui::Painter, id: egui::Id, rect: Rect, pause: bool, color: Color32) {
+    let position = play_pause_position(painter.ctx(), id, pause);
+    if position > 0.0 && position < 1.0 {
+        paint_morph(
+            painter,
+            play_box(rect),
+            rect,
+            egui::emath::easing::cubic_in_out(position),
+            color,
+        );
+    } else {
+        // At rest, the icon it stands at: the frame of a press has not
+        // moved yet and still shows the old one.
+        paint_play_pause_icon(painter, rect, position >= 1.0, color);
+    }
+}
+
+/// Where the morph is, from Play (0) to Pause (1). It moves with the clock
+/// (egui's `animate_bool` steps at most one frame's length at a time, and
+/// uneven frames made it stutter) and turns back from where it is; the
+/// frame that changes direction does not move.
+fn play_pause_position(ctx: &egui::Context, id: egui::Id, pause: bool) -> f32 {
+    #[derive(Clone, Copy)]
+    struct Morph {
+        position: f32,
+        pause: bool,
+        tick: f64,
+        frame: u64,
+    }
+    let now = ctx.input(|input| input.time);
+    let frame = ctx.cumulative_frame_nr();
+    let end = if pause { 1.0 } else { 0.0 };
+    let mut morph = ctx
+        .data_mut(|data| data.get_temp::<Morph>(id))
+        .filter(|morph| frame <= morph.frame + 1)
+        .unwrap_or(Morph {
+            position: end,
+            pause,
+            tick: now,
+            frame,
+        });
+    morph.frame = frame;
+    if morph.pause == pause {
+        let step = (now - morph.tick).max(0.0) as f32 / PLAY_PAUSE_MORPH;
+        morph.position = if pause {
+            (morph.position + step).min(1.0)
+        } else {
+            (morph.position - step).max(0.0)
+        };
+    } else {
+        morph.pause = pause;
+    }
+    morph.tick = now;
+    ctx.data_mut(|data| data.insert_temp(id, morph));
+    if morph.position != end {
+        ctx.request_repaint();
+    }
+    morph.position
+}
+
+/// The rounded corner at `corner` between the edges to `before` and
+/// `after`, as `samples` points from the first edge to the second; a corner
+/// without rounding is the same point repeated, so every corner has as many
+/// points and shapes can turn into each other point by point.
+fn fillet(
+    before: egui::Pos2,
+    corner: egui::Pos2,
+    after: egui::Pos2,
+    radius: f32,
+    samples: usize,
+) -> Vec<egui::Pos2> {
+    let incoming = (before - corner).normalized();
+    let outgoing = (after - corner).normalized();
+    let bisector = incoming + outgoing;
+    if radius <= f32::EPSILON || bisector.length_sq() < 0.0001 {
+        return vec![corner; samples];
+    }
+    let half_angle = incoming.dot(outgoing).clamp(-1.0, 1.0).acos() * 0.5;
+    let trim = radius / half_angle.tan();
+    let center = corner + bisector.normalized() * (radius / half_angle.sin());
+    let start = corner + incoming * trim - center;
+    let finish = corner + outgoing * trim - center;
+    let start_angle = start.y.atan2(start.x);
+    let sweep = (start.x * finish.y - start.y * finish.x).atan2(start.dot(finish));
+    (0..samples)
+        .map(|sample| {
+            let angle = start_angle + sweep * sample as f32 / (samples - 1) as f32;
+            center + Vec2::angled(angle) * radius
+        })
+        .collect()
+}
+
+/// A closed outline of four corners, each with its own rounding.
+fn four_corners(corners: [egui::Pos2; 4], radii: [f32; 4]) -> Vec<egui::Pos2> {
+    (0..4)
+        .flat_map(|index| {
+            fillet(
+                corners[(index + 3) % 4],
+                corners[index],
+                corners[(index + 1) % 4],
+                radii[index],
+                CORNER_POINTS,
+            )
+        })
+        .collect()
+}
+
+/// The two halves of Play (0) on their way to the two bars of Pause (1).
+/// Play is cut down the middle: the left half becomes the left bar, the
+/// right half — its tip split in two — the right one. At the start the
+/// halves overlap a little so no seam shows between them.
+fn play_pause_shapes(
+    play: Rect,
+    pause: Rect,
+    toward: f32,
+    pixels_per_point: f32,
+) -> [Vec<egui::Pos2>; 2] {
+    let at = |rect: Rect, x: f32, y: f32| rect.min + Vec2::new(x, y) * (rect.width() / 24.0);
+    // The same triangle and rounding as `Icon::Play`.
+    let play_radius = 2.8 * play.width() / 24.0;
+    let top = |x: f32| at(play, x, 3.0 + (x - 6.5) / 14.5 * 9.0);
+    let bottom = |x: f32| at(play, x, 21.0 - (x - 6.5) / 14.5 * 9.0);
+    let (corner, tip, base) = (
+        at(play, 6.5, 3.0),
+        at(play, 21.0, 12.0),
+        at(play, 6.5, 21.0),
+    );
+    let (middle, overlap) = (13.75, 0.6);
+    let left_play = [
+        fillet(
+            base,
+            corner,
+            top(middle + overlap),
+            play_radius,
+            CORNER_POINTS,
+        ),
+        vec![top(middle + overlap); CORNER_POINTS],
+        vec![bottom(middle + overlap); CORNER_POINTS],
+        fillet(
+            bottom(middle + overlap),
+            base,
+            corner,
+            play_radius,
+            CORNER_POINTS,
+        ),
+    ]
+    .concat();
+    let tip_arc = fillet(
+        top(middle - overlap),
+        tip,
+        bottom(middle - overlap),
+        play_radius,
+        CORNER_POINTS * 2 - 1,
+    );
+    let right_play = [
+        vec![top(middle - overlap); CORNER_POINTS],
+        tip_arc[..CORNER_POINTS].to_vec(),
+        tip_arc[CORNER_POINTS - 1..].to_vec(),
+        vec![bottom(middle - overlap); CORNER_POINTS],
+    ]
+    .concat();
+    // The bars of `Icon::Pause`, on the same whole pixels: 5.5 wide, 2
+    // apart, 18 tall, fully round.
+    let scale = pause.width() / 24.0;
+    let width = (5.5 * scale * pixels_per_point).round().max(2.0);
+    let gap = (2.0 * scale * pixels_per_point).round().max(1.0);
+    let height = (18.0 * scale * pixels_per_point).round().max(4.0);
+    let first = (pause.center().x * pixels_per_point - (width * 2.0 + gap) * 0.5).round();
+    let top = (pause.center().y * pixels_per_point - height * 0.5).round();
+    let bar_radius = width * 0.5 / pixels_per_point;
+    let bar = |left: f32| {
+        let rect = Rect::from_min_size(
+            egui::pos2(left, top) / pixels_per_point,
+            egui::vec2(width, height) / pixels_per_point,
+        );
+        four_corners(
+            [
+                rect.left_top(),
+                rect.right_top(),
+                rect.right_bottom(),
+                rect.left_bottom(),
+            ],
+            [bar_radius; 4],
+        )
+    };
+    let blend = |from: &[egui::Pos2], to: &[egui::Pos2]| -> Vec<egui::Pos2> {
+        let mut points: Vec<egui::Pos2> = Vec::with_capacity(from.len());
+        for (from, to) in from.iter().zip(to) {
+            let point = from.lerp(*to, toward);
+            if points
+                .last()
+                .is_none_or(|last| last.distance_sq(point) > 0.0001)
+            {
+                points.push(point);
+            }
+        }
+        if points.len() > 1 && points[0].distance_sq(points[points.len() - 1]) <= 0.0001 {
+            points.pop();
+        }
+        points
+    };
+    [
+        blend(&left_play, &bar(first)),
+        blend(&right_play, &bar(first + width + gap)),
+    ]
+}
+
+fn paint_morph(painter: &egui::Painter, play: Rect, pause: Rect, toward: f32, color: Color32) {
+    let pixels_per_point = painter.ctx().pixels_per_point();
+    for shape in play_pause_shapes(play, pause, toward, pixels_per_point) {
+        if shape.len() >= 3 {
+            painter.add(egui::Shape::mesh(filled_concave_mesh(
+                &shape,
+                color,
+                pixels_per_point,
+            )));
+        }
+    }
 }
 
 /// Playback modes use a colored glyph and dot rather than an idle button frame.
@@ -1238,6 +1492,14 @@ fn labelled_button(
         );
         let icon_rect = Rect::from_min_size(rect.min + Vec2::new(12.0, 10.0), Vec2::splat(16.0));
         match icon {
+            // "Listen"/"Pause" flows like the player's button.
+            Some(icon @ (Icon::Play | Icon::Pause)) => play_pause(
+                ui.painter(),
+                response.id.with("play-pause-morph"),
+                icon_rect,
+                matches!(icon, Icon::Pause),
+                visuals.fg_stroke.color,
+            ),
             Some(icon) => paint(ui.painter(), icon_rect, icon, visuals.fg_stroke.color),
             None => egui::Spinner::new()
                 .color(visuals.fg_stroke.color)
@@ -1285,6 +1547,177 @@ mod tests {
         );
         output.textures_delta.clear();
         (context, output, rect)
+    }
+
+    #[test]
+    fn play_and_pause_move_with_the_clock_and_turn_back_from_where_they_are() {
+        let context = egui::Context::default();
+        let id = egui::Id::new("synthetic-morph");
+        let at = |time: f64, pause: bool| {
+            let mut position = f32::NAN;
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| position = play_pause_position(ui.ctx(), id, pause),
+            );
+            output.textures_delta.clear();
+            position
+        };
+        assert_eq!(at(1.0, false), 0.0);
+        // Long after the last frame, the press does not jump ahead.
+        assert_eq!(at(9.0, true), 0.0);
+        let quarter = f64::from(PLAY_PAUSE_MORPH) / 4.0;
+        // A slow frame moves it as far as the time that passed.
+        assert!((at(9.0 + 2.0 * quarter, true) - 0.5).abs() < 0.001);
+        // Pressed again: back from halfway, not from the end.
+        assert!((at(9.0 + 3.0 * quarter, false) - 0.5).abs() < 0.001);
+        assert!((at(9.0 + 4.0 * quarter, false) - 0.25).abs() < 0.001);
+        assert_eq!(at(10.0, false), 0.0);
+    }
+
+    #[test]
+    fn play_is_drawn_as_large_as_pause_looks_wherever_they_share_a_place() {
+        // The player's sizes: Play in 28 points, Pause in 24, same centre.
+        let pause = Rect::from_center_size(egui::pos2(40.0, 40.0), Vec2::splat(24.0));
+        let play = play_box(pause);
+        assert_eq!(play.center(), pause.center());
+        assert!((play.width() - 28.0).abs() < 0.001);
+        let button = Rect::from_center_size(pause.center(), Vec2::splat(38.0));
+        assert_eq!(play, button.shrink(PLAY_INSET));
+        assert_eq!(pause, button.shrink(PAUSE_INSET));
+    }
+
+    #[test]
+    fn a_place_not_drawn_last_frame_shows_its_state_without_a_morph() {
+        let context = egui::Context::default();
+        let id = egui::Id::new("synthetic-row");
+        let frame = |time: f64, draw: Option<bool>| {
+            let mut position = f32::NAN;
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    if let Some(pause) = draw {
+                        position = play_pause_position(ui.ctx(), id, pause);
+                    }
+                },
+            );
+            output.textures_delta.clear();
+            position
+        };
+        assert_eq!(frame(1.0, Some(false)), 0.0);
+        // Scrolled away while its track started, then back.
+        frame(1.1, None);
+        assert_eq!(frame(1.2, Some(true)), 1.0);
+        // Drawn every frame, a change flows.
+        assert_eq!(frame(1.3, Some(false)), 1.0);
+        let midway = frame(1.3 + f64::from(PLAY_PAUSE_MORPH) / 2.0, Some(false));
+        assert!(midway > 0.0 && midway < 1.0);
+    }
+
+    #[test]
+    fn a_press_shows_the_old_icon_until_the_morph_moves() {
+        let context = egui::Context::default();
+        // Pause draws its bars as rectangles; Play and the morph do not.
+        let bars = |time: f64, icon: Icon| {
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(80.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    compact_button(ui, icon, "synthetic", true, true);
+                },
+            );
+            output.textures_delta.clear();
+            output
+                .shapes
+                .iter()
+                .filter(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(rect) => rect.rect.width() < 10.0,
+                    _ => false,
+                })
+                .count()
+        };
+        assert_eq!(bars(1.0, Icon::Play), 0);
+        // The frame of the press: still Play, not Pause for a frame.
+        assert_eq!(bars(1.0, Icon::Pause), 0);
+        assert_eq!(
+            bars(1.0 + f64::from(PLAY_PAUSE_MORPH) / 2.0, Icon::Pause),
+            0
+        );
+        assert_eq!(bars(2.0, Icon::Pause), 2);
+        // And back: still Pause on the press.
+        assert_eq!(bars(3.0, Icon::Play), 2);
+        assert_eq!(bars(4.0, Icon::Play), 0);
+    }
+
+    #[test]
+    fn play_flows_into_pause_through_two_halves() {
+        let button = Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::splat(38.0));
+        let bounds = |points: &[egui::Pos2]| Rect::from_points(points);
+        // At the start the halves together are the play triangle: from its
+        // flat side to its tip, its full height.
+        let [left, right] = play_pause_shapes(
+            button.shrink(PLAY_INSET),
+            button.shrink(PAUSE_INSET),
+            0.0,
+            1.0,
+        );
+        let play = bounds(&left).union(bounds(&right));
+        let triangle = button.shrink(PLAY_INSET);
+        let unit = triangle.width() / 24.0;
+        assert!((play.left() - (triangle.left() + 6.5 * unit)).abs() < 0.01);
+        // The tip is rounded: it stops short of its corner.
+        assert!(play.right() < triangle.left() + 21.0 * unit);
+        assert!(play.right() > triangle.left() + 18.0 * unit);
+        assert!(bounds(&left).right() > bounds(&right).left(), "no seam");
+        // At the end they are Pause's bars on whole pixels, 2 apart, the
+        // same width, around the middle.
+        for pixels_per_point in [1.0, 1.25, 1.5, 2.0] {
+            let [left, right] = play_pause_shapes(
+                button.shrink(PLAY_INSET),
+                button.shrink(PAUSE_INSET),
+                1.0,
+                pixels_per_point,
+            );
+            let (left, right) = (bounds(&left), bounds(&right));
+            for edge in [left.left(), left.right(), right.left(), right.top()] {
+                let pixels = edge * pixels_per_point;
+                assert!(
+                    (pixels - pixels.round()).abs() < 0.01,
+                    "{edge} at {pixels_per_point}"
+                );
+            }
+            assert!((left.width() - right.width()).abs() < 0.01);
+            let gap = (right.left() - left.right()) * pixels_per_point;
+            assert!((gap - (2.0 * pixels_per_point).round()).abs() < 0.01);
+            assert!(((left.left() + right.right()) * 0.5 - button.center().x).abs() <= 1.0);
+            assert!(
+                (left.height() * pixels_per_point - (18.0 * pixels_per_point).round()).abs() < 0.01
+            );
+        }
+        // On the way every point is a real point.
+        for step in 0..=20 {
+            for shape in play_pause_shapes(
+                button.shrink(PLAY_INSET),
+                button.shrink(PAUSE_INSET),
+                step as f32 / 20.0,
+                1.5,
+            ) {
+                assert!(shape.len() >= 3);
+                assert!(
+                    shape
+                        .iter()
+                        .all(|point| point.x.is_finite() && point.y.is_finite())
+                );
+            }
+        }
     }
 
     #[test]

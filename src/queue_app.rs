@@ -683,19 +683,15 @@ impl MusicApp {
         if hovered || play.hovered() {
             ui.painter()
                 .rect_filled(cover, 6.0, Color32::from_black_alpha(165));
-            icons::paint(
+            icons::play_pause(
                 ui.painter(),
+                ui.id().with("queue-row-play-pause"),
                 cover.shrink(9.0),
-                if current
+                current
                     && matches!(
                         self.playback_snapshot().state,
                         PlaybackState::Playing | PlaybackState::Loading
-                    )
-                {
-                    Icon::Pause
-                } else {
-                    Icon::Play
-                },
+                    ),
                 Color32::WHITE,
             );
         }

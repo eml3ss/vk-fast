@@ -1663,6 +1663,9 @@ pub struct MusicApp {
     /// which expect a picked theme at once.
     theme_reveal: crate::theme_reveal::Reveal,
     theme_reveal_enabled: bool,
+    /// The cover flying between the player and fullscreen lyrics.
+    cover_flight: crate::cover_flight::Flight,
+    cover_flight_enabled: bool,
     /// A theme file changed since the last frame.
     theme_files_changed: Arc<AtomicBool>,
     /// When to read the themes after the last change: a save is several
@@ -2258,6 +2261,8 @@ impl MusicApp {
             theme_watcher,
             theme_reveal: Default::default(),
             theme_reveal_enabled: !cfg!(test),
+            cover_flight: Default::default(),
+            cover_flight_enabled: !cfg!(test),
             theme_files_changed,
             theme_files_due: None,
             appearance_frame: None,
@@ -10725,17 +10730,14 @@ impl MusicApp {
                     action = Some(TrackAction::Play(track.key()));
                 }
                 if playing || row_hovered {
-                    icons::paint(
+                    icons::play_pause(
                         ui.painter(),
+                        ui.id().with("row-play-pause"),
                         egui::Rect::from_center_size(
                             index_rect.right_center() - egui::vec2(11.0, 0.0),
                             egui::vec2(16.0, 16.0),
                         ),
-                        if playing && active {
-                            Icon::Pause
-                        } else {
-                            Icon::Play
-                        },
+                        playing && active,
                         if unavailable {
                             theme::muted()
                         } else if playing {
@@ -11071,7 +11073,18 @@ impl MusicApp {
                 .layout(Layout::left_to_right(Align::Center)),
             |ui| {
                 ui.set_clip_rect(ui.clip_rect().intersect(metadata));
-                let artwork = self.covers.show(ui, cover_url.as_deref(), artwork_size);
+                // While the cover flies back from fullscreen lyrics, its
+                // place waits for it.
+                let artwork = if self
+                    .cover_flight
+                    .hides_home_cover(crate::cover_flight::Home::Player)
+                {
+                    ui.allocate_exact_size(egui::vec2(artwork_size, artwork_size), Sense::hover())
+                        .1
+                } else {
+                    self.covers.show(ui, cover_url.as_deref(), artwork_size)
+                };
+                self.cover_flight.saw_player(ui.ctx(), artwork.rect);
                 if self.cover_opens_fullscreen && has_track {
                     artwork_rect = Some(artwork.rect);
                     let fullscreen = self.lyrics.fullscreen;
@@ -11333,7 +11346,12 @@ impl MusicApp {
             self.handle_track_action(&ctx, action);
         }
         if let Some(fullscreen) = cover_fullscreen {
-            self.set_lyrics_fullscreen(&ctx, fullscreen);
+            // From the player's cover, and back to it.
+            self.set_lyrics_fullscreen_from(
+                &ctx,
+                fullscreen,
+                Some(crate::cover_flight::Home::Player),
+            );
         }
         ui.scope_builder(
             egui::UiBuilder::new()
@@ -14169,12 +14187,26 @@ impl MusicApp {
             self.choose_theme(ui.ctx(), chosen);
         }
         theme::set_explicit_badges(ui.ctx(), self.explicit_badge);
+        self.cover_flight.begin_frame();
         self.render_frame(ui);
+        self.paint_cover_flight(ui.ctx());
         self.theme_reveal.paint(ui.ctx());
         self.autoscroll.show_cursor(ui.ctx());
         // Rows drawn this frame that still miss their album's name.
         self.request_album_titles(ui.ctx());
         self.log_frame(ui.ctx(), started);
+    }
+
+    /// The playing track's cover, between the player and fullscreen lyrics.
+    fn paint_cover_flight(&mut self, ctx: &egui::Context) {
+        let track = self.playing.as_ref();
+        let large = track.and_then(crate::lyrics_ui::fullscreen_cover);
+        let shown = track.and_then(crate::cover_lookup::cover);
+        let urls: Vec<&str> = [large.as_deref(), shown.as_deref()]
+            .into_iter()
+            .flatten()
+            .collect();
+        self.cover_flight.paint(ctx, &mut self.covers, &urls);
     }
 
     fn render_frame(&mut self, ui: &mut egui::Ui) {
@@ -15460,6 +15492,8 @@ mod tests {
             theme_watcher: None,
             theme_reveal: Default::default(),
             theme_reveal_enabled: false,
+            cover_flight: Default::default(),
+            cover_flight_enabled: false,
             theme_files_changed: Arc::default(),
             theme_files_due: None,
             appearance_frame: None,

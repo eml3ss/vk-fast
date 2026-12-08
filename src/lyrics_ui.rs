@@ -39,6 +39,9 @@ pub struct View<'a> {
     /// The window's own buttons at the top right of fullscreen lyrics: the
     /// lyrics' buttons stand in one row with them, on their left.
     pub window_buttons: Option<Rect>,
+    /// The cover (fullscreen, or the panel's track card) keeps its place
+    /// but is not drawn: the one flying there is on its way.
+    pub hide_cover: bool,
 }
 struct Row {
     galley: Arc<egui::Galley>,
@@ -67,6 +70,9 @@ pub struct State {
     /// fullscreen, the whole gap to the cover, so a press just left of the
     /// words is not lost on the empty space.
     select_reach: f32,
+    /// Where the cover was drawn this frame: fullscreen, or the panel's
+    /// track card.
+    pub artwork: Option<Rect>,
     /// Where the fullscreen cover last came from, logged when it changes.
     cover_source: Option<&'static str>,
     highlight: Highlight,
@@ -222,6 +228,7 @@ impl Default for State {
             press_on_lines: false,
             selection: Selection::default(),
             select_reach: 0.0,
+            artwork: None,
             cover_source: None,
             highlight: Highlight::default(),
         }
@@ -293,6 +300,7 @@ pub fn show(
 ) -> Option<Action> {
     let t = |ru, en| view.language.text(ru, en);
     let mut action = None;
+    state.artwork = None;
     let rect = ui.available_rect_before_wrap();
     let inset = if view.fullscreen { 32.0 } else { 0.0 };
     let header = Rect::from_min_max(
@@ -440,8 +448,12 @@ pub fn show(
             egui::vec2(art_size, art_size),
         );
         ui.scope_builder(egui::UiBuilder::new().max_rect(artwork), |ui| {
+            if view.hide_cover {
+                ui.set_invisible();
+            }
             covers.show_high_resolution(ui, cover_url, regular_cover, art_size, 14);
         });
+        state.artwork = Some(artwork);
         let title = view.track.map_or_else(
             || t("Выберите трек", "Choose a track").to_owned(),
             |track| track.display_title().into_owned(),
@@ -515,8 +527,12 @@ pub fn show(
         let metadata = Rect::from_min_size(content.min, egui::vec2(content.width(), 52.0));
         let cover = Rect::from_min_size(metadata.min, egui::vec2(40.0, 40.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(cover), |ui| {
+            if view.hide_cover {
+                ui.set_invisible();
+            }
             covers.show(ui, cover_url, 40.0);
         });
+        state.artwork = Some(cover);
         // From the title's capitals to the artists' baseline, the same
         // space above and below inside the cover.
         let title_rect = caption_job(
@@ -1737,6 +1753,7 @@ mod tests {
                             retry_allowed: true,
                             show_track: true,
                             window_buttons: None,
+                            hide_cover: false,
                         },
                     );
                 },
@@ -1796,6 +1813,7 @@ mod tests {
                             retry_allowed: true,
                             show_track: true,
                             window_buttons: None,
+                            hide_cover: false,
                         },
                     );
                 },
@@ -1919,6 +1937,7 @@ mod tests {
                                 retry_allowed: true,
                                 show_track: true,
                                 window_buttons: None,
+                                hide_cover: false,
                             },
                         );
                     },
@@ -2116,6 +2135,7 @@ mod tests {
                                 retry_allowed: true,
                                 show_track: true,
                                 window_buttons: None,
+                                hide_cover: false,
                             },
                         );
                     },
@@ -2229,6 +2249,7 @@ mod tests {
                             retry_allowed: true,
                             show_track: true,
                             window_buttons: None,
+                            hide_cover: false,
                         },
                     );
                 },

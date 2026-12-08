@@ -230,6 +230,18 @@ impl MusicApp {
     }
 
     pub(super) fn set_lyrics_fullscreen(&mut self, ctx: &egui::Context, fullscreen: bool) {
+        self.set_lyrics_fullscreen_from(ctx, fullscreen, None);
+    }
+
+    /// `home`: where the cover flies from (or back to); without it, from
+    /// the player, and back to the lyrics panel's track card if it will
+    /// show.
+    pub(super) fn set_lyrics_fullscreen_from(
+        &mut self,
+        ctx: &egui::Context,
+        fullscreen: bool,
+        home: Option<crate::cover_flight::Home>,
+    ) {
         if self.lyrics.fullscreen == fullscreen {
             return;
         }
@@ -245,6 +257,16 @@ impl MusicApp {
                 ctx.input(|input| input.viewport().maximized.unwrap_or(false));
         }
         self.lyrics.fullscreen = fullscreen;
+        if self.cover_flight_enabled {
+            use crate::cover_flight::Home;
+            let panel = self.lyrics.active && self.lyrics.open && !self.queue_ui.open;
+            let home = home.unwrap_or(if !fullscreen && panel {
+                Home::Panel
+            } else {
+                Home::Player
+            });
+            self.cover_flight.toggle(ctx, fullscreen, home);
+        }
         // Each opening fetches the playing track's metadata afresh (the large
         // album cover); the frame loop does it for every later track too.
         self.fullscreen_metadata = None;
@@ -275,12 +297,17 @@ impl MusicApp {
         // The edge only resizes: a drag or double click must not close it.
         let mut open = self.lyrics.open;
         let mut action = None;
+        // A collapsed panel draws no card.
+        self.lyrics.view.artwork = None;
         let shown = self
             .right_side_panel(ui)
             .show_collapsible(ui, &mut open, |ui| {
                 ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
                 action = self.lyrics_contents(ui, false, true, None);
             });
+        if let Some(artwork) = self.lyrics.view.artwork {
+            self.cover_flight.saw_panel(ui.ctx(), artwork);
+        }
         if let Some(shown) = shown {
             self.remember_panel_width(
                 ui.ctx(),
@@ -411,6 +438,12 @@ impl MusicApp {
                 retry_allowed,
                 show_track,
                 window_buttons,
+                hide_cover: if fullscreen {
+                    self.cover_flight.hides_fullscreen_cover()
+                } else {
+                    self.cover_flight
+                        .hides_home_cover(crate::cover_flight::Home::Panel)
+                },
             },
         )
     }
@@ -435,7 +468,11 @@ impl MusicApp {
         );
         // The lyrics' own buttons join them in one row, on their left.
         let window_buttons = (buttons > 0.0).then_some(rect);
-        if let Some(action) = self.lyrics_contents(ui, true, true, window_buttons) {
+        let action = self.lyrics_contents(ui, true, true, window_buttons);
+        if let Some(artwork) = self.lyrics.view.artwork {
+            self.cover_flight.saw_fullscreen(ui.ctx(), artwork);
+        }
+        if let Some(action) = action {
             self.handle_lyrics_action(ui.ctx(), action);
         }
         if buttons > 0.0 {
@@ -457,7 +494,10 @@ impl MusicApp {
                 self.lyrics.cancel_pending();
             }
             lyrics_ui::Action::Fullscreen => {
-                self.set_lyrics_fullscreen(ctx, !self.lyrics.fullscreen)
+                // Opened from the panel, the cover flies from its card.
+                let home = (!self.lyrics.fullscreen && self.cover_flight.panel_shown())
+                    .then_some(crate::cover_flight::Home::Panel);
+                self.set_lyrics_fullscreen_from(ctx, !self.lyrics.fullscreen, home);
             }
             lyrics_ui::Action::Reload => {
                 self.lyrics.cancel_pending();

@@ -3,10 +3,7 @@
 //! with the application.
 use eframe::egui::{self, Color32, Response, Sense, Stroke};
 
-use crate::{
-    icons::{self, Icon},
-    theme,
-};
+use crate::{icons, theme};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlayState {
@@ -23,13 +20,6 @@ impl PlayState {
             (false, false, _) => Self::Idle,
             (false, true, true) => Self::Playing,
             (false, true, false) => Self::Paused,
-        }
-    }
-
-    fn icon(self) -> Icon {
-        match self {
-            Self::Playing => Icon::Pause,
-            Self::Idle | Self::Paused | Self::Pending => Icon::Play,
         }
     }
 }
@@ -52,10 +42,11 @@ impl Playback {
     }
 }
 
-/// Play or pause, or a spinning arc while the mix or playlist is loading.
-pub fn state_icon(ui: &egui::Ui, rect: egui::Rect, state: PlayState, color: Color32) {
+/// Play or pause (flowing into each other for the same `id`), or a
+/// spinning arc while the mix or playlist is loading.
+pub fn state_icon(ui: &egui::Ui, id: egui::Id, rect: egui::Rect, state: PlayState, color: Color32) {
     if state != PlayState::Pending {
-        icons::paint(ui.painter(), rect, state.icon(), color);
+        icons::play_pause(ui.painter(), id, rect, state == PlayState::Playing, color);
         return;
     }
     let radius = rect.width().min(rect.height()) * 0.42;
@@ -117,6 +108,7 @@ pub fn button(
     let glyph = radius * 0.95;
     state_icon(
         ui,
+        id.with("play-pause"),
         egui::Rect::from_center_size(center, egui::Vec2::splat(glyph)),
         state,
         theme::on_fill(fill, Color32::WHITE),

@@ -22,6 +22,7 @@ mod chrome_http;
 mod client_platform;
 mod cover_art;
 mod cover_cache;
+mod cover_flight;
 mod cover_lookup;
 mod cover_play;
 mod detail_ui;

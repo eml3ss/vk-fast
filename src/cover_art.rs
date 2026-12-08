@@ -526,6 +526,48 @@ impl CoverCache {
         response
     }
 
+    /// Paint the sharpest square copy already loaded of any of `urls` at
+    /// `rect`, asking for nothing; the headphones stand in without one.
+    /// The cover flying between the player and fullscreen lyrics uses it.
+    pub fn paint_loaded(&mut self, ui: &egui::Ui, urls: &[&str], rect: egui::Rect, radius: f32) {
+        self.receive(ui.ctx());
+        self.clock = self.clock.wrapping_add(1);
+        let clock = self.clock;
+        let texture = self
+            .entries
+            .iter_mut()
+            .filter(|(candidate, entry)| {
+                candidate.edge & KEEP_ASPECT == 0
+                    && urls.contains(&candidate.url.as_str())
+                    && matches!(entry.state, State::Ready(..))
+            })
+            .max_by_key(|(candidate, _)| candidate.edge)
+            .and_then(|(_, entry)| {
+                entry.touched = clock;
+                match &entry.state {
+                    State::Ready(texture, ..) => Some(texture.clone()),
+                    _ => None,
+                }
+            });
+        match texture {
+            Some(texture) => {
+                egui::Image::from_texture(&texture)
+                    .corner_radius(radius)
+                    .show_loading_spinner(false)
+                    .paint_at(ui, rect);
+            }
+            None => {
+                ui.painter().rect_filled(rect, radius, theme::selected());
+                icons::paint(
+                    ui.painter(),
+                    rect.shrink(rect.width() * 0.27),
+                    Icon::Headphones,
+                    theme::muted(),
+                );
+            }
+        }
+    }
+
     /// Paint an image in its own proportions so it covers `rect`, cropped
     /// around its center. A smaller resident copy is
     /// shown while the sharp one loads. Returns false until any copy is ready.

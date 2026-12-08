@@ -469,6 +469,7 @@ fn mix_tile(
     painter.circle_filled(center, TILE_DISC, disc_fill);
     state_icon(
         ui,
+        response.id.with("play-pause"),
         egui::Rect::from_center_size(center, egui::vec2(13.0, 13.0)),
         state,
         sign,
@@ -633,7 +634,13 @@ fn friend_card(
                 friend.playlist.owner_id, friend.playlist.id
             ),
         );
-        track_cover_state(ui.painter(), art, state, hit.hovered());
+        track_cover_state(
+            ui.painter(),
+            hit.id.with("play-pause"),
+            art,
+            state,
+            hit.hovered(),
+        );
         let top = centred_text_top(ui, art.height(), &egui::FontId::proportional(14.0), 1.0);
         let mut line = ui.new_child(
             egui::UiBuilder::new()
@@ -1401,32 +1408,42 @@ fn shortcuts(ui: &mut egui::Ui, covers: &mut CoverCache, view: &HomeView<'_>) ->
 /// A hovered track's cover, as in a queue row: dimmed under a play sign
 /// half its size.
 fn hover_play(painter: &egui::Painter, art: egui::Rect) {
-    cover_icon(painter, art, Icon::Play);
+    painter.rect_filled(art, 6.0, Color32::from_black_alpha(165));
+    icons::paint_play_pause_icon(painter, cover_sign(art), false, Color32::WHITE);
 }
 
-fn cover_icon(painter: &egui::Painter, art: egui::Rect, icon: Icon) {
-    cover_icon_in(painter, art, icon, Color32::WHITE);
+/// Where the sign goes on a dimmed cover: half its size.
+fn cover_sign(art: egui::Rect) -> egui::Rect {
+    art.shrink(art.width() * 0.25)
+}
+
+/// A darkened cover under Play or Pause, flowing into each other for `id`.
+fn cover_play_pause(painter: &egui::Painter, id: egui::Id, art: egui::Rect, pause: bool) {
+    painter.rect_filled(art, 6.0, Color32::from_black_alpha(165));
+    icons::play_pause(painter, id, cover_sign(art), pause, Color32::WHITE);
 }
 
 /// A darkened cover under an icon half its size.
 pub(crate) fn cover_icon_in(painter: &egui::Painter, art: egui::Rect, icon: Icon, color: Color32) {
     painter.rect_filled(art, 6.0, Color32::from_black_alpha(165));
-    icons::paint(painter, art.shrink(art.width() * 0.25), icon, color);
+    icons::paint(painter, cover_sign(art), icon, color);
 }
 
 /// The cover of a track on Home: Pause over the one playing, Play over the
 /// paused one and over any other under the pointer. Track lists in windows
 /// draw theirs the same way.
+/// `id` keeps the sign flowing between Play and Pause.
 pub(crate) fn track_cover_state(
     painter: &egui::Painter,
+    id: egui::Id,
     art: egui::Rect,
     state: PlayState,
     hovered: bool,
 ) {
     match state {
-        PlayState::Playing => cover_icon(painter, art, Icon::Pause),
-        PlayState::Paused | PlayState::Pending => cover_icon(painter, art, Icon::Play),
-        PlayState::Idle if hovered => hover_play(painter, art),
+        PlayState::Playing => cover_play_pause(painter, id, art, true),
+        PlayState::Paused | PlayState::Pending => cover_play_pause(painter, id, art, false),
+        PlayState::Idle if hovered => cover_play_pause(painter, id, art, false),
         PlayState::Idle => {}
     }
 }
@@ -1455,7 +1472,13 @@ fn recent_card(
         crate::cover_lookup::cover(track).as_deref(),
         0,
     );
-    track_cover_state(ui.painter(), art, state, response.hovered());
+    track_cover_state(
+        ui.painter(),
+        response.id.with("play-pause"),
+        art,
+        state,
+        response.hovered(),
+    );
     let badge = theme::explicit_badge(
         ui.ctx(),
         Some(track),

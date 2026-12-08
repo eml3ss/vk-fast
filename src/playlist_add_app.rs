@@ -596,7 +596,13 @@ impl MusicApp {
                 // Play or pause on the cover, as on Home's recent tracks: the
                 // cover dimmed under the sign while the row is hovered, and
                 // always on the current track.
-                crate::home_ui::track_cover_state(ui.painter(), cover.rect, play_state, over);
+                crate::home_ui::track_cover_state(
+                    ui.painter(),
+                    ui.id().with(("play-pause", track.key())),
+                    cover.rect,
+                    play_state,
+                    over,
+                );
                 let play = ui
                     .interact(
                         cover.rect,
