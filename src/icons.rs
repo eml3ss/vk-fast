@@ -71,6 +71,8 @@ pub enum Icon {
     Folder,
     /// A circle struck through: block an artist.
     Block,
+    /// A ball rushing right with speed lines behind it: animations.
+    Motion,
 }
 
 impl Icon {
@@ -887,6 +889,14 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             painter.circle_stroke(point(12.0, 12.0), 8.5 * scale, stroke);
             line(&[(6.2, 6.2), (17.8, 17.8)]);
         }
+        Icon::Motion => {
+            // The ball on the right; the lines trail off its left side,
+            // the middle one longest, all clear of it.
+            painter.circle_stroke(point(15.5, 12.0), 5.5 * scale, stroke);
+            line(&[(5.0, 8.0), (8.0, 8.0)]);
+            line(&[(2.5, 12.0), (7.0, 12.0)]);
+            line(&[(5.0, 16.0), (8.0, 16.0)]);
+        }
         Icon::Folder => {
             line(&[
                 (3.5, 18.5),
@@ -1047,7 +1057,8 @@ pub fn compact_button(
 const PLAY_INSET: f32 = 5.0;
 const PAUSE_INSET: f32 = 7.0;
 /// How long Play takes to become Pause and back, in seconds.
-const PLAY_PAUSE_MORPH: f32 = 0.22;
+#[cfg(test)]
+const PLAY_PAUSE_MORPH: f32 = crate::animations::Kind::PlayPause.default_seconds();
 /// Points along each corner of the morphing shapes.
 const CORNER_POINTS: usize = 13;
 
@@ -1115,7 +1126,10 @@ fn play_pause_position(ctx: &egui::Context, id: egui::Id, pause: bool) -> f32 {
         });
     morph.frame = frame;
     if morph.pause == pause {
-        let step = (now - morph.tick).max(0.0) as f32 / PLAY_PAUSE_MORPH;
+        let step = crate::animations::progress(
+            crate::animations::Kind::PlayPause,
+            (now - morph.tick).max(0.0) as f32,
+        );
         morph.position = if pause {
             (morph.position + step).min(1.0)
         } else {
@@ -1257,21 +1271,14 @@ fn play_pause_shapes(
             [bar_radius; 4],
         )
     };
+    // Point for point, duplicates kept: every shape has as many points in
+    // the same order, so the cut between the halves stays at known places
+    // (`LEFT_CUT`, `RIGHT_CUT`).
     let blend = |from: &[egui::Pos2], to: &[egui::Pos2]| -> Vec<egui::Pos2> {
-        let mut points: Vec<egui::Pos2> = Vec::with_capacity(from.len());
-        for (from, to) in from.iter().zip(to) {
-            let point = from.lerp(*to, toward);
-            if points
-                .last()
-                .is_none_or(|last| last.distance_sq(point) > 0.0001)
-            {
-                points.push(point);
-            }
-        }
-        if points.len() > 1 && points[0].distance_sq(points[points.len() - 1]) <= 0.0001 {
-            points.pop();
-        }
-        points
+        from.iter()
+            .zip(to)
+            .map(|(from, to)| from.lerp(*to, toward))
+            .collect()
     };
     [
         blend(&left_play, &bar(first)),
@@ -1279,17 +1286,126 @@ fn play_pause_shapes(
     ]
 }
 
+/// The edge along which Play is cut, in each half: from this point to the
+/// next. The left half's runs down from the last point of its top edge;
+/// the right half's closes it, from the last point of its bottom edge
+/// back to the first.
+const LEFT_CUT: usize = CORNER_POINTS * 2 - 1;
+const RIGHT_CUT: usize = CORNER_POINTS * 4 - 1;
+
 fn paint_morph(painter: &egui::Painter, play: Rect, pause: Rect, toward: f32, color: Color32) {
     let pixels_per_point = painter.ctx().pixels_per_point();
-    for shape in play_pause_shapes(play, pause, toward, pixels_per_point) {
-        if shape.len() >= 3 {
-            painter.add(egui::Shape::mesh(filled_concave_mesh(
-                &shape,
-                color,
-                pixels_per_point,
-            )));
-        }
+    for mesh in morph_meshes(play, pause, toward, color, pixels_per_point) {
+        painter.add(egui::Shape::mesh(mesh));
     }
+}
+
+/// The two halves as meshes. Each is filled as a fan from its middle —
+/// both stay convex all the way, and a fan has no holes however close
+/// their points come (the ear clipping used before lost triangles among
+/// the near-duplicate points of the first frames and flashed a hole in
+/// Play). Their outlines are smoothed by a band a pixel wide, centred on
+/// the edge, except along the cut: there it lies outside the half while
+/// the halves still overlap, so the two bands never thin each other into
+/// a light seam, and it comes back to the centre as the gap between the
+/// bars opens to its full width.
+fn morph_meshes(
+    play: Rect,
+    pause: Rect,
+    toward: f32,
+    color: Color32,
+    pixels_per_point: f32,
+) -> [egui::epaint::Mesh; 2] {
+    let [left, right] = play_pause_shapes(play, pause, toward, pixels_per_point);
+    let cut_x = |shape: &[egui::Pos2], from: usize| {
+        (shape[from].x + shape[(from + 1) % shape.len()].x) * 0.5
+    };
+    let gap = (cut_x(&right, RIGHT_CUT) - cut_x(&left, LEFT_CUT)) * pixels_per_point;
+    let full_gap = (2.0 * pause.width() / 24.0 * pixels_per_point)
+        .round()
+        .max(1.0);
+    let centred = (gap / full_gap).clamp(0.0, 1.0);
+    [
+        smooth_convex_mesh(&left, LEFT_CUT, centred, color, pixels_per_point),
+        smooth_convex_mesh(&right, RIGHT_CUT, centred, color, pixels_per_point),
+    ]
+}
+
+/// A convex outline filled from its middle, with a smoothing band a pixel
+/// wide along its edge: centred on it, but on the edge from `cut` to the
+/// next point lying outside it by `1 − centred` of its half-width.
+/// Repeated points are allowed.
+fn smooth_convex_mesh(
+    points: &[egui::Pos2],
+    cut: usize,
+    centred: f32,
+    color: Color32,
+    pixels_per_point: f32,
+) -> egui::epaint::Mesh {
+    let count = points.len();
+    let mut mesh = egui::epaint::Mesh::default();
+    if count < 3 {
+        return mesh;
+    }
+    let signed_area: f32 = (0..count)
+        .map(|index| {
+            let (point, next) = (points[index], points[(index + 1) % count]);
+            point.x * next.y - next.x * point.y
+        })
+        .sum();
+    let winding = if signed_area < 0.0 { -1.0 } else { 1.0 };
+    // The nearest point along the outline that is not this one, so that
+    // repeated points still get the direction of their edges.
+    let apart = |index: usize, forward: bool| {
+        let here = points[index];
+        (1..count)
+            .map(|step| {
+                if forward {
+                    points[(index + step) % count]
+                } else {
+                    points[(index + count - step) % count]
+                }
+            })
+            .find(|point| point.distance_sq(here) > 1e-6)
+            .unwrap_or(here)
+    };
+    let feather = 0.5 / pixels_per_point;
+    let on_cut = |index: usize| index == cut || index == (cut + 1) % count;
+    let mut inner = Vec::with_capacity(count);
+    for (index, point) in points.iter().copied().enumerate() {
+        let incoming = (point - apart(index, false)).normalized();
+        let outgoing = (apart(index, true) - point).normalized();
+        let before = egui::vec2(incoming.y, -incoming.x) * winding;
+        let after = egui::vec2(outgoing.y, -outgoing.x) * winding;
+        // A mitre, but never longer than twice the band: a sharp turn
+        // between nearly equal points must not throw a spike out.
+        let normal = (before + after) / (1.0 + before.dot(after)).max(0.5);
+        let shift = if on_cut(index) { 1.0 - centred } else { 0.0 };
+        let inside = point - normal * feather * (1.0 - shift);
+        let outside = point + normal * feather * (1.0 + shift);
+        inner.push(inside);
+        mesh.colored_vertex(inside, color);
+        mesh.colored_vertex(outside, Color32::TRANSPARENT);
+    }
+    for index in 0..count {
+        let (current, next) = ((index * 2) as u32, (((index + 1) % count) * 2) as u32);
+        mesh.add_triangle(current, next, current + 1);
+        mesh.add_triangle(current + 1, next, next + 1);
+    }
+    let middle = inner
+        .iter()
+        .fold(Vec2::ZERO, |sum, point| sum + point.to_vec2())
+        / count as f32;
+    let centre = mesh.vertices.len() as u32;
+    mesh.colored_vertex(middle.to_pos2(), color);
+    for index in 0..count {
+        mesh.add_triangle(
+            centre,
+            (index * 2) as u32,
+            (((index + 1) % count) * 2) as u32,
+        );
+    }
+    mesh
 }
 
 /// Playback modes use a colored glyph and dot rather than an idle button frame.
@@ -1735,6 +1851,80 @@ mod tests {
     }
 
     #[test]
+    fn the_morph_never_shows_a_hole_or_a_seam() {
+        // Every point well inside a half is under its fill — the ear
+        // clipping before it dropped triangles among the near-duplicate
+        // points of the first frames, and Play flashed a hole. Checked from
+        // the very first steps on, at several scales and sub-pixel places.
+        let covered = |mesh: &egui::epaint::Mesh, fan_from: usize, point: egui::Pos2| {
+            mesh.indices[fan_from..].chunks(3).any(|triangle| {
+                let [a, b, c] = [0, 1, 2].map(|k| mesh.vertices[triangle[k] as usize].pos);
+                let side = |p: egui::Pos2, q: egui::Pos2| {
+                    (q - p).x * (point - p).y - (q - p).y * (point - p).x
+                };
+                let (ab, bc, ca) = (side(a, b), side(b, c), side(c, a));
+                (ab >= -1e-4 && bc >= -1e-4 && ca >= -1e-4)
+                    || (ab <= 1e-4 && bc <= 1e-4 && ca <= 1e-4)
+            })
+        };
+        let steps = [0.00001, 0.0001, 0.001, 0.0024, 0.01]
+            .into_iter()
+            .chain((1..60).map(|step| egui::emath::easing::cubic_in_out(step as f32 / 60.0)));
+        for toward in steps {
+            for (offset, pixels_per_point) in [(0.0, 1.0), (0.33, 1.0), (0.5, 1.5), (0.7, 2.0)] {
+                let pause = Rect::from_center_size(
+                    egui::pos2(500.0 + offset, 300.0 + offset * 0.7),
+                    Vec2::splat(24.0),
+                );
+                let play = play_box(pause);
+                let meshes = morph_meshes(play, pause, toward, Color32::WHITE, pixels_per_point);
+                let shapes = play_pause_shapes(play, pause, toward, pixels_per_point);
+                let margin = 1.0 / pixels_per_point;
+                for (mesh, shape) in meshes.iter().zip(&shapes) {
+                    let edges: Vec<_> = (0..shape.len())
+                        .map(|index| (shape[index], shape[(index + 1) % shape.len()]))
+                        .filter(|(from, to)| from.distance_sq(*to) > 1e-6)
+                        .collect();
+                    let inside = |point: egui::Pos2| {
+                        let sides = edges.iter().map(|(from, to)| {
+                            let along = *to - *from;
+                            (along.x * (point - *from).y - along.y * (point - *from).x)
+                                / along.length()
+                        });
+                        let sides: Vec<f32> = sides.collect();
+                        sides.iter().all(|side| *side > margin)
+                            || sides.iter().all(|side| *side < -margin)
+                    };
+                    let bounds = Rect::from_points(shape);
+                    let fan_from = shape.len() * 6;
+                    let mut y = bounds.top();
+                    while y < bounds.bottom() {
+                        let mut x = bounds.left();
+                        while x < bounds.right() {
+                            let point = egui::pos2(x, y);
+                            assert!(
+                                !inside(point) || covered(mesh, fan_from, point),
+                                "hole at {point:?}, step {toward} ×{pixels_per_point}"
+                            );
+                            x += 0.4;
+                        }
+                        y += 0.4;
+                    }
+                }
+                // While the halves overlap, their opaque parts meet: no
+                // light line between them.
+                let left_cut = (shapes[0][LEFT_CUT].x + shapes[0][LEFT_CUT + 1].x) * 0.5;
+                let right_cut = (shapes[1][RIGHT_CUT].x + shapes[1][0].x) * 0.5;
+                if right_cut <= left_cut {
+                    let left = meshes[0].vertices[LEFT_CUT * 2].pos.x;
+                    let right = meshes[1].vertices[RIGHT_CUT * 2].pos.x;
+                    assert!(left >= right - 0.01, "seam at {toward}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn every_icon_tessellates_within_its_padded_bounds_at_small_and_large_sizes() {
         let icons = [
             Icon::Home,
@@ -1788,6 +1978,8 @@ mod tests {
             Icon::Save,
             Icon::Check,
             Icon::Folder,
+            Icon::Block,
+            Icon::Motion,
         ];
         for size in [12.0, 19.0, 20.0, 24.0, 32.0] {
             for icon in icons {

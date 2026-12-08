@@ -956,6 +956,7 @@ enum SettingsSection {
     General,
     Interface,
     Appearance,
+    Animations,
     Playback,
     Equalizer,
     Cache,
@@ -963,10 +964,11 @@ enum SettingsSection {
 }
 
 impl SettingsSection {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::General,
         Self::Interface,
         Self::Appearance,
+        Self::Animations,
         Self::Playback,
         Self::Equalizer,
         Self::Cache,
@@ -978,6 +980,7 @@ impl SettingsSection {
             Self::General => Icon::Settings,
             Self::Interface => Icon::Interface,
             Self::Appearance => Icon::Palette,
+            Self::Animations => Icon::Motion,
             Self::Playback => Icon::Play,
             Self::Equalizer => Icon::Equalizer,
             Self::Cache => Icon::Storage,
@@ -989,6 +992,7 @@ impl SettingsSection {
             Self::General => language.text("Общие", "General"),
             Self::Interface => language.text("Интерфейс", "Interface"),
             Self::Appearance => language.text("Оформление", "Appearance"),
+            Self::Animations => language.text("Анимации", "Animations"),
             Self::Playback => language.text("Воспроизведение", "Playback"),
             Self::Equalizer => language.text("Эквалайзер", "Equalizer"),
             Self::Cache => language.text("Кэш", "Cache"),
@@ -1649,6 +1653,8 @@ pub struct MusicApp {
     /// Fullscreen lyrics fill the window as it is, without resizing it.
     fullscreen_in_window: bool,
     fullscreen_in_window_save_failed: bool,
+    /// Settings → Animations could not be saved.
+    animations_save_failed: bool,
     /// Fullscreen lyrics without the player bar below them.
     hide_player_in_fullscreen: bool,
     hide_player_in_fullscreen_save_failed: bool,
@@ -1996,6 +2002,10 @@ impl MusicApp {
         crate::palette::set_active(appearance);
         crate::palette::set_accent(accent);
         theme::install(ctx);
+        // The animations as chosen; tests keep the defaults.
+        if !cfg!(test) {
+            crate::animations::apply(preferences::load_animations());
+        }
         // Theme files changed by hand show at once; tests never watch the
         // user's themes folder.
         let theme_files_changed = Arc::new(AtomicBool::new(false));
@@ -2261,6 +2271,7 @@ impl MusicApp {
             cover_opens_fullscreen_save_failed: false,
             fullscreen_in_window: !cfg!(test) && preferences::load_fullscreen_in_window(),
             fullscreen_in_window_save_failed: false,
+            animations_save_failed: false,
             hide_player_in_fullscreen: !cfg!(test) && preferences::load_hide_player_in_fullscreen(),
             hide_player_in_fullscreen_save_failed: false,
             theme: appearance,
@@ -2454,6 +2465,9 @@ impl MusicApp {
         }
         if has("--cache") {
             self.settings_section = SettingsSection::Cache;
+        }
+        if has("--animations") {
+            self.settings_section = SettingsSection::Animations;
         }
         if has("--equalizer") {
             self.settings_section = SettingsSection::Equalizer;
@@ -12712,6 +12726,95 @@ impl MusicApp {
     }
 
     /// The crossfade switch and, while it is on, its length.
+    /// Settings → Animations: each newer animation on or off, and how long
+    /// it takes (0.1 to 2 s).
+    fn animation_settings(&mut self, ui: &mut egui::Ui) {
+        use crate::animations::{self, Kind, MAX_MS, MIN_MS};
+        let language = self.language;
+        let t = |ru, en| language.text(ru, en);
+        let mut settings = animations::current();
+        let mut save = false;
+        for (index, kind) in Kind::ALL.into_iter().enumerate() {
+            if index > 0 {
+                ui.add_space(16.0);
+            }
+            let mut setting = settings.get(kind);
+            if theme::switch(ui, &mut setting.on, kind.label(language)).changed() {
+                save = true;
+            }
+            ui.label(
+                RichText::new(kind.hint(language))
+                    .small()
+                    .color(theme::muted()),
+            );
+            if kind.timed() && setting.on {
+                ui.add_space(10.0);
+                let mut seconds = f32::from(setting.ms) / 1000.0;
+                let format = |seconds: f32| {
+                    let shown = format!("{seconds:.2} {}", t("с", "s"));
+                    if language == Language::Russian {
+                        shown.replace('.', ",")
+                    } else {
+                        shown
+                    }
+                };
+                ui.label(format!(
+                    "{}: {}",
+                    t("Длительность", "Length"),
+                    format(seconds)
+                ));
+                let (slider, reset) = ui
+                    .push_id(kind.key(), |ui| {
+                        ui.horizontal(|ui| {
+                            let slider = theme::slider(
+                                ui,
+                                &mut seconds,
+                                f32::from(MIN_MS) / 1000.0..=f32::from(MAX_MS) / 1000.0,
+                                // Fine enough for every default (0.22 s) to
+                                // stand as it is.
+                                0.01,
+                            );
+                            // Back to its own length, shown on hover.
+                            let reset = setting.ms != kind.default_ms()
+                                && ui
+                                    .button(t("Сбросить", "Reset"))
+                                    .on_hover_text(format(kind.default_seconds()))
+                                    .clicked();
+                            (slider, reset)
+                        })
+                        .inner
+                    })
+                    .inner;
+                if slider.changed() {
+                    setting.ms = (seconds * 1000.0).round() as u16;
+                }
+                if reset {
+                    setting.ms = kind.default_ms();
+                    save = true;
+                }
+                // Saved once the slider settles, not on every step of a drag.
+                if slider.drag_stopped() || (slider.changed() && !slider.dragged()) {
+                    save = true;
+                }
+            }
+            settings.set(kind, setting);
+        }
+        animations::apply(settings);
+        if save {
+            self.animations_save_failed =
+                !cfg!(test) && preferences::save_animations(settings).is_err();
+        }
+        if self.animations_save_failed {
+            ui.colored_label(
+                theme::error(),
+                t(
+                    "Не удалось сохранить настройку.",
+                    "Could not save the setting.",
+                ),
+            );
+        }
+    }
+
     fn crossfade_settings(&mut self, ui: &mut egui::Ui) {
         let language = self.language;
         let t = |ru, en| language.text(ru, en);
@@ -13195,7 +13298,6 @@ impl MusicApp {
                 Setting::ExplicitBadge,
                 Setting::Bitrate,
                 Setting::DeezerCovers,
-                Setting::AnimatedBackdrop,
                 Setting::CoverFullscreen,
                 Setting::FullscreenInWindow,
                 Setting::HidePlayerInFullscreen,
@@ -13208,6 +13310,7 @@ impl MusicApp {
                 Setting::Crossfade,
                 Setting::Lyrics,
             ],
+            SettingsSection::Animations => &[Setting::Animations, Setting::AnimatedBackdrop],
             SettingsSection::Equalizer => &[Setting::Equalizer],
             SettingsSection::Cache => &[
                 Setting::CacheLimit,
@@ -13462,7 +13565,10 @@ impl MusicApp {
                     {
                         Some(crate::appearance_ui::CardAction::Picked) => {
                             // The new theme spreads from the card clicked.
-                            if self.theme_reveal_enabled && chosen != self.theme {
+                            if self.theme_reveal_enabled
+                                && crate::animations::on(crate::animations::Kind::Theme)
+                                && chosen != self.theme
+                            {
                                 let center = ctx
                                     .input(|input| input.pointer.interact_pos())
                                     .unwrap_or_else(|| ctx.viewport_rect().center());
@@ -13583,7 +13689,6 @@ impl MusicApp {
                         || query.matches(Setting::ExplicitBadge)
                         || query.matches(Setting::Bitrate)
                         || query.matches(Setting::DeezerCovers)
-                        || query.matches(Setting::AnimatedBackdrop)
                         || query.matches(Setting::CoverFullscreen)
                         || query.matches(Setting::FullscreenInWindow)
                         || query.matches(Setting::HidePlayerInFullscreen)
@@ -13624,7 +13729,6 @@ impl MusicApp {
                         || query.matches(Setting::ExplicitBadge)
                         || query.matches(Setting::Bitrate)
                         || query.matches(Setting::DeezerCovers)
-                        || query.matches(Setting::AnimatedBackdrop)
                         || query.matches(Setting::CoverFullscreen)
                         || query.matches(Setting::FullscreenInWindow)
                         || query.matches(Setting::HidePlayerInFullscreen)
@@ -13662,7 +13766,6 @@ impl MusicApp {
                         || query.matches(Setting::ExplicitBadge)
                         || query.matches(Setting::Bitrate)
                         || query.matches(Setting::DeezerCovers)
-                        || query.matches(Setting::AnimatedBackdrop)
                         || query.matches(Setting::CoverFullscreen)
                         || query.matches(Setting::FullscreenInWindow)
                         || query.matches(Setting::HidePlayerInFullscreen)
@@ -13726,7 +13829,6 @@ impl MusicApp {
                         || query.matches(Setting::ExplicitBadge)
                         || query.matches(Setting::Bitrate)
                         || query.matches(Setting::DeezerCovers)
-                        || query.matches(Setting::AnimatedBackdrop)
                         || query.matches(Setting::CoverFullscreen)
                         || query.matches(Setting::FullscreenInWindow)
                         || query.matches(Setting::HidePlayerInFullscreen)
@@ -13779,7 +13881,6 @@ impl MusicApp {
                         || query.matches(Setting::ExplicitBadge)
                         || query.matches(Setting::Bitrate)
                         || query.matches(Setting::DeezerCovers)
-                        || query.matches(Setting::AnimatedBackdrop)
                         || query.matches(Setting::CoverFullscreen)
                         || query.matches(Setting::FullscreenInWindow)
                         || query.matches(Setting::HidePlayerInFullscreen)
@@ -13846,7 +13947,6 @@ impl MusicApp {
                     }
                     if query.matches(Setting::Bitrate)
                         || query.matches(Setting::DeezerCovers)
-                        || query.matches(Setting::AnimatedBackdrop)
                         || query.matches(Setting::CoverFullscreen)
                         || query.matches(Setting::FullscreenInWindow)
                         || query.matches(Setting::HidePlayerInFullscreen)
@@ -13878,9 +13978,7 @@ impl MusicApp {
                             ),
                         );
                     }
-                    if query.matches(Setting::DeezerCovers)
-                        || query.matches(Setting::AnimatedBackdrop)
-                        || query.matches(Setting::TrackButtons)
+                    if query.matches(Setting::DeezerCovers) || query.matches(Setting::TrackButtons)
                     {
                         ui.add_space(16.0);
                     }
@@ -13903,41 +14001,6 @@ impl MusicApp {
                         .color(theme::muted()),
                     );
                     if self.deezer_covers_save_failed {
-                        ui.colored_label(
-                            theme::error(),
-                            t(
-                                "Не удалось сохранить настройку.",
-                                "Could not save the setting.",
-                            ),
-                        );
-                    }
-                    if query.matches(Setting::AnimatedBackdrop)
-                        || query.matches(Setting::CoverFullscreen)
-                        || query.matches(Setting::FullscreenInWindow)
-                        || query.matches(Setting::HidePlayerInFullscreen)
-                        || query.matches(Setting::TrackButtons)
-                    {
-                        ui.add_space(16.0);
-                    }
-                }
-                if query.matches(Setting::AnimatedBackdrop) {
-                    let label = t(
-                        "Анимированный фон в полноэкранном режиме",
-                        "Animated fullscreen background",
-                    );
-                    if theme::switch(ui, &mut self.animated_backdrop, label).changed() {
-                        self.animated_backdrop_save_failed = !cfg!(test)
-                            && preferences::save_animated_backdrop(self.animated_backdrop).is_err();
-                    }
-                    ui.label(
-                        RichText::new(t(
-                            "Размытая обложка трека медленно переливается за текстом. Выключено — спокойный градиент в её цвете.",
-                            "The track's blurred cover slowly drifts behind the lyrics. Off: a still gradient in its colour.",
-                        ))
-                        .small()
-                        .color(theme::muted()),
-                    );
-                    if self.animated_backdrop_save_failed {
                         ui.colored_label(
                             theme::error(),
                             t(
@@ -14245,6 +14308,41 @@ impl MusicApp {
                     );
                 }
             }
+            SettingsSection::Animations => {
+                if query.matches(Setting::Animations) {
+                    self.animation_settings(ui);
+                }
+                if query.matches(Setting::AnimatedBackdrop) {
+                    if query.matches(Setting::Animations) {
+                        ui.add_space(16.0);
+                    }
+                    let label = t(
+                        "Анимированный фон в полноэкранном режиме",
+                        "Animated fullscreen background",
+                    );
+                    if theme::switch(ui, &mut self.animated_backdrop, label).changed() {
+                        self.animated_backdrop_save_failed = !cfg!(test)
+                            && preferences::save_animated_backdrop(self.animated_backdrop).is_err();
+                    }
+                    ui.label(
+                        RichText::new(t(
+                            "Размытая обложка трека медленно переливается за текстом. Выключено — спокойный градиент в её цвете.",
+                            "The track's blurred cover slowly drifts behind the lyrics. Off: a still gradient in its colour.",
+                        ))
+                        .small()
+                        .color(theme::muted()),
+                    );
+                    if self.animated_backdrop_save_failed {
+                        ui.colored_label(
+                            theme::error(),
+                            t(
+                                "Не удалось сохранить настройку.",
+                                "Could not save the setting.",
+                            ),
+                        );
+                    }
+                }
+            }
             SettingsSection::Equalizer => {
                 if query.matches(Setting::Equalizer) {
                     let outcome = crate::equalizer_ui::show(
@@ -14386,9 +14484,10 @@ impl MusicApp {
         }
         theme::set_explicit_badges(ui.ctx(), self.explicit_badge);
         self.cover_flight.begin_frame();
-        if self.cover_flight_enabled {
-            crate::page_flight::enable(ui.ctx());
-        }
+        crate::page_flight::set_enabled(
+            ui.ctx(),
+            self.cover_flight_enabled && crate::animations::on(crate::animations::Kind::AlbumCover),
+        );
         self.render_frame(ui);
         self.paint_cover_flight(ui.ctx());
         crate::page_flight::paint(ui.ctx(), &mut self.covers, self.page_rect);
@@ -15701,6 +15800,7 @@ mod tests {
             cover_opens_fullscreen_save_failed: false,
             fullscreen_in_window: false,
             fullscreen_in_window_save_failed: false,
+            animations_save_failed: false,
             hide_player_in_fullscreen: false,
             hide_player_in_fullscreen_save_failed: false,
             theme: theme::Theme::default(),

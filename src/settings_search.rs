@@ -34,6 +34,7 @@ pub enum Setting {
     Broadcast,
     Lyrics,
     Equalizer,
+    Animations,
     MinimizeToTray,
     LinkHandler,
     Logging,
@@ -120,7 +121,7 @@ impl Query {
                 "интерфейс обложки обложка трека нет обложки заглушка нота deezer дизер itunes айтюнс apple netease soundcloud саундклауд найти загрузить картинка interface covers cover art artwork missing placeholder note deezer find image"
             }
             Setting::AnimatedBackdrop => {
-                "интерфейс анимированный анимация фон размытый размытие обложка полноэкранный полный экран текст плеер interface animated animation background backdrop blur blurred cover fullscreen lyrics player"
+                "анимации анимированный анимация фон размытый размытие обложка полноэкранный полный экран текст плеер interface animated animation background backdrop blur blurred cover fullscreen lyrics player animations"
             }
             Setting::CoverFullscreen => {
                 "интерфейс обложка трека клик щелчок нажатие плеер полноэкранный полный экран на весь экран текст альбом interface track cover artwork click player fullscreen full screen lyrics album"
@@ -160,6 +161,9 @@ impl Query {
             }
             Setting::Equalizer => {
                 "эквалайзер эквалайзера эквалайзер полосы частоты басы бас низкие высокие средние пресет пресеты звук тембр усиление дб гц equalizer eq bands frequencies bass treble mid preset presets sound tone boost gain db hz"
+            }
+            Setting::Animations => {
+                "анимации анимация плавность плавно скорость длительность отключить выключить перелёт обложка тема кнопка воспроизведения пауза выделение строки текста микс animations animation motion smooth speed length duration disable turn off flight cover theme play pause button selection lyrics lines mix"
             }
             Setting::MinimizeToTray => {
                 "общие системный трей сворачивать свернуть при закрытии закрытие фон значок general minimize minimise to system tray when close closing background icon"

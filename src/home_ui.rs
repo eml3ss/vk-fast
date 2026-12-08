@@ -1039,11 +1039,13 @@ fn hero(ui: &mut egui::Ui, view: &HomeView<'_>) -> Option<Action> {
     // A rounded card like the others on the page, filled like a blurred
     // cover behind a player: soft patches of the mix's colours that run
     // into one another, cut by the card's outline.
-    let flow = MixFlow::advance(ui, view.mix_playing);
+    // The colours stand still with the animation turned off.
+    let moving = view.mix_playing && crate::animations::on(crate::animations::Kind::MixCard);
+    let flow = MixFlow::advance(ui, moving);
     let blobs = mix_blobs(rect, flow);
     theme::rounded_field(ui.painter(), rect, 16.0, |point| mix_cloud(&blobs, point));
     // Repainted only while the mix plays and the card is on screen.
-    if view.mix_playing && ui.is_rect_visible(rect) {
+    if moving && ui.is_rect_visible(rect) {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_secs_f32(1.0 / 30.0));
     }

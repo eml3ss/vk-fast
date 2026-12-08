@@ -164,6 +164,10 @@ struct Preferences {
     /// Off unless turned on: fullscreen lyrics without the player bar.
     #[serde(deserialize_with = "deserialize_off")]
     hide_player_in_fullscreen: bool,
+    /// Each newer animation on or off and its length (Settings → Animations);
+    /// left out of the file while all are as by default.
+    #[serde(skip_serializing_if = "crate::animations::Settings::is_default")]
+    animations: crate::animations::Settings,
     /// Off unless turned on: it takes Ctrl + volume keys from the system.
     #[serde(deserialize_with = "deserialize_volume_keys")]
     volume_keys: bool,
@@ -223,6 +227,7 @@ impl Default for Preferences {
             cover_opens_fullscreen: false,
             fullscreen_in_window: false,
             hide_player_in_fullscreen: false,
+            animations: crate::animations::Settings::default(),
             volume_keys: false,
             broadcast: false,
             link_browser: String::new(),
@@ -1517,6 +1522,20 @@ pub fn save_cover_opens_fullscreen(enabled: bool) -> io::Result<()> {
     })
 }
 
+/// The animations' choices; all on at their default lengths by default.
+pub fn load_animations() -> crate::animations::Settings {
+    preferences_path()
+        .ok()
+        .and_then(|path| load_preferences_at(&path).ok().flatten())
+        .map_or_else(Default::default, |preferences| preferences.animations)
+}
+
+pub fn save_animations(animations: crate::animations::Settings) -> io::Result<()> {
+    update_at(&preferences_path()?, |preferences| {
+        preferences.animations = animations
+    })
+}
+
 /// Fullscreen lyrics within the window; off by default.
 pub fn load_fullscreen_in_window() -> bool {
     preferences_path()
@@ -1764,6 +1783,28 @@ mod tests {
         let loaded = load_equalizer_at(&path).unwrap();
         assert!(loaded.enabled);
         assert_eq!(loaded.gains[0], crate::equalizer::MAX_DB);
+    }
+
+    #[test]
+    fn the_animations_are_all_on_by_default_and_their_choices_are_kept() {
+        use crate::animations::{Kind, Setting, Settings};
+        let directory = TestDirectory::new();
+        let path = directory.0.join("preferences.json");
+        for json in [r#"{}"#, r#"{"animations":"invalid"}"#] {
+            let preferences: Preferences = serde_json::from_str(json).unwrap();
+            assert_eq!(preferences.animations, Settings::default());
+        }
+        let mut animations = Settings::default();
+        animations.set(
+            Kind::AlbumCover,
+            Setting {
+                on: false,
+                ms: 1200,
+            },
+        );
+        update_at(&path, |preferences| preferences.animations = animations).unwrap();
+        let restored = load_preferences_at(&path).unwrap().unwrap();
+        assert_eq!(restored.animations, animations);
     }
 
     #[test]

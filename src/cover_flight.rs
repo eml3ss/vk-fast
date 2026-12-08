@@ -18,7 +18,8 @@ use eframe::egui::{
 use crate::cover_art::CoverCache;
 
 /// How long a whole flight takes, in seconds.
-const DURATION: f32 = 0.4;
+#[cfg(test)]
+const DURATION: f32 = crate::animations::Kind::FullscreenLyrics.default_seconds();
 /// The rounding of the small covers and of the fullscreen one.
 const SMALL_RADIUS: f32 = 6.0;
 const FULLSCREEN_RADIUS: f32 = 14.0;
@@ -185,7 +186,7 @@ impl Flight {
             moving.held += elapsed;
             0.0
         } else {
-            elapsed / DURATION
+            crate::animations::progress(crate::animations::Kind::FullscreenLyrics, elapsed)
         };
         moving.position = if moving.opening {
             (moving.position + step).min(1.0)

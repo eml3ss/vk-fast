@@ -15,7 +15,8 @@ use eframe::egui::{
 };
 
 /// How long the pill takes to reach a newly selected item, in seconds.
-const DURATION: f32 = 0.25;
+#[cfg(test)]
+const DURATION: f32 = crate::animations::Kind::Selection.default_seconds();
 
 /// Hover highlights at most: the hovered item and the focused one.
 const HOVERS: usize = 2;
@@ -162,7 +163,10 @@ pub fn finish(ui: &egui::Ui, group: Id, color: Color32) {
         pill.from = pill.shown;
         pill.progress = if pill.from.is_some() { 0.0 } else { 1.0 };
     } else {
-        let step = (now - pill.tick).max(0.0) as f32 / DURATION;
+        let step = crate::animations::progress(
+            crate::animations::Kind::Selection,
+            (now - pill.tick).max(0.0) as f32,
+        );
         pill.progress = (pill.progress + step).min(1.0);
     }
     pill.tick = now;

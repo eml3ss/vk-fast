@@ -16,7 +16,8 @@ use eframe::egui::{self, Context, Id, LayerId, Order, Rect, UiBuilder, emath::ea
 use crate::cover_art::CoverCache;
 
 /// How long a whole flight takes, in seconds.
-const DURATION: f32 = 0.45;
+#[cfg(test)]
+const DURATION: f32 = crate::animations::Kind::AlbumCover.default_seconds();
 /// How long it waits for the header to show, before giving up: the new
 /// page draws its header at once.
 const WAIT: f64 = 0.6;
@@ -144,9 +145,10 @@ fn enabled_key() -> Id {
     Id::new("page-cover-flight-enabled")
 }
 
-/// The app lets covers fly this frame (not in tests).
-pub fn enable(ctx: &Context) {
-    ctx.data_mut(|data| data.insert_temp(enabled_key(), true));
+/// Whether the app lets covers fly (not in tests, nor with the animation
+/// turned off); set every frame.
+pub fn set_enabled(ctx: &Context, enabled: bool) {
+    ctx.data_mut(|data| data.insert_temp(enabled_key(), enabled));
 }
 
 fn enabled(ctx: &Context) -> bool {
@@ -355,7 +357,10 @@ fn step(flight: &mut Flight, now: f64, frame: u64) -> Step {
     if seen != frame || flight.end(flight.toward).is_none() {
         return Step::Done;
     }
-    let moved = (now - flight.tick).max(0.0) as f32 / DURATION;
+    let moved = crate::animations::progress(
+        crate::animations::Kind::AlbumCover,
+        (now - flight.tick).max(0.0) as f32,
+    );
     flight.tick = now;
     let landed = match flight.toward {
         Place::Header => {
@@ -456,7 +461,7 @@ mod tests {
             ));
         });
         frame(&ctx, 2.0, |ui| {
-            enable(ui.ctx());
+            set_enabled(ui.ctx(), true);
             launch(ui.ctx(), RELEASE, card_slot(), card_url, card());
             // Another card of the same release is not where it heads.
             assert!(!arrive(
@@ -491,7 +496,7 @@ mod tests {
         let ctx = Context::default();
         let url = Some("https://example.invalid/large.jpg");
         frame(&ctx, 1.0, |ui| {
-            enable(ui.ctx());
+            set_enabled(ui.ctx(), true);
             arrive(
                 ui.ctx(),
                 Place::Header,
@@ -523,7 +528,7 @@ mod tests {
         // A header gone longer than a frame sends nothing back.
         let ctx = Context::default();
         frame(&ctx, 1.0, |ui| {
-            enable(ui.ctx());
+            set_enabled(ui.ctx(), true);
             arrive(
                 ui.ctx(),
                 Place::Header,
@@ -582,7 +587,7 @@ mod tests {
         let ctx = Context::default();
         let url = Some("https://example.invalid/cover.jpg");
         frame(&ctx, 1.0, |ui| {
-            enable(ui.ctx());
+            set_enabled(ui.ctx(), true);
             arrive(
                 ui.ctx(),
                 Place::Header,
@@ -621,7 +626,7 @@ mod tests {
         let tab_slot = Id::new("albums-tab-card");
         let tab = Rect::from_min_size(pos2(500.0, 900.0), vec2(200.0, 200.0));
         frame(&ctx, 1.0, |ui| {
-            enable(ui.ctx());
+            set_enabled(ui.ctx(), true);
             launch(ui.ctx(), RELEASE, tab_slot, url, tab);
         });
         frame(&ctx, 1.1, |ui| {
@@ -651,7 +656,7 @@ mod tests {
         // takes it, the other keeps its cover.
         let ctx = Context::default();
         frame(&ctx, 1.0, |ui| {
-            enable(ui.ctx());
+            set_enabled(ui.ctx(), true);
             arrive(
                 ui.ctx(),
                 Place::Header,
@@ -682,7 +687,7 @@ mod tests {
         let tab_slot = Id::new("albums-tab-card");
         let tab = Rect::from_min_size(pos2(500.0, 900.0), vec2(200.0, 200.0));
         frame(&ctx, 1.0, |ui| {
-            enable(ui.ctx());
+            set_enabled(ui.ctx(), true);
             launch(ui.ctx(), RELEASE, tab_slot, url, tab);
         });
         // Landed and over.

@@ -274,18 +274,22 @@ impl MusicApp {
         }
         self.lyrics.fullscreen = fullscreen;
         if self.cover_flight_enabled {
+            use crate::animations::{Kind, on};
             use crate::cover_flight::Home;
             // Their lines rise into place only into a scene opening afresh,
             // not one turned back on its way out.
             self.lyrics.entrance =
-                (fullscreen && !self.cover_flight.flying()).then(|| ctx.input(|input| input.time));
+                (fullscreen && on(Kind::FullscreenLyrics) && !self.cover_flight.flying())
+                    .then(|| ctx.input(|input| input.time));
             let panel = self.lyrics.active && self.lyrics.open && !self.queue_ui.open;
             let home = home.unwrap_or(if !fullscreen && panel {
                 Home::Panel
             } else {
                 Home::Player
             });
-            self.cover_flight.toggle(ctx, fullscreen, home);
+            if on(Kind::FullscreenLyrics) {
+                self.cover_flight.toggle(ctx, fullscreen, home);
+            }
         }
         // Each opening fetches the playing track's metadata afresh (the large
         // album cover); the frame loop does it for every later track too.
@@ -453,7 +457,7 @@ impl MusicApp {
                 .lyrics
                 .entrance
                 .map(|start| (now - start) as f32)
-                .filter(|elapsed| *elapsed < lyrics_ui::ENTRANCE_TOTAL);
+                .filter(|elapsed| *elapsed < lyrics_ui::entrance_total());
             if entrance.is_some() {
                 ui.ctx().request_repaint();
             } else {

@@ -1430,3 +1430,81 @@ fn an_anti_bot_check_shows_the_pause_and_when_the_app_tries_again() {
     crate::web_audio::hold_vk_for(None);
     app.vk_hold_seen = false;
 }
+
+#[test]
+fn the_animations_section_turns_each_one_off_and_times_it() {
+    use crate::animations::{self, Kind};
+    let ctx = egui::Context::default();
+    let mut app = account_ui_app(&ctx, Language::English);
+    app.settings_open = true;
+    app.settings_section = SettingsSection::Animations;
+    let size = egui::vec2(1120.0, 1500.0);
+    let mut tick = 0;
+    let output = warm(&ctx, &mut app, size, &mut tick);
+    for kind in Kind::ALL {
+        content_text(&output, kind.label(Language::English));
+    }
+    // Every timed one shows its length; the mix card has none.
+    let lengths = account_ui_shapes(&output)
+        .into_iter()
+        .filter(|shape| matches!(shape, egui::Shape::Text(text) if text.galley.text().starts_with("Length: ")))
+        .count();
+    assert_eq!(lengths, Kind::ALL.len() - 1);
+    // Shown as it is: opening the section neither rounds nor saves it.
+    assert!(account_ui_text_rect(&output, "Length: 0.22 s").is_some());
+    assert_eq!(animations::current(), animations::Settings::default());
+
+    // The animated fullscreen background moved here from Interface.
+    content_text(&output, "Animated fullscreen background");
+
+    // Reset takes a changed length back to its own.
+    let mut slower = animations::current();
+    slower.set(Kind::PlayPause, animations::Setting { on: true, ms: 1000 });
+    animations::apply(slower);
+    let output = warm(&ctx, &mut app, size, &mut tick);
+    assert!(account_ui_text_rect(&output, "Length: 1.00 s").is_some());
+    let reset = account_ui_shapes(&output)
+        .into_iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Text(text) if text.galley.text() == "Reset" => {
+                Some(text.visual_bounding_rect().center())
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(reset.len(), 1, "only the changed one offers Reset");
+    account_ui_click(&ctx, &mut app, size, &mut tick, reset[0]);
+    assert_eq!(animations::current(), animations::Settings::default());
+    let output = warm(&ctx, &mut app, size, &mut tick);
+
+    // Off, it finishes at once and its length is hidden.
+    let switch = content_text(&output, Kind::PlayPause.label(Language::English)).center();
+    account_ui_click(&ctx, &mut app, size, &mut tick, switch);
+    let output = warm(&ctx, &mut app, size, &mut tick);
+    assert!(!animations::on(Kind::PlayPause));
+    assert_eq!(animations::seconds(Kind::PlayPause), None);
+    assert!(account_ui_text_rect(&output, "Length: 0.22 s").is_none());
+    assert!(!app.animations_save_failed);
+    animations::apply(animations::Settings::default());
+}
+
+#[test]
+fn settings_search_finds_the_animations() {
+    use crate::settings_search::{Query, Setting};
+    assert!(Query::new("анимации").matches(Setting::Animations));
+    assert!(Query::new("animation speed").matches(Setting::Animations));
+    assert!(!Query::new("анимации").matches(Setting::Equalizer));
+}
+
+#[test]
+fn the_animated_background_is_no_longer_under_interface() {
+    let ctx = egui::Context::default();
+    let mut app = account_ui_app(&ctx, Language::English);
+    app.settings_open = true;
+    app.settings_section = SettingsSection::Interface;
+    let size = egui::vec2(1120.0, 3000.0);
+    let mut tick = 0;
+    let output = warm(&ctx, &mut app, size, &mut tick);
+    assert!(account_ui_text_rect(&output, "Animated fullscreen background").is_none());
+    assert!(account_ui_text_rect(&output, "Open fullscreen from the cover").is_some());
+}

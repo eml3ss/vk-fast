@@ -111,6 +111,7 @@ struct Centring {
 }
 
 /// How long the fullscreen cover takes to move to the middle or back.
+/// (At the default length of the fullscreen lyrics animations.)
 const CENTRING_TIME: f64 = 0.45;
 
 /// Moves the fullscreen cover towards the middle when there are no lines
@@ -127,7 +128,11 @@ fn centring(ctx: &egui::Context, slot: &mut Option<Centring>, centred: bool) -> 
     if frame > centring.frame + 1 {
         centring.position = target;
     } else {
-        let step = ((now - centring.tick).max(0.0) / CENTRING_TIME) as f32;
+        let step = crate::animations::part_progress(
+            crate::animations::Kind::FullscreenLyrics,
+            CENTRING_TIME as f32,
+            (now - centring.tick).max(0.0) as f32,
+        );
         centring.position = if target > centring.position {
             (centring.position + step).min(target)
         } else {
@@ -353,13 +358,25 @@ const ENTRANCE_STAGGER: f32 = 0.045;
 const ENTRANCE_LINE: f32 = 0.5;
 /// Lines further down the view rise with the last of these.
 const ENTRANCE_STAGGERED: usize = 12;
-/// When the last line stands.
-pub const ENTRANCE_TOTAL: f32 =
+/// When the last line stands, at the default length.
+const ENTRANCE_TOTAL: f32 =
     ENTRANCE_DELAY + ENTRANCE_STAGGER * ENTRANCE_STAGGERED as f32 + ENTRANCE_LINE;
+
+/// How much longer (above 1) or shorter than by default the entrance takes,
+/// in step with the rest of the fullscreen lyrics animations.
+fn entrance_scale() -> f32 {
+    crate::animations::scaled(crate::animations::Kind::FullscreenLyrics).unwrap_or(1.0)
+}
+
+/// When the last line stands.
+pub fn entrance_total() -> f32 {
+    ENTRANCE_TOTAL * entrance_scale()
+}
 
 /// How far the `order`-th visible line has risen, `entrance` seconds into
 /// opening: 0 still below and clear, 1 in place.
 fn entrance_level(entrance: f32, order: usize) -> f32 {
+    let entrance = entrance / entrance_scale();
     let start = ENTRANCE_DELAY + ENTRANCE_STAGGER * order.min(ENTRANCE_STAGGERED) as f32;
     egui::emath::easing::cubic_out(((entrance - start) / ENTRANCE_LINE).clamp(0.0, 1.0))
 }

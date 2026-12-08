@@ -3,6 +3,7 @@
     windows_subsystem = "windows"
 )]
 
+mod animations;
 mod app;
 mod app_icon;
 mod app_paths;
