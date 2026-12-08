@@ -25,6 +25,9 @@ pub struct ArtistView<'a> {
 }
 
 pub struct AlbumView<'a> {
+    /// The release's owner and ID, when it is one: its cover flies between
+    /// its card and this header (`page_flight`).
+    pub cover_key: Option<(i64, i64)>,
     pub language: Language,
     pub title: &'a str,
     pub artists: &'a [ArtistRef],
@@ -439,17 +442,32 @@ fn collection_header(
         egui::Rect::from_min_size(inner.min, egui::Vec2::splat(art_size))
     };
     let bottom = if wide { art.bottom() } else { inner.bottom() };
-    // The cover rests on the card with a soft shadow beneath it.
-    ui.painter().add(
-        egui::Shadow {
-            offset: [0, 7],
-            blur: 24,
-            spread: 0,
-            color: Color32::from_black_alpha(130),
-        }
-        .as_shape(art, 6),
-    );
-    artwork(ui, covers, art, view.image_url, "album-cover");
+    // Opened from a card, its cover is still flying here. Releases in an
+    // artist's discography are not a page of their own.
+    let arriving = !compact
+        && view.cover_key.is_some_and(|key| {
+            crate::page_flight::arrive(
+                ui.ctx(),
+                crate::page_flight::Place::Header,
+                ui.id(),
+                key,
+                view.image_url,
+                art,
+            )
+        });
+    if !arriving {
+        // The cover rests on the card with a soft shadow beneath it.
+        ui.painter().add(
+            egui::Shadow {
+                offset: [0, 7],
+                blur: 24,
+                spread: 0,
+                color: Color32::from_black_alpha(130),
+            }
+            .as_shape(art, 6),
+        );
+        artwork(ui, covers, art, view.image_url, "album-cover");
+    }
     if let Some(url) = view.image_url.filter(|url| !url.is_empty()) {
         cover_viewer(ui, covers, art, url, view.title, view.language);
     }
@@ -752,8 +770,15 @@ pub fn artist_releases(
         } else {
             Caption::Kind
         };
-        if let Some(intent) = release_grid(ui, covers, view.language, shown, view.playback, caption)
-        {
+        if let Some(intent) = release_grid(
+            ui,
+            covers,
+            view.language,
+            shown,
+            view.playback,
+            caption,
+            "discography-tab",
+        ) {
             action = Some(intent);
         }
     });
@@ -1023,7 +1048,15 @@ pub fn releases(
         .collect();
     let action = ui
         .push_id("latest-releases", |ui| {
-            release_grid(ui, covers, language, &visible, playback, Caption::Kind)
+            release_grid(
+                ui,
+                covers,
+                language,
+                &visible,
+                playback,
+                Caption::Kind,
+                "latest-releases",
+            )
         })
         .inner;
     if open_list {
@@ -1053,6 +1086,9 @@ fn release_grid(
     releases: &[&Release],
     playback: Playback,
     caption: Caption,
+    // Which of the page's grids: a release may have a card in more than one,
+    // and its cover flies back into the one it was opened from.
+    section: &'static str,
 ) -> Option<Action> {
     if releases.is_empty() {
         return None;
@@ -1094,9 +1130,9 @@ fn release_grid(
                 area.min + egui::vec2(column as f32 * (width + 14.0), row as f32 * row_height),
                 egui::vec2(width, card_height),
             );
-            if let Some(intent) =
-                release_card(ui, covers, language, release, rect, playback, caption)
-            {
+            if let Some(intent) = release_card(
+                ui, covers, language, release, rect, playback, caption, section,
+            ) {
                 action = Some(intent);
             }
         }
@@ -1104,6 +1140,7 @@ fn release_grid(
     action
 }
 
+#[allow(clippy::too_many_arguments)]
 fn release_card(
     ui: &mut egui::Ui,
     covers: &mut CoverCache,
@@ -1112,8 +1149,10 @@ fn release_card(
     rect: egui::Rect,
     playback: Playback,
     caption: Caption,
+    section: &'static str,
 ) -> Option<Action> {
     let album = &release.album;
+    let slot = egui::Id::new(("release-card", section));
     ui.push_id(("release", album.owner_id, album.id), |ui| {
         let response = ui.interact(rect, ui.id().with("card"), Sense::click());
         let fill = if response.hovered() || response.has_focus() {
@@ -1135,7 +1174,20 @@ fn release_card(
             rect.min + egui::vec2((rect.width() - art_size) * 0.5, 12.0),
             egui::Vec2::splat(art_size),
         );
-        artwork(ui, covers, art, album.cover_url.as_deref(), "release-art");
+        // Back from its page, the cover is still flying here (if the card is
+        // in view: not into one scrolled away).
+        let arriving = ui.is_rect_visible(art)
+            && crate::page_flight::arrive(
+                ui.ctx(),
+                crate::page_flight::Place::Card,
+                slot,
+                (album.owner_id, album.id),
+                album.cover_url.as_deref(),
+                art,
+            );
+        if !arriving {
+            artwork(ui, covers, art, album.cover_url.as_deref(), "release-art");
+        }
         // Like VK: the blue play button appears inside the cover only while
         // the pointer is over the card, even for the release that is playing.
         let state = playback.state((album.owner_id, album.id));
@@ -1184,6 +1236,16 @@ fn release_card(
         let clicked = response.clicked();
         if clicked {
             response.surrender_focus();
+            if !play {
+                // Its cover flies into the album page's header.
+                crate::page_flight::launch(
+                    ui.ctx(),
+                    (album.owner_id, album.id),
+                    slot,
+                    album.cover_url.as_deref(),
+                    art,
+                );
+            }
         }
         response.on_hover_cursor(egui::CursorIcon::PointingHand);
         if play {
@@ -1853,6 +1915,7 @@ mod tests {
                                 ui,
                                 &mut covers,
                                 AlbumView {
+                                    cover_key: None,
                                     language,
                                     title: "Creator playlist",
                                     artists: &[],
@@ -1992,6 +2055,7 @@ mod tests {
                 ui,
                 &mut covers,
                 AlbumView {
+                    cover_key: None,
                     language: Language::English,
                     title: "Playlist",
                     artists: std::slice::from_ref(&artist),
@@ -2042,6 +2106,7 @@ mod tests {
                     },
                     |ui| {
                         let view = AlbumView {
+                            cover_key: None,
                             language: Language::Russian,
                             title: "Release",
                             artists: &[],
@@ -2152,6 +2217,7 @@ mod tests {
                         ui,
                         &mut covers,
                         AlbumView {
+                            cover_key: None,
                             language: Language::English,
                             title: "Moon Mansion",
                             artists: &artists,
@@ -2217,6 +2283,7 @@ mod tests {
                         ui,
                         &mut covers,
                         AlbumView {
+                            cover_key: None,
                             language,
                             title: "Synthetic playlist",
                             artists: &[],
@@ -2258,7 +2325,7 @@ mod tests {
                         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 380.0))),
                         time: Some(f64::from(tick) * 0.1), events, ..Default::default()
                     }, |ui| {
-                        let view = AlbumView { language: Language::English, title: "A long playlist title that still must not cover its edit control", artists: &[], creator: None, image_url: None, subtitle: "", track_count: 2, loading: false, playing: false, can_edit_playlist: can_edit, follow: None, mix: false };
+                        let view = AlbumView { cover_key: None, language: Language::English, title: "A long playlist title that still must not cover its edit control", artists: &[], creator: None, image_url: None, subtitle: "", track_count: 2, loading: false, playing: false, can_edit_playlist: can_edit, follow: None, mix: false };
                         action = if playlist { playlist_header(ui, &mut covers, view) } else { album_header(ui, &mut covers, view) };
                     });
                     output.textures_delta.clear();
@@ -2343,6 +2410,7 @@ mod tests {
                                 ui,
                                 &mut covers,
                                 AlbumView {
+                                    cover_key: None,
                                     language: Language::English,
                                     title: "Album",
                                     artists: &[],
@@ -2660,6 +2728,7 @@ mod tests {
                             ui,
                             &mut covers,
                             AlbumView {
+                                cover_key: None,
                                 language,
                                 title: "An album with a very long title ".repeat(4).as_str(),
                                 artists: &artists,

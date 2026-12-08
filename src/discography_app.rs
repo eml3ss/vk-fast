@@ -308,6 +308,7 @@ impl MusicApp {
                         ui,
                         covers,
                         detail_ui::AlbumView {
+                            cover_key: None,
                             language,
                             title: if album.title.is_empty() {
                                 release.kind.label(language)

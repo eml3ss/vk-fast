@@ -49,6 +49,7 @@ mod model;
 mod music_session_store;
 mod nav_pill;
 mod owner_ui;
+mod page_flight;
 mod palette;
 mod play_order;
 mod playback;

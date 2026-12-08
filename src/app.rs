@@ -1941,6 +1941,8 @@ impl MusicApp {
         if let Some(location) = self.back_history.pop() {
             self.last_history_frame = Some(frame);
             self.forward_history.push(self.location());
+            // Leaving a release's page, its cover flies back into its card.
+            crate::page_flight::back(ctx);
             self.apply_location(ctx, location, true);
         } else if self.settings_open {
             self.last_history_frame = Some(frame);
@@ -8848,6 +8850,8 @@ impl MusicApp {
                         _ => self.known_release_kind(album),
                     };
                     let view = detail_ui::AlbumView {
+                        cover_key: (!matches!(page, MusicPage::Playlist(_)))
+                            .then_some((album.owner_id, album.id)),
                         language,
                         title: if album.title.is_empty() {
                             if matches!(page, MusicPage::Playlist(_)) {
@@ -14223,8 +14227,12 @@ impl MusicApp {
         }
         theme::set_explicit_badges(ui.ctx(), self.explicit_badge);
         self.cover_flight.begin_frame();
+        if self.cover_flight_enabled {
+            crate::page_flight::enable(ui.ctx());
+        }
         self.render_frame(ui);
         self.paint_cover_flight(ui.ctx());
+        crate::page_flight::paint(ui.ctx(), &mut self.covers, self.page_rect);
         self.theme_reveal.paint(ui.ctx());
         self.autoscroll.show_cursor(ui.ctx());
         // Rows drawn this frame that still miss their album's name.
