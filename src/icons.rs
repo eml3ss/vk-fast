@@ -1490,25 +1490,128 @@ pub fn panel_button(ui: &mut egui::Ui, rect: Rect, icon: Icon, label: &str) -> R
 }
 
 /// Compact library action: the caller owns the saved state and server request.
+/// `asked` says the user has just asked to add this track: when it turns
+/// liked, its heart pulses (`Kind::Like`). Hearts that turn liked by
+/// themselves (VK confirming the library, a list loading) stay still.
 pub fn heart_button(
     ui: &mut egui::Ui,
     label: &str,
     enabled: bool,
     liked: bool,
     pending: bool,
+    asked: bool,
 ) -> Response {
-    track_button(
+    let icon = if liked {
+        Icon::HeartFilled
+    } else {
+        Icon::Heart
+    };
+    let response = track_button_painted(
         ui,
-        if liked {
-            Icon::HeartFilled
-        } else {
-            Icon::Heart
-        },
+        icon,
         label,
         enabled,
         liked,
         pending,
-    )
+        |ui, id, rect, color| match heart_pulse(ui.ctx(), id, liked, asked) {
+            Some(progress) => paint_heart_pulse(ui, rect, progress, color),
+            None => paint(ui.painter(), rect, icon, color),
+        },
+    );
+    // Its spinner shows while VK is asked; the heart is still followed, so
+    // the pulse comes when the answer does.
+    if pending {
+        heart_pulse(ui.ctx(), response.id, false, asked);
+    }
+    response
+}
+
+/// How far this place's heart is into its pulse, or `None` when it is at
+/// rest: a pulse starts when the heart turns liked in a frame after one it
+/// was drawn unliked in, while `asked`.
+fn heart_pulse(ctx: &egui::Context, id: egui::Id, liked: bool, asked: bool) -> Option<f32> {
+    #[derive(Clone, Copy)]
+    struct Pulse {
+        liked: bool,
+        frame: u64,
+        started: Option<f64>,
+    }
+    let id = id.with("heart-pulse");
+    let now = ctx.input(|input| input.time);
+    let frame = ctx.cumulative_frame_nr();
+    let previous = ctx
+        .data_mut(|data| data.get_temp::<Pulse>(id))
+        .filter(|pulse| frame <= pulse.frame + 1);
+    let mut pulse = previous.unwrap_or(Pulse {
+        liked,
+        frame,
+        started: None,
+    });
+    if liked
+        && asked
+        && previous.is_some_and(|previous| !previous.liked)
+        && crate::animations::on(crate::animations::Kind::Like)
+    {
+        pulse.started = Some(now);
+    }
+    if !liked {
+        pulse.started = None;
+    }
+    pulse.liked = liked;
+    pulse.frame = frame;
+    let progress = pulse.started.map(|started| {
+        crate::animations::progress(crate::animations::Kind::Like, (now - started) as f32)
+    });
+    if progress.is_some_and(|progress| progress >= 1.0) {
+        pulse.started = None;
+    }
+    ctx.data_mut(|data| data.insert_temp(id, pulse));
+    let progress = progress.filter(|progress| *progress < 1.0)?;
+    ctx.request_repaint();
+    Some(progress.max(0.0))
+}
+
+/// The heart in `rect`, `progress` into its pulse, over the plain one the
+/// button drew: it swells a little and back, fills from its middle out of
+/// its outline, and six dots fly off it and fade.
+fn paint_heart_pulse(ui: &egui::Ui, rect: Rect, progress: f32, color: Color32) {
+    use egui::emath::easing;
+    let painter = ui.painter();
+    let centre = rect.center();
+    let swell = 1.0 + 0.22 * (std::f32::consts::PI * (progress / 0.7).min(1.0)).sin();
+    let heart = Rect::from_center_size(centre, rect.size() * swell);
+    let pixels_per_point = ui.ctx().pixels_per_point();
+    painter.add(egui::Shape::closed_line(
+        heart_path(heart),
+        Stroke::new(1.6, color),
+    ));
+    let fill = easing::cubic_out((progress / 0.45).min(1.0));
+    if fill > 0.01 {
+        let inside = Rect::from_center_size(centre, heart.size() * fill);
+        painter.add(egui::Shape::mesh(filled_concave_mesh(
+            &heart_path(inside),
+            color,
+            pixels_per_point,
+        )));
+    }
+    // The dots: out from the heart's edge, shrinking and fading.
+    // They set off from just outside the swollen heart once it has
+    // filled a little, so they never sit on it.
+    let burst = ((progress - 0.25) / 0.75).clamp(0.0, 1.0);
+    if burst > 0.0 && burst < 1.0 {
+        let reach = rect.width() * (0.66 + 0.3 * easing::cubic_out(burst));
+        let radius = rect.width() / 18.0 * 1.3 * (1.0 - burst).sqrt();
+        // In quickly rather than popping up, then out as they slow.
+        let alpha = (burst / 0.08).min(1.0) * (1.0 - burst * burst);
+        for dot in 0..6 {
+            let angle = std::f32::consts::TAU * dot as f32 / 6.0 - std::f32::consts::FRAC_PI_2;
+            painter.circle_filled(
+                centre + Vec2::angled(angle) * reach,
+                radius,
+                color.gamma_multiply(alpha),
+            );
+        }
+    }
 }
 
 /// Small track actions share the heart's spacing, colors and pending state.
@@ -1519,6 +1622,27 @@ pub fn track_button(
     enabled: bool,
     selected: bool,
     pending: bool,
+) -> Response {
+    track_button_painted(
+        ui,
+        icon,
+        label,
+        enabled,
+        selected,
+        pending,
+        |ui, _, rect, color| paint(ui.painter(), rect, icon, color),
+    )
+}
+
+/// [`track_button`] with its icon drawn by `draw` (its id, place and colour).
+fn track_button_painted(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    label: &str,
+    enabled: bool,
+    selected: bool,
+    pending: bool,
+    draw: impl FnOnce(&egui::Ui, egui::Id, Rect, Color32),
 ) -> Response {
     ui.add_enabled_ui(enabled && !pending, |ui| {
         let (rect, response) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
@@ -1539,7 +1663,7 @@ pub fn track_button(
                 .color(color)
                 .paint_at(ui, rect.shrink(2.0));
         } else {
-            paint(ui.painter(), rect.shrink(2.0), icon, color);
+            draw(ui, response.id, rect.shrink(2.0), color);
         }
         response.widget_info(|| {
             egui::WidgetInfo::selected(
@@ -1848,6 +1972,44 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_heart_pulses_only_when_the_user_s_like_lands() {
+        let context = egui::Context::default();
+        let id = egui::Id::new("synthetic-heart");
+        let frame = |time: f64, liked: bool, asked: bool| {
+            let mut pulse = None;
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| pulse = heart_pulse(ui.ctx(), id, liked, asked),
+            );
+            output.textures_delta.clear();
+            pulse
+        };
+        // Liked by itself (VK confirming the library): no pulse.
+        assert_eq!(frame(1.0, false, false), None);
+        assert_eq!(frame(1.1, true, false), None);
+        // Removed, then added by the user: it pulses through its length.
+        assert_eq!(frame(1.2, false, true), None);
+        assert_eq!(frame(1.3, true, true), Some(0.0));
+        let length = crate::animations::Kind::Like.default_seconds() as f64;
+        let halfway = frame(1.3 + length / 2.0, true, true).unwrap();
+        assert!((halfway - 0.5).abs() < 0.01);
+        assert_eq!(frame(1.3 + length + 0.01, true, true), None);
+        // A heart first drawn already liked (a list scrolled to) stays still.
+        let other = egui::Id::new("another-heart");
+        let mut output = context.run_ui(
+            egui::RawInput {
+                time: Some(5.0),
+                ..Default::default()
+            },
+            |ui| assert_eq!(heart_pulse(ui.ctx(), other, true, true), None),
+        );
+        output.textures_delta.clear();
     }
 
     #[test]
@@ -2482,7 +2644,8 @@ mod tests {
                         ..Default::default()
                     },
                     |ui| {
-                        response = Some(heart_button(ui, "Save track", true, liked, pending));
+                        response =
+                            Some(heart_button(ui, "Save track", true, liked, pending, false));
                     },
                 );
                 output.textures_delta.clear();

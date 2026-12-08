@@ -19,6 +19,12 @@ pub enum Kind {
     Theme,
     /// The play sign turning into pause and back (`icons`).
     PlayPause,
+    /// A track's heart swelling, filling from its middle and throwing out
+    /// dots as it is added to My music (`icons::heart_button`).
+    Like,
+    /// A small copy of the cover flying from the track to the queue button
+    /// (`queue_flight`).
+    QueueAdd,
     /// Fullscreen lyrics: the cover flying in and the scene growing out of
     /// it (`cover_flight`), the lines rising into place one after another
     /// and the cover moving to the middle when there are none (`lyrics_ui`);
@@ -33,12 +39,14 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::Theme,
         Self::PlayPause,
+        Self::QueueAdd,
         Self::FullscreenLyrics,
         Self::AlbumCover,
         Self::Selection,
+        Self::Like,
         Self::MixCard,
     ];
 
@@ -51,6 +59,8 @@ impl Kind {
         match self {
             Self::Theme => "theme",
             Self::PlayPause => "play_pause",
+            Self::Like => "like",
+            Self::QueueAdd => "queue_add",
             Self::FullscreenLyrics => "fullscreen_lyrics",
             Self::AlbumCover => "album_cover",
             Self::Selection => "selection",
@@ -63,6 +73,8 @@ impl Kind {
         match self {
             Self::Theme => 900,
             Self::PlayPause => 220,
+            Self::Like => 550,
+            Self::QueueAdd => 600,
             Self::FullscreenLyrics => 400,
             Self::AlbumCover => 450,
             Self::Selection => 250,
@@ -78,13 +90,21 @@ impl Kind {
     /// Whether its length can be set: the mix card moves for as long as
     /// the mix plays.
     pub fn timed(self) -> bool {
-        self != Self::MixCard
+        self.default_ms() > 0
+    }
+
+    /// Whether the user sets its length: not the mix card (untimed) nor the
+    /// heart, which keeps its own.
+    pub fn adjustable(self) -> bool {
+        self.timed() && self != Self::Like
     }
 
     pub fn label(self, language: Language) -> &'static str {
         match self {
             Self::Theme => language.text("Смена темы", "Theme change"),
             Self::PlayPause => language.text("Кнопка воспроизведения", "Play button"),
+            Self::Like => language.text("Добавление в «Мою музыку»", "Adding to My music"),
+            Self::QueueAdd => language.text("Добавление в очередь", "Adding to the queue"),
             Self::FullscreenLyrics => language.text("Полноэкранный текст", "Fullscreen lyrics"),
             Self::AlbumCover => language.text("Переход к альбому", "Opening an album"),
             Self::Selection => language.text("Переключение пунктов меню", "Switching menu items"),
@@ -101,6 +121,14 @@ impl Kind {
             Self::PlayPause => language.text(
                 "Значок воспроизведения плавно превращается в паузу и обратно.",
                 "The play sign smoothly turns into pause and back.",
+            ),
+            Self::Like => language.text(
+                "Сердце чуть раздувается, заливается цветом от центра, и от него разлетаются точки.",
+                "The heart swells a little, fills with colour from its middle and throws out dots.",
+            ),
+            Self::QueueAdd => language.text(
+                "Маленькая копия обложки летит от трека к кнопке очереди.",
+                "A small copy of the cover flies from the track to the queue button.",
             ),
             Self::FullscreenLyrics => language.text(
                 "Обложка перелетает на своё место, текст вырастает из неё, а строки выплывают одна за другой. Без текста обложка плавно переезжает в центр.",
@@ -140,10 +168,10 @@ impl Setting {
     fn clamped(self, kind: Kind) -> Self {
         Self {
             on: self.on,
-            ms: if kind.timed() {
+            ms: if kind.adjustable() {
                 self.ms.clamp(MIN_MS, MAX_MS)
             } else {
-                0
+                kind.default_ms()
             },
         }
     }
@@ -228,7 +256,13 @@ pub fn on(kind: Kind) -> bool {
 /// How long `kind` takes, or `None` while it is off.
 pub fn seconds(kind: Kind) -> Option<f32> {
     let setting = current().get(kind);
-    (setting.on && kind.timed()).then(|| f32::from(setting.ms.max(MIN_MS)) / 1000.0)
+    (setting.on && kind.timed()).then(|| {
+        if kind.adjustable() {
+            f32::from(setting.ms.max(MIN_MS)) / 1000.0
+        } else {
+            kind.default_seconds()
+        }
+    })
 }
 
 /// How far `elapsed` seconds carry `kind` along its course (1 is all of
@@ -300,6 +334,10 @@ mod tests {
         assert_eq!(seconds(Kind::Selection), None);
         assert!(progress(Kind::Selection, 0.0) >= 1.0);
         assert_eq!(seconds(Kind::MixCard), None);
+        // The heart keeps its own length whatever is saved.
+        settings.set(Kind::Like, Setting { on: true, ms: 2000 });
+        apply(settings);
+        assert_eq!(seconds(Kind::Like), Some(Kind::Like.default_seconds()));
         // A part of one, twice as slow with it.
         settings.set(Kind::FullscreenLyrics, Setting { on: true, ms: 800 });
         apply(settings);

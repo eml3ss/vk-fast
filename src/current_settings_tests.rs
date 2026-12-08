@@ -1444,12 +1444,17 @@ fn the_animations_section_turns_each_one_off_and_times_it() {
     for kind in Kind::ALL {
         content_text(&output, kind.label(Language::English));
     }
-    // Every timed one shows its length; the mix card has none.
+    // Every adjustable one shows its length.
     let lengths = account_ui_shapes(&output)
         .into_iter()
         .filter(|shape| matches!(shape, egui::Shape::Text(text) if text.galley.text().starts_with("Length: ")))
         .count();
-    assert_eq!(lengths, Kind::ALL.len() - 1);
+    assert_eq!(
+        lengths,
+        Kind::ALL.iter().filter(|kind| kind.adjustable()).count()
+    );
+    // The heart keeps its own length; the mix card has none.
+    assert!(!Kind::Like.adjustable() && !Kind::MixCard.adjustable());
     // Shown as it is: opening the section neither rounds nor saves it.
     assert!(account_ui_text_rect(&output, "Length: 0.22 s").is_some());
     assert_eq!(animations::current(), animations::Settings::default());

@@ -78,6 +78,7 @@ impl MusicApp {
             self.play_order.enqueue(track.key())
         };
         if added {
+            crate::queue_flight::start(ctx, track.key(), at_end);
             self.queued_tracks.insert(track.key(), track);
             self.prune_queued_tracks();
         }
@@ -311,6 +312,13 @@ impl MusicApp {
                     }
                 });
                 ui.add_space(8.0);
+                // A track added meanwhile flies into the list, where it
+                // shows: the lyrics below may cover it all, and then it
+                // flies to the queue button instead.
+                let list = ui.available_rect_before_wrap().intersect(ui.clip_rect());
+                if list.height() >= 40.0 {
+                    crate::queue_flight::note_panel(ui.ctx(), list);
+                }
                 if panel.upcoming.is_empty() && extra.is_empty() {
                     ui.add(
                         egui::Label::new(
@@ -679,8 +687,15 @@ impl MusicApp {
             egui::vec2(36.0, 36.0),
         );
         ui.scope_builder(egui::UiBuilder::new().max_rect(cover), |ui| {
-            self.covers
-                .show(ui, crate::cover_lookup::cover(track).as_deref(), 36.0);
+            let url = crate::cover_lookup::cover(track);
+            let shown = self.covers.show(ui, url.as_deref(), 36.0);
+            crate::queue_flight::note_cover(ui.ctx(), track.key(), shown.rect, url.as_deref());
+            // An added entry: a track just added lands right on it.
+            if let Some(id) = queued_id
+                && ui.clip_rect().contains_rect(shown.rect)
+            {
+                crate::queue_flight::note_queue_row(ui.ctx(), track.key(), id, shown.rect);
+            }
         });
         let play = ui.interact(cover, ui.id().with("queue-row-play"), Sense::click());
         if hovered || play.hovered() {

@@ -65,6 +65,7 @@ mod playlist_ui;
 mod preferences;
 mod qr_auth;
 mod qr_login_ui;
+mod queue_flight;
 mod recent_cache;
 mod recommendations_ui;
 mod release_info;

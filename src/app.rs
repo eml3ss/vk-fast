@@ -1655,6 +1655,9 @@ pub struct MusicApp {
     fullscreen_in_window_save_failed: bool,
     /// Settings → Animations could not be saved.
     animations_save_failed: bool,
+    /// The track the user last asked to add to My music, and when: its
+    /// hearts pulse as they fill.
+    like_asked: Option<((i64, i64), Instant)>,
     /// Fullscreen lyrics without the player bar below them.
     hide_player_in_fullscreen: bool,
     hide_player_in_fullscreen_save_failed: bool,
@@ -2272,6 +2275,7 @@ impl MusicApp {
             fullscreen_in_window: !cfg!(test) && preferences::load_fullscreen_in_window(),
             fullscreen_in_window_save_failed: false,
             animations_save_failed: false,
+            like_asked: None,
             hide_player_in_fullscreen: !cfg!(test) && preferences::load_hide_player_in_fullscreen(),
             hide_player_in_fullscreen_save_failed: false,
             theme: appearance,
@@ -7559,6 +7563,11 @@ impl MusicApp {
                         && self.playlist_add_request.is_none())),
             liked,
             pending,
+            // Asked by the user a moment ago: this heart pulses as it fills.
+            self.like_asked.is_some_and(|(key, at)| {
+                (track.key() == key || track.library_source_key == Some(key))
+                    && at.elapsed() < Duration::from_secs(30)
+            }),
         );
         release_pointer_focus(&response);
         response
@@ -7691,6 +7700,10 @@ impl MusicApp {
     }
 
     fn toggle_like(&mut self, ctx: &egui::Context, source: Track) {
+        // Its hearts pulse when it turns liked (not when it is removed).
+        if !self.track_is_liked(&source) {
+            self.like_asked = Some((source.key(), Instant::now()));
+        }
         if crate::local_music::is_local(&source) {
             self.toggle_local_like(ctx, &source);
             return;
@@ -10931,8 +10944,15 @@ impl MusicApp {
                         },
                     );
                 }
-                self.covers
-                    .show(ui, crate::cover_lookup::cover(track).as_deref(), 40.0);
+                let cover_url = crate::cover_lookup::cover(track);
+                let cover = self.covers.show(ui, cover_url.as_deref(), 40.0);
+                // "Add to queue" flies this cover to the queue button.
+                crate::queue_flight::note_cover(
+                    ui.ctx(),
+                    track.key(),
+                    cover.rect,
+                    cover_url.as_deref(),
+                );
                 let columns =
                     show_date.fit(ui.available_width() - download_app::controls_width(buttons));
                 let width = columns.title;
@@ -11683,6 +11703,7 @@ impl MusicApp {
                     32.0,
                 );
                 release_pointer_focus(&queue);
+                crate::queue_flight::note_target(&ctx, queue.rect);
                 if queue.clicked() {
                     self.toggle_queue(&ctx);
                 }
@@ -12747,7 +12768,7 @@ impl MusicApp {
                     .small()
                     .color(theme::muted()),
             );
-            if kind.timed() && setting.on {
+            if kind.adjustable() && setting.on {
                 ui.add_space(10.0);
                 let mut seconds = f32::from(setting.ms) / 1000.0;
                 let format = |seconds: f32| {
@@ -14491,6 +14512,7 @@ impl MusicApp {
         self.render_frame(ui);
         self.paint_cover_flight(ui.ctx());
         crate::page_flight::paint(ui.ctx(), &mut self.covers, self.page_rect);
+        crate::queue_flight::paint(ui.ctx(), &mut self.covers);
         self.theme_reveal.paint(ui.ctx());
         self.autoscroll.show_cursor(ui.ctx());
         // Rows drawn this frame that still miss their album's name.
@@ -15801,6 +15823,7 @@ mod tests {
             fullscreen_in_window: false,
             fullscreen_in_window_save_failed: false,
             animations_save_failed: false,
+            like_asked: None,
             hide_player_in_fullscreen: false,
             hide_player_in_fullscreen_save_failed: false,
             theme: theme::Theme::default(),

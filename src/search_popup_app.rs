@@ -495,9 +495,9 @@ impl MusicApp {
                 .max_rect(cover)
                 .id_salt(("search-popup-cover", track.key())),
             |ui| {
-                let cover =
-                    self.covers
-                        .show(ui, crate::cover_lookup::cover(track).as_deref(), COVER);
+                let url = crate::cover_lookup::cover(track);
+                let cover = self.covers.show(ui, url.as_deref(), COVER);
+                crate::queue_flight::note_cover(ui.ctx(), track.key(), cover.rect, url.as_deref());
                 // Play or pause on the cover, as in the queue and on Home:
                 // the cover dimmed under the sign while the row is hovered,
                 // and always on the current track.
