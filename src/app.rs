@@ -10930,10 +10930,7 @@ impl MusicApp {
                     icons::play_pause(
                         ui.painter(),
                         ui.id().with("row-play-pause"),
-                        egui::Rect::from_center_size(
-                            index_rect.right_center() - egui::vec2(11.0, 0.0),
-                            egui::vec2(16.0, 16.0),
-                        ),
+                        egui::Rect::from_center_size(index_rect.center(), egui::vec2(16.0, 16.0)),
                         playing && active,
                         if unavailable {
                             theme::muted()
@@ -10945,8 +10942,8 @@ impl MusicApp {
                     );
                 } else {
                     ui.painter().text(
-                        index_rect.right_center() - egui::vec2(3.0, 0.0),
-                        egui::Align2::RIGHT_CENTER,
+                        index_rect.center(),
+                        egui::Align2::CENTER_CENTER,
                         (index + 1 + self.row_number_offset).to_string(),
                         egui::TextStyle::Small.resolve(ui.style()),
                         if !unavailable && highlighted {
