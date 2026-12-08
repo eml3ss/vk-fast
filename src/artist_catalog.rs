@@ -885,10 +885,7 @@ fn open_section_id(block: &Value) -> Option<&str> {
 
 /// Extracts continuation and "Show all" section references for an artist's
 /// Popular tracks block from the initial artist page response.
-pub fn popular_tracks_source(
-    blocks: &[Value],
-    raw_artist: Option<&Value>,
-) -> PopularTracksSource {
+pub fn popular_tracks_source(blocks: &[Value], raw_artist: Option<&Value>) -> PopularTracksSource {
     let domain = raw_artist
         .and_then(|artist| artist.get("domain"))
         .and_then(Value::as_str)
@@ -1027,9 +1024,8 @@ pub fn load_popular_tracks_progressive(
                 )
             } else if let Some(block) = value.get("block") {
                 (vec![block], None, false)
-            } else if let Some(sections) = value
-                .pointer("/catalog/sections")
-                .and_then(Value::as_array)
+            } else if let Some(sections) =
+                value.pointer("/catalog/sections").and_then(Value::as_array)
             {
                 let default = value
                     .pointer("/catalog/default_section")
