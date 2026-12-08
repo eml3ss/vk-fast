@@ -28,7 +28,13 @@ pub(super) struct State {
     settings_busy: bool,
     settings_error: Option<Error>,
     view: lyrics_ui::State,
+    /// Fullscreen lyrics' own: while the cover flies, they are drawn over
+    /// the panel's in the same frame.
+    full_view: lyrics_ui::State,
     backdrop: crate::backdrop::Backdrop,
+    /// When fullscreen lyrics began to open, while their lines still rise
+    /// into place.
+    entrance: Option<f64>,
 }
 
 impl State {
@@ -62,13 +68,18 @@ impl State {
         self.pending = None;
         self.data = None;
         self.error = None;
+        self.reset_views();
+    }
+
+    fn reset_views(&mut self) {
         self.view.reset();
+        self.full_view.reset();
     }
     pub(super) fn rebind(&mut self, ctx: &egui::Context) {
         if let Some(service) = &self.service {
             service.rebind(ctx);
         }
-        self.view.reset();
+        self.reset_views();
     }
 }
 
@@ -123,7 +134,7 @@ impl MusicApp {
                                 self.lyrics.settings_error = None;
                                 self.lyrics.error = None;
                                 self.lyrics.data = None;
-                                self.lyrics.view.reset();
+                                self.lyrics.reset_views();
                             }
                         }
                         Err(error) => {
@@ -142,7 +153,7 @@ impl MusicApp {
                         Ok(lyrics) => {
                             self.lyrics.data = Some(lyrics);
                             self.lyrics.error = None;
-                            self.lyrics.view.reset();
+                            self.lyrics.reset_views();
                         }
                         Err(error) => self.lyrics.error = Some(error),
                     }
@@ -259,6 +270,10 @@ impl MusicApp {
         self.lyrics.fullscreen = fullscreen;
         if self.cover_flight_enabled {
             use crate::cover_flight::Home;
+            // Their lines rise into place only into a scene opening afresh,
+            // not one turned back on its way out.
+            self.lyrics.entrance =
+                (fullscreen && !self.cover_flight.flying()).then(|| ctx.input(|input| input.time));
             let panel = self.lyrics.active && self.lyrics.open && !self.queue_ui.open;
             let home = home.unwrap_or(if !fullscreen && panel {
                 Home::Panel
@@ -270,7 +285,13 @@ impl MusicApp {
         // Each opening fetches the playing track's metadata afresh (the large
         // album cover); the frame loop does it for every later track too.
         self.fullscreen_metadata = None;
-        self.lyrics.view.reset();
+        // Opening, fullscreen lyrics start at the current line; closing,
+        // the panel's do, while fullscreen ones fade out as they stand.
+        if fullscreen {
+            self.lyrics.full_view.reset();
+        } else {
+            self.lyrics.view.reset();
+        }
         if self.lyrics.resized_window {
             ctx.send_viewport_cmd(if cfg!(windows) && !self.lyrics.previous_fullscreen {
                 // Windows' borderless fullscreen breaks the custom title bar:
@@ -421,9 +442,29 @@ impl MusicApp {
             .lyrics
             .status
             .is_none_or(|status| status.request_retry_after <= unix_now());
+        let entrance = if fullscreen {
+            let now = ui.input(|input| input.time);
+            let entrance = self
+                .lyrics
+                .entrance
+                .map(|start| (now - start) as f32)
+                .filter(|elapsed| *elapsed < lyrics_ui::ENTRANCE_TOTAL);
+            if entrance.is_some() {
+                ui.ctx().request_repaint();
+            } else {
+                self.lyrics.entrance = None;
+            }
+            entrance
+        } else {
+            None
+        };
         lyrics_ui::show(
             ui,
-            &mut self.lyrics.view,
+            if fullscreen {
+                &mut self.lyrics.full_view
+            } else {
+                &mut self.lyrics.view
+            },
             &mut self.covers,
             self.animated_backdrop.then_some(&mut self.lyrics.backdrop),
             lyrics_ui::View {
@@ -444,13 +485,65 @@ impl MusicApp {
                     self.cover_flight
                         .hides_home_cover(crate::cover_flight::Home::Panel)
                 },
+                entrance,
             },
         )
+    }
+
+    /// While the cover flies to or from fullscreen lyrics, their scene over
+    /// the window drawn as it is: growing out of the cover's home and
+    /// turning opaque on the way in, shrinking back into it on the way out.
+    /// `full` is where the lyrics stand once open.
+    pub(super) fn lyrics_scene(&mut self, ctx: &egui::Context, full: egui::Rect) {
+        let Some((shown, opacity)) = self.cover_flight.scene(ctx.viewport_rect(), full) else {
+            return;
+        };
+        if !shown.is_positive() || opacity <= 0.0 {
+            return;
+        }
+        // The whole scene, text and all, shrinks into the part it shows
+        // (and grows out of it), filling it: drawn where it stands open,
+        // carried there by the layer's transform.
+        let id = egui::Id::new("lyrics-scene");
+        let transform = crate::cover_flight::scene_transform(full, shown);
+        ctx.set_transform_layer(egui::LayerId::new(egui::Order::Middle, id), transform);
+        let clip = transform.inverse() * shown;
+        egui::Area::new(id)
+            .order(egui::Order::Middle)
+            // Its opacity is the flight's alone: egui's own fade-in, as
+            // the scene comes back on the way out, let the window flash
+            // through it.
+            .fade_in(false)
+            .fixed_pos(full.min)
+            .constrain(false)
+            .show(ctx, |ui| {
+                ui.multiply_opacity(opacity);
+                ui.scope_builder(egui::UiBuilder::new().max_rect(full), |ui| {
+                    ui.set_clip_rect(clip);
+                    // The window under the scene takes no clicks through it.
+                    let _ = ui.interact(clip, ui.id().with("cover"), egui::Sense::click());
+                    theme::dark_scene(ui, |ui| self.lyrics_fullscreen(ui));
+                    ui.expand_to_include_rect(full);
+                });
+            });
     }
 
     /// The lyrics over the whole window. A window that is not fullscreen
     /// keeps VK Fast's own buttons at the top right.
     pub(super) fn lyrics_fullscreen(&mut self, ui: &mut egui::Ui) {
+        let page = ui.available_rect_before_wrap();
+        // One identity whether drawn over the window while the cover flies
+        // or in place of it: the lines keep their scroll from one to the
+        // other.
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .id(egui::Id::new("fullscreen-lyrics"))
+                .max_rect(page),
+            |ui| self.lyrics_fullscreen_contents(ui),
+        );
+    }
+
+    fn lyrics_fullscreen_contents(&mut self, ui: &mut egui::Ui) {
         let page = ui.available_rect_before_wrap();
         let buttons = if self.system_titlebar {
             0.0
@@ -469,7 +562,7 @@ impl MusicApp {
         // The lyrics' own buttons join them in one row, on their left.
         let window_buttons = (buttons > 0.0).then_some(rect);
         let action = self.lyrics_contents(ui, true, true, window_buttons);
-        if let Some(artwork) = self.lyrics.view.artwork {
+        if let Some(artwork) = self.lyrics.full_view.artwork {
             self.cover_flight.saw_fullscreen(ui.ctx(), artwork);
         }
         if let Some(action) = action {

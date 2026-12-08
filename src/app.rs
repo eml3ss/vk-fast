@@ -14297,12 +14297,15 @@ impl MusicApp {
                 self.go_forward(ui.ctx());
             }
         }
+        // While the cover flies, the window is drawn as it is, with the
+        // scene of fullscreen lyrics over it (`lyrics_scene`).
+        let lyrics_fullscreen = self.lyrics.fullscreen && !self.cover_flight.flying();
         // Under fullscreen lyrics, a light theme's player bar turns dark with
         // the scene above it.
-        let dark_bar = self.lyrics.fullscreen && theme::is_light();
+        let dark_bar = lyrics_fullscreen && theme::is_light();
         // The setting hides the player under fullscreen lyrics: playback
         // still follows the keyboard and the media keys.
-        let show_player = !(self.lyrics.fullscreen && self.hide_player_in_fullscreen);
+        let show_player = !(lyrics_fullscreen && self.hide_player_in_fullscreen);
         let mut player = |ui: &mut egui::Ui| {
             egui::Panel::bottom("player")
                 // The page's light separator would glare over the dark scene.
@@ -14317,14 +14320,16 @@ impl MusicApp {
                         *ui.visuals_mut() = theme::visuals(&crate::palette::current());
                     }
                     self.player_bar(ui);
-                });
+                })
+                .response
+                .rect
         };
-        match (show_player, dark_bar) {
-            (false, _) => {}
-            (true, true) => crate::palette::dark_scene(|| player(ui)),
-            (true, false) => player(ui),
-        }
-        if self.lyrics.fullscreen {
+        let player = match (show_player, dark_bar) {
+            (false, _) => None,
+            (true, true) => Some(crate::palette::dark_scene(|| player(ui))),
+            (true, false) => Some(player(ui)),
+        };
+        if lyrics_fullscreen {
             egui::CentralPanel::default()
                 .frame(Frame::NONE)
                 // Over the cover: a dark scene in a light theme too.
@@ -14429,6 +14434,16 @@ impl MusicApp {
             && !egui::Popup::is_any_open(ui.ctx())
         {
             titlebar::resize(ui.ctx());
+        }
+        // Opening or closing, fullscreen lyrics over the window, where they
+        // stand once open: above the player, or over all of it when it hides.
+        if self.cover_flight.flying() {
+            let window = ui.ctx().viewport_rect();
+            let full = match player {
+                Some(player) if !self.hide_player_in_fullscreen => window.with_max_y(player.top()),
+                _ => window,
+            };
+            self.lyrics_scene(ui.ctx(), full);
         }
         self.render_overlays_and_shortcuts(ui);
     }

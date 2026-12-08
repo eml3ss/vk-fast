@@ -9,7 +9,11 @@
 //! end never seen yet only skips painting. While it flies, the fullscreen
 //! cover is not drawn, nor, on the way back, the small one it lands on.
 
-use eframe::egui::{self, Context, Id, LayerId, Order, Rect, UiBuilder, emath::easing, pos2};
+use eframe::egui::{
+    self, Context, Id, LayerId, Order, Rect, UiBuilder,
+    emath::{TSTransform, easing},
+    pos2,
+};
 
 use crate::cover_art::CoverCache;
 
@@ -18,6 +22,13 @@ const DURATION: f32 = 0.4;
 /// The rounding of the small covers and of the fullscreen one.
 const SMALL_RADIUS: f32 = 6.0;
 const FULLSCREEN_RADIUS: f32 = 14.0;
+/// The share of the flight over which the scene of fullscreen lyrics turns
+/// opaque (on the way back, clear).
+const SCENE_FADE: f32 = 0.5;
+/// How long a flight waits at most, in all, for the window to stop changing
+/// size: it turns fullscreen (or back) as the lyrics open (or close), and
+/// moving through the jumps of its layout would stutter.
+const RESIZE_HOLD: f32 = 0.35;
 
 /// Where the cover flies from and back to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +64,8 @@ pub struct Flight {
     player: End,
     panel: End,
     fullscreen: End,
+    /// The window's size last frame.
+    size: Option<egui::Vec2>,
 }
 
 struct Moving {
@@ -63,6 +76,21 @@ struct Moving {
     position: f32,
     /// When the position was last moved.
     tick: f64,
+    /// How long it has waited for the window's size to settle.
+    held: f32,
+}
+
+/// Carries the scene of fullscreen lyrics, laid out over `full`, into
+/// `shown`: scaled evenly about its middle until it fills `shown` (the
+/// longer way overflows and is clipped), with its middle on `shown`'s.
+pub fn scene_transform(full: Rect, shown: Rect) -> TSTransform {
+    let scale = (shown.width() / full.width().max(1.0))
+        .max(shown.height() / full.height().max(1.0))
+        .max(0.001);
+    TSTransform::new(
+        shown.center().to_vec2() - full.center().to_vec2() * scale,
+        scale,
+    )
 }
 
 fn share(rect: Rect, screen: Rect) -> Rect {
@@ -124,6 +152,7 @@ impl Flight {
                 opening,
                 position: if opening { 0.0 } else { 1.0 },
                 tick: now,
+                held: 0.0,
             });
         }
         ctx.request_repaint();
@@ -145,9 +174,19 @@ impl Flight {
     /// flies or an end is not known yet. The frame that lands is still
     /// drawn (its cover was hidden in it); after it the flight is over.
     fn frame(&mut self, now: f64, screen: Rect) -> Option<(Rect, f32)> {
+        let resized = self
+            .size
+            .replace(screen.size())
+            .is_some_and(|size| size != screen.size());
         let moving = self.moving.as_mut()?;
-        let step = (now - moving.tick).max(0.0) as f32 / DURATION;
+        let elapsed = (now - moving.tick).max(0.0) as f32;
         moving.tick = now;
+        let step = if resized && moving.held < RESIZE_HOLD {
+            moving.held += elapsed;
+            0.0
+        } else {
+            elapsed / DURATION
+        };
         moving.position = if moving.opening {
             (moving.position + step).min(1.0)
         } else {
@@ -197,9 +236,28 @@ impl Flight {
         covers.paint_loaded(&ui, urls, rect, radius);
     }
 
-    #[cfg(test)]
+    /// The cover is on its way: fullscreen lyrics are drawn over the
+    /// window as a scene growing out of it (or shrinking into it).
     pub fn flying(&self) -> bool {
         self.moving.is_some()
+    }
+
+    /// While the cover flies, the part of `full` (where fullscreen lyrics
+    /// stand) their scene shows, and how opaque: it grows out of the
+    /// cover's home ahead of the cover on the way in, and on the way back
+    /// stays until the cover has left, then shrinks after it into its home.
+    /// A home not seen yet stands at the middle of `full`.
+    pub fn scene(&self, screen: Rect, full: Rect) -> Option<(Rect, f32)> {
+        let moving = self.moving.as_ref()?;
+        let home = match moving.home {
+            Home::Player => self.player.at(screen),
+            Home::Panel => self.panel.at(screen),
+        }
+        .unwrap_or_else(|| Rect::from_center_size(full.center(), egui::Vec2::ZERO));
+        let grown = easing::cubic_out(moving.position);
+        let shown = home.lerp_towards(&full, grown).intersect(full);
+        let opacity = easing::cubic_out((moving.position / SCENE_FADE).min(1.0));
+        Some((shown, opacity))
     }
 }
 
@@ -227,6 +285,7 @@ mod tests {
                 opening,
                 position: if opening { 0.0 } else { 1.0 },
                 tick: 10.0,
+                held: 0.0,
             }),
             ..Flight::default()
         }
@@ -292,6 +351,66 @@ mod tests {
             at,
             Rect::from_min_size(pos2(50.0, 100.0), vec2(200.0, 200.0))
         );
+    }
+
+    #[test]
+    fn the_scene_grows_out_of_the_home_ahead_of_the_cover() {
+        let mut flight = moving(Home::Player, true);
+        let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(1000.0, 720.0));
+        flight.player.now = Some(player());
+        flight.fullscreen.now = Some(large());
+        let (shown, opacity) = flight.scene(screen(), full).unwrap();
+        assert_eq!(shown, player().intersect(full));
+        assert_eq!(opacity, 0.0);
+        let (cover, _) = flight.frame(half(), screen()).unwrap();
+        let (shown, opacity) = flight.scene(screen(), full).unwrap();
+        assert!(shown.width() > cover.width() && shown.width() < full.width());
+        assert_eq!(opacity, 1.0);
+        flight.frame(11.0, screen());
+        assert!(flight.scene(screen(), full).is_none());
+    }
+
+    #[test]
+    fn it_waits_for_the_window_to_stop_changing_size_but_not_for_ever() {
+        let mut flight = moving(Home::Player, true);
+        flight.player.now = Some(player());
+        flight.fullscreen.now = Some(large());
+        flight.frame(10.0, screen());
+        let bigger = Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 900.0));
+        let (at, _) = flight.frame(10.1, bigger).unwrap();
+        assert_eq!(at, player());
+        // Settled, it moves on.
+        let (at, _) = flight.frame(10.2, bigger).unwrap();
+        assert!(at.width() > player().width());
+        // A window that keeps changing size is waited for only so long.
+        let mut flight = moving(Home::Player, true);
+        flight.player.now = Some(player());
+        flight.fullscreen.now = Some(large());
+        let mut moved = false;
+        for frame in 0..30 {
+            let size = vec2(1000.0 + frame as f32, 800.0);
+            let (at, _) = flight
+                .frame(
+                    10.0 + f64::from(frame) * 0.02,
+                    Rect::from_min_size(pos2(0.0, 0.0), size),
+                )
+                .unwrap();
+            moved |= at != player();
+        }
+        assert!(moved);
+    }
+
+    #[test]
+    fn the_scene_is_carried_into_the_part_it_shows_filling_it() {
+        let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(1000.0, 720.0));
+        assert_eq!(scene_transform(full, full), TSTransform::IDENTITY);
+        let shown = Rect::from_min_size(pos2(100.0, 400.0), vec2(200.0, 100.0));
+        let carried = scene_transform(full, shown) * full;
+        assert!((carried.center() - shown.center()).length() < 0.01);
+        // Even: the window's shape, as wide as the part shown.
+        assert!((carried.width() - 200.0).abs() < 0.01);
+        assert!((carried.height() - 144.0).abs() < 0.01);
+        assert!(carried.contains_rect(shown));
     }
 
     #[test]

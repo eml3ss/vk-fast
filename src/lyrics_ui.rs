@@ -42,6 +42,9 @@ pub struct View<'a> {
     /// The cover (fullscreen, or the panel's track card) keeps its place
     /// but is not drawn: the one flying there is on its way.
     pub hide_cover: bool,
+    /// Seconds since fullscreen lyrics began to open: the lines rise into
+    /// place one after another. `None` once they stand.
+    pub entrance: Option<f32>,
 }
 struct Row {
     galley: Arc<egui::Galley>,
@@ -76,6 +79,67 @@ pub struct State {
     /// Where the fullscreen cover last came from, logged when it changes.
     cover_source: Option<&'static str>,
     highlight: Highlight,
+    /// The view's `entrance` this frame.
+    entrance: Option<f32>,
+    /// Fullscreen, the first frames stand at the current line without
+    /// scrolling there: opened afresh, the lyrics rise into place already
+    /// at it. More than one frame, because the first one does not know yet
+    /// how tall the lines are, and a jump there would stop short.
+    jump: u8,
+    /// The line those frames stand at. Once another line comes, the view
+    /// glides to it as always and stands by itself no more.
+    jump_line: Option<Option<usize>>,
+    /// No other line has come since.
+    standing: bool,
+    /// Fullscreen, the size of the lines' area last frame: a window that
+    /// only grows taller (wide windows cap the lines' width) lays nothing
+    /// out again, yet moves the middle the current line stands at.
+    viewport: Option<egui::Vec2>,
+    /// The fullscreen cover on its way to the middle (no lines to show) or
+    /// back. Kept by `reset`: a new track resets the view mid-way.
+    centring: Option<Centring>,
+}
+
+/// How far the fullscreen cover has moved from its place left of the lines
+/// to the middle: 0 left, 1 in the middle.
+struct Centring {
+    position: f32,
+    tick: f64,
+    /// The frame it was last drawn in: shown again after a gap (fullscreen
+    /// opened anew), it stands where it belongs at once.
+    frame: u64,
+}
+
+/// How long the fullscreen cover takes to move to the middle or back.
+const CENTRING_TIME: f64 = 0.45;
+
+/// Moves the fullscreen cover towards the middle when there are no lines
+/// (`centred`), or back; how far it is, eased.
+fn centring(ctx: &egui::Context, slot: &mut Option<Centring>, centred: bool) -> f32 {
+    let now = ctx.input(|input| input.time);
+    let frame = ctx.cumulative_frame_nr();
+    let target = if centred { 1.0 } else { 0.0 };
+    let centring = slot.get_or_insert(Centring {
+        position: target,
+        tick: now,
+        frame,
+    });
+    if frame > centring.frame + 1 {
+        centring.position = target;
+    } else {
+        let step = ((now - centring.tick).max(0.0) / CENTRING_TIME) as f32;
+        centring.position = if target > centring.position {
+            (centring.position + step).min(target)
+        } else {
+            (centring.position - step).max(target)
+        };
+    }
+    centring.tick = now;
+    centring.frame = frame;
+    if centring.position != target {
+        ctx.request_repaint();
+    }
+    egui::emath::easing::cubic_in_out(centring.position)
 }
 
 /// Which lines are lit as the current one: the current line fades in while
@@ -231,14 +295,22 @@ impl Default for State {
             artwork: None,
             cover_source: None,
             highlight: Highlight::default(),
+            entrance: None,
+            jump: JUMP_FRAMES,
+            jump_line: None,
+            standing: true,
+            viewport: None,
+            centring: None,
         }
     }
 }
 impl State {
     pub fn reset(&mut self) {
+        let centring = self.centring.take();
         *self = Self {
             scroll_epoch: self.scroll_epoch.wrapping_add(1),
             scroll_ids: self.scroll_ids,
+            centring,
             ..Self::default()
         };
     }
@@ -270,6 +342,27 @@ impl GapClock {
 
 /// How much the current lyric line grows.
 const ACTIVE_SCALE: f32 = 1.06;
+/// Opening fullscreen lyrics, each visible line rises this far into place
+/// and fades in, the next one a moment after it.
+const ENTRANCE_RISE: f32 = 36.0;
+/// How many frames fullscreen lyrics stand at the current line by
+/// themselves once laid out afresh.
+const JUMP_FRAMES: u8 = 3;
+const ENTRANCE_DELAY: f32 = 0.12;
+const ENTRANCE_STAGGER: f32 = 0.045;
+const ENTRANCE_LINE: f32 = 0.5;
+/// Lines further down the view rise with the last of these.
+const ENTRANCE_STAGGERED: usize = 12;
+/// When the last line stands.
+pub const ENTRANCE_TOTAL: f32 =
+    ENTRANCE_DELAY + ENTRANCE_STAGGER * ENTRANCE_STAGGERED as f32 + ENTRANCE_LINE;
+
+/// How far the `order`-th visible line has risen, `entrance` seconds into
+/// opening: 0 still below and clear, 1 in place.
+fn entrance_level(entrance: f32, order: usize) -> f32 {
+    let start = ENTRANCE_DELAY + ENTRANCE_STAGGER * order.min(ENTRANCE_STAGGERED) as f32;
+    egui::emath::easing::cubic_out(((entrance - start) / ENTRANCE_LINE).clamp(0.0, 1.0))
+}
 
 /// A line with no words: a pause the lyrics mark (LRCLIB writes a music
 /// note), drawn as the animated dots.
@@ -301,6 +394,7 @@ pub fn show(
     let t = |ru, en| view.language.text(ru, en);
     let mut action = None;
     state.artwork = None;
+    state.entrance = view.entrance.filter(|_| view.fullscreen);
     let rect = ui.available_rect_before_wrap();
     let inset = if view.fullscreen { 32.0 } else { 0.0 };
     let header = Rect::from_min_max(
@@ -422,6 +516,7 @@ pub fn show(
     state.select_reach = 0.0;
     // With no lines to show, the fullscreen cover moves to the middle and
     // says why below the artists.
+    let mut tail_opacity = None;
     let missing = view.fullscreen
         && view.track.is_some()
         && match view.lyrics {
@@ -436,13 +531,15 @@ pub fn show(
         let art_size = (width * 0.42)
             .min(512.0)
             .min((content.height() - 80.0).max(64.0));
+        // With no lines, the cover glides to the middle (and back when
+        // lines come), its title and artists with it.
+        let centred = centring(ui.ctx(), &mut state.centring, missing);
         let artwork = Rect::from_min_size(
             egui::pos2(
-                if missing {
-                    content.center().x - art_size * 0.5
-                } else {
-                    content.left()
-                },
+                egui::lerp(
+                    content.left()..=content.center().x - art_size * 0.5,
+                    centred,
+                ),
                 content.center().y - (art_size + 64.0) * 0.5,
             ),
             egui::vec2(art_size, art_size),
@@ -454,6 +551,14 @@ pub fn show(
             covers.show_high_resolution(ui, cover_url, regular_cover, art_size, 14);
         });
         state.artwork = Some(artwork);
+        // Opening: the title, the artists and the reason under them rise
+        // into place first, the lines after them.
+        let rise = state
+            .entrance
+            .map_or(1.0, |entrance| entrance_level(entrance, 0));
+        let lift = egui::vec2(0.0, ENTRANCE_RISE * (1.0 - rise));
+        let opacity = ui.opacity();
+        ui.set_opacity(opacity * rise);
         let title = view.track.map_or_else(
             || t("Выберите трек", "Choose a track").to_owned(),
             |track| track.display_title().into_owned(),
@@ -461,7 +566,7 @@ pub fn show(
         let title_rect = caption(
             ui,
             Rect::from_min_size(
-                artwork.left_bottom() + egui::vec2(0.0, 16.0),
+                artwork.left_bottom() + egui::vec2(0.0, 16.0) + lift,
                 egui::vec2(art_size, 28.0),
             ),
             &title,
@@ -469,7 +574,7 @@ pub fn show(
             ui.visuals().text_color(),
         );
         let artist_rect = Rect::from_min_size(
-            artwork.left_bottom() + egui::vec2(0.0, 47.0),
+            artwork.left_bottom() + egui::vec2(0.0, 47.0) + lift,
             egui::vec2(art_size, 22.0),
         );
         if let Some(track) = view.track {
@@ -512,7 +617,7 @@ pub fn show(
             caption(
                 ui,
                 Rect::from_min_size(
-                    artwork.left_bottom() + egui::vec2(0.0, 78.0),
+                    artwork.left_bottom() + egui::vec2(0.0, 78.0) + lift,
                     egui::vec2(art_size, 22.0),
                 ),
                 reason,
@@ -520,7 +625,12 @@ pub fn show(
                 theme::muted(),
             );
         }
-        content.min.x = artwork.right() + gap;
+        ui.set_opacity(opacity);
+        // Where the cover rests beside the lines, wherever it is on its way.
+        content.min.x = content.left() + art_size + gap;
+        // What stands right of the cover shows as it moves away from there.
+        tail_opacity = Some(ui.opacity());
+        ui.set_opacity(ui.opacity() * (1.0 - centred));
         // Up to a few points short of the cover.
         state.select_reach = (gap - 4.0).max(0.0);
     } else if let Some(track) = view.track.filter(|_| view.show_track) {
@@ -707,6 +817,9 @@ pub fn show(
                 "Play a track to see its lyrics.",
             ),
         );
+    }
+    if let Some(opacity) = tail_opacity {
+        ui.set_opacity(opacity);
     }
     action
 }
@@ -940,7 +1053,34 @@ fn lines(
                     Sense::hover(),
                 );
                 select_text(ui, state, data, rect, whole);
-                if should_follow || (changed && state.follow) {
+                // While the lines rise in, the window may still be turning
+                // fullscreen: they keep standing at the line, frame by frame.
+                let resized = fullscreen
+                    && state
+                        .viewport
+                        .replace(rect.size())
+                        .is_some_and(|size| size != rect.size());
+                if state.jump_line.is_some_and(|line| line != active) {
+                    state.standing = false;
+                }
+                let jump = fullscreen
+                    && state.follow
+                    && state.standing
+                    && (state.jump > 0 || state.entrance.is_some());
+                if fullscreen {
+                    state.jump = state.jump.saturating_sub(1);
+                }
+                if jump {
+                    state.jump_line = Some(active);
+                }
+                // The middle moved under the line: it stays there at once.
+                let resized = resized && state.follow;
+                if should_follow || (changed && state.follow) || jump || resized {
+                    let animation = if jump || resized {
+                        egui::style::ScrollAnimation::none()
+                    } else {
+                        ui.style().scroll_animation
+                    };
                     match active {
                         Some(index) => {
                             if let Some(row) = state.rows.get(index) {
@@ -948,16 +1088,17 @@ fn lines(
                                     whole.min + egui::vec2(0.0, row.top),
                                     egui::vec2(width, row.height),
                                 );
-                                ui.scroll_to_rect(target, Some(Align::Center));
+                                ui.scroll_to_rect_animation(target, Some(Align::Center), animation);
                                 state.followed = Some(active);
                             }
                         }
                         // Before the first timed line, such as after seeking
                         // back to the start: the top of the lyrics.
                         None if data.synced => {
-                            ui.scroll_to_rect(
+                            ui.scroll_to_rect_animation(
                                 Rect::from_min_size(whole.min, egui::vec2(width, 1.0)),
                                 Some(Align::Min),
+                                animation,
                             );
                             state.followed = Some(None);
                         }
@@ -996,6 +1137,17 @@ fn lines(
                     let color = resting.lerp_to_gamma(theme::accent(), current);
                     let scale = 1.0 + (ACTIVE_SCALE - 1.0) * current;
                     paint_selection(ui, state, index, line, scale);
+                    // Opening fullscreen: still rising into place.
+                    let rise = state
+                        .entrance
+                        .map_or(1.0, |entrance| entrance_level(entrance, index - start + 1));
+                    let mut painter = ui.painter().clone();
+                    let line = if rise < 1.0 {
+                        painter.multiply_opacity(rise);
+                        line.translate(egui::vec2(0.0, ENTRANCE_RISE * (1.0 - rise)))
+                    } else {
+                        line
+                    };
                     if row.gap {
                         let animated = data.synced && active == Some(index);
                         let center = line.min
@@ -1004,7 +1156,7 @@ fn lines(
                                 row.galley.size().y * 0.5 + 2.0,
                             );
                         for dot in 0..3 {
-                            ui.painter().circle_filled(
+                            painter.circle_filled(
                                 center + egui::vec2(dot as f32 * size * scale * 0.6, 0.0),
                                 dot_radius(size * scale, dot, animated.then_some(phase)),
                                 color,
@@ -1026,9 +1178,9 @@ fn lines(
                             anchor.to_vec2() * (1.0 - scale),
                             scale,
                         ));
-                        ui.painter().add(shape);
+                        painter.add(shape);
                     } else {
-                        ui.painter().galley_with_override_text_color(
+                        painter.galley_with_override_text_color(
                             line.min + egui::vec2(4.0, 2.0),
                             row.galley.clone(),
                             color,
@@ -1227,6 +1379,22 @@ pub(crate) fn fullscreen_cover(track: &Track) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_lines_rise_one_after_another_and_all_stand_by_the_end() {
+        assert_eq!(entrance_level(0.0, 0), 0.0);
+        let early = ENTRANCE_DELAY + ENTRANCE_LINE * 0.5;
+        assert!(entrance_level(early, 0) > entrance_level(early, 1));
+        assert!(entrance_level(early, 1) > entrance_level(early, 3));
+        // Lines far down the view rise with the last staggered one.
+        assert_eq!(
+            entrance_level(early, ENTRANCE_STAGGERED),
+            entrance_level(early, ENTRANCE_STAGGERED + 20)
+        );
+        for order in [0, 5, ENTRANCE_STAGGERED, 40] {
+            assert_eq!(entrance_level(ENTRANCE_TOTAL, order), 1.0);
+        }
+    }
 
     fn draw(
         ctx: &egui::Context,
@@ -1754,6 +1922,7 @@ mod tests {
                             show_track: true,
                             window_buttons: None,
                             hide_cover: false,
+                            entrance: None,
                         },
                     );
                 },
@@ -1814,6 +1983,7 @@ mod tests {
                             show_track: true,
                             window_buttons: None,
                             hide_cover: false,
+                            entrance: None,
                         },
                     );
                 },
@@ -1938,6 +2108,7 @@ mod tests {
                                 show_track: true,
                                 window_buttons: None,
                                 hide_cover: false,
+                                entrance: None,
                             },
                         );
                     },
@@ -2008,6 +2179,177 @@ mod tests {
         }
         let delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
         assert!((delay.as_secs_f64() - 7.0).abs() < 0.05, "{delay:?}");
+    }
+
+    #[test]
+    fn fullscreen_lyrics_open_already_at_the_current_line() {
+        for fullscreen in [false, true] {
+            let ctx = egui::Context::default();
+            let mut state = State::default();
+            let data = crate::lyrics::test_data(40, true);
+            // The clock stands still: no scroll animation can move.
+            for _ in 0..4 {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(300.0, 260.0),
+                        )),
+                        time: Some(0.0),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        lines(
+                            ui,
+                            &mut state,
+                            ui.available_rect_before_wrap(),
+                            &data,
+                            150.0,
+                            18.0,
+                            fullscreen,
+                            false,
+                        );
+                    },
+                );
+                output.textures_delta.clear();
+            }
+            let id = state.scroll_ids[usize::from(fullscreen)].unwrap();
+            let offset = egui::scroll_area::State::load(&ctx, id).unwrap().offset.y;
+            let row = &state.rows[data.active_at(150.0).unwrap()];
+            let middle = row.top + row.height * 0.5 - offset;
+            if fullscreen {
+                assert!((middle - 130.0).abs() < 2.0, "{middle}");
+            } else {
+                // The panel still glides there.
+                assert_eq!(offset, 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_line_while_fullscreen_lyrics_rise_in_is_glided_to() {
+        let ctx = egui::Context::default();
+        let mut state = State::default();
+        let data = crate::lyrics::test_data(40, true);
+        let frame = |state: &mut State, position: f64, time: f64| {
+            // The lines are still rising in.
+            state.entrance = Some(0.2);
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(300.0, 260.0),
+                    )),
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    lines(
+                        ui,
+                        state,
+                        ui.available_rect_before_wrap(),
+                        &data,
+                        position,
+                        18.0,
+                        true,
+                        true,
+                    );
+                },
+            );
+            output.textures_delta.clear();
+            let id = state.scroll_ids[1].unwrap();
+            egui::scroll_area::State::load(&ctx, id).unwrap().offset.y
+        };
+        for _ in 0..4 {
+            frame(&mut state, 159.0, 0.0);
+        }
+        let standing = frame(&mut state, 159.0, 0.0);
+        // The next line: the view sets off towards it, no jump.
+        let first = frame(&mut state, 160.5, 0.0);
+        let second = frame(&mut state, 160.5, 0.05);
+        let row = &state.rows[16];
+        let target = row.top + row.height * 0.5 - 130.0;
+        assert!((first - standing).abs() < 1.0, "{standing} {first}");
+        assert!(second > first && second < target - 1.0, "{second} {target}");
+    }
+
+    #[test]
+    fn a_taller_fullscreen_view_keeps_the_line_in_its_middle() {
+        let ctx = egui::Context::default();
+        let mut state = State::default();
+        let data = crate::lyrics::test_data(40, true);
+        let frame = |state: &mut State, position: f64, time: f64, height: f32| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(300.0, height),
+                    )),
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    lines(
+                        ui,
+                        state,
+                        ui.available_rect_before_wrap(),
+                        &data,
+                        position,
+                        18.0,
+                        true,
+                        true,
+                    );
+                },
+            );
+            output.textures_delta.clear();
+            let id = state.scroll_ids[1].unwrap();
+            egui::scroll_area::State::load(&ctx, id).unwrap().offset.y
+        };
+        for tick in 0..4 {
+            frame(&mut state, 159.0, f64::from(tick) * 0.02, 260.0);
+        }
+        // The next line, glided to.
+        for tick in 0..60 {
+            frame(&mut state, 160.5, 1.0 + f64::from(tick) * 0.05, 260.0);
+        }
+        // The window grows taller only: the lines keep their layout.
+        frame(&mut state, 160.5, 4.1, 500.0);
+        let offset = frame(&mut state, 160.5, 4.1, 500.0);
+        let row = &state.rows[16];
+        let middle = row.top + row.height * 0.5 - offset;
+        assert!((middle - 250.0).abs() < 2.0, "{middle}");
+    }
+
+    #[test]
+    fn the_fullscreen_cover_glides_to_the_middle_and_stands_there_when_opened_anew() {
+        let ctx = egui::Context::default();
+        let mut slot = None;
+        let mut at = |time: f64, centred: bool, draw: bool| {
+            let mut value = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    if draw {
+                        value = Some(centring(ui.ctx(), &mut slot, centred));
+                    }
+                },
+            );
+            output.textures_delta.clear();
+            value
+        };
+        assert_eq!(at(0.0, false, true), Some(0.0));
+        let midway = at(CENTRING_TIME / 2.0, true, true).unwrap();
+        assert!(midway > 0.2 && midway < 0.8, "{midway}");
+        // Turned back, it leaves from where it is.
+        let back = at(CENTRING_TIME / 2.0 + 0.05, false, true).unwrap();
+        assert!(back < midway && back > 0.0, "{back}");
+        assert_eq!(at(2.0, true, true), Some(1.0));
+        // Not drawn for a frame (fullscreen closed), then opened anew.
+        at(2.1, false, false);
+        assert_eq!(at(2.2, false, true), Some(0.0));
     }
 
     #[test]
@@ -2136,6 +2478,7 @@ mod tests {
                                 show_track: true,
                                 window_buttons: None,
                                 hide_cover: false,
+                                entrance: None,
                             },
                         );
                     },
@@ -2250,6 +2593,7 @@ mod tests {
                             show_track: true,
                             window_buttons: None,
                             hide_cover: false,
+                            entrance: None,
                         },
                     );
                 },
