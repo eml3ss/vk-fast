@@ -1018,6 +1018,7 @@ pub fn install_fonts(ctx: &egui::Context) {
 fn install_style(ctx: &egui::Context) {
     ctx.set_visuals(visuals(&crate::palette::current()));
     ctx.global_style_mut(|style| {
+        style.interaction.selectable_labels = false;
         style
             .text_styles
             .insert(TextStyle::Body, FontId::new(14.0, FontFamily::Proportional));
@@ -1335,6 +1336,7 @@ mod tests {
         let context = egui::Context::default();
         install(&context);
         assert_eq!(context.global_style().visuals, original);
+        assert!(!context.global_style().interaction.selectable_labels);
         assert_eq!(panel_line(), None);
         assert_eq!(panel_hover(), Color32::from_rgb(15, 17, 21));
     }
