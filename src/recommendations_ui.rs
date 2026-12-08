@@ -35,6 +35,9 @@ pub enum Output {
     Save,
 }
 
+/// VK asks for at least this many artists before recommendations are tuned.
+const MINIMUM: usize = 5;
+
 const PHOTO: f32 = 84.0;
 /// How far the ring around a picked photo reaches past it.
 const RING: f32 = 4.0;
@@ -391,7 +394,7 @@ fn side(
             }
             egui::ScrollArea::vertical()
                 .id_salt("recommendation-favourites")
-                .max_height((height - 120.0).max(120.0))
+                .max_height((height - 160.0).max(120.0))
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     for artist in view.picked {
@@ -403,6 +406,8 @@ fn side(
                     }
                 });
         });
+    ui.add_space(12.0);
+    progress(ui, count, view.language);
     ui.add_space(12.0);
     let label = if view.saving {
         t("Сохраняем…", "Saving…")
@@ -417,6 +422,104 @@ fn side(
         ui.label(RichText::new(error).color(theme::error()));
     }
     output
+}
+
+fn progress(ui: &mut egui::Ui, count: usize, language: Language) {
+    let done = count >= MINIMUM;
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 29.0), Sense::hover());
+    let header_rect = egui::Rect::from_min_size(rect.min, egui::vec2(width, 18.0));
+    let right_reserved = if done {
+        let icon_size = 14.0;
+        let check_rect = egui::Rect::from_center_size(
+            egui::pos2(
+                header_rect.right() - icon_size * 0.5,
+                header_rect.center().y,
+            ),
+            egui::vec2(icon_size, icon_size),
+        );
+        icons::paint(ui.painter(), check_rect, Icon::Check, theme::accent());
+        icon_size + 6.0
+    } else {
+        let counter_galley = ui.painter().layout_no_wrap(
+            format!("{count}/{MINIMUM}"),
+            FontId::new(12.5, theme::semibold()),
+            theme::muted(),
+        );
+        let counter_width = counter_galley.size().x;
+        ui.painter().galley(
+            egui::pos2(
+                header_rect.right() - counter_width,
+                header_rect.center().y - counter_galley.size().y * 0.5,
+            ),
+            counter_galley,
+            Color32::WHITE,
+        );
+        counter_width + 8.0
+    };
+    let status = if done {
+        language
+            .text(
+                "Рекомендации подстроятся под вас",
+                "Recommendations will follow you",
+            )
+            .to_owned()
+    } else {
+        let left = MINIMUM - count;
+        match language {
+            Language::Russian => format!("Выберите ещё {left}"),
+            Language::English => format!("Pick {left} more"),
+        }
+    };
+    let mut job = egui::text::LayoutJob::single_section(
+        status,
+        egui::TextFormat::simple(
+            FontId::proportional(12.5),
+            if done {
+                ui.visuals().text_color()
+            } else {
+                theme::muted()
+            },
+        ),
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width(
+        (header_rect.width() - right_reserved).max(0.0),
+    );
+    let status_galley = ui.painter().layout_job(job);
+    ui.painter().galley(
+        egui::pos2(
+            header_rect.left(),
+            header_rect.center().y - status_galley.size().y * 0.5,
+        ),
+        status_galley,
+        Color32::WHITE,
+    );
+
+    let bar_rect = egui::Rect::from_min_size(
+        egui::pos2(rect.left(), rect.bottom() - 5.0),
+        egui::vec2(width, 5.0),
+    );
+    let gap = 5.0;
+    let segment_width = ((bar_rect.width() - gap * (MINIMUM - 1) as f32) / MINIMUM as f32).max(1.0);
+    let track = theme::tone(Color32::from_rgb(43, 49, 59));
+    let fill = theme::accent();
+    for index in 0..MINIMUM {
+        let x = bar_rect.left() + index as f32 * (segment_width + gap);
+        let segment = egui::Rect::from_min_size(
+            egui::pos2(x, bar_rect.top()),
+            egui::vec2(segment_width, bar_rect.height()),
+        );
+        ui.painter().rect_filled(segment, 2.5, track);
+        let amount = ui.ctx().animate_bool_with_time(
+            egui::Id::new(("recommendation-progress-segment", index)),
+            index < count,
+            0.3,
+        );
+        if amount > 0.0 {
+            ui.painter()
+                .rect_filled(segment, 2.5, fill.gamma_multiply(amount));
+        }
+    }
 }
 
 fn save_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
