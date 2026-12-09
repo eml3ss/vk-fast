@@ -175,6 +175,13 @@ struct Preferences {
     /// left out of the file while all are as by default.
     #[serde(skip_serializing_if = "crate::animations::Settings::is_default")]
     animations: crate::animations::Settings,
+    /// Widths the Album and Date added columns of track lists were dragged
+    /// to; left out of the file while both are as by default.
+    #[serde(
+        skip_serializing_if = "TrackColumns::is_default",
+        deserialize_with = "deserialize_track_columns"
+    )]
+    track_columns: TrackColumns,
     /// Off unless turned on: it takes Ctrl + volume keys from the system.
     #[serde(deserialize_with = "deserialize_volume_keys")]
     volume_keys: bool,
@@ -237,6 +244,7 @@ impl Default for Preferences {
             fullscreen_in_window: false,
             hide_player_in_fullscreen: false,
             animations: crate::animations::Settings::default(),
+            track_columns: TrackColumns::default(),
             volume_keys: false,
             broadcast: false,
             link_browser: String::new(),
@@ -315,6 +323,43 @@ fn deserialize_cache_limit<'de, D: serde::Deserializer<'de>>(
         .and_then(|limit| u32::try_from(limit).ok())
         .filter(|limit| *limit <= MAX_CACHE_MB)
         .unwrap_or(DEFAULT_CACHE_MB))
+}
+
+/// Widths dragged in a track list's column header, as shares of the room
+/// for title, album and date, so they keep their proportions in any window.
+/// `None` keeps a column's own width.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct TrackColumns {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date: Option<f32>,
+}
+
+impl TrackColumns {
+    pub fn is_default(&self) -> bool {
+        self.album.is_none() && self.date.is_none()
+    }
+
+    /// Shares outside (0, 1) or not numbers read as unset.
+    fn valid(self) -> Self {
+        let share = |share: Option<f32>| {
+            share.filter(|share| share.is_finite() && *share > 0.0 && *share < 1.0)
+        };
+        Self {
+            album: share(self.album),
+            date: share(self.date),
+        }
+    }
+}
+
+fn deserialize_track_columns<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<TrackColumns, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value::<TrackColumns>(value)
+        .map(TrackColumns::valid)
+        .unwrap_or_default())
 }
 
 fn deserialize_update_check_hours<'de, D: serde::Deserializer<'de>>(
@@ -1319,6 +1364,12 @@ impl Snapshot {
             .map_or_else(Default::default, |prefs| prefs.animations)
     }
 
+    pub fn track_columns(&self) -> TrackColumns {
+        self.prefs
+            .as_ref()
+            .map_or_else(Default::default, |prefs| prefs.track_columns)
+    }
+
     pub fn fullscreen_in_window(&self) -> bool {
         self.prefs
             .as_ref()
@@ -1569,6 +1620,12 @@ pub fn save_cover_opens_fullscreen(enabled: bool) -> io::Result<()> {
 pub fn save_animations(animations: crate::animations::Settings) -> io::Result<()> {
     update_at(&preferences_path()?, |preferences| {
         preferences.animations = animations
+    })
+}
+
+pub fn save_track_columns(columns: TrackColumns) -> io::Result<()> {
+    update_at(&preferences_path()?, |preferences| {
+        preferences.track_columns = columns.valid()
     })
 }
 
@@ -1842,6 +1899,38 @@ mod tests {
         let loaded = load_equalizer_at(&path).unwrap();
         assert!(loaded.enabled);
         assert_eq!(loaded.gains[0], crate::equalizer::MAX_DB);
+    }
+
+    #[test]
+    fn dragged_track_columns_are_kept_and_bad_widths_read_as_unset() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("preferences.json");
+        for json in [
+            r#"{}"#,
+            r#"{"track_columns":"invalid"}"#,
+            r#"{"track_columns":{"album":1.5,"date":-0.1}}"#,
+        ] {
+            let preferences: Preferences = serde_json::from_str(json).unwrap();
+            assert_eq!(preferences.track_columns, TrackColumns::default(), "{json}");
+        }
+        let columns = TrackColumns {
+            album: Some(0.3),
+            date: None,
+        };
+        update_at(&path, |preferences| preferences.track_columns = columns).unwrap();
+        assert_eq!(
+            load_preferences_at(&path).unwrap().unwrap().track_columns,
+            columns
+        );
+        update_at(&path, |preferences| {
+            preferences.track_columns = TrackColumns::default()
+        })
+        .unwrap();
+        assert!(
+            !std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("track_columns")
+        );
     }
 
     #[test]

@@ -31,8 +31,6 @@ const DURATION_CENTER: f32 = 36.0;
 const TITLE_MIN: f32 = 200.0;
 const ALBUM_MIN: f32 = 140.0;
 const GAP: f32 = 6.0;
-/// Cover (40 px) and its gap before the title text inside the Title column.
-const COVER_PREFIX: f32 = 40.0 + GAP;
 
 /// The optional columns a list offers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -46,17 +44,43 @@ pub(super) struct Extra {
 pub(super) struct Columns {
     pub title: f32,
     pub album: Option<f32>,
-    pub date: bool,
+    pub date: Option<f32>,
+}
+
+/// Narrowest the date column can be dragged: a date still fits.
+const DATE_MIN: f32 = 96.0;
+
+pub(super) use crate::preferences::TrackColumns;
+
+thread_local! {
+    static CHOSEN: std::cell::Cell<TrackColumns> = std::cell::Cell::new(TrackColumns::default());
+}
+
+/// The widths dragged in a column header, in effect on this (UI) thread.
+pub(super) fn chosen() -> TrackColumns {
+    CHOSEN.with(std::cell::Cell::get)
+}
+
+pub(super) fn choose(columns: TrackColumns) {
+    CHOSEN.with(|chosen| chosen.set(columns));
 }
 
 impl Extra {
     /// Fits the columns into `rest`, the width for title, album and date.
     /// A narrow list drops the date first, then the album.
     pub(super) fn fit(self, rest: f32) -> Columns {
+        self.fit_with(rest, chosen())
+    }
+
+    fn fit_with(self, rest: f32, chosen: TrackColumns) -> Columns {
+        let date_wanted = chosen
+            .date
+            .map_or(DATE_WIDTH, |share| (share * rest).max(DATE_MIN));
+        let date_least = date_wanted.min(DATE_WIDTH);
         let need = |album: bool, date: bool| {
             TITLE_MIN
                 + if album { GAP + ALBUM_MIN } else { 0.0 }
-                + if date { GAP + DATE_WIDTH } else { 0.0 }
+                + if date { GAP + date_least } else { 0.0 }
         };
         let mut date = self.date;
         let mut album = self.album;
@@ -66,13 +90,17 @@ impl Extra {
         if album && rest < need(true, date) {
             album = false;
         }
-        let flexible = (rest - if date { GAP + DATE_WIDTH } else { 0.0 }).max(0.0);
+        let date = date.then(|| {
+            let room = rest - TITLE_MIN - GAP - if album { GAP + ALBUM_MIN } else { 0.0 };
+            date_wanted.min(room).max(DATE_MIN)
+        });
+        let flexible = (rest - date.map_or(0.0, |width| GAP + width)).max(0.0);
         if album {
-            // Title (with its cover) and Album share the width equally.
             let pair = (flexible - GAP).max(0.0);
-            let album = ((pair + COVER_PREFIX) * 0.5)
-                .min((pair - TITLE_MIN).max(ALBUM_MIN))
-                .max(ALBUM_MIN);
+            // Like other players, the album takes a share of the title
+            // unless its column was dragged.
+            let wanted = chosen.album.map_or(pair * 0.4, |share| share * rest);
+            let album = wanted.min((pair - TITLE_MIN).max(ALBUM_MIN)).max(ALBUM_MIN);
             Columns {
                 title: (pair - album).max(0.0),
                 album: Some(album),
@@ -348,7 +376,8 @@ fn columns_header(
     // The same insets as a track row: 4 px, then index, cover and title.
     let inner = rect.shrink2(egui::vec2(4.0, 0.0));
     let title_left = inner.left() + index_width + 6.0;
-    let columns = extra.fit(inner.width() - index_width - 6.0 - 40.0 - 6.0 - controls);
+    let rest = inner.width() - index_width - 6.0 - 40.0 - 6.0 - controls;
+    let columns = extra.fit(rest);
     let title_width = columns.title;
     let album_left = title_left + 40.0 + 6.0 + title_width + GAP;
     let date_left = album_left + columns.album.map_or(0.0, |width| width + GAP);
@@ -360,6 +389,8 @@ fn columns_header(
                     label: Option<&str>,
                     align: egui::Align2,
                     tooltip: &str| {
+        // A dragged-narrow column cuts its label instead of running on.
+        let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(area));
         let response = if sortable {
             ui.interact(
                 area,
@@ -389,7 +420,7 @@ fn columns_header(
             _ => area.left_center(),
         };
         let end = if let Some(label) = label {
-            let text = ui.painter().text(anchor, align, label, font.clone(), color);
+            let text = painter.text(anchor, align, label, font.clone(), color);
             if align == egui::Align2::RIGHT_CENTER {
                 text.left() - 4.0
             } else {
@@ -428,7 +459,7 @@ fn columns_header(
                     center + egui::vec2(0.0, -2.5),
                 ]
             };
-            ui.painter().add(egui::Shape::convex_polygon(
+            painter.add(egui::Shape::convex_polygon(
                 points,
                 color,
                 egui::Stroke::NONE,
@@ -475,11 +506,11 @@ fn columns_header(
             t("Сортировать по альбому", "Sort by album"),
         );
     }
-    if columns.date {
+    if let Some(width) = columns.date {
         cell(
             ui,
             Column::Added,
-            mid(date_left, DATE_WIDTH),
+            mid(date_left, width),
             Some(t("ДАТА ДОБАВЛЕНИЯ", "DATE ADDED")),
             egui::Align2::LEFT_CENTER,
             t("Сортировать по дате добавления", "Sort by date added"),
@@ -493,6 +524,23 @@ fn columns_header(
         egui::Align2::RIGHT_CENTER,
         t("Сортировать по длительности", "Sort by duration"),
     );
+    // The divider stands as far before a column's label as TITLE stands
+    // after "#".
+    let hash = ui
+        .painter()
+        .layout_no_wrap("#".into(), font.clone(), theme::muted())
+        .size()
+        .x;
+    let divider_gap = title_left - (inner.left() + (index_width + hash) * 0.5);
+    resize_handles(
+        ui,
+        rect,
+        extra,
+        rest,
+        columns,
+        (album_left, date_left),
+        divider_gap,
+    );
     ui.painter().hline(
         full.x_range(),
         rect.bottom() - 0.5,
@@ -500,6 +548,118 @@ fn columns_header(
     );
     ui.add_space(4.0);
     clicked
+}
+
+/// Handles on the borders between Title, Album and Date added: dragging one
+/// moves only that border, a double click returns every column to its own
+/// width. The choice is saved when the drag ends.
+fn resize_handles(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    extra: Extra,
+    rest: f32,
+    columns: Columns,
+    // Where the album and date columns start.
+    (album_left, date_left): (f32, f32),
+    divider_gap: f32,
+) {
+    if rest <= 0.0 {
+        return;
+    }
+    let before = chosen();
+    let mut after = before;
+    let mut save = false;
+    let mut border = |ui: &mut egui::Ui, x: f32, which: u8, drag: &dyn Fn(f32) -> TrackColumns| {
+        // The divider (and its grab zone) stands as far before the
+        // column's label as TITLE after "#"; dragging moves the border.
+        let line = x + GAP * 0.5 - divider_gap;
+        let area = egui::Rect::from_center_size(
+            egui::pos2(line, rect.center().y),
+            egui::vec2(14.0, rect.height()),
+        );
+        let response = ui
+            .interact(
+                area,
+                ui.id().with(("column-resize", which)),
+                Sense::click_and_drag(),
+            )
+            .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+        // Always a faint divider, so the border can be found; brighter
+        // under the pointer, accent while dragged.
+        let (width, color) = if response.dragged() {
+            (2.0, theme::accent())
+        } else if response.hovered() {
+            (1.0, ui.visuals().text_color())
+        } else {
+            (1.0, ui.visuals().widgets.noninteractive.bg_stroke.color)
+        };
+        ui.painter().vline(
+            line,
+            egui::Rangef::new(rect.center().y - 8.0, rect.center().y + 8.0),
+            egui::Stroke::new(width, color),
+        );
+        if response.double_clicked() {
+            after = TrackColumns::default();
+            save = true;
+        } else if response.dragged() && response.drag_delta().x != 0.0 {
+            // Refit, so a border pushed too far stops where the columns do;
+            // a column this list does not show keeps its saved width.
+            let wanted = drag(x + GAP * 0.5 + response.drag_delta().x);
+            let fitted = extra.fit_with(rest, wanted);
+            let refit = |wanted: Option<f32>, fitted: Option<f32>| match fitted {
+                Some(width) => wanted.map(|_| width / rest),
+                None => wanted,
+            };
+            after = TrackColumns {
+                album: refit(wanted.album, fitted.album),
+                date: refit(wanted.date, fitted.date),
+            };
+        }
+        if response.drag_stopped() {
+            save = true;
+        }
+    };
+    if let Some(album) = columns.album {
+        let album_end = album_left + album;
+        border(ui, album_left - GAP * 0.5, 0, &|start| TrackColumns {
+            album: Some((album_end - start) / rest),
+            ..before
+        });
+    }
+    if let Some(date) = columns.date {
+        let date_end = date_left + date;
+        border(ui, date_left - GAP * 0.5, 1, &|start| {
+            let width = date_end - start;
+            TrackColumns {
+                // The album gives or takes what the date does, so the
+                // title stays where it is.
+                album: columns
+                    .album
+                    .map(|album| (album + date - width) / rest)
+                    .or(before.album),
+                date: Some(width / rest),
+            }
+        });
+    }
+    if after != before {
+        choose(after);
+        ui.ctx().request_repaint();
+    }
+    if save {
+        crate::diagnostics::event(
+            "ui",
+            if after.is_default() {
+                "track columns reset"
+            } else {
+                "track columns resized"
+            },
+        );
+        if !cfg!(test) {
+            let _ = std::thread::Builder::new()
+                .name("save-track-columns".into())
+                .spawn(move || crate::preferences::save_track_columns(after));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -568,20 +728,134 @@ mod tests {
     }
 
     #[test]
+    fn dragging_a_header_border_moves_only_that_border_and_a_double_click_resets() {
+        const INDEX: f32 = 30.0;
+        const CONTROLS: f32 = 100.0;
+        let ctx = egui::Context::default();
+        let both = Extra {
+            album: true,
+            date: true,
+        };
+        let place = std::cell::Cell::new((0.0, 0.0));
+        let frame = |events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000.0, 60.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    place.set((ui.max_rect().left(), ui.available_width()));
+                    header(
+                        ui,
+                        Language::English,
+                        Sort::default(),
+                        both,
+                        INDEX,
+                        false,
+                        CONTROLS,
+                    );
+                },
+            );
+            output.textures_delta.clear();
+        };
+        frame(Vec::new());
+        // The header's own arithmetic: a 4 px inset, then index and cover.
+        let (origin, width) = place.get();
+        let rest = width - 8.0 - INDEX - 6.0 - 40.0 - 6.0 - CONTROLS;
+        let left = origin + 4.0 + INDEX + 6.0;
+        // Each divider (and its grab zone) stands this far before its
+        // column's label: as far as TITLE after "#".
+        let hash = ctx.fonts_mut(|fonts| {
+            fonts
+                .layout_no_wrap("#".into(), egui::FontId::proportional(11.5), theme::muted())
+                .size()
+                .x
+        });
+        let divider_gap = left - (origin + 4.0 + (INDEX + hash) * 0.5);
+        let start = both.fit(rest);
+        let drag = |x: f32, dx: f32| {
+            let y = 8.0 + 15.0;
+            frame(vec![egui::Event::PointerMoved(egui::pos2(x, y))]);
+            frame(vec![egui::Event::PointerButton {
+                pos: egui::pos2(x, y),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            }]);
+            for step in 1..=8 {
+                frame(vec![egui::Event::PointerMoved(egui::pos2(
+                    x + dx * step as f32 / 8.0,
+                    y,
+                ))]);
+            }
+            frame(vec![egui::Event::PointerButton {
+                pos: egui::pos2(x + dx, y),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Default::default(),
+            }]);
+            frame(Vec::new());
+        };
+
+        // Title | Album: the album gives the title its width, the date stays.
+        let title_album = left + 46.0 + start.title + GAP - divider_gap;
+        drag(title_album, 60.0);
+        let moved = both.fit(rest);
+        let grown = moved.title - start.title;
+        assert!(grown > 40.0 && grown <= 60.5, "{grown}");
+        assert!((moved.album.unwrap() + grown - start.album.unwrap()).abs() < 0.01);
+        assert_eq!(moved.date, start.date);
+
+        // Album | Date: the date grows into the album, the title stays.
+        let album_date = left + 46.0 + moved.title + GAP + moved.album.unwrap() + GAP - divider_gap;
+        drag(album_date, -50.0);
+        let wider = both.fit(rest);
+        let date_grown = wider.date.unwrap() - moved.date.unwrap();
+        assert!(date_grown > 30.0 && date_grown <= 50.5, "{date_grown}");
+        assert!((wider.title - moved.title).abs() < 0.01);
+        assert!((wider.album.unwrap() + date_grown - moved.album.unwrap()).abs() < 0.01);
+
+        // Pushed far past the title's minimum, the border stops there.
+        let title_album = left + 46.0 + wider.title + GAP - divider_gap;
+        drag(title_album, -600.0);
+        assert!((both.fit(rest).title - TITLE_MIN).abs() < 0.01);
+
+        // A double click on a border brings back every column's own width.
+        let border = left + 46.0 + both.fit(rest).title + GAP - divider_gap;
+        frame(vec![egui::Event::PointerMoved(egui::pos2(border, 23.0))]);
+        for _ in 0..2 {
+            for pressed in [true, false] {
+                frame(vec![egui::Event::PointerButton {
+                    pos: egui::pos2(border, 23.0),
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                }]);
+            }
+        }
+        assert_eq!(chosen(), TrackColumns::default());
+        assert_eq!(both.fit(rest), start);
+    }
+
+    #[test]
     fn narrow_lists_drop_the_date_first_then_the_album() {
         let both = Extra {
             album: true,
             date: true,
         };
         let wide = both.fit(800.0);
-        assert!(wide.date && wide.album.is_some());
+        assert!(wide.date == Some(DATE_WIDTH) && wide.album.is_some());
         assert!((wide.title + GAP + wide.album.unwrap() + GAP + DATE_WIDTH - 800.0).abs() < 0.01);
-        assert!((wide.title + COVER_PREFIX - wide.album.unwrap()).abs() < 0.01);
+        assert!((wide.album.unwrap() - (wide.title + wide.album.unwrap()) * 0.4).abs() < 0.01);
         let middle = both.fit(TITLE_MIN + GAP + ALBUM_MIN + 20.0);
-        assert!(!middle.date && middle.album.is_some_and(|album| album >= ALBUM_MIN));
+        assert!(middle.date.is_none() && middle.album.is_some_and(|album| album >= ALBUM_MIN));
         assert!(middle.title >= TITLE_MIN);
         let narrow = both.fit(TITLE_MIN + 20.0);
-        assert!(!narrow.date && narrow.album.is_none());
+        assert!(narrow.date.is_none() && narrow.album.is_none());
         assert_eq!(narrow.title, TITLE_MIN + 20.0);
         // A list without albums keeps its date longer.
         let dated = Extra {
@@ -589,7 +863,7 @@ mod tests {
             date: true,
         }
         .fit(TITLE_MIN + GAP + DATE_WIDTH);
-        assert!(dated.date);
+        assert!(dated.date.is_some());
     }
 
     #[test]

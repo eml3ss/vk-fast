@@ -2028,6 +2028,7 @@ impl MusicApp {
         // The animations as chosen; tests keep the defaults.
         if !cfg!(test) {
             crate::animations::apply(prefs.animations());
+            track_sort::choose(prefs.track_columns());
         }
         // Theme files changed by hand show at once; tests never watch the
         // user's themes folder.
@@ -11180,16 +11181,16 @@ impl MusicApp {
                         },
                     );
                 }
-                if columns.date {
+                if let Some(date_width) = columns.date {
                     let label = track
                         .added
                         .map(|added| track_sort::date_label(added, self.language))
                         .unwrap_or_default();
                     ui.allocate_ui_with_layout(
-                        egui::vec2(track_sort::DATE_WIDTH, 40.0),
+                        egui::vec2(date_width, 40.0),
                         Layout::left_to_right(Align::Center),
                         |ui| {
-                            ui.set_min_width(track_sort::DATE_WIDTH);
+                            ui.set_min_width(date_width);
                             ui.add(
                                 egui::Label::new(RichText::new(label).color(theme::muted()))
                                     .truncate()
