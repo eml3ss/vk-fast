@@ -651,6 +651,15 @@ impl MusicApp {
             playlist_ui::Action::Play(reference) => {
                 self.play_sidebar_playlist(ctx, reference, false)
             }
+            playlist_ui::Action::PlayPause(reference) => {
+                if self.sidebar_playback().active == Some(key(&reference)) {
+                    self.toggle_playback(ctx);
+                } else if key(&reference) == playlist_ui::LOCAL_FILES {
+                    self.play_local_files(ctx, false);
+                } else {
+                    self.play_sidebar_playlist(ctx, reference, false);
+                }
+            }
             playlist_ui::Action::Shuffle(reference) => {
                 self.play_sidebar_playlist(ctx, reference, true)
             }

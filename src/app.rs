@@ -7297,6 +7297,20 @@ impl MusicApp {
         }
     }
 
+    /// The sidebar's covers: VK's collections, and the local files' row
+    /// while its queue plays.
+    fn sidebar_playback(&self) -> crate::cover_play::Playback {
+        let mut playback = self.cover_playback();
+        if playback.active.is_none()
+            && !self.mix_active
+            && self.playing.is_some()
+            && self.queue_origin.as_deref() == Some("local")
+        {
+            playback.active = Some(playlist_ui::LOCAL_FILES);
+        }
+        playback
+    }
+
     /// A cover's play button: toggle the current collection, or start it in
     /// the background without leaving the page.
     fn play_cover(&mut self, ctx: &egui::Context, reference: AlbumRef, page: MusicPage) {
@@ -9944,6 +9958,7 @@ impl MusicApp {
         let library_loading = self.playlist_request.is_some()
             || !self.playlists_requested
             || self.library_browser.loading();
+        let playback = self.sidebar_playback();
         if let Some(action) = playlist_ui::show_sidebar(
             ui,
             &mut self.covers,
@@ -9963,6 +9978,7 @@ impl MusicApp {
                 },
                 loading: library_loading,
                 error: error.as_deref(),
+                playback,
             },
         ) {
             self.playlist_sidebar_action(ui.ctx(), action);
@@ -10368,7 +10384,9 @@ impl MusicApp {
         let lead = if filtering || visible.is_empty() {
             0.0
         } else {
-            track_sort::SHUFFLE_HOVER_REACH + track_sort::SHUFFLE_ROW_HEIGHT
+            track_sort::SHUFFLE_HOVER_REACH
+                + track_sort::SHUFFLE_ROW_HEIGHT
+                + track_sort::SHUFFLE_GAP_BELOW
         };
         let language = self.language;
         let visible = self.sorted_rows(visible);
@@ -10439,10 +10457,10 @@ impl MusicApp {
                     visible.len(),
                     |ui, range, lead_rect| {
                         if let Some(place) = lead_rect {
-                            let row = egui::Rect::from_min_max(
-                                place.left_bottom()
-                                    - egui::vec2(0.0, track_sort::SHUFFLE_ROW_HEIGHT),
-                                place.right_bottom(),
+                            let bottom = place.bottom() - track_sort::SHUFFLE_GAP_BELOW;
+                            let row = egui::Rect::from_x_y_ranges(
+                                place.x_range(),
+                                bottom - track_sort::SHUFFLE_ROW_HEIGHT..=bottom,
                             );
                             shuffle = track_sort::shuffle_row_at(ui, row, language, index_width);
                         }
@@ -23759,5 +23777,91 @@ mod tests {
             assert!(matches!(released, Some(TrackAction::Play(key)) if key == target.key()));
             assert!(app.playback_pending.is_none() && app.workers.is_empty());
         }
+    }
+    #[test]
+    fn the_shuffle_row_has_as_much_room_below_as_above_on_every_list() {
+        let ctx = egui::Context::default();
+        let mut app = search_test_app(&ctx);
+        app.library.tracks = page(4, &[1, 2, 3, 4]).items;
+        app.library.exhausted = true;
+        let reference = AlbumRef {
+            owner_id: -99,
+            id: 7,
+            title: "Road playlist".into(),
+            access_key: None,
+            cover_url: None,
+        };
+        app.details.insert(
+            MusicPage::Playlist(reference.clone()).detail_key().unwrap(),
+            Arc::new(DetailPage::Playlist(crate::web_audio::AlbumPage {
+                kind: Default::default(),
+                album: reference.clone(),
+                artists: Vec::new(),
+                year: None,
+                description: None,
+                creator: None,
+                tracks: page(2, &[1, 2]).items,
+                total_tracks: None,
+                stats: Default::default(),
+            })),
+        );
+        let size = egui::vec2(1040.0, 900.0);
+        let mut frame = 0;
+        let mut gaps = Vec::new();
+        for page in [MusicPage::Library, MusicPage::Playlist(reference)] {
+            app.page = page;
+            let mut output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+            for _ in 0..3 {
+                output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+            }
+            let shapes = account_ui_shapes(&output);
+            // The list's line, not the header's "Shuffle" button.
+            let shuffle = shapes
+                .iter()
+                .filter_map(|shape| match shape {
+                    egui::Shape::Text(text) if text.galley.text() == "Shuffle" => {
+                        Some(text.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+                .max_by(|a, b| a.top().total_cmp(&b.top()))
+                .expect("Shuffle over the tracks");
+            let line = shapes
+                .iter()
+                .filter_map(|shape| match shape {
+                    egui::Shape::LineSegment { points, .. }
+                        if points[0].y == points[1].y
+                            && points[0].y < shuffle.top()
+                            && points[0].y > shuffle.top() - 60.0 =>
+                    {
+                        Some(points[0].y)
+                    }
+                    _ => None,
+                })
+                .next()
+                .expect("column header line");
+            // The first track's cover.
+            let cover_top = shapes
+                .iter()
+                .filter_map(|shape| match shape {
+                    egui::Shape::Rect(rect)
+                        if rect.rect.size() == egui::vec2(40.0, 40.0)
+                            && rect.rect.top() > shuffle.bottom() =>
+                    {
+                        Some(rect.rect.top())
+                    }
+                    _ => None,
+                })
+                .min_by(f32::total_cmp)
+                .expect("first track's cover");
+            let above = shuffle.top() - line;
+            let below = cover_top - shuffle.bottom();
+            assert!(
+                (above - below).abs() <= 1.0,
+                "{above} above Shuffle, {below} below it"
+            );
+            gaps.push(above);
+        }
+        assert!((gaps[0] - gaps[1]).abs() < 0.5, "{gaps:?}");
     }
 }

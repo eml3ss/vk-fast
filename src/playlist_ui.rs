@@ -65,6 +65,9 @@ pub enum Action {
     Refresh,
     Create,
     Play(AlbumRef),
+    /// The cover's play button: start the collection, or toggle it when
+    /// it is what plays.
+    PlayPause(AlbumRef),
     Shuffle(AlbumRef),
     TogglePin(AlbumRef),
     Edit(AlbumRef),
@@ -161,6 +164,8 @@ pub struct SidebarView<'a> {
     pub selected_artist: Option<&'a str>,
     pub loading: bool,
     pub error: Option<&'a str>,
+    /// Which collection plays, for the covers' play buttons.
+    pub playback: crate::cover_play::Playback,
 }
 
 pub fn show_sidebar(
@@ -177,6 +182,7 @@ pub fn show_sidebar(
         selected_artist,
         loading,
         error,
+        playback,
     } = view;
     let mut action = None;
     let mut focus_search = false;
@@ -365,6 +371,7 @@ pub fn show_sidebar(
                             drag_id
                         },
                         allow_reorder: !filtering,
+                        playback,
                     },
                     range.clone(),
                 ) {
@@ -420,6 +427,7 @@ struct RowView<'a> {
     selected: Option<PlaylistKey>,
     drag_id: egui::Id,
     allow_reorder: bool,
+    playback: crate::cover_play::Playback,
 }
 
 #[derive(Default)]
@@ -626,6 +634,17 @@ fn playlist_rows(
             crate::track_drag::Target::None => {}
         }
         let mut title_cut = false;
+        // The cover plays the collection, as a cover in the queue does.
+        let art = art_rect(rect);
+        let play = (!dragging && !was_dragging).then(|| {
+            ui.interact(
+                art.intersect(clip),
+                view.drag_id.with(("playlist-play", key)),
+                Sense::click(),
+            )
+        });
+        let row_hovered = !dragging
+            && (response.contains_pointer() || play.as_ref().is_some_and(egui::Response::hovered));
         if memory.active.as_ref().is_none_or(|drag| drag.key != key) {
             title_cut = paint_playlist_row(
                 ui,
@@ -635,12 +654,42 @@ fn playlist_rows(
                 rect,
                 RowPaint {
                     selected: view.selected == Some(key),
-                    hovered: (response.hovered() && !dragging)
-                        || drop == crate::track_drag::Target::Hovered,
+                    hovered: row_hovered || drop == crate::track_drag::Target::Hovered,
                     focused: response.has_focus() && !dragging,
                     ghost: false,
                 },
             );
+            let state = view.playback.state(key);
+            if (row_hovered || state == crate::cover_play::PlayState::Pending)
+                && ui.is_rect_visible(art)
+            {
+                let painter = ui.painter().with_clip_rect(clip);
+                painter.rect_filled(art, 6.0, Color32::from_black_alpha(165));
+                crate::cover_play::state_icon(
+                    ui,
+                    view.drag_id.with(("playlist-play-sign", key)),
+                    art.shrink(art.width() * 0.25),
+                    state,
+                    Color32::WHITE,
+                );
+            }
+        }
+        if let Some(play) = play {
+            let pause = view.playback.state(key) == crate::cover_play::PlayState::Playing;
+            let label = if pause {
+                view.language.text("Пауза", "Pause")
+            } else {
+                view.language.text("Воспроизвести", "Play")
+            };
+            play.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+            });
+            if play
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                action = Some(Action::PlayPause(item.reference.clone()));
+            }
         }
         response.widget_info(|| {
             egui::WidgetInfo::selected(
@@ -650,7 +699,7 @@ fn playlist_rows(
                 &item.reference.title,
             )
         });
-        if !was_dragging && !dragging && response.clicked() {
+        if !was_dragging && !dragging && response.clicked() && action.is_none() {
             response.request_focus();
             action = Some(if item.kind == CollectionKind::Album {
                 Action::OpenAlbum(item.reference.clone())
@@ -1133,6 +1182,11 @@ fn paint_playlist_row(
     )
 }
 
+/// Where a row's cover sits.
+fn art_rect(rect: egui::Rect) -> egui::Rect {
+    egui::Rect::from_min_size(rect.min + egui::vec2(6.0, 8.0), egui::vec2(32.0, 32.0))
+}
+
 fn paint_entry(
     ui: &mut egui::Ui,
     covers: &mut CoverCache,
@@ -1166,7 +1220,7 @@ fn paint_entry(
     if !ui.is_rect_visible(rect) {
         return false;
     }
-    let art = egui::Rect::from_min_size(rect.min + egui::vec2(6.0, 8.0), egui::vec2(32.0, 32.0));
+    let art = art_rect(rect);
     if entry.folder && entry.image.is_none() {
         let radius = 6.0;
         ui.painter().rect_filled(art, radius, theme::selected());
@@ -1402,6 +1456,7 @@ mod tests {
                                 selected_artist: None,
                                 loading: false,
                                 error: None,
+                                playback: Default::default(),
                             },
                         );
                     },
@@ -1547,6 +1602,7 @@ mod tests {
                             selected_artist: None,
                             loading: false,
                             error: None,
+                            playback: Default::default(),
                         },
                     );
                 },
@@ -1705,6 +1761,7 @@ mod tests {
                         selected_artist: None,
                         loading: view.loading,
                         error: view.error,
+                        playback: Default::default(),
                     },
                 );
             },
@@ -1720,6 +1777,105 @@ mod tests {
             }
             _ => None,
         })
+    }
+
+    #[test]
+    fn a_row_s_cover_plays_its_collection_under_a_darkened_sign() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut covers = CoverCache::new();
+        let items = [item(1)];
+        let view = || View {
+            items: &items,
+            selected: None,
+            loading: false,
+            error: None,
+        };
+        let shade = |output: &egui::FullOutput| {
+            output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Rect(rect)
+                    if rect.fill == Color32::from_black_alpha(165)
+                        && rect.rect.size() == egui::vec2(32.0, 32.0))
+            })
+        };
+        let (output, _) = frame(&ctx, &mut covers, view(), Language::English, 1, Vec::new());
+        assert!(!shade(&output), "no sign before the pointer comes");
+        let title = text_rect(&output, "Playlist 1").expect("the row");
+        let cover = egui::pos2(title.left() - 22.0, title.bottom() + 2.0);
+        let move_to = |point| vec![egui::Event::PointerMoved(point)];
+        let (output, _) = frame(
+            &ctx,
+            &mut covers,
+            view(),
+            Language::English,
+            2,
+            move_to(cover),
+        );
+        let (output, _) = if shade(&output) {
+            (output, None)
+        } else {
+            frame(&ctx, &mut covers, view(), Language::English, 3, Vec::new())
+        };
+        assert!(shade(&output), "the hovered row darkens its cover");
+        let click = |pressed| egui::Event::PointerButton {
+            pos: cover,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = frame(
+            &ctx,
+            &mut covers,
+            view(),
+            Language::English,
+            4,
+            vec![click(true)],
+        );
+        let (_, action) = frame(
+            &ctx,
+            &mut covers,
+            view(),
+            Language::English,
+            5,
+            vec![click(false)],
+        );
+        assert!(
+            matches!(action, Some(Action::PlayPause(ref reference)) if reference.id == 1),
+            "the cover plays, not opens: {action:?}"
+        );
+        // The rest of the row still opens it.
+        let row = egui::pos2(title.center().x, title.bottom() + 2.0);
+        let _ = frame(
+            &ctx,
+            &mut covers,
+            view(),
+            Language::English,
+            6,
+            move_to(row),
+        );
+        let press = |pressed| egui::Event::PointerButton {
+            pos: row,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = frame(
+            &ctx,
+            &mut covers,
+            view(),
+            Language::English,
+            7,
+            vec![press(true)],
+        );
+        let (_, action) = frame(
+            &ctx,
+            &mut covers,
+            view(),
+            Language::English,
+            8,
+            vec![press(false)],
+        );
+        assert!(matches!(action, Some(Action::Open(_))), "{action:?}");
     }
 
     #[test]
@@ -1820,6 +1976,7 @@ mod tests {
                         selected_artist: None,
                         loading: false,
                         error: None,
+                        playback: Default::default(),
                     },
                 );
             },
@@ -1879,6 +2036,7 @@ mod tests {
                             selected_artist: None,
                             loading: false,
                             error: None,
+                            playback: Default::default(),
                         },
                     );
                 },

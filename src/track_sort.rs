@@ -252,13 +252,30 @@ pub(super) const SHUFFLE_ROW_HEIGHT: f32 = 30.0;
 /// the gaps around it, so it is as roomy as a track row's.
 pub(super) const SHUFFLE_HOVER_REACH: f32 = 4.0;
 
+/// Extra room under the "Shuffle" row: a track's cover sits inside its row,
+/// so without it the gap under the highlight looked smaller than the one
+/// between the column header and the highlight.
+pub(super) const SHUFFLE_GAP_BELOW: f32 = 5.0;
+
+/// Extra room above the row on pages without their own list scroll area,
+/// where My music's list adds its spacing and the highlight's reach, so the
+/// row stands as far under the column header everywhere.
+const SHUFFLE_PAGE_GAP_ABOVE: f32 = 8.0;
+
 /// "Shuffle" over a track list, laid out like a row: the icon where the
 /// rows have their cover, the label where they have their title. Returns
 /// whether it was clicked.
 pub(super) fn shuffle_row(ui: &mut egui::Ui, language: Language, index_width: f32) -> bool {
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), SHUFFLE_ROW_HEIGHT),
+    let (place, _) = ui.allocate_exact_size(
+        egui::vec2(
+            ui.available_width(),
+            SHUFFLE_PAGE_GAP_ABOVE + SHUFFLE_ROW_HEIGHT + SHUFFLE_GAP_BELOW,
+        ),
         Sense::hover(),
+    );
+    let rect = egui::Rect::from_min_size(
+        place.min + egui::vec2(0.0, SHUFFLE_PAGE_GAP_ABOVE),
+        egui::vec2(place.width(), SHUFFLE_ROW_HEIGHT),
     );
     shuffle_row_at(ui, rect, language, index_width)
 }
