@@ -469,6 +469,8 @@ fn a_played_mp3_is_kept_whole_and_plays_again_from_disk_alone() {
             let _ = std::fs::remove_file(folder.join("00000001.chunk"));
         }
     }
+    // It is found missing when read, and the file no longer counts as whole.
+    assert!(store.read(file.len() as u64, 1).is_none());
     assert!(store.complete().is_none());
 }
 
