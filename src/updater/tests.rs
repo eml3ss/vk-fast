@@ -68,6 +68,80 @@ fn checks_numeric_stable_versions_and_never_downgrades_or_uses_prereleases() {
     );
 }
 
+fn beta(value: &Value, current: &str) -> Result<Option<Release>, Error> {
+    parse_release_list(&serde_json::to_vec(value).unwrap(), current)
+}
+
+fn prerelease_json(version: &str) -> Value {
+    let mut value = release_json(version);
+    value["prerelease"] = json!(true);
+    value
+}
+
+#[test]
+fn the_beta_channel_takes_the_newest_pre_release_or_stable_release() {
+    // GitHub lists the newest first; a pre-release ahead of the stable one.
+    let list = json!([
+        prerelease_json("0.14.1"),
+        release_json("0.14.0"),
+        prerelease_json("0.13.9"),
+    ]);
+    let newest = beta(&list, "0.13.5").unwrap().unwrap();
+    assert_eq!(newest.version, Version::new(0, 14, 1));
+    assert_eq!(
+        newest.asset_url.as_str(),
+        format!("{RELEASES_URL}/download/v0.14.1/VK-Fast-0.14.1-windows-x86_64.zip")
+    );
+    // A stable release newer than every beta comes on the beta channel too.
+    let list = json!([release_json("0.15.0"), prerelease_json("0.14.1")]);
+    assert_eq!(
+        beta(&list, "0.14.1").unwrap().unwrap().version,
+        Version::new(0, 15, 0)
+    );
+    // Nothing newer, drafts and pre-release version strings are not offered.
+    let mut draft = prerelease_json("0.16.0");
+    draft["draft"] = json!(true);
+    let list = json!([
+        draft,
+        prerelease_json("0.16.0-beta.1"),
+        release_json("0.15.0"),
+        prerelease_json("0.14.1"),
+    ]);
+    assert!(beta(&list, "0.15.0").unwrap().is_none());
+    // A release with a tag that is not a version is skipped, not fatal.
+    let mut odd = prerelease_json("0.16.0");
+    odd["tag_name"] = json!("nightly");
+    let list = json!([odd, release_json("0.15.1")]);
+    assert_eq!(
+        beta(&list, "0.15.0").unwrap().unwrap().version,
+        Version::new(0, 15, 1)
+    );
+    // The chosen release still has to carry our exact, verified archive.
+    let mut broken = prerelease_json("0.16.0");
+    broken["assets"][0]["digest"] = Value::Null;
+    assert_eq!(
+        beta(&json!([broken, release_json("0.15.1")]), "0.15.0").unwrap_err(),
+        Error::Integrity
+    );
+    assert!(beta(&json!([]), "0.15.0").unwrap().is_none());
+    assert_eq!(
+        beta(&json!({}), "0.15.0").unwrap_err(),
+        Error::InvalidRelease
+    );
+}
+
+#[test]
+fn the_stable_channel_never_takes_a_pre_release() {
+    assert!(
+        parse(&prerelease_json("0.14.1"), "0.13.5")
+            .unwrap()
+            .is_none()
+    );
+    // From a beta, the next stable release is an update.
+    assert!(parse(&release_json("0.14.2"), "0.14.1").unwrap().is_some());
+    assert!(parse(&release_json("0.14.0"), "0.14.1").unwrap().is_none());
+}
+
 #[test]
 fn exact_runtime_asset_and_official_repository_are_required() {
     for suffix in ["-setup.exe", "-source-and-licenses.zip", "-aarch64.zip"] {

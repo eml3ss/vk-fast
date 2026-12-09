@@ -51,6 +51,7 @@ pub(super) struct State {
     canceled: Option<Arc<AtomicBool>>,
     next_check: Option<Instant>,
     automatic: bool,
+    channel: updater::Channel,
     save_failed: bool,
     pub open: bool,
 }
@@ -62,7 +63,7 @@ impl Drop for State {
 }
 
 impl State {
-    pub fn new(automatic: bool) -> Self {
+    pub fn new(automatic: bool, channel: updater::Channel) -> Self {
         Self {
             phase: Phase::Idle,
             release: None,
@@ -70,6 +71,7 @@ impl State {
             receiver: None,
             canceled: None,
             automatic,
+            channel,
             // The first check runs as soon as the app opens.
             next_check: automatic.then(Instant::now),
             save_failed: false,
@@ -232,10 +234,11 @@ impl State {
         }
         let (sender, receiver) = mpsc::sync_channel(8);
         let target = target.clone();
+        let channel = self.channel;
         if thread::Builder::new()
             .name("update-check".into())
             .spawn(move || {
-                let _ = sender.send(Event::Checked(updater::check()));
+                let _ = sender.send(Event::Checked(updater::check(channel)));
                 target.request_repaint();
             })
             .is_ok()
@@ -347,6 +350,7 @@ impl State {
                 .automatic
                 .then(|| Instant::now() + Duration::from_secs(10));
         }
+        self.channel_setting(ui, language, target);
         if self.save_failed {
             ui.colored_label(
                 theme::error(),
@@ -371,6 +375,55 @@ impl State {
             )
             .clicked()
         {
+            self.check(target);
+        }
+    }
+
+    /// Stable or Beta. A change drops the offered update, which the other
+    /// channel may not offer, and checks again at once.
+    fn channel_setting(&mut self, ui: &mut egui::Ui, language: Language, target: &RepaintTarget) {
+        let name = |channel| match channel {
+            updater::Channel::Stable => language.text("Стабильный", "Stable"),
+            updater::Channel::Beta => language.text("Бета", "Beta"),
+        };
+        ui.label(language.text("Канал обновлений", "Update channel"));
+        let previous = self.channel;
+        // The update being downloaded or ready keeps its channel.
+        ui.add_enabled_ui(!self.busy() && self.prepared.is_none(), |ui| {
+            egui::ComboBox::from_id_salt("settings-update-channel")
+                .width(200.0)
+                .selected_text(name(self.channel))
+                .show_ui(ui, |ui| {
+                    for channel in [updater::Channel::Stable, updater::Channel::Beta] {
+                        ui.selectable_value(&mut self.channel, channel, name(channel));
+                    }
+                });
+        });
+        if self.channel == updater::Channel::Beta {
+            ui.label(
+                RichText::new(language.text(
+                    "Предварительные версии приходят раньше, но могут работать нестабильно. Новые стабильные версии тоже приходят.",
+                    "Pre-release versions arrive earlier but may be unstable. New stable versions arrive too.",
+                ))
+                .small()
+                .color(theme::muted()),
+            );
+        }
+        if self.channel != previous {
+            crate::diagnostics::event(
+                "settings",
+                match self.channel {
+                    updater::Channel::Stable => "update channel stable",
+                    updater::Channel::Beta => "update channel beta",
+                },
+            );
+            self.save_failed = if cfg!(test) {
+                false
+            } else {
+                crate::preferences::save_update_channel(self.channel).is_err()
+            };
+            self.release = None;
+            self.phase = Phase::Idle;
             self.check(target);
         }
     }

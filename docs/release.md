@@ -43,6 +43,16 @@
    gh release edit vX.Y.Z --draft=false --latest
    ```
 
+## Бета-версии
+
+Бета — обычный выпуск с обычной версией (`0.14.0`, без `-beta.1`: прежние версии такую не установят), который при публикации помечен pre-release:
+
+```sh
+gh release edit vX.Y.Z --draft=false --prerelease
+```
+
+Его получают только пользователи Windows на канале «Бета» (настройки → «Обновления»); на «Стабильном» он не виден. Чтобы сделать бету стабильной, снимите метку (`--prerelease=false --latest`).
+
 Ручной запуск workflow (**Actions → Release → Run workflow** или `gh workflow run release.yml`) собирает те же пакеты как артефакты запуска (хранятся 14 дней) без релиза — для проверки сборки перед тегом.
 
 Локальная сборка пакетов (`scripts/build-linux.sh`, `scripts/build-windows.sh`) по-прежнему работает, см. [linux.md](linux.md) и [windows.md](windows.md), но для выпусков не нужна.

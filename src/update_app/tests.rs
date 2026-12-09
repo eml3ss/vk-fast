@@ -58,7 +58,7 @@ fn only_confirmed_helper_handoff_requests_real_exit_including_when_in_tray() {
 
 #[test]
 fn automatic_check_runs_at_launch_once_can_be_disabled_and_has_no_per_frame_request_loop() {
-    let mut state = State::new(true);
+    let mut state = State::new(true, Default::default());
     let target = RepaintTarget::default();
     assert_eq!(state.next_check_in(), Some(Duration::ZERO));
     state.tick(&target);
@@ -69,7 +69,7 @@ fn automatic_check_runs_at_launch_once_can_be_disabled_and_has_no_per_frame_requ
     }
     assert_eq!(state.phase, Phase::Checking);
     assert!(state.next_check_in().is_none());
-    let mut disabled = State::new(false);
+    let mut disabled = State::new(false, Default::default());
     disabled.tick(&target);
     assert!(disabled.next_check_in().is_none());
     assert_eq!(disabled.phase, Phase::Idle);
@@ -77,7 +77,7 @@ fn automatic_check_runs_at_launch_once_can_be_disabled_and_has_no_per_frame_requ
 
 #[test]
 fn cancel_detaches_a_download_so_stale_progress_or_completion_cannot_reopen_it() {
-    let mut state = State::new(false);
+    let mut state = State::new(false, Default::default());
     state.phase = Phase::Downloading {
         received: 20,
         total: 100,
@@ -152,5 +152,38 @@ fn notification_is_left_of_settings_and_opens_the_update_dialog_in_both_language
             );
             assert!(app.updater.prepared.is_none());
         }
+    }
+}
+
+#[test]
+fn switching_the_update_channel_drops_the_offer_and_checks_that_channel() {
+    for language in [Language::Russian, Language::English] {
+        let ctx = egui::Context::default();
+        let mut app = account_ui_app(&ctx, language);
+        app.settings_open = true;
+        app.settings_section = SettingsSection::Interface;
+        app.settings_query = language.text("бета", "beta").into();
+        app.updater.phase = Phase::Available;
+        app.updater.release = Some(release("0.1.2"));
+        let size = egui::vec2(1120.0, 850.0);
+        let mut tick = 0;
+        let _ = account_ui_frame(&ctx, &mut app, size, &mut tick, Vec::new());
+        let output = account_ui_frame(&ctx, &mut app, size, &mut tick, Vec::new());
+        assert!(
+            account_ui_text_rect(&output, language.text("Канал обновлений", "Update channel"))
+                .is_some()
+        );
+        let combo = account_ui_text_rect(&output, language.text("Стабильный", "Stable"))
+            .expect("the channel picker");
+        account_ui_click(&ctx, &mut app, size, &mut tick, combo.center());
+        let output = account_ui_frame(&ctx, &mut app, size, &mut tick, Vec::new());
+        let beta =
+            account_ui_text_rect(&output, language.text("Бета", "Beta")).expect("the beta choice");
+        account_ui_click(&ctx, &mut app, size, &mut tick, beta.center());
+        assert_eq!(app.updater.channel, updater::Channel::Beta);
+        assert!(app.updater.release.is_none() && !app.updater.has_notification());
+        // The test build starts no thread; the check is under way.
+        assert_eq!(app.updater.phase, Phase::Checking);
+        assert!(!app.updater.save_failed);
     }
 }

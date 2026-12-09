@@ -90,6 +90,8 @@ struct Preferences {
     discord_rpc_enabled: bool,
     #[serde(deserialize_with = "deserialize_auto_updates")]
     auto_updates: bool,
+    #[serde(deserialize_with = "deserialize_update_channel")]
+    update_channel: UpdateChannel,
     #[serde(deserialize_with = "deserialize_search_on_enter")]
     search_on_enter: bool,
     #[serde(deserialize_with = "deserialize_middle_autoscroll")]
@@ -204,6 +206,7 @@ impl Default for Preferences {
             logging_enabled: DEFAULT_LOGGING_ENABLED,
             discord_rpc_enabled: DEFAULT_DISCORD_RPC_ENABLED,
             auto_updates: DEFAULT_AUTO_UPDATES,
+            update_channel: UpdateChannel::Stable,
             search_on_enter: DEFAULT_SEARCH_ON_ENTER,
             middle_autoscroll: false,
             mix_after_queue: DEFAULT_MIX_AFTER_QUEUE,
@@ -382,6 +385,23 @@ fn deserialize_discord_rpc_enabled<'de, D: serde::Deserializer<'de>>(
 
 fn valid_volume(volume: f32) -> bool {
     volume.is_finite() && (0.0..=1.0).contains(&volume)
+}
+
+/// Which Windows updates are offered: stable releases only, or GitHub's
+/// pre-releases too (and stable ones whenever they are newer).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateChannel {
+    #[default]
+    Stable,
+    Beta,
+}
+
+fn deserialize_update_channel<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<UpdateChannel, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 fn deserialize_auto_updates<'de, D: serde::Deserializer<'de>>(
@@ -1316,6 +1336,13 @@ impl Snapshot {
             .as_ref()
             .map_or(DEFAULT_AUTO_UPDATES, |prefs| prefs.auto_updates)
     }
+
+    #[cfg(any(windows, test))]
+    pub fn update_channel(&self) -> UpdateChannel {
+        self.prefs
+            .as_ref()
+            .map_or_else(UpdateChannel::default, |prefs| prefs.update_channel)
+    }
 }
 
 pub fn load_snapshot() -> Snapshot {
@@ -1558,6 +1585,13 @@ pub fn save_auto_updates(enabled: bool) -> io::Result<()> {
     })
 }
 
+#[cfg(any(windows, test))]
+pub fn save_update_channel(channel: UpdateChannel) -> io::Result<()> {
+    update_at(&preferences_path()?, |preferences| {
+        preferences.update_channel = channel
+    })
+}
+
 pub fn load_link_browser() -> Option<String> {
     if cfg!(test) {
         return None;
@@ -1611,6 +1645,37 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn the_update_channel_is_stable_unless_beta_was_chosen() {
+        for json in [
+            r#"{}"#,
+            r#"{"update_channel":"nightly"}"#,
+            r#"{"update_channel":7}"#,
+        ] {
+            let preferences: Preferences = serde_json::from_str(json).unwrap();
+            assert_eq!(preferences.update_channel, UpdateChannel::Stable);
+        }
+        let preferences: Preferences =
+            serde_json::from_str(r#"{"update_channel":"beta"}"#).unwrap();
+        assert_eq!(preferences.update_channel, UpdateChannel::Beta);
+        let directory = TestDirectory::new();
+        let path = directory.0.join("preferences.json");
+        update_at(&path, |preferences| {
+            preferences.update_channel = UpdateChannel::Beta
+        })
+        .unwrap();
+        save_at(&path, 0.4).unwrap();
+        assert_eq!(
+            Snapshot::from_path(&path).update_channel(),
+            UpdateChannel::Beta
+        );
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains(r#""update_channel":"beta""#)
+        );
     }
 
     #[test]

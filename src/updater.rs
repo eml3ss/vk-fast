@@ -19,8 +19,12 @@ pub mod install;
 #[cfg(test)]
 pub(crate) mod tests;
 
+pub use crate::preferences::UpdateChannel as Channel;
+
 pub const RELEASES_URL: &str = "https://github.com/eml3ss/vk-fast/releases";
 const API_URL: &str = "https://api.github.com/repos/eml3ss/vk-fast/releases/latest";
+/// The newest releases, pre-releases among them, for the beta channel.
+const LIST_URL: &str = "https://api.github.com/repos/eml3ss/vk-fast/releases?per_page=20";
 const MAX_METADATA: u64 = 1024 * 1024;
 const MAX_DOWNLOAD: u64 = 128 * 1024 * 1024;
 const MAX_EXECUTABLE: u64 = 128 * 1024 * 1024;
@@ -95,21 +99,62 @@ struct GithubAsset {
 fn parse_release(bytes: &[u8], current: &str) -> Result<Option<Release>, Error> {
     let release: GithubRelease =
         serde_json::from_slice(bytes).map_err(|_| Error::InvalidRelease)?;
-    let version = Version::parse(
+    let current = Version::parse(current).map_err(|_| Error::InvalidRelease)?;
+    let Some(version) = offered(&release, &current, Channel::Stable) else {
+        // A tag that is not a version is a broken release, not an old one.
+        tag_version(&release).ok_or(Error::InvalidRelease)?;
+        return Ok(None);
+    };
+    accept(release, version)
+}
+
+/// The beta channel: the newest release above the current version, a
+/// pre-release or a stable one alike. GitHub's pre-release flag alone makes
+/// a release a beta.
+fn parse_release_list(bytes: &[u8], current: &str) -> Result<Option<Release>, Error> {
+    let releases: Vec<GithubRelease> =
+        serde_json::from_slice(bytes).map_err(|_| Error::InvalidRelease)?;
+    let current = Version::parse(current).map_err(|_| Error::InvalidRelease)?;
+    let newest = releases
+        .into_iter()
+        .filter_map(|release| {
+            let version = offered(&release, &current, Channel::Beta)?;
+            Some((version, release))
+        })
+        .max_by(|a, b| a.0.cmp_precedence(&b.0));
+    match newest {
+        Some((version, release)) => accept(release, version),
+        None => Ok(None),
+    }
+}
+
+fn tag_version(release: &GithubRelease) -> Option<Version> {
+    Version::parse(
         release
             .tag_name
             .strip_prefix('v')
             .unwrap_or(&release.tag_name),
     )
-    .map_err(|_| Error::InvalidRelease)?;
-    let current = Version::parse(current).map_err(|_| Error::InvalidRelease)?;
+    .ok()
+}
+
+/// The release's version when the channel takes it and it is newer.
+/// Stable never takes a pre-release; beta takes both. Versions stay plain
+/// (`0.14.0`, never `0.14.0-beta.1`): the helpers of published versions,
+/// which install the next one, refuse anything else.
+fn offered(release: &GithubRelease, current: &Version, channel: Channel) -> Option<Version> {
+    let version = tag_version(release)?;
     if release.draft
-        || release.prerelease
         || !version.pre.is_empty()
-        || !version.cmp_precedence(&current).is_gt()
+        || (release.prerelease && channel == Channel::Stable)
+        || !version.cmp_precedence(current).is_gt()
     {
-        return Ok(None);
+        return None;
     }
+    Some(version)
+}
+
+fn accept(release: GithubRelease, version: Version) -> Result<Option<Release>, Error> {
     // Only our exact runtime archive is executable update input. Source code,
     // installers, other architectures and arbitrary asset URLs are not accepted.
     let name = format!("VK-Fast-{version}-windows-x86_64.zip");
@@ -182,9 +227,12 @@ fn client() -> Result<Client, Error> {
         .map_err(|_| Error::Network)
 }
 
-pub fn check() -> Result<Option<Release>, Error> {
+pub fn check(channel: Channel) -> Result<Option<Release>, Error> {
     let response = client()?
-        .get(API_URL)
+        .get(match channel {
+            Channel::Stable => API_URL,
+            Channel::Beta => LIST_URL,
+        })
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2026-03-10")
         .timeout(Duration::from_secs(20))
@@ -204,7 +252,10 @@ pub fn check() -> Result<Option<Release>, Error> {
     if bytes.len() as u64 > MAX_METADATA {
         return Err(Error::InvalidRelease);
     }
-    parse_release(&bytes, env!("CARGO_PKG_VERSION"))
+    match channel {
+        Channel::Stable => parse_release(&bytes, env!("CARGO_PKG_VERSION")),
+        Channel::Beta => parse_release_list(&bytes, env!("CARGO_PKG_VERSION")),
+    }
 }
 
 pub struct StagedUpdate {

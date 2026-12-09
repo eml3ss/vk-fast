@@ -191,7 +191,7 @@ impl Query {
             }
             #[cfg(any(windows, test))]
             Setting::Updates => {
-                "о приложении обновление обновления автоматически проверить новая версия windows github ota update updates automatically automatic check download version release"
+                "о приложении обновление обновления автоматически проверить новая версия windows github ota update updates automatically automatic check download version release канал стабильный бета channel stable beta pre-release"
             }
         };
         self.words.iter().all(|word| keywords.contains(word))
