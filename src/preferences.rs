@@ -23,6 +23,9 @@ pub const DEFAULT_CACHE_MB: u32 = 1024;
 /// or after these many days.
 pub const CACHE_AGE_CHOICES: [u16; 4] = [0, 30, 90, 180];
 pub const DEFAULT_CACHE_AGE_DAYS: u16 = 90;
+/// Hours between automatic update checks; only these are taken.
+pub const UPDATE_CHECK_CHOICES: [u16; 5] = [1, 3, 6, 12, 24];
+pub const DEFAULT_UPDATE_CHECK_HOURS: u16 = 6;
 const DEFAULT_VOLUME: f32 = 0.7;
 const DEFAULT_COMPACT_SEEK_BAR: bool = true;
 const DEFAULT_DOUBLE_CLICK_TO_PLAY: bool = true;
@@ -92,6 +95,8 @@ struct Preferences {
     auto_updates: bool,
     #[serde(deserialize_with = "deserialize_update_channel")]
     update_channel: UpdateChannel,
+    #[serde(deserialize_with = "deserialize_update_check_hours")]
+    update_check_hours: u16,
     #[serde(deserialize_with = "deserialize_search_on_enter")]
     search_on_enter: bool,
     #[serde(deserialize_with = "deserialize_middle_autoscroll")]
@@ -207,6 +212,7 @@ impl Default for Preferences {
             discord_rpc_enabled: DEFAULT_DISCORD_RPC_ENABLED,
             auto_updates: DEFAULT_AUTO_UPDATES,
             update_channel: UpdateChannel::Stable,
+            update_check_hours: DEFAULT_UPDATE_CHECK_HOURS,
             search_on_enter: DEFAULT_SEARCH_ON_ENTER,
             middle_autoscroll: false,
             mix_after_queue: DEFAULT_MIX_AFTER_QUEUE,
@@ -309,6 +315,17 @@ fn deserialize_cache_limit<'de, D: serde::Deserializer<'de>>(
         .and_then(|limit| u32::try_from(limit).ok())
         .filter(|limit| *limit <= MAX_CACHE_MB)
         .unwrap_or(DEFAULT_CACHE_MB))
+}
+
+fn deserialize_update_check_hours<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u16, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_u64()
+        .and_then(|hours| u16::try_from(hours).ok())
+        .filter(|hours| UPDATE_CHECK_CHOICES.contains(hours))
+        .unwrap_or(DEFAULT_UPDATE_CHECK_HOURS))
 }
 
 fn deserialize_cache_max_age<'de, D: serde::Deserializer<'de>>(
@@ -1338,6 +1355,13 @@ impl Snapshot {
     }
 
     #[cfg(any(windows, test))]
+    pub fn update_check_hours(&self) -> u16 {
+        self.prefs
+            .as_ref()
+            .map_or(DEFAULT_UPDATE_CHECK_HOURS, |prefs| prefs.update_check_hours)
+    }
+
+    #[cfg(any(windows, test))]
     pub fn update_channel(&self) -> UpdateChannel {
         self.prefs
             .as_ref()
@@ -1586,6 +1610,19 @@ pub fn save_auto_updates(enabled: bool) -> io::Result<()> {
 }
 
 #[cfg(any(windows, test))]
+pub fn save_update_check_hours(hours: u16) -> io::Result<()> {
+    if !UPDATE_CHECK_CHOICES.contains(&hours) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid update check interval",
+        ));
+    }
+    update_at(&preferences_path()?, |preferences| {
+        preferences.update_check_hours = hours
+    })
+}
+
+#[cfg(any(windows, test))]
 pub fn save_update_channel(channel: UpdateChannel) -> io::Result<()> {
     update_at(&preferences_path()?, |preferences| {
         preferences.update_channel = channel
@@ -1645,6 +1682,25 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn update_checks_run_every_six_hours_unless_another_choice_was_saved() {
+        for json in [
+            r#"{}"#,
+            r#"{"update_check_hours":5}"#,
+            r#"{"update_check_hours":"1"}"#,
+            r#"{"update_check_hours":-1}"#,
+        ] {
+            let preferences: Preferences = serde_json::from_str(json).unwrap();
+            assert_eq!(preferences.update_check_hours, DEFAULT_UPDATE_CHECK_HOURS);
+        }
+        for hours in UPDATE_CHECK_CHOICES {
+            let preferences: Preferences =
+                serde_json::from_str(&format!(r#"{{"update_check_hours":{hours}}}"#)).unwrap();
+            assert_eq!(preferences.update_check_hours, hours);
+        }
+        assert!(save_update_check_hours(5).is_err());
     }
 
     #[test]

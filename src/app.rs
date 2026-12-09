@@ -2227,7 +2227,11 @@ impl MusicApp {
             updater: if cfg!(test) {
                 update_app::State::default()
             } else {
-                update_app::State::new(prefs.auto_updates(), prefs.update_channel())
+                update_app::State::new(
+                    prefs.auto_updates(),
+                    prefs.update_channel(),
+                    prefs.update_check_hours(),
+                )
             },
             playing: None,
             playback_pending: None,

@@ -52,6 +52,10 @@ pub(super) struct State {
     next_check: Option<Instant>,
     automatic: bool,
     channel: updater::Channel,
+    /// Hours between automatic checks, one of `UPDATE_CHECK_CHOICES`.
+    every_hours: u16,
+    /// The last check that got an answer, for a new interval to count from.
+    checked_at: Option<Instant>,
     save_failed: bool,
     pub open: bool,
 }
@@ -63,7 +67,7 @@ impl Drop for State {
 }
 
 impl State {
-    pub fn new(automatic: bool, channel: updater::Channel) -> Self {
+    pub fn new(automatic: bool, channel: updater::Channel, every_hours: u16) -> Self {
         Self {
             phase: Phase::Idle,
             release: None,
@@ -72,6 +76,8 @@ impl State {
             canceled: None,
             automatic,
             channel,
+            every_hours,
+            checked_at: None,
             // The first check runs as soon as the app opens.
             next_check: automatic.then(Instant::now),
             save_failed: false,
@@ -164,12 +170,16 @@ impl State {
                 }
                 Event::Checked(result) => {
                     self.receiver = None;
+                    if result.is_ok() {
+                        self.checked_at = Some(Instant::now());
+                    }
+                    // A failed check is tried again within half an hour.
                     self.next_check = self.automatic.then(|| {
                         Instant::now()
                             + if result.is_ok() {
-                                Duration::from_secs(6 * 3600)
+                                self.interval()
                             } else {
-                                Duration::from_secs(1800)
+                                self.interval().min(Duration::from_secs(1800))
                             }
                     });
                     match result {
@@ -215,6 +225,11 @@ impl State {
             self.check(target);
         }
         quit
+    }
+
+    fn interval(&self) -> Duration {
+        // `State::default` leaves it 0; never check in a loop.
+        Duration::from_secs(u64::from(self.every_hours.max(1)) * 3600)
     }
 
     pub fn next_check_in(&self) -> Option<Duration> {
@@ -350,6 +365,7 @@ impl State {
                 .automatic
                 .then(|| Instant::now() + Duration::from_secs(10));
         }
+        self.interval_setting(ui, language);
         self.channel_setting(ui, language, target);
         if self.save_failed {
             ui.colored_label(
@@ -376,6 +392,51 @@ impl State {
             .clicked()
         {
             self.check(target);
+        }
+    }
+
+    /// How often the automatic check runs. A new interval counts from the
+    /// last answered check, so a shorter one may check at once.
+    fn interval_setting(&mut self, ui: &mut egui::Ui, language: Language) {
+        let name = |hours: u16| match (hours, language) {
+            (1, Language::Russian) => "Каждый час".to_owned(),
+            (1, Language::English) => "Every hour".to_owned(),
+            (24, Language::Russian) => "Раз в день".to_owned(),
+            (24, Language::English) => "Once a day".to_owned(),
+            (3, Language::Russian) => "Каждые 3 часа".to_owned(),
+            (hours, Language::Russian) => format!("Каждые {hours} часов"),
+            (hours, Language::English) => format!("Every {hours} hours"),
+        };
+        ui.label(language.text("Проверять обновления", "Check for updates"));
+        let previous = self.every_hours;
+        ui.add_enabled_ui(self.automatic, |ui| {
+            egui::ComboBox::from_id_salt("settings-update-interval")
+                .width(200.0)
+                .selected_text(name(self.every_hours))
+                .show_ui(ui, |ui| {
+                    for hours in crate::preferences::UPDATE_CHECK_CHOICES {
+                        ui.selectable_value(&mut self.every_hours, hours, name(hours));
+                    }
+                });
+        });
+        if self.every_hours != previous {
+            crate::diagnostics::event(
+                "settings",
+                &format!("update check hours={}", self.every_hours),
+            );
+            self.save_failed = if cfg!(test) {
+                false
+            } else {
+                crate::preferences::save_update_check_hours(self.every_hours).is_err()
+            };
+            if self.next_check.is_some() {
+                let now = Instant::now();
+                self.next_check = Some(
+                    self.checked_at
+                        .map_or(now, |at| at + self.interval())
+                        .max(now),
+                );
+            }
         }
     }
 
