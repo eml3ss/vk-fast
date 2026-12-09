@@ -71,12 +71,12 @@ pub(super) fn keep_known_album(track: &mut Track, known: Option<&AlbumRef>) {
     if (album.owner_id, album.id) != (known.owner_id, known.id) {
         return;
     }
-    let title = crate::model::clean_album_title(&known.title);
+    let title = known.title.trim();
     if (album.title.trim().is_empty() || unnamed(&album.title))
         && !title.is_empty()
         && !unnamed(title)
     {
-        album.title = title.to_owned();
+        album.title.clone_from(&known.title);
     }
     if album.cover_url.is_none() {
         album.cover_url.clone_from(&known.cover_url);
@@ -91,21 +91,12 @@ impl State {
     /// Names saved by an earlier run; fresher ones learned meanwhile win.
     pub(super) fn restore(&mut self, saved: crate::screen_cache::AlbumNames) {
         for (owner, id, title) in saved {
-            let cleaned = crate::model::clean_album_title(&title);
-            if cleaned.is_empty() || unnamed(cleaned) {
-                continue;
-            }
-            if cleaned != title {
-                self.unsaved = true;
-            }
-            self.names
-                .entry((owner, id))
-                .or_insert_with(|| cleaned.to_owned());
+            self.names.entry((owner, id)).or_insert(title);
         }
     }
 
     fn learn(&mut self, key: AlbumKey, title: &str) {
-        let title = crate::model::clean_album_title(title);
+        let title = title.trim();
         if title.is_empty() || unnamed(title) {
             return;
         }
@@ -123,7 +114,7 @@ impl State {
         if let Some(name) = self.names.get(&key) {
             return Some(name.clone());
         }
-        let raw = crate::model::clean_album_title(&album.title);
+        let raw = album.title.trim();
         if raw.is_empty() {
             if !self.attempted.contains(&track.key()) {
                 self.wanted.push(track.key());

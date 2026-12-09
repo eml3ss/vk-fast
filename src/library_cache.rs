@@ -367,7 +367,7 @@ fn storable(track: &Track) -> Option<Track> {
             .as_ref()
             .filter(|album| album.id != 0 && album.owner_id != 0)
             .map(|album| AlbumRef {
-                title: crate::model::clean_album_title(&clean_text(&album.title)).to_owned(),
+                title: clean_text(&album.title),
                 cover_url: album
                     .cover_url
                     .clone()
