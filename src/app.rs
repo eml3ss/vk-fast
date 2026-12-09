@@ -1099,6 +1099,8 @@ const SETTINGS_EDGE: f32 = 18.0;
 
 /// The same broadcast status is not sent again within this time.
 const BROADCAST_REPEAT: Duration = Duration::from_secs(20 * 60);
+/// Wait briefly before updating the VK status so rapid track skips send one call.
+const BROADCAST_DEBOUNCE: Duration = Duration::from_secs(2);
 
 /// Where a background resolve hands over its track's audio.
 type ResolveReceiver = Receiver<Result<ResolvedTrack, UiError>>;
@@ -1776,6 +1778,8 @@ pub struct MusicApp {
     /// The status last sent and when: a track that starts again (a retry,
     /// a reload after an error, a replay) is not sent again soon after.
     broadcast_sent: Option<(Option<(i64, i64)>, Instant)>,
+    /// Debounced status update waiting for rapid track skipping to settle.
+    broadcast_pending: Option<(Option<(i64, i64)>, Instant)>,
     window_reopen: bool,
     /// Outer widths of the navigation and the lyrics/queue panels, as the
     /// user last dragged them. Saved with the window geometry.
@@ -2354,6 +2358,7 @@ impl MusicApp {
             broadcast: prefs.broadcast(),
             broadcast_save_failed: false,
             broadcast_sent: None,
+            broadcast_pending: None,
             window_reopen: false,
             panel_widths: DEFAULT_PANEL_WIDTHS,
             ui_context: ctx.clone(),
@@ -2641,6 +2646,8 @@ impl MusicApp {
         self.mix_tuning = None;
         self.dislike_request = None;
         self.disliked.clear();
+        self.broadcast_sent = None;
+        self.broadcast_pending = None;
         self.mix_settings.close();
         self.recommendations.close();
         self.pending = None; // Discard any late response from the previous session.
@@ -3740,6 +3747,26 @@ impl MusicApp {
         self.advance_track(ctx, false);
     }
 
+    fn schedule_broadcast(&mut self, ctx: &egui::Context, key: Option<(i64, i64)>) {
+        self.broadcast_pending = Some((key, Instant::now() + BROADCAST_DEBOUNCE));
+        ctx.request_repaint_after(BROADCAST_DEBOUNCE);
+    }
+
+    fn poll_broadcast(&mut self, ctx: &egui::Context) {
+        let Some((key, due)) = self.broadcast_pending else {
+            return;
+        };
+        let now = Instant::now();
+        if now < due {
+            ctx.request_repaint_after(due - now);
+            return;
+        }
+        self.broadcast_pending = None;
+        if self.broadcast {
+            self.send_broadcast(key);
+        }
+    }
+
     /// Set or clear the account's "now playing" status. Fire and forget: a
     /// failure leaves the status as it was and never stops playback.
     fn send_broadcast(&mut self, key: Option<(i64, i64)>) {
@@ -3949,7 +3976,8 @@ impl MusicApp {
                         self.save_recent(ctx);
                         if self.broadcast {
                             let key = resolved.track.key();
-                            self.send_broadcast(
+                            self.schedule_broadcast(
+                                ctx,
                                 Some(key).filter(|key| !crate::local_music::is_local_key(*key)),
                             );
                         }
@@ -13391,6 +13419,7 @@ impl MusicApp {
             "Show what I listen to on my page",
         );
         if theme::switch(ui, &mut self.broadcast, label).changed() {
+            self.broadcast_pending = None;
             self.broadcast_save_failed =
                 !cfg!(test) && preferences::save_broadcast(self.broadcast).is_err();
             let key = self
@@ -15130,6 +15159,7 @@ impl MusicApp {
         self.poll_playlist_create(ctx);
         self.poll_audio_upload(ctx);
         self.poll_playlist_actions(ctx);
+        self.poll_broadcast(ctx);
         if self.library_refresh_due && self.pending.is_none() {
             self.library_refresh_due = false;
             self.load_page(ctx, true);
@@ -16026,6 +16056,7 @@ mod tests {
             broadcast: false,
             broadcast_save_failed: false,
             broadcast_sent: None,
+            broadcast_pending: None,
             window_reopen: false,
             panel_widths: DEFAULT_PANEL_WIDTHS,
             ui_context: ctx.clone(),
@@ -17392,6 +17423,22 @@ mod tests {
             Some((1, 8)),
             now + BROADCAST_REPEAT + Duration::from_secs(700)
         ));
+        // Rapid track skips collapse into a single debounced update.
+        app.broadcast = true;
+        app.schedule_broadcast(&ctx, Some((1, 10)));
+        app.schedule_broadcast(&ctx, Some((1, 11)));
+        app.schedule_broadcast(&ctx, Some((1, 12)));
+        assert_eq!(
+            app.broadcast_pending.map(|(key, _)| key),
+            Some(Some((1, 12)))
+        );
+        // Before the debounce expires, it stays queued; once due, it fires once.
+        app.poll_broadcast(&ctx);
+        assert!(app.broadcast_pending.is_some());
+        app.broadcast_pending = Some((Some((1, 12)), Instant::now() - Duration::from_millis(1)));
+        app.poll_broadcast(&ctx);
+        assert!(app.broadcast_pending.is_none());
+        assert_eq!(app.broadcast_sent.map(|(key, _)| key), Some(Some((1, 12))));
     }
 
     #[test]

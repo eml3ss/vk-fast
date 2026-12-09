@@ -29,6 +29,12 @@ const BACKGROUND_GAP: Duration = Duration::from_millis(1200);
 const BACKGROUND_YIELD: Duration = Duration::from_millis(600);
 /// How often a request standing aside for an urgent one looks again.
 const URGENT_YIELD: Duration = Duration::from_millis(10);
+/// Pause applied after VK answers "too many requests per second" (code 6).
+const COOLDOWN_PAUSE: Duration = Duration::from_millis(1500);
+/// Maximum random jitter added to background waits so fills do not fire like a clock.
+const BACKGROUND_JITTER_MS: u64 = 450;
+/// Maximum random jitter added when a foreground request had to queue.
+const FOREGROUND_JITTER_MS: u64 = 80;
 
 #[derive(Default)]
 struct Pacer {
@@ -36,8 +42,12 @@ struct Pacer {
     recent: VecDeque<Instant>,
     last_foreground: Option<Instant>,
     last_background: Option<Instant>,
+    /// Cooldown requested after VK reported rate-limiting (error code 6).
+    cooldown_until: Option<Instant>,
     /// Urgent requests waiting for their slot.
     urgent_waiting: usize,
+    /// Non-cryptographic PRNG state for pacing jitter.
+    rng: u64,
 }
 
 /// How a request stands in line.
@@ -78,11 +88,42 @@ impl Pacer {
                 at = at.max(last + BACKGROUND_YIELD);
             }
         }
+        if let Some(cooldown) = self.cooldown_until
+            && cooldown > now
+        {
+            at = at.max(cooldown);
+        }
         // Everything else stands aside while an urgent request waits.
         if kind != Kind::Urgent && self.urgent_waiting > 0 {
             at = at.max(now + URGENT_YIELD);
         }
         at.max(now)
+    }
+
+    fn cool_down(&mut self, now: Instant) {
+        let until = now + COOLDOWN_PAUSE;
+        self.cooldown_until = Some(self.cooldown_until.map_or(until, |prev| prev.max(until)));
+    }
+
+    fn jitter(&mut self, max_ms: u64) -> Duration {
+        if max_ms == 0 {
+            return Duration::ZERO;
+        }
+        if self.rng == 0 {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0x9e37_79b9_7f4a_7c15, |d| d.as_nanos() as u64);
+            self.rng = nanos ^ 0x517c_c1b7_2722_0a95;
+            if self.rng == 0 {
+                self.rng = 1;
+            }
+        }
+        let mut x = self.rng;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.rng = x;
+        Duration::from_millis(x % (max_ms + 1))
     }
 
     fn start(&mut self, now: Instant, kind: Kind) {
@@ -119,6 +160,19 @@ pub fn urgent<R>(work: impl FnOnce() -> R) -> R {
     result
 }
 
+/// Gently slows down all queued VK requests after VK answers error code 6
+/// ("too many requests per second").
+pub fn cool_down() {
+    if cfg!(test) {
+        return;
+    }
+    if let Ok(mut guard) = PACER.lock() {
+        guard
+            .get_or_insert_with(Pacer::default)
+            .cool_down(Instant::now());
+    }
+}
+
 /// Waits until a request to VK may start, then counts it.
 pub fn wait() {
     // Tests talk to local fixtures, not VK.
@@ -134,12 +188,25 @@ pub fn wait() {
     };
     let mut waited = Duration::ZERO;
     let mut queued = false;
+    let mut extra_jitter = None;
     loop {
         let now = Instant::now();
         let at = {
             let Ok(mut guard) = PACER.lock() else { return };
             let pacer = guard.get_or_insert_with(Pacer::default);
-            let at = pacer.earliest(now, kind);
+            let mut at = pacer.earliest(now, kind);
+            if at > now || (kind == Kind::Background && extra_jitter.is_none()) {
+                let jitter = *extra_jitter.get_or_insert_with(|| match kind {
+                    Kind::Background => pacer.jitter(BACKGROUND_JITTER_MS),
+                    Kind::Foreground => pacer.jitter(FOREGROUND_JITTER_MS),
+                    Kind::Urgent => Duration::ZERO,
+                });
+                if at > now {
+                    at += jitter;
+                } else if kind == Kind::Background && !jitter.is_zero() {
+                    at = now + jitter;
+                }
+            }
             if at <= now {
                 if queued {
                     pacer.urgent_waiting -= 1;
@@ -240,5 +307,27 @@ mod tests {
         let inside = background(|| BACKGROUND.with(Cell::get));
         assert!(inside);
         assert!(!BACKGROUND.with(Cell::get));
+    }
+
+    #[test]
+    fn cooldown_holds_subsequent_requests_and_jitter_stays_within_bounds() {
+        let mut pacer = Pacer::default();
+        let t0 = Instant::now();
+        pacer.cool_down(t0);
+        assert_eq!(pacer.earliest(t0, Kind::Foreground), t0 + COOLDOWN_PAUSE);
+        assert_eq!(pacer.earliest(t0, Kind::Background), t0 + COOLDOWN_PAUSE);
+        assert_eq!(pacer.earliest(t0, Kind::Urgent), t0 + COOLDOWN_PAUSE);
+        assert_eq!(
+            pacer.earliest(t0 + COOLDOWN_PAUSE, Kind::Foreground),
+            t0 + COOLDOWN_PAUSE
+        );
+        for _ in 0..64 {
+            assert!(
+                pacer.jitter(BACKGROUND_JITTER_MS) <= Duration::from_millis(BACKGROUND_JITTER_MS)
+            );
+            assert!(
+                pacer.jitter(FOREGROUND_JITTER_MS) <= Duration::from_millis(FOREGROUND_JITTER_MS)
+            );
+        }
     }
 }

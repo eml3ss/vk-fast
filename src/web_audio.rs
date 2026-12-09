@@ -602,6 +602,9 @@ struct State {
     cursor: Option<Cursor>,
     streams: HashMap<(i64, i64), StreamInfo>,
     mix: Option<MixSession>,
+    /// API host reported by the viewer page; reused when renewing `web_token`
+    /// directly via `login.vk.*` so token refresh does not re-scrape `/feed`.
+    api_host: Option<&'static str>,
     followed_playlists: playlist_follow::FollowState,
     followed_artists: artist_follow::FollowState,
     /// Tracks VK was already asked for a cover and gave none: not asked
@@ -1134,7 +1137,12 @@ impl WebAudioClient {
 
     /// Keep what VK's Set-Cookie answers change, as a browser does: VK
     /// renews its session cookies, and old values stop working.
+    /// Ignore non-2xx responses (such as redirects to `/challenge.html`) so
+    /// anti-bot/WAF responses never poison the stored cookie jar.
     fn absorb_set_cookies(&self, response: &Response) {
+        if !response.status().is_success() {
+            return;
+        }
         let Some(host) = response.url().host_str() else {
             return;
         };
@@ -1144,7 +1152,7 @@ impl WebAudioClient {
             .iter()
             .filter_map(|value| value.to_str().ok())
             .collect();
-        self.renew_cookies(host, response.status().is_success(), &headers);
+        self.renew_cookies(host, true, &headers);
     }
 
     fn renew_cookies(&self, host: &str, answered: bool, headers: &[&str]) {
@@ -1179,17 +1187,82 @@ impl WebAudioClient {
         if expected_id <= 0 {
             return Err(WebAudioError::WrongAccount);
         }
-        let profile = self.fetch_viewer()?;
+        let html = self.fetch_viewer_html()?;
+        let profile = profile_from_html(&html)?;
         if profile.id != expected_id {
             return Err(WebAudioError::WrongAccount);
         }
-        self.accept_profile(profile.id)
+        let (api_host, mix) = viewer_mix_session(&html, profile.id);
+        self.accept_profile(profile.id)?;
+        self.seed_viewer_session(profile.id, api_host, mix);
+        Ok(())
     }
 
     /// Recheck the viewer during a library refresh without discarding the
     /// current radio, prefetched audio, or another view's stream credentials.
     pub fn refresh_profile(&self, expected_owner: i64) -> Result<Profile, WebAudioError> {
-        let profile = self.refresh_profile_request(expected_owner, || self.fetch_viewer())?;
+        // When already verified for this account, refresh profile metadata via
+        // the web API (`users.get`) instead of re-fetching `/feed` on every
+        // manual refresh click. Fall back to `/feed` only if the token/session
+        // actually fails verification.
+        let already_verified = expected_owner > 0
+            && self
+                .state
+                .lock()
+                .is_ok_and(|state| state.verified_owner == Some(expected_owner));
+        if already_verified {
+            let canceled = AtomicBool::new(false);
+            if let Ok(generation) = self.home_owner(expected_owner, &canceled) {
+                match self.detail_request(
+                    expected_owner,
+                    generation,
+                    "users.get",
+                    vec![
+                        ("user_ids", expected_owner.to_string()),
+                        ("fields", "photo_200".into()),
+                    ],
+                    &canceled,
+                ) {
+                    Ok(value) => {
+                        let mut profile = Profile {
+                            id: expected_owner,
+                            first_name: String::new(),
+                            last_name: String::new(),
+                            avatar_url: None,
+                        };
+                        if let Some(fresh) = value
+                            .as_array()
+                            .or_else(|| value.get("response").and_then(Value::as_array))
+                            .into_iter()
+                            .flatten()
+                            .find_map(|user| profile_from_user(user, expected_owner))
+                        {
+                            profile.merge_metadata(&fresh);
+                        }
+                        return Ok(profile);
+                    }
+                    Err(
+                        error @ (WebAudioError::WrongAccount
+                        | WebAudioError::Unverified
+                        | WebAudioError::Canceled
+                        | WebAudioError::Temporary
+                        | WebAudioError::Network
+                        | WebAudioError::Timeout),
+                    ) => return Err(error),
+                    Err(_) => {}
+                }
+            }
+        }
+        let mut seeded = None;
+        let profile = self.refresh_profile_request(expected_owner, || {
+            let html = self.fetch_viewer_html()?;
+            let profile = profile_from_html(&html)?;
+            seeded = Some(viewer_mix_session(&html, profile.id));
+            Ok(profile)
+        })?;
+        if let Some((api_host, mix)) = seeded {
+            self.seed_viewer_session(profile.id, api_host, mix);
+        }
         if profile.has_name() {
             return Ok(profile);
         }
@@ -1198,6 +1271,31 @@ impl WebAudioClient {
         self.profile_metadata_request(profile, generation, &canceled, |method, params| {
             self.detail_request(expected_owner, generation, method, params, &canceled)
         })
+    }
+
+    /// Saves `api_host` and any fresh `webToken` already present in the `/feed`
+    /// HTML we just downloaded, avoiding an immediate second `GET /feed`.
+    fn seed_viewer_session(
+        &self,
+        owner: i64,
+        api_host: Option<&'static str>,
+        mix: Option<MixSession>,
+    ) {
+        if let Ok(mut state) = self.state.lock()
+            && state.verified_owner == Some(owner)
+        {
+            if let Some(host) = api_host {
+                state.api_host = Some(host);
+            }
+            if let Some(session) = mix
+                && state
+                    .mix
+                    .as_ref()
+                    .is_none_or(|existing| existing.expires <= now() + 60)
+            {
+                state.mix = Some(session);
+            }
+        }
     }
 
     fn profile_metadata_request(
@@ -1251,6 +1349,7 @@ impl WebAudioClient {
             state.cursor = None;
             state.streams.clear();
             state.mix = None;
+            state.api_host = None;
         };
         let (generation, previous_owner) = {
             let mut state = self.state.lock().map_err(|_| WebAudioError::Unverified)?;
@@ -1323,6 +1422,7 @@ impl WebAudioClient {
                         state.cursor = None;
                         state.streams.clear();
                         state.mix = None;
+                        state.api_host = None;
                     }
                     state.verified_owner == Some(owner)
                 });
@@ -1350,6 +1450,7 @@ impl WebAudioClient {
         state.cursor = None;
         state.streams.clear();
         state.mix = None;
+        state.api_host = None;
         Ok(())
     }
 
@@ -1363,6 +1464,7 @@ impl WebAudioClient {
         state.cursor = None;
         state.streams.clear();
         state.mix = None;
+        state.api_host = None;
         Ok(())
     }
 
@@ -1458,35 +1560,40 @@ impl WebAudioClient {
                 _ => return Err(WebAudioError::Expired),
             };
             let answer = fetch(&url, cookie_header(&cookies, host, url.path())?)?;
-            let (ViewerAnswer::Redirect(_, set) | ViewerAnswer::Page(_, set)) = &answer;
-            for header in set {
-                apply_set_cookie(&mut cookies, self.host, host, header, true, now());
-                renewal.push((host, header.clone()));
-            }
-            let location = match answer {
-                ViewerAnswer::Page(html, _) => {
+            match answer {
+                ViewerAnswer::Page(html, set) => {
+                    for header in &set {
+                        apply_set_cookie(&mut cookies, self.host, host, header, true, now());
+                        renewal.push((host, header.clone()));
+                    }
                     clear_challenge();
                     return Ok((html, renewal, renewing));
                 }
-                ViewerAnswer::Redirect(location, _) => location.ok_or(WebAudioError::Expired)?,
-            };
-            let target = url.join(&location).map_err(|_| WebAudioError::Expired)?;
-            if is_challenge(&target, self.host) {
-                note_challenge();
-                return Err(WebAudioError::Temporary);
+                ViewerAnswer::Redirect(location, set) => {
+                    let location = location.ok_or(WebAudioError::Expired)?;
+                    let target = url.join(&location).map_err(|_| WebAudioError::Expired)?;
+                    if is_challenge(&target, self.host) {
+                        note_challenge();
+                        return Err(WebAudioError::Temporary);
+                    }
+                    if target.scheme() != "https"
+                        || !target
+                            .host_str()
+                            .is_some_and(|host| host == self.host || host == login)
+                        || target.port_or_known_default() != Some(443)
+                        || !target.username().is_empty()
+                        || target.password().is_some()
+                    {
+                        return Err(WebAudioError::Expired);
+                    }
+                    for header in &set {
+                        apply_set_cookie(&mut cookies, self.host, host, header, true, now());
+                        renewal.push((host, header.clone()));
+                    }
+                    renewing |= target.host_str() == Some(login);
+                    url = target;
+                }
             }
-            if target.scheme() != "https"
-                || !target
-                    .host_str()
-                    .is_some_and(|host| host == self.host || host == login)
-                || target.port_or_known_default() != Some(443)
-                || !target.username().is_empty()
-                || target.password().is_some()
-            {
-                return Err(WebAudioError::Expired);
-            }
-            renewing |= target.host_str() == Some(login);
-            url = target;
         }
         Err(WebAudioError::Expired)
     }
@@ -1746,14 +1853,15 @@ impl WebAudioClient {
             .header(COOKIE, self.cookie_header(self.host, "/al_audio.php")?)
             .header(ORIGIN, format!("https://{}", self.host))
             .header(REFERER, format!("https://{}/audios{}", self.host, owner_id))
+            .header("x-requested-with", "XMLHttpRequest")
             .form(&params)
             .fetch(crate::chrome_http::FetchSite::SameOrigin)
             .send_vk(&act_of(&params))
             .map_err(network)?;
-        self.absorb_set_cookies(&response);
         if response.status().is_redirection() {
             return Err(redirect_error(&response, self.host));
         }
+        self.absorb_set_cookies(&response);
         parse_page(&body(response)?)
     }
 
@@ -3785,7 +3893,9 @@ impl WebAudioClient {
                     .fetch(crate::chrome_http::FetchSite::SameSite)
                     .send_vk(&format!("api {method}"))
                     .map_err(network)?;
-                detail_response(&token_body(response)?)
+                let value = detail_response(&token_body(response)?)?;
+                clear_challenge();
+                Ok(value)
             },
         )
     }
@@ -3853,6 +3963,7 @@ impl WebAudioClient {
             let mut pause = Duration::from_millis(350);
             while result == Err(WebAudioError::Temporary)
                 && detail_method_is_readonly(method)
+                && vk_hold_left().is_none()
                 && pause <= Duration::from_millis(1400)
             {
                 let until = Instant::now() + pause;
@@ -3896,38 +4007,39 @@ impl WebAudioClient {
         owner: i64,
         canceled: &AtomicBool,
     ) -> Result<MixSession, WebAudioError> {
-        if canceled.load(Ordering::Acquire) {
-            return Err(WebAudioError::Canceled);
-        }
-        // Token metadata is read only from the app's own authenticated official
-        // page, after checking that page's independent global viewer identity.
-        let html = self.fetch_viewer_html()?;
-        let viewer = viewer_record(&html).ok_or(WebAudioError::Unverified)?;
-        if viewer.id != owner {
-            return Err(WebAudioError::WrongAccount);
-        }
-        // A verified feed can expose only vk.id, without a full vk object.
-        // This public API host is also specified in VK's current first-party
-        // audio page; missing optional page metadata must not block the
-        // official token endpoint, whose returned user_id binds the account.
-        let api_host = viewer
-            .object
-            .and_then(|object| mix_api_host(object).ok())
+        let known_api_host = self
+            .state
+            .lock()
+            .ok()
+            .and_then(|state| state.api_host)
             .unwrap_or("web.api.vk.ru");
+        let session = fetch_mix_session_with(
+            owner,
+            known_api_host,
+            canceled,
+            |api_host| self.fetch_login_web_token(owner, api_host, canceled),
+            || self.fetch_viewer_html(),
+        )?;
+        if let Ok(mut state) = self.state.lock()
+            && state.verified_owner == Some(owner)
+        {
+            state.api_host = Some(session.api_host);
+        }
+        Ok(session)
+    }
+
+    /// Renews the short-lived web API token directly through `login.vk.*`
+    /// without re-scraping `GET /feed`, matching how a live browser tab
+    /// refreshes expired `webToken` credentials.
+    fn fetch_login_web_token(
+        &self,
+        owner: i64,
+        api_host: &'static str,
+        canceled: &AtomicBool,
+    ) -> Result<MixSession, WebAudioError> {
         if canceled.load(Ordering::Acquire) {
             return Err(WebAudioError::Canceled);
         }
-        if let Some(token) = viewer
-            .object
-            .and_then(|object| js_object_field(object, "webToken").ok().flatten())
-            && let Ok(mut session) = mix_page_token(token, owner, false)
-        {
-            session.api_host = api_host;
-            return Ok(session);
-        }
-        // The official browser uses this endpoint when the page has no BFF
-        // token. Only domain-scoped VK cookies reach the explicit VK login host;
-        // host-only cookies remain confined to their original host.
         let login_host = login_host(self.host);
         let response = self
             .http
@@ -3939,10 +4051,13 @@ impl WebAudioClient {
             .fetch(crate::chrome_http::FetchSite::SameSite)
             .send_vk("web_token")
             .map_err(network)?;
-        self.absorb_set_cookies(&response);
         if response.status().is_redirection() {
-            return Err(WebAudioError::TokenExpired);
+            return Err(match redirect_error(&response, self.host) {
+                WebAudioError::Temporary => WebAudioError::Temporary,
+                _ => WebAudioError::TokenExpired,
+            });
         }
+        self.absorb_set_cookies(&response);
         let text = token_body(response)?;
         if canceled.load(Ordering::Acquire) {
             return Err(WebAudioError::Canceled);
@@ -3952,6 +4067,7 @@ impl WebAudioClient {
             other => other,
         })?;
         session.api_host = api_host;
+        clear_challenge();
         Ok(session)
     }
 
@@ -4046,14 +4162,15 @@ impl WebAudioClient {
             .header(COOKIE, self.cookie_header(self.host, "/al_audio.php")?)
             .header(ORIGIN, format!("https://{}", self.host))
             .header(REFERER, format!("https://{}/audios{}", self.host, owner))
+            .header("x-requested-with", "XMLHttpRequest")
             .form(&params)
             .fetch(crate::chrome_http::FetchSite::SameOrigin)
             .send_vk(&act_of(&params))
             .map_err(network)?;
-        self.absorb_set_cookies(&response);
         if response.status().is_redirection() {
             return Err(redirect_error(&response, self.host));
         }
+        self.absorb_set_cookies(&response);
         let text = body(response)?;
         if canceled.load(Ordering::Acquire) {
             return Err(WebAudioError::Canceled);
@@ -4228,6 +4345,7 @@ impl WebAudioClient {
             .header(COOKIE, self.cookie_header(self.host, "/al_audio.php")?)
             .header(ORIGIN, format!("https://{}", self.host))
             .header(REFERER, format!("https://{}/audios{}", self.host, owner))
+            .header("x-requested-with", "XMLHttpRequest")
             .form(&[
                 ("act", "reload_audios"),
                 ("al", "1"),
@@ -4236,10 +4354,10 @@ impl WebAudioClient {
             .fetch(crate::chrome_http::FetchSite::SameOrigin)
             .send_vk("al_audio reload_audios")
             .map_err(network)?;
-        self.absorb_set_cookies(&response);
         if response.status().is_redirection() {
             return Err(redirect_error(&response, self.host));
         }
+        self.absorb_set_cookies(&response);
         let row = parse_reload_row(&body(response)?, key)?;
         lookup.check()?;
         self.commit_reload_metadata(owner, generation, key, &row)
@@ -4311,14 +4429,15 @@ impl WebAudioClient {
             .header(COOKIE, self.cookie_header(self.host, "/al_audio.php")?)
             .header(ORIGIN, format!("https://{}", self.host))
             .header(REFERER, format!("https://{}/audios{}", self.host, viewer))
+            .header("x-requested-with", "XMLHttpRequest")
             .form(&[("act", "reload_audio"), ("al", "1"), ("ids", ids.as_str())])
             .fetch(crate::chrome_http::FetchSite::SameOrigin)
             .send_vk("al_audio reload_audio")
             .map_err(network)?;
-        self.absorb_set_cookies(&response);
         if response.status().is_redirection() {
             return Err(redirect_error(&response, self.host));
         }
+        self.absorb_set_cookies(&response);
         let text = body(response)?;
         parse_reload(&text, key, viewer)
     }
@@ -4763,8 +4882,17 @@ fn detail_response(text: &str) -> Result<Value, WebAudioError> {
         log_api_error(error);
         return Err(match error.get("error_code").and_then(number) {
             Some(5 | 27 | 28) => WebAudioError::TokenExpired,
-            // "Too many requests per second": a pause, not a refusal.
-            Some(6) => WebAudioError::Temporary,
+            // "Too many requests per second": slow down pacer and pause briefly.
+            Some(6) => {
+                crate::vk_pace::cool_down();
+                WebAudioError::Temporary
+            }
+            // Flood control (9), captcha (14), rate limit reached (29): pause
+            // VK traffic before background loops escalate it to `/challenge.html`.
+            Some(9 | 14 | 29) => {
+                note_challenge();
+                WebAudioError::Temporary
+            }
             _ => WebAudioError::Rejected,
         });
     }
@@ -5579,6 +5707,75 @@ fn mix_token_valid(token: &str) -> bool {
         && token
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"_-.".contains(&byte))
+}
+
+fn viewer_mix_session(html: &str, owner: i64) -> (Option<&'static str>, Option<MixSession>) {
+    let Some(viewer) = viewer_record(html) else {
+        return (None, None);
+    };
+    if viewer.id != owner {
+        return (None, None);
+    }
+    let api_host = viewer
+        .object
+        .and_then(|object| mix_api_host(object).ok())
+        .unwrap_or("web.api.vk.ru");
+    let session = viewer
+        .object
+        .and_then(|object| js_object_field(object, "webToken").ok().flatten())
+        .and_then(|token| mix_page_token(token, owner, false).ok())
+        .map(|mut session| {
+            session.api_host = api_host;
+            session
+        });
+    (Some(api_host), session)
+}
+
+/// Obtains a fresh web API token: tries `login.vk.*` (`?act=web_token`) first
+/// so routine 15-minute token renewals never re-scrape `GET /feed`, and falls
+/// back to `/feed` only when the login host cannot issue a token directly.
+fn fetch_mix_session_with(
+    owner: i64,
+    known_api_host: &'static str,
+    canceled: &AtomicBool,
+    mut try_login_token: impl FnMut(&'static str) -> Result<MixSession, WebAudioError>,
+    fetch_viewer_page: impl FnOnce() -> Result<Zeroizing<String>, WebAudioError>,
+) -> Result<MixSession, WebAudioError> {
+    if canceled.load(Ordering::Acquire) {
+        return Err(WebAudioError::Canceled);
+    }
+    match try_login_token(known_api_host) {
+        Ok(session) => return Ok(session),
+        Err(
+            error @ (WebAudioError::Canceled
+            | WebAudioError::WrongAccount
+            | WebAudioError::Temporary
+            | WebAudioError::Network
+            | WebAudioError::Timeout),
+        ) => return Err(error),
+        Err(_) => {}
+    }
+    let html = fetch_viewer_page()?;
+    let viewer = viewer_record(&html).ok_or(WebAudioError::Unverified)?;
+    if viewer.id != owner {
+        return Err(WebAudioError::WrongAccount);
+    }
+    let api_host = viewer
+        .object
+        .and_then(|object| mix_api_host(object).ok())
+        .unwrap_or(known_api_host);
+    if canceled.load(Ordering::Acquire) {
+        return Err(WebAudioError::Canceled);
+    }
+    if let Some(token) = viewer
+        .object
+        .and_then(|object| js_object_field(object, "webToken").ok().flatten())
+        && let Ok(mut session) = mix_page_token(token, owner, false)
+    {
+        session.api_host = api_host;
+        return Ok(session);
+    }
+    try_login_token(api_host)
 }
 
 fn mix_page_token(
@@ -10022,6 +10219,124 @@ mod track_mix_tests {
         });
         assert!(passed.is_ok());
         assert_eq!(vk_hold_left(), None);
+    }
+
+    #[test]
+    fn token_refresh_uses_login_web_token_before_touching_feed_and_respects_holds() {
+        let canceled = AtomicBool::new(false);
+        let session = MixSession {
+            token: Zeroizing::new("fresh-login-token".into()),
+            expires: now() + 900,
+            api_host: "web.api.vk.ru",
+            previous_batch: Vec::new(),
+            previous_source: MixSource::Personal,
+        };
+        // Direct login.vk.* renewal succeeds: GET /feed is never touched.
+        let renewed = fetch_mix_session_with(
+            42,
+            "web.api.vk.ru",
+            &canceled,
+            |_| Ok(session.clone()),
+            || panic!("GET /feed must not be called when login web_token succeeds"),
+        )
+        .unwrap();
+        assert_eq!(renewed.token.as_str(), "fresh-login-token");
+
+        // During a hold or network error, do not fall back to hammering GET /feed.
+        for error in [
+            WebAudioError::Temporary,
+            WebAudioError::Network,
+            WebAudioError::Timeout,
+            WebAudioError::WrongAccount,
+        ] {
+            let result = fetch_mix_session_with(
+                42,
+                "web.api.vk.ru",
+                &canceled,
+                |_| Err(error.clone()),
+                || panic!("GET /feed must not run after {error:?}"),
+            );
+            assert_eq!(result.err(), Some(error));
+        }
+
+        // When login web_token returns TokenExpired (e.g. missing login cookie),
+        // fall back to /feed and pick up its embedded webToken.
+        let future = now() + 900;
+        let feed_html = format!(
+            r#"<script>var vk = {{id: 42, api_host: "web.api.vk.ru", webToken: {{"is_anonym":false,"user_id":42,"access_token":"page-token-12345","expires":{future}}}}};</script>"#
+        );
+        let fallback = fetch_mix_session_with(
+            42,
+            "web.api.vk.ru",
+            &canceled,
+            |_| Err(WebAudioError::TokenExpired),
+            || Ok(Zeroizing::new(feed_html.clone())),
+        )
+        .unwrap();
+        assert_eq!(fallback.token.as_str(), "page-token-12345");
+
+        // Seeding from the startup /feed HTML populates state.mix immediately.
+        let client = client();
+        client.accept_profile(42).unwrap();
+        let (api_host, mix) = viewer_mix_session(&feed_html, 42);
+        client.seed_viewer_session(42, api_host, mix);
+        let state = client.state.lock().unwrap();
+        assert_eq!(state.api_host, Some("web.api.vk.ru"));
+        assert_eq!(
+            state.mix.as_ref().unwrap().token.as_str(),
+            "page-token-12345"
+        );
+    }
+
+    #[test]
+    fn api_flood_and_captcha_codes_activate_vk_hold_and_stop_retries() {
+        for code in [9, 14, 29] {
+            hold_vk_for(None);
+            let payload = format!(r#"{{"error":{{"error_code":{code}}}}}"#);
+            assert_eq!(detail_response(&payload), Err(WebAudioError::Temporary));
+            assert!(
+                vk_hold_left().is_some(),
+                "error_code={code} must start vk hold"
+            );
+        }
+        // An active hold prevents detail_request_with from sleeping and retrying.
+        let client = client();
+        let generation = client.state.lock().unwrap().generation;
+        let mut calls = 0;
+        let result = client.detail_request_with(
+            42,
+            generation,
+            "audio.getById",
+            &AtomicBool::new(false),
+            || panic!("cached key stays valid"),
+            |_| {
+                calls += 1;
+                Err(WebAudioError::Temporary)
+            },
+        );
+        assert_eq!(result, Err(WebAudioError::Temporary));
+        assert_eq!(calls, 1, "active vk_hold must stop read retry loop");
+        hold_vk_for(None);
+    }
+
+    #[test]
+    fn challenge_redirect_never_commits_poison_cookies() {
+        let client = client();
+        hold_vk_for(None);
+        let result = client.viewer_html_with(|_, _| {
+            Ok(ViewerAnswer::Redirect(
+                Some("/challenge.html?hash429=synthetic".into()),
+                vec![Zeroizing::new("remixchk=botflag; Path=/; Secure".into())],
+            ))
+        });
+        assert!(matches!(result, Err(WebAudioError::Temporary)));
+        assert!(vk_hold_left().is_some());
+        let cookies = client.cookies.read().unwrap();
+        assert!(
+            !cookies.iter().any(|cookie| cookie.name == "remixchk"),
+            "challenge redirect cookie must not enter session jar"
+        );
+        hold_vk_for(None);
     }
 
     #[test]
