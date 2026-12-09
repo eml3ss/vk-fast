@@ -3729,7 +3729,8 @@ impl WebAudioClient {
         if returned.owner_id != reference.owner_id || returned.id != reference.id {
             return Err(WebAudioError::Format);
         }
-        let title = html_escape::decode_html_entities(returned.title.trim()).into_owned();
+        let decoded = html_escape::decode_html_entities(returned.title.trim());
+        let title = crate::model::clean_album_title(&decoded).to_owned();
         Ok((!title.is_empty() && !title.eq_ignore_ascii_case("unnamed")).then_some(title))
     }
 

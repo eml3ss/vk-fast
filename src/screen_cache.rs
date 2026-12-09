@@ -175,6 +175,12 @@ pub const MAX_ALBUM_NAMES: usize = 20_000;
 /// Read off the UI thread; malformed names are dropped one by one.
 pub fn load_album_names(account_id: i64) -> io::Result<Option<AlbumNames>> {
     Ok(load::<AlbumNames>(account_id, "albums")?.map(|mut names| {
+        for (_, _, title) in &mut names {
+            let cleaned = crate::model::clean_album_title(title);
+            if cleaned.len() != title.len() {
+                *title = cleaned.to_owned();
+            }
+        }
         names.retain(|(owner, id, title)| valid_album_name(*owner, *id, title));
         names.truncate(MAX_ALBUM_NAMES);
         names

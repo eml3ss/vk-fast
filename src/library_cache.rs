@@ -367,7 +367,7 @@ fn storable(track: &Track) -> Option<Track> {
             .as_ref()
             .filter(|album| album.id != 0 && album.owner_id != 0)
             .map(|album| AlbumRef {
-                title: clean_text(&album.title),
+                title: crate::model::clean_album_title(&clean_text(&album.title)).to_owned(),
                 cover_url: album
                     .cover_url
                     .clone()
@@ -636,7 +636,7 @@ pub(crate) fn decode_bounded(
                 album: track.album.map(|album| AlbumRef {
                     id: album.id,
                     owner_id: album.owner_id,
-                    title: album.title,
+                    title: crate::model::clean_album_title(&album.title).to_owned(),
                     access_key: None,
                     cover_url: album.cover_url.as_deref().and_then(stored_cover_url),
                 }),

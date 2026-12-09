@@ -278,6 +278,20 @@ fn append_artists(value: Option<&serde_json::Value>, artists: &mut Vec<ArtistRef
     }
 }
 
+/// Strips VK's PHP-serialized `(Array)` artifact appended to embedded album
+/// titles in track API responses (e.g. `"Two to Tango (Array)"` -> `"Two to Tango"`).
+pub fn clean_album_title(title: &str) -> &str {
+    let mut title = title.trim();
+    while let Some(stripped) = title.strip_suffix("(Array)") {
+        let trimmed = stripped.trim_end();
+        if trimmed.is_empty() {
+            break;
+        }
+        title = trimmed;
+    }
+    title
+}
+
 impl AlbumRef {
     pub(crate) fn from_value(value: &serde_json::Value) -> Option<Self> {
         let number = |key: &str| {
@@ -321,7 +335,7 @@ impl AlbumRef {
         Some(Self {
             id,
             owner_id,
-            title: title.trim().to_owned(),
+            title: clean_album_title(title).to_owned(),
             access_key,
             cover_url,
         })
@@ -724,7 +738,7 @@ impl Track {
     /// VK can label a single's release "Unnamed". Keep the underlying release
     /// identity and use the unversioned song title only for its presentation.
     pub fn display_album_title(&self) -> Option<&str> {
-        let title = self.album.as_ref()?.title.trim();
+        let title = clean_album_title(&self.album.as_ref()?.title);
         let title = if title.eq_ignore_ascii_case("unnamed") {
             self.title_parts().0.trim()
         } else {
@@ -1280,5 +1294,30 @@ mod tests {
         ] {
             assert!(valid_cover_url(url).is_none());
         }
+    }
+
+    #[test]
+    fn vk_php_array_suffix_is_stripped_from_album_titles_without_touching_real_names() {
+        assert_eq!(clean_album_title("Two to Tango (Array)"), "Two to Tango");
+        assert_eq!(clean_album_title("Красивое Зло (Array) "), "Красивое Зло");
+        assert_eq!(clean_album_title("Otogi (Array) (Array)"), "Otogi");
+        assert_eq!(clean_album_title("Punishment"), "Punishment");
+        assert_eq!(
+            clean_album_title("Album (Remastered)"),
+            "Album (Remastered)"
+        );
+        assert_eq!(clean_album_title("(Array)"), "(Array)");
+
+        let value = serde_json::json!({
+            "id": 151438741,
+            "owner_id": -2001438741,
+            "artist": "BLAZER 993",
+            "title": "Kill Me",
+            "duration": 150,
+            "album": {"id": 28313759, "owner_id": -2000313759, "title": "ADDICTION (Array)"}
+        });
+        let track: Track = serde_json::from_value(value).unwrap();
+        assert_eq!(track.album.as_ref().unwrap().title, "ADDICTION");
+        assert_eq!(track.display_album_title(), Some("ADDICTION"));
     }
 }
