@@ -33,8 +33,8 @@ fn pending_id() -> egui::Id {
     egui::Id::new("middle-autoscroll-pending")
 }
 
-/// Page Up/Down or Home, asked for at the end of a frame and carried out in
-/// the next one by the innermost vertical list that shows `anchor`.
+/// Page Up/Down, Home or End, asked for at the end of a frame and carried out
+/// in the next one by the innermost vertical list that shows `anchor`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum KeyScroll {
     /// About a screen down (1) or up (-1).
@@ -42,6 +42,7 @@ pub enum KeyScroll {
     /// A held Page key: this many points this frame, down when positive.
     Glide(f32),
     Top,
+    Bottom,
 }
 
 #[derive(Clone, Copy)]
@@ -74,7 +75,7 @@ pub fn request_key_scroll(ctx: &Context, anchor: Pos2, scroll: KeyScroll) {
 /// The keyboard scroll for this list, if it is the innermost one that shows
 /// the anchor and can scroll vertically: call it after the list's contents.
 /// A request no list took in the frame after it is dropped.
-pub fn take_key_scroll_for(ui: &egui::Ui) -> Option<KeyScroll> {
+pub fn take_key_scroll_for(ui: &egui::Ui, content_height: Option<f32>) -> Option<KeyScroll> {
     let request = ui
         .ctx()
         .data(|data| data.get_temp::<KeyRequest>(key_request_id()))?;
@@ -85,7 +86,8 @@ pub fn take_key_scroll_for(ui: &egui::Ui) -> Option<KeyScroll> {
     }
     // A sideways carousel shows the anchor too, but has nothing to scroll
     // up or down.
-    let vertical = ui.min_rect().height() > ui.clip_rect().height() + 1.0;
+    let height = content_height.unwrap_or_else(|| ui.min_rect().height());
+    let vertical = height > ui.clip_rect().height() + 1.0;
     if !vertical || !ui.clip_rect().contains(request.anchor) {
         return None;
     }

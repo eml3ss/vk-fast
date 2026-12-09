@@ -3467,7 +3467,14 @@ impl MusicApp {
                     self.page_key = Some((direction, ctx.input(|input| input.time)));
                     self.key_scroll(ctx, crate::autoscroll::KeyScroll::Page(direction));
                 }
-                keybinds::Command::Top => self.key_scroll(ctx, crate::autoscroll::KeyScroll::Top),
+                keybinds::Command::Top => {
+                    self.scrolling.stop();
+                    self.key_scroll(ctx, crate::autoscroll::KeyScroll::Top);
+                }
+                keybinds::Command::Bottom => {
+                    self.scrolling.stop();
+                    self.key_scroll(ctx, crate::autoscroll::KeyScroll::Bottom);
+                }
                 _ => {}
             }
             ctx.request_repaint();
@@ -3500,8 +3507,8 @@ impl MusicApp {
         ctx.request_repaint();
     }
 
-    /// Page Up/Down and Home scroll the list under the pointer, or the page
-    /// when the pointer is elsewhere.
+    /// Page Up/Down, Home and End scroll the list under the pointer, or the
+    /// page when the pointer is elsewhere.
     fn key_scroll(&self, ctx: &egui::Context, scroll: crate::autoscroll::KeyScroll) {
         let window = ctx.content_rect();
         let anchor = ctx

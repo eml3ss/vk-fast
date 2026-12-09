@@ -867,7 +867,9 @@ fn ctrl_wheel_pages(ui: &mut egui::Ui) -> f32 {
 
 /// After a list's contents: the wheel during a drag, and the middle-click
 /// autoscroll of a list that shows its anchor, wherever the pointer is.
-fn after_contents(ui: &mut egui::Ui) {
+/// `bounds` overrides the vertical `(top, bottom)` of the full list when the
+/// caller only laid out the visible slice (as `ScrollArea::show_rows` does).
+fn after_contents(ui: &mut egui::Ui, bounds: Option<(f32, f32)>) {
     wheel_while_dragging(ui);
     if let Some(delta) = crate::autoscroll::take_for(ui) {
         ui.scroll_with_delta_animation(
@@ -890,7 +892,8 @@ fn after_contents(ui: &mut egui::Ui) {
         }
         remaining += wheel_pages * ui.clip_rect().height() * 0.85;
     }
-    match crate::autoscroll::take_key_scroll_for(ui) {
+    let content_height = bounds.map(|(top, bottom)| (bottom - top).max(0.0));
+    match crate::autoscroll::take_key_scroll_for(ui, content_height) {
         // Most of a screen, leaving a little of the previous one in view.
         Some(crate::autoscroll::KeyScroll::Page(direction)) => {
             remaining += direction * ui.clip_rect().height() * 0.85;
@@ -898,9 +901,25 @@ fn after_contents(ui: &mut egui::Ui) {
         Some(crate::autoscroll::KeyScroll::Glide(points)) => remaining += points,
         Some(crate::autoscroll::KeyScroll::Top) => {
             remaining = 0.0;
+            let top = bounds.map_or_else(|| ui.min_rect().min.y, |(top, _)| top);
             ui.scroll_to_rect(
-                egui::Rect::from_min_size(ui.min_rect().min, egui::vec2(1.0, 1.0)),
+                egui::Rect::from_min_size(
+                    egui::pos2(ui.min_rect().min.x, top),
+                    egui::vec2(1.0, 1.0),
+                ),
                 Some(egui::Align::Min),
+            );
+        }
+        Some(crate::autoscroll::KeyScroll::Bottom) => {
+            remaining = 0.0;
+            let (top, bottom) =
+                bounds.unwrap_or_else(|| (ui.min_rect().min.y, ui.min_rect().max.y));
+            ui.scroll_to_rect(
+                egui::Rect::from_min_size(
+                    egui::pos2(ui.min_rect().min.x, (bottom - 1.0).max(top)),
+                    egui::vec2(1.0, 1.0),
+                ),
+                Some(egui::Align::Max),
             );
         }
         None => {}
@@ -942,7 +961,7 @@ pub fn scroll_area<R>(
             .show(ui, |ui| {
                 ui.set_style(content_style);
                 let inner = contents(ui);
-                after_contents(ui);
+                after_contents(ui, None);
                 inner
             })
     })
@@ -959,8 +978,13 @@ pub fn scroll_rows<R>(
         area.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
             .show_rows(ui, row_height, rows, |ui, range| {
                 ui.set_style(content_style);
+                let first_row = range.start;
                 let inner = contents(ui, range);
-                after_contents(ui);
+                let spacing = ui.spacing().item_spacing.y;
+                let stride = row_height + spacing;
+                let top = ui.min_rect().min.y - first_row as f32 * stride;
+                let total_height = (stride * rows as f32 - spacing).max(0.0);
+                after_contents(ui, Some((top, top + total_height)));
                 inner
             })
     })
@@ -1000,16 +1024,20 @@ pub fn scroll_rows_led<R>(
                 }
                 let y_min = top + start + min_row as f32 * stride;
                 let y_max = top + start + max_row as f32 * stride;
-                ui.scope_builder(
-                    egui::UiBuilder::new().max_rect(egui::Rect::from_x_y_ranges(x, y_min..=y_max)),
-                    |ui| {
-                        ui.skip_ahead_auto_ids(min_row);
-                        let inner = contents(ui, min_row..max_row, lead_rect);
-                        after_contents(ui);
-                        inner
-                    },
-                )
-                .inner
+                let inner = ui
+                    .scope_builder(
+                        egui::UiBuilder::new()
+                            .max_rect(egui::Rect::from_x_y_ranges(x, y_min..=y_max)),
+                        |ui| {
+                            ui.skip_ahead_auto_ids(min_row);
+                            contents(ui, min_row..max_row, lead_rect)
+                        },
+                    )
+                    .inner;
+                // Run on the full virtualized viewport UI (not the visible row
+                // slice) so Home and End target the true top and bottom.
+                after_contents(ui, None);
+                inner
             })
     })
 }
@@ -1024,7 +1052,7 @@ pub fn scroll_viewport<R>(
             .show_viewport(ui, |ui, viewport| {
                 ui.set_style(content_style);
                 let inner = contents(ui, viewport);
-                after_contents(ui);
+                after_contents(ui, None);
                 inner
             })
     })
@@ -1268,11 +1296,97 @@ mod tests {
             offset = frame(None);
         }
         assert!((offset - 900.0 * 0.85).abs() < 2.0, "{offset}");
+        frame(Some(KeyScroll::Bottom));
+        for _ in 0..40 {
+            offset = frame(None);
+        }
+        assert!(offset > 2500.0, "End jumps to bottom: {offset}");
         frame(Some(KeyScroll::Top));
         for _ in 0..40 {
             offset = frame(None);
         }
         assert_eq!(offset, 0.0);
+    }
+
+    #[test]
+    fn home_and_end_jump_to_ends_of_virtualized_row_lists() {
+        use crate::autoscroll::{KeyScroll, request_key_scroll};
+        let check = |led: bool| {
+            let ctx = egui::Context::default();
+            install(&ctx);
+            let mut tick = 0;
+            let row_height = 54.0;
+            let rows = 200usize;
+            let mut frame = |ask: Option<KeyScroll>| {
+                tick += 1;
+                let mut state = (0.0f32, 0.0f32, 0.0f32);
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(400.0, 300.0),
+                        )),
+                        time: Some(f64::from(tick)),
+                        events: vec![egui::Event::PointerMoved(egui::pos2(100.0, 100.0))],
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let area = egui::ScrollArea::vertical()
+                            .id_salt(("virtual-list", led))
+                            .max_height(300.0)
+                            .auto_shrink([false, false]);
+                        let out = if led {
+                            scroll_rows_led(ui, area, 40.0, row_height, rows, |ui, range, _| {
+                                for _ in range {
+                                    ui.allocate_exact_size(
+                                        egui::vec2(360.0, row_height),
+                                        egui::Sense::hover(),
+                                    );
+                                }
+                            })
+                        } else {
+                            scroll_rows(ui, area, row_height, rows, |ui, range| {
+                                for _ in range {
+                                    ui.allocate_exact_size(
+                                        egui::vec2(360.0, row_height),
+                                        egui::Sense::hover(),
+                                    );
+                                }
+                            })
+                        };
+                        state = (
+                            out.state.offset.y,
+                            out.content_size.y,
+                            out.inner_rect.height(),
+                        );
+                        if let Some(scroll) = ask {
+                            request_key_scroll(ui.ctx(), egui::pos2(100.0, 100.0), scroll);
+                        }
+                    },
+                );
+                output.textures_delta.clear();
+                state
+            };
+            frame(None);
+            frame(Some(KeyScroll::Bottom));
+            let mut last = (0.0, 0.0, 0.0);
+            for _ in 0..40 {
+                last = frame(None);
+            }
+            let expected_bottom = (last.1 - last.2).max(0.0);
+            assert!(
+                (last.0 - expected_bottom).abs() < 2.0,
+                "led={led}: offset={}, expected_bottom={expected_bottom}",
+                last.0
+            );
+            frame(Some(KeyScroll::Top));
+            for _ in 0..40 {
+                last = frame(None);
+            }
+            assert_eq!(last.0, 0.0, "led={led}: Home returns to exact top");
+        };
+        check(false);
+        check(true);
     }
 
     #[test]

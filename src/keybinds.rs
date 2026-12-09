@@ -16,6 +16,8 @@ pub enum Command {
     Page(f32),
     /// Home: back to the top of the list under the pointer.
     Top,
+    /// End: to the bottom of the list under the pointer.
+    Bottom,
 }
 
 struct Binding {
@@ -62,6 +64,7 @@ fn binding(key: Key, modifiers: Modifiers) -> Option<Binding> {
         Key::PageDown => Command::Page(1.0),
         Key::PageUp => Command::Page(-1.0),
         Key::Home => Command::Top,
+        Key::End => Command::Bottom,
         _ => return None,
     };
     Some(Binding {
@@ -69,7 +72,7 @@ fn binding(key: Key, modifiers: Modifiers) -> Option<Binding> {
         // A held Page key glides on instead of repeating page jumps.
         repeat: !matches!(
             key,
-            Key::Space | Key::F5 | Key::Home | Key::PageDown | Key::PageUp
+            Key::Space | Key::F5 | Key::Home | Key::End | Key::PageDown | Key::PageUp
         ),
     })
 }
@@ -331,14 +334,19 @@ mod tests {
     #[test]
     fn page_keys_scroll_and_home_goes_to_the_top_but_not_while_typing() {
         let context = egui::Context::default();
-        let events = [Key::PageDown, Key::PageUp, Key::Home]
+        let events = [Key::PageDown, Key::PageUp, Key::Home, Key::End]
             .into_iter()
             .map(|key_name| key(key_name, Modifiers::NONE, true, false))
             .collect();
         let (commands, remaining) = frame(&context, events, true, |_| {});
         assert_eq!(
             commands,
-            [Command::Page(1.0), Command::Page(-1.0), Command::Top]
+            [
+                Command::Page(1.0),
+                Command::Page(-1.0),
+                Command::Top,
+                Command::Bottom,
+            ]
         );
         assert!(remaining.is_empty());
         // Held keys do not repeat: a held Page key glides on instead.
@@ -347,12 +355,13 @@ mod tests {
             vec![
                 key(Key::PageDown, Modifiers::NONE, true, true),
                 key(Key::Home, Modifiers::NONE, true, true),
+                key(Key::End, Modifiers::NONE, true, true),
             ],
             true,
             |_| {},
         );
         assert!(commands.is_empty() && remaining.is_empty());
-        // A focused text field keeps Home for its cursor.
+        // A focused text field keeps Home and End for its cursor.
         let mut text = String::from("search");
         let context = egui::Context::default();
         let mut field = |ui: &mut egui::Ui| {
@@ -362,7 +371,10 @@ mod tests {
         frame(&context, Vec::new(), true, &mut field);
         let (commands, _) = frame(
             &context,
-            vec![key(Key::Home, Modifiers::NONE, true, false)],
+            vec![
+                key(Key::Home, Modifiers::NONE, true, false),
+                key(Key::End, Modifiers::NONE, true, false),
+            ],
             true,
             &mut field,
         );
