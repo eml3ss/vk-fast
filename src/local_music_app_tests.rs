@@ -553,3 +553,66 @@ fn a_local_file_playing_at_exit_reopens_paused_at_its_place_once_scanned() {
     assert_eq!(shown.position, 61.5);
     assert!(restarted.local.resume.is_none() && restarted.workers.is_empty());
 }
+
+#[test]
+fn liked_local_track_keeps_heart_and_duration_aligned_with_vk_tracks() {
+    let duration_lefts = |list_buttons: crate::track_buttons::Set| {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::search_test_app(&ctx);
+        app.demo = false;
+        app.page = MusicPage::Library;
+        app.track_buttons_lists = list_buttons;
+        let mut vk = page(1, &[7]).items.remove(0);
+        vk.duration = 128; // 2:08
+        vk.added = Some(1_765_200_000);
+        let mut local = local_tracks().remove(0);
+        local.duration = 74; // 1:14
+        local.added = Some(1_765_200_000);
+        let extra = track_sort::Extra {
+            album: true,
+            date: true,
+        };
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 200.0),
+                )),
+                focused: true,
+                ..Default::default()
+            },
+            |ui| {
+                ui.vertical(|ui| {
+                    app.track_row(ui, &local, 0, false, extra);
+                    app.track_row(ui, &vk, 1, false, extra);
+                });
+            },
+        );
+        output.textures_delta.clear();
+        let text_x = |label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => Some(text.pos.x),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing duration {label}"))
+        };
+        (text_x("1:14"), text_x("2:08"))
+    };
+
+    // All 4 buttons enabled: Download, Mix, Dislike slots stay reserved for the local track.
+    let (local_left, vk_left) = duration_lefts(crate::track_buttons::Set::from_bits(0b1111));
+    assert!(
+        (local_left - vk_left).abs() < 0.01,
+        "all buttons: local={local_left}, vk={vk_left}"
+    );
+
+    // Heart disabled, only VK buttons enabled: local duration still aligns with VK rows.
+    let (local_left, vk_left) = duration_lefts(crate::track_buttons::Set::from_bits(0b1110));
+    assert!(
+        (local_left - vk_left).abs() < 0.01,
+        "vk-only buttons: local={local_left}, vk={vk_left}"
+    );
+}

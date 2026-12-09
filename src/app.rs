@@ -11159,13 +11159,19 @@ impl MusicApp {
                         },
                     );
                 }
-                let buttons = if local {
+                let row_buttons = if local {
                     local_music_app::local_buttons(buttons)
                 } else {
                     buttons
                 };
                 for button in crate::track_buttons::Button::ROW {
                     if !buttons.has(button) {
+                        continue;
+                    }
+                    if !row_buttons.has(button) {
+                        // Keep the button's slot so the heart and duration stay
+                        // aligned with VK tracks in the same list.
+                        ui.allocate_space(egui::vec2(22.0, 22.0));
                         continue;
                     }
                     let response = self.track_button(ui, track, button);
