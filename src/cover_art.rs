@@ -5,7 +5,7 @@ use std::{
     collections::HashMap,
     io::{Cursor, Read},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, SyncSender, TrySendError},
     },
@@ -118,7 +118,7 @@ impl CoverCache {
         // Synthetic app/UI tests must never read the user's files or contact
         // arbitrary artwork URLs supplied by fixtures.
         let enabled = !cfg!(test);
-        let client = enabled.then(http_client).and_then(Result::ok);
+        let client = Arc::new(OnceLock::new());
         // Tests never index or clear the user's artwork directory.
         let disk = Arc::new(if enabled {
             DiskCache::new()
@@ -886,7 +886,7 @@ fn worker(
     jobs: Arc<Mutex<Receiver<Job>>>,
     replies: SyncSender<Reply>,
     canceled: Arc<AtomicBool>,
-    client: Option<Client>,
+    client: Arc<OnceLock<Option<Client>>>,
     disk: Arc<DiskCache>,
 ) {
     loop {
@@ -908,8 +908,12 @@ fn worker(
             local
         } else {
             load_cover_traced(&disk, &job.key.url, job.key.edge, || {
+                let client = client
+                    .get_or_init(|| http_client().ok())
+                    .as_ref()
+                    .ok_or("no HTTP client")?;
                 fetch_traced(
-                    client.as_ref().ok_or("no HTTP client")?,
+                    client,
                     // A found cover is fetched at about the size it is shown;
                     // the cache still keys it by its own address.
                     &crate::cover_lookup::sized(&job.key.url, job.key.edge),

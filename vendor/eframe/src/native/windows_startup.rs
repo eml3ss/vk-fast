@@ -3,6 +3,8 @@
 
 use egui::ViewportBuilder;
 
+const VISIBLE_PRESENTS_BEFORE_UNCLOAK: u8 = 2;
+
 pub(super) fn construction_builder(requested: &ViewportBuilder) -> ViewportBuilder {
     requested.clone().with_visible(false).with_maximized(false)
 }
@@ -21,8 +23,13 @@ fn prepare(
     owned: &mut bool,
 ) -> std::io::Result<()> {
     let maximize = requested.maximized == Some(true);
+    let reveal_visible = requested.visible != Some(false);
     if maximize {
         target.cloak(true)?;
+        *owned = true;
+    } else if reveal_visible && target.cloak(true).is_ok() {
+        // Cloak non-maximized windows as well so ShowWindow + the initial
+        // visible swap buffers happen invisibly behind DWMWA_CLOAK.
         *owned = true;
     }
     // Establish the normal restore placement before maximizing. Never push
@@ -35,6 +42,102 @@ fn prepare(
         target.hide();
     }
     Ok(())
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(super) fn reveals_window(commands: &[egui::ViewportCommand]) -> bool {
+    commands
+        .iter()
+        .rev()
+        .find_map(|command| match command {
+            egui::ViewportCommand::Visible(visible) => Some(*visible),
+            _ => None,
+        })
+        .unwrap_or(false)
+}
+
+#[cfg(any(target_os = "windows", test))]
+struct CloakReveal {
+    cloaked: bool,
+    remaining_visible_presents: u8,
+    pending_focus: bool,
+}
+
+#[cfg(any(target_os = "windows", test))]
+impl CloakReveal {
+    fn new_startup(cloaked: bool) -> Self {
+        Self {
+            cloaked,
+            remaining_visible_presents: if cloaked {
+                VISIBLE_PRESENTS_BEFORE_UNCLOAK
+            } else {
+                0
+            },
+            pending_focus: false,
+        }
+    }
+
+    fn new_reveal() -> Self {
+        Self {
+            cloaked: true,
+            remaining_visible_presents: VISIBLE_PRESENTS_BEFORE_UNCLOAK,
+            pending_focus: false,
+        }
+    }
+
+    fn is_cloaked(&self) -> bool {
+        self.cloaked
+    }
+
+    fn defer_focus(&mut self) {
+        if self.cloaked {
+            self.pending_focus = true;
+        }
+    }
+
+    fn release_now(
+        &mut self,
+        uncloak: impl FnOnce() -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        release_cloak(&mut self.cloaked, uncloak)?;
+        self.remaining_visible_presents = 0;
+        self.pending_focus = false;
+        Ok(())
+    }
+
+    fn after_present(
+        &mut self,
+        was_visible: bool,
+        now_visible: bool,
+        now_minimized: bool,
+        mut sync_present: impl FnMut(),
+        uncloak: impl FnOnce() -> std::io::Result<()>,
+        focus: impl FnOnce(),
+    ) -> std::io::Result<bool> {
+        if !self.cloaked {
+            return Ok(false);
+        }
+        if !now_visible || now_minimized {
+            self.release_now(uncloak)?;
+            return Ok(false);
+        }
+        if !was_visible {
+            // Frame 0 swapped while SW_HIDE and only just showed the HWND;
+            // keep the cloak up for visible presents into the live DWM surface.
+            self.remaining_visible_presents = VISIBLE_PRESENTS_BEFORE_UNCLOAK;
+            return Ok(true);
+        }
+        sync_present();
+        self.remaining_visible_presents = self.remaining_visible_presents.saturating_sub(1);
+        if self.remaining_visible_presents > 0 {
+            return Ok(true);
+        }
+        release_cloak(&mut self.cloaked, uncloak)?;
+        if core::mem::take(&mut self.pending_focus) {
+            focus();
+        }
+        Ok(false)
+    }
 }
 
 struct Monitor {
@@ -217,9 +320,17 @@ mod native {
         }
     }
 
+    #[allow(unsafe_code)]
+    pub(crate) fn dwm_flush() {
+        use windows_sys::Win32::Graphics::Dwm::DwmFlush;
+        // DwmFlush synchronizes with the DWM composition cycle without
+        // passing any pointers or aliasing any Rust state.
+        let _ = unsafe { DwmFlush() };
+    }
+
     pub(crate) struct WindowStartup {
         window: Weak<Window>,
-        cloaked: bool,
+        reveal: CloakReveal,
     }
     impl WindowStartup {
         pub(crate) fn prepare(
@@ -228,10 +339,7 @@ mod native {
             requested: &ViewportBuilder,
             position_pixels: Option<[i32; 2]>,
         ) -> io::Result<Self> {
-            let mut startup = Self {
-                window: Arc::downgrade(window),
-                cloaked: false,
-            };
+            let mut cloaked = false;
             window.set_theme(Some(if ctx.global_style().visuals.dark_mode {
                 Theme::Dark
             } else {
@@ -241,25 +349,70 @@ mod native {
                 &mut NativeTarget { window, ctx },
                 requested,
                 position_pixels,
-                &mut startup.cloaked,
+                &mut cloaked,
             )?;
-            Ok(startup)
+            Ok(Self {
+                window: Arc::downgrade(window),
+                reveal: CloakReveal::new_startup(cloaked),
+            })
         }
 
-        /// Called after successful present and the optional automatic Show.
-        /// Also release a cloak for intentionally hidden roots, without Show.
-        pub(crate) fn presented(&mut self) -> io::Result<()> {
-            release_cloak(&mut self.cloaked, || {
-                if let Some(window) = self.window.upgrade() {
+        pub(crate) fn for_reveal(window: &Arc<Window>) -> io::Result<Self> {
+            cloak(window, true)?;
+            Ok(Self {
+                window: Arc::downgrade(window),
+                reveal: CloakReveal::new_reveal(),
+            })
+        }
+
+        pub(crate) fn is_cloaked(&self) -> bool {
+            self.reveal.is_cloaked()
+        }
+
+        pub(crate) fn defer_focus(&mut self) {
+            self.reveal.defer_focus();
+        }
+
+        pub(crate) fn release_now(&mut self) -> io::Result<()> {
+            let window = self.window.upgrade();
+            self.reveal.release_now(|| {
+                if let Some(window) = window {
                     cloak(&window, false)?;
                 }
                 Ok(())
             })
         }
+
+        pub(crate) fn after_present(
+            &mut self,
+            was_visible: bool,
+            now_visible: bool,
+            now_minimized: bool,
+            sync_present: impl FnMut(),
+        ) -> io::Result<bool> {
+            let window = self.window.upgrade();
+            self.reveal.after_present(
+                was_visible,
+                now_visible,
+                now_minimized,
+                sync_present,
+                || {
+                    if let Some(window) = window.as_ref() {
+                        cloak(window, false)?;
+                    }
+                    Ok(())
+                },
+                || {
+                    if let Some(window) = window.as_ref() {
+                        super::super::windows_focus::focus_window(window);
+                    }
+                },
+            )
+        }
     }
     impl Drop for WindowStartup {
         fn drop(&mut self) {
-            if self.cloaked
+            if self.reveal.is_cloaked()
                 && let Some(window) = self.window.upgrade()
             {
                 // Failure/abort must not strand a visible, cloaked native
@@ -272,7 +425,7 @@ mod native {
 }
 
 #[cfg(target_os = "windows")]
-pub(crate) use native::WindowStartup;
+pub(crate) use native::{WindowStartup, dwm_flush};
 
 #[cfg(test)]
 mod tests {
@@ -488,5 +641,251 @@ mod tests {
             owned,
             "the already-created native guard must own abort cleanup"
         );
+    }
+
+    #[test]
+    fn non_maximized_startup_cloaks_visible_window_and_ignores_unsupported_cloak() {
+        let visible_req = ViewportBuilder::default().with_inner_size([1040.0, 720.0]);
+        let mut target = Fake {
+            events: vec![],
+            cloaked: false,
+            normal_size: egui::Vec2::ZERO,
+            normal_position: None,
+            fail_cloak: false,
+        };
+        let mut owned = false;
+        prepare(&mut target, &visible_req, None, &mut owned).expect("visible startup");
+        assert!(owned);
+        assert!(target.cloaked);
+        assert_eq!(target.events, ["cloak", "restored-bounds"]);
+
+        let hidden_req = ViewportBuilder::default()
+            .with_inner_size([1040.0, 720.0])
+            .with_visible(false);
+        let mut hidden_target = Fake {
+            events: vec![],
+            cloaked: false,
+            normal_size: egui::Vec2::ZERO,
+            normal_position: None,
+            fail_cloak: false,
+        };
+        let mut hidden_owned = false;
+        prepare(&mut hidden_target, &hidden_req, None, &mut hidden_owned).expect("hidden startup");
+        assert!(!hidden_owned);
+        assert!(!hidden_target.cloaked);
+        assert_eq!(hidden_target.events, ["restored-bounds"]);
+
+        let mut unsupported_target = Fake {
+            events: vec![],
+            cloaked: false,
+            normal_size: egui::Vec2::ZERO,
+            normal_position: None,
+            fail_cloak: true,
+        };
+        let mut unsupported_owned = false;
+        prepare(
+            &mut unsupported_target,
+            &visible_req,
+            None,
+            &mut unsupported_owned,
+        )
+        .expect("non-maximized startup tolerates unsupported cloak");
+        assert!(!unsupported_owned);
+        assert!(!unsupported_target.cloaked);
+        assert_eq!(unsupported_target.events, ["cloak", "restored-bounds"]);
+    }
+
+    #[test]
+    fn startup_reveal_waits_for_two_visible_presents_before_uncloak_and_focus() {
+        let mut reveal = CloakReveal::new_startup(true);
+        reveal.defer_focus();
+        let events = core::cell::RefCell::new(Vec::new());
+
+        // Frame 0: swapped while hidden, then ShowWindow transitioned visible=false -> true.
+        let keep = reveal
+            .after_present(
+                false,
+                true,
+                false,
+                || events.borrow_mut().push("sync"),
+                || {
+                    events.borrow_mut().push("uncloak");
+                    Ok(())
+                },
+                || events.borrow_mut().push("focus"),
+            )
+            .expect("frame 0");
+        assert!(keep);
+        assert!(reveal.is_cloaked());
+        assert!(events.borrow().is_empty());
+
+        // Visible frame 1: synchronized with DWM, still cloaked.
+        let keep = reveal
+            .after_present(
+                true,
+                true,
+                false,
+                || events.borrow_mut().push("sync"),
+                || {
+                    events.borrow_mut().push("uncloak");
+                    Ok(())
+                },
+                || events.borrow_mut().push("focus"),
+            )
+            .expect("frame 1");
+        assert!(keep);
+        assert!(reveal.is_cloaked());
+        assert_eq!(*events.borrow(), ["sync"]);
+
+        // Visible frame 2: synchronized with DWM, uncloaked, then focused.
+        let keep = reveal
+            .after_present(
+                true,
+                true,
+                false,
+                || events.borrow_mut().push("sync"),
+                || {
+                    events.borrow_mut().push("uncloak");
+                    Ok(())
+                },
+                || events.borrow_mut().push("focus"),
+            )
+            .expect("frame 2");
+        assert!(!keep);
+        assert!(!reveal.is_cloaked());
+        assert_eq!(*events.borrow(), ["sync", "sync", "uncloak", "focus"]);
+    }
+
+    #[test]
+    fn tray_reveal_waits_for_two_visible_presents_and_focuses_after_uncloak() {
+        let mut reveal = CloakReveal::new_reveal();
+        reveal.defer_focus();
+        let events = core::cell::RefCell::new(Vec::new());
+
+        assert!(
+            reveal
+                .after_present(
+                    true,
+                    true,
+                    false,
+                    || events.borrow_mut().push("sync"),
+                    || {
+                        events.borrow_mut().push("uncloak");
+                        Ok(())
+                    },
+                    || events.borrow_mut().push("focus"),
+                )
+                .expect("reveal frame 1")
+        );
+        assert!(reveal.is_cloaked());
+
+        assert!(
+            !reveal
+                .after_present(
+                    true,
+                    true,
+                    false,
+                    || events.borrow_mut().push("sync"),
+                    || {
+                        events.borrow_mut().push("uncloak");
+                        Ok(())
+                    },
+                    || events.borrow_mut().push("focus"),
+                )
+                .expect("reveal frame 2")
+        );
+        assert!(!reveal.is_cloaked());
+        assert_eq!(*events.borrow(), ["sync", "sync", "uncloak", "focus"]);
+    }
+
+    #[test]
+    fn hidden_or_minimized_or_failed_uncloak_escapes_cleanly() {
+        let mut hidden = CloakReveal::new_startup(true);
+        hidden.defer_focus();
+        let events = core::cell::RefCell::new(Vec::new());
+        assert!(
+            !hidden
+                .after_present(
+                    false,
+                    false,
+                    false,
+                    || events.borrow_mut().push("sync"),
+                    || {
+                        events.borrow_mut().push("uncloak");
+                        Ok(())
+                    },
+                    || events.borrow_mut().push("focus"),
+                )
+                .expect("hidden uncloak")
+        );
+        assert!(!hidden.is_cloaked());
+        assert_eq!(*events.borrow(), ["uncloak"]);
+
+        let mut minimized = CloakReveal::new_reveal();
+        minimized.defer_focus();
+        let events = core::cell::RefCell::new(Vec::new());
+        assert!(
+            !minimized
+                .after_present(
+                    true,
+                    true,
+                    true,
+                    || events.borrow_mut().push("sync"),
+                    || {
+                        events.borrow_mut().push("uncloak");
+                        Ok(())
+                    },
+                    || events.borrow_mut().push("focus"),
+                )
+                .expect("minimized uncloak")
+        );
+        assert!(!minimized.is_cloaked());
+        assert_eq!(*events.borrow(), ["uncloak"]);
+
+        let mut failing = CloakReveal::new_reveal();
+        failing.defer_focus();
+        let events = core::cell::RefCell::new(Vec::new());
+        assert!(
+            failing
+                .after_present(
+                    true,
+                    true,
+                    false,
+                    || events.borrow_mut().push("sync"),
+                    || {
+                        events.borrow_mut().push("uncloak-fail");
+                        Err(std::io::ErrorKind::Other.into())
+                    },
+                    || events.borrow_mut().push("focus"),
+                )
+                .expect("frame 1")
+        );
+        assert!(
+            failing
+                .after_present(
+                    true,
+                    true,
+                    false,
+                    || events.borrow_mut().push("sync"),
+                    || {
+                        events.borrow_mut().push("uncloak-fail");
+                        Err(std::io::ErrorKind::Other.into())
+                    },
+                    || events.borrow_mut().push("focus"),
+                )
+                .is_err()
+        );
+        assert!(failing.is_cloaked());
+        assert_eq!(*events.borrow(), ["sync", "sync", "uncloak-fail"]);
+    }
+
+    #[test]
+    fn reveals_window_tracks_final_visibility_command_in_batch() {
+        use egui::ViewportCommand::{Focus, Minimized, Visible};
+        assert!(reveals_window(&[Visible(true), Minimized(false), Focus]));
+        assert!(reveals_window(&[Visible(false), Visible(true)]));
+        assert!(!reveals_window(&[Visible(false)]));
+        assert!(!reveals_window(&[Visible(true), Visible(false)]));
+        assert!(!reveals_window(&[Focus]));
     }
 }

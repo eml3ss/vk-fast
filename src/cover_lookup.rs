@@ -26,7 +26,7 @@ use std::{
     io::Read,
     path::PathBuf,
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, OnceLock,
         mpsc::{self, Receiver, Sender},
     },
     thread,
@@ -775,8 +775,8 @@ struct Pending {
 struct Shared {
     /// One HTTP client for every lookup thread: one runtime thread, one
     /// connection pool (requests to a service reuse its connections) and one
-    /// set of root certificates, rather than one each.
-    client: Client,
+    /// set of root certificates, rather than one each. Built lazily off UI.
+    client: OnceLock<Option<Client>>,
     queue: Mutex<Queue>,
     ready: Condvar,
     pending: Mutex<HashMap<(i64, i64), Pending>>,
@@ -788,6 +788,10 @@ struct Shared {
 }
 
 impl Shared {
+    fn http_client(&self) -> Option<&Client> {
+        self.client.get_or_init(client).as_ref()
+    }
+
     /// The next query from `take`, waiting for one; `None` once closed.
     fn next<T>(&self, take: impl Fn(&mut Queue) -> Option<T>) -> Option<T> {
         let mut queue = self.queue.lock().ok()?;
@@ -864,7 +868,6 @@ impl Shared {
 }
 
 fn deezer_worker(shared: Arc<Shared>) {
-    let client = shared.client.clone();
     // Drawn rows first, then tracks Deezer lacked, then the list ahead.
     while let Some((query, niche)) = shared.next(|queue| {
         queue
@@ -874,10 +877,13 @@ fn deezer_worker(shared: Arc<Shared>) {
             .or_else(|| queue.niche.pop_front().map(|query| (query, true)))
             .or_else(|| queue.ahead.pop_front().map(|query| (query, false)))
     }) {
+        let Some(client) = shared.http_client() else {
+            return;
+        };
         if niche {
-            let (rank, lane) = match shared.soundcloud.find(&client, &query) {
+            let (rank, lane) = match shared.soundcloud.find(client, &query) {
                 found @ Lane::Found(_) => (SOUNDCLOUD_RANK, found),
-                other => match netease(&client, &query, &shared.netease) {
+                other => match netease(client, &query, &shared.netease) {
                     Lane::Missing if other == Lane::Failed => (NETEASE_RANK, Lane::Failed),
                     lane => (NETEASE_RANK, lane),
                 },
@@ -885,7 +891,7 @@ fn deezer_worker(shared: Arc<Shared>) {
             shared.settle(query.key, rank, lane);
             continue;
         }
-        let outcome = deezer(&client, &query, &shared);
+        let outcome = deezer(client, &query, &shared);
         match outcome {
             Outcome::Missing => {
                 shared.after_deezer(query);
@@ -905,9 +911,11 @@ fn deezer_worker(shared: Arc<Shared>) {
 }
 
 fn itunes_worker(shared: Arc<Shared>) {
-    let client = shared.client.clone();
     while let Some(query) = shared.next(|queue| queue.itunes.pop_front()) {
-        match itunes(&client, &query) {
+        let Some(client) = shared.http_client() else {
+            return;
+        };
+        match itunes(client, &query) {
             Ok(lane) => {
                 shared.settle(query.key, ITUNES_RANK, lane);
                 thread::sleep(ITUNES_GAP);
@@ -949,7 +957,7 @@ impl Drop for Lookup {
 impl Lookup {
     pub(crate) fn new(repaint: RepaintTarget, active: bool) -> Self {
         let (reply_sender, replies) = mpsc::channel();
-        let shared = active.then(client).flatten().map(|client| {
+        let shared = active.then(|| {
             let loaded = reply_sender.clone();
             let wake = repaint.clone();
             let _ = thread::Builder::new()
@@ -960,7 +968,7 @@ impl Lookup {
                     }
                 });
             let shared = Arc::new(Shared {
-                client,
+                client: OnceLock::new(),
                 queue: Mutex::new(Queue::default()),
                 ready: Condvar::new(),
                 pending: Mutex::new(HashMap::new()),
@@ -1528,7 +1536,7 @@ mod tests {
     fn shared() -> (Shared, Receiver<Reply>) {
         let (sender, receiver) = mpsc::channel();
         let shared = Shared {
-            client: client().unwrap(),
+            client: OnceLock::new(),
             queue: Mutex::new(Queue::default()),
             ready: Condvar::new(),
             pending: Mutex::new(HashMap::new()),

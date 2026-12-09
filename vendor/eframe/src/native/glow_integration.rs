@@ -44,6 +44,18 @@ use crate::{
     native::{epi_integration::EpiIntegration, winit_integration::sleep_if_invisible_or_minimized},
 };
 
+#[cfg(target_os = "windows")]
+#[expect(unsafe_code)]
+fn finish_gl_and_dwm(painter: &egui_glow::Painter) {
+    use glow::HasContext as _;
+    // SAFETY: Called right after painting and `swap_buffers` while the
+    // viewport's GL context is current on the UI thread.
+    unsafe {
+        painter.gl().finish();
+    }
+    super::windows_startup::dwm_flush();
+}
+
 fn swap_interval_for_backend(
     requested: glutin::surface::SwapInterval,
     wayland: bool,
@@ -172,13 +184,48 @@ impl Viewport {
         self.deferred_commands.append(&mut commands);
 
         if let Some(window) = &self.window {
+            #[cfg(target_os = "windows")]
+            let commands = {
+                let commands = core::mem::take(&mut self.deferred_commands);
+                if window.is_visible() == Some(false)
+                    && self.startup.is_none()
+                    && super::windows_startup::reveals_window(&commands)
+                {
+                    match super::windows_startup::WindowStartup::for_reveal(window) {
+                        Ok(startup) => self.startup = Some(startup),
+                        Err(error) => log::debug!("Failed to cloak window before reveal: {error}"),
+                    }
+                }
+                if let Some(startup) = self.startup.as_mut().filter(|startup| startup.is_cloaked())
+                {
+                    let mut filtered = Vec::with_capacity(commands.len());
+                    for command in commands {
+                        if matches!(command, egui::ViewportCommand::Focus) {
+                            startup.defer_focus();
+                        } else {
+                            filtered.push(command);
+                        }
+                    }
+                    filtered
+                } else {
+                    commands
+                }
+            };
+            #[cfg(not(target_os = "windows"))]
+            let commands = core::mem::take(&mut self.deferred_commands);
+
             super::winit_integration::process_viewport_commands(
                 egui_ctx,
                 &mut self.info,
-                core::mem::take(&mut self.deferred_commands),
+                commands,
                 window,
                 &mut self.actions_requested,
             );
+
+            #[cfg(target_os = "windows")]
+            if window.is_visible() == Some(false) {
+                self.startup = None;
+            }
         }
     }
 }
@@ -647,6 +694,13 @@ impl GlowWinitRunning<'_> {
             };
             egui_winit::update_viewport_info(&mut viewport.info, &egui_ctx, window, false);
 
+            #[cfg(target_os = "windows")]
+            if window.is_minimized() == Some(true)
+                && let Some(mut startup) = viewport.startup.take()
+            {
+                let _ = startup.release_now();
+            }
+
             let is_visible = viewport.info.visible().unwrap_or(true);
             #[cfg(target_os = "windows")]
             let is_visible = is_visible || viewport.startup.is_some();
@@ -691,6 +745,8 @@ impl GlowWinitRunning<'_> {
             // Nothing will be shown, so we run no egui pass at all.
             // That way all ui state is left untouched, and is still there
             // when this viewport becomes visible again.
+            #[cfg(target_os = "windows")]
+            let mut reveal_window = None;
             let is_root_viewport = viewport_ui_cb.is_none();
             if is_root_viewport {
                 // The app logic keeps ticking, so it can e.g. ask to be shown again:
@@ -716,9 +772,34 @@ impl GlowWinitRunning<'_> {
                 }
                 for (id, commands) in viewport_commands {
                     if let Some(viewport) = glutin.viewports.get_mut(&id) {
+                        #[cfg(target_os = "windows")]
+                        let had_cloak = viewport
+                            .startup
+                            .as_ref()
+                            .is_some_and(super::windows_startup::WindowStartup::is_cloaked);
                         viewport.process_commands(&self.integration.egui_ctx, commands);
+                        #[cfg(target_os = "windows")]
+                        if !had_cloak
+                            && viewport
+                                .startup
+                                .as_ref()
+                                .is_some_and(super::windows_startup::WindowStartup::is_cloaked)
+                            && let Some(window) = viewport.window.as_ref()
+                            && window.is_visible() == Some(true)
+                            && window.is_minimized() != Some(true)
+                        {
+                            reveal_window = Some(window.id());
+                        }
                     }
                 }
+            }
+
+            if self.integration.should_close() {
+                return Ok(EventResult::CloseRequested);
+            }
+            #[cfg(target_os = "windows")]
+            if let Some(reveal_id) = reveal_window {
+                return Ok(EventResult::RepaintNext(reveal_id));
             }
 
             sleep_if_invisible_or_minimized(
@@ -729,11 +810,7 @@ impl GlowWinitRunning<'_> {
                     .and_then(|viewport| viewport.window.as_deref()),
             );
 
-            return Ok(if self.integration.should_close() {
-                EventResult::CloseRequested
-            } else {
-                EventResult::Wait
-            });
+            return Ok(EventResult::Wait);
         }
 
         // HACK: In order to get the right clear_color, the system theme needs to be set, which
@@ -831,6 +908,9 @@ impl GlowWinitRunning<'_> {
 
         egui_winit.handle_platform_output_with_event_loop(&window, event_loop, platform_output);
 
+        #[cfg(target_os = "windows")]
+        let mut keep_cloaked = false;
+
         if is_visible {
             let clipped_primitives = integration.egui_ctx.tessellate(shapes, pixels_per_point);
 
@@ -909,14 +989,23 @@ impl GlowWinitRunning<'_> {
                 // covered windows stop painting without stopping App::logic.
                 window.pre_present_notify();
                 #[cfg(target_os = "windows")]
-                integration
-                    .present_and_show_first_frame(&window, || gl_surface.swap_buffers(context))?;
-                #[cfg(target_os = "windows")]
-                if let Some(startup) = viewport.startup.as_mut() {
-                    startup
-                        .presented()
-                        .map_err(|error| crate::Error::AppCreation(Box::new(error)))?;
-                    viewport.startup = None;
+                {
+                    let was_visible = window.is_visible() == Some(true);
+                    integration.present_and_show_first_frame(&window, || {
+                        gl_surface.swap_buffers(context)
+                    })?;
+                    if let Some(startup) = viewport.startup.as_mut() {
+                        let now_visible = window.is_visible() == Some(true);
+                        let now_minimized = window.is_minimized() == Some(true);
+                        keep_cloaked = startup
+                            .after_present(was_visible, now_visible, now_minimized, || {
+                                finish_gl_and_dwm(&painter);
+                            })
+                            .map_err(|error| crate::Error::AppCreation(Box::new(error)))?;
+                        if !keep_cloaked {
+                            viewport.startup = None;
+                        }
+                    }
                 }
                 #[cfg(not(target_os = "windows"))]
                 gl_surface.swap_buffers(context)?;
@@ -934,9 +1023,29 @@ impl GlowWinitRunning<'_> {
 
         glutin.handle_viewport_output(event_loop, &integration.egui_ctx, &viewport_output);
 
+        #[cfg(target_os = "windows")]
+        {
+            keep_cloaked = keep_cloaked
+                && glutin.viewports.get(&viewport_id).is_some_and(|viewport| {
+                    viewport
+                        .startup
+                        .as_ref()
+                        .is_some_and(super::windows_startup::WindowStartup::is_cloaked)
+                });
+        }
+
         integration.report_frame_time(frame_timer.total_time_sec()); // don't count auto-save time as part of regular frame time
 
         integration.maybe_autosave(app.as_mut(), Some(&window));
+
+        #[cfg(target_os = "windows")]
+        if keep_cloaked {
+            return if integration.should_close() {
+                Ok(EventResult::CloseRequested)
+            } else {
+                Ok(EventResult::RepaintNext(window_id))
+            };
+        }
 
         sleep_if_invisible_or_minimized(Some(&window));
 
@@ -1369,14 +1478,15 @@ impl GlutinWindowContext {
             };
             #[cfg(not(target_os = "windows"))]
             let construction_builder = viewport.builder.clone();
-            let window_attributes = activation_token(egui_winit::apply_monitor_to_window_attributes(
-                egui_winit::create_winit_window_attributes(
-                    &self.egui_ctx,
-                    construction_builder.clone(),
-                ),
-                &construction_builder,
-                event_loop,
-            ));
+            let window_attributes =
+                activation_token(egui_winit::apply_monitor_to_window_attributes(
+                    egui_winit::create_winit_window_attributes(
+                        &self.egui_ctx,
+                        construction_builder.clone(),
+                    ),
+                    &construction_builder,
+                    event_loop,
+                ));
             if window_attributes.transparent()
                 && self.gl_config.supports_transparency() == Some(false)
                 && !cfg!(target_os = "windows")
@@ -1933,7 +2043,9 @@ fn save_screenshot_and_exit(
 }
 
 /// VK Fast patch: a launcher's activation token for the next window.
-fn activation_token(attributes: winit::window::WindowAttributes) -> winit::window::WindowAttributes {
+fn activation_token(
+    attributes: winit::window::WindowAttributes,
+) -> winit::window::WindowAttributes {
     #[cfg(target_os = "linux")]
     {
         super::activation_token::apply(attributes)

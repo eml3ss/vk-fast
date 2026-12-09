@@ -724,10 +724,7 @@ fn load_preferences_at(path: &Path) -> io::Result<Option<Preferences>> {
         .transpose()
 }
 
-fn load_at(path: &Path) -> io::Result<Option<f32>> {
-    let Some(json) = load_json_at(path)? else {
-        return Ok(None);
-    };
+fn volume_from_json(json: &serde_json::Value) -> io::Result<Option<f32>> {
     let cubic = json.get("cubic_volume").and_then(|value| value.as_bool()) == Some(true);
     match json.get("volume") {
         Some(value) => value
@@ -755,6 +752,14 @@ fn load_at(path: &Path) -> io::Result<Option<f32>> {
         }
         None => Err(invalid()),
     }
+}
+
+#[cfg(test)]
+fn load_at(path: &Path) -> io::Result<Option<f32>> {
+    let Some(json) = load_json_at(path)? else {
+        return Ok(None);
+    };
+    volume_from_json(&json)
 }
 
 fn save_at(path: &Path, volume: f32) -> io::Result<()> {
@@ -1066,18 +1071,256 @@ pub fn save_local_order(keys: &[(i64, i64)]) -> io::Result<()> {
     save_local_order_at(&local_order_path()?, keys)
 }
 
-pub fn load_volume() -> Option<f32> {
-    load_at(&preferences_path().ok()?).ok().flatten()
+#[derive(Default)]
+pub struct Snapshot {
+    prefs: Option<Preferences>,
+    volume: Option<f32>,
 }
 
-pub fn load_playback_modes() -> (bool, RepeatMode) {
-    if cfg!(test) {
-        return (false, RepeatMode::Off);
+impl Snapshot {
+    fn from_path(path: &Path) -> Self {
+        let Ok(Some(json)) = load_json_at(path) else {
+            return Self::default();
+        };
+        let volume = volume_from_json(&json).ok().flatten();
+        let prefs = serde_json::from_value::<Preferences>(json).ok();
+        Self { prefs, volume }
     }
+
+    pub fn volume(&self) -> Option<f32> {
+        self.volume
+    }
+
+    pub fn playback_modes(&self) -> (bool, RepeatMode) {
+        if cfg!(test) {
+            return (false, RepeatMode::Off);
+        }
+        self.prefs
+            .as_ref()
+            .map(|prefs| (prefs.shuffle, prefs.repeat))
+            .unwrap_or_default()
+    }
+
+    pub fn cache_limit_mb(&self) -> u32 {
+        self.prefs
+            .as_ref()
+            .map_or(DEFAULT_CACHE_MB, |prefs| prefs.cache_limit_mb)
+    }
+
+    pub fn cache_max_age_days(&self) -> u16 {
+        self.prefs
+            .as_ref()
+            .map_or(DEFAULT_CACHE_AGE_DAYS, |prefs| prefs.cache_max_age_days)
+    }
+
+    pub fn language(&self) -> Language {
+        self.prefs
+            .as_ref()
+            .and_then(|prefs| Language::from_code(&prefs.language))
+            .unwrap_or_else(Language::system)
+    }
+
+    pub fn theme(&self) -> Theme {
+        self.prefs
+            .as_ref()
+            .and_then(|prefs| Theme::from_code(&prefs.theme))
+            .unwrap_or_default()
+    }
+
+    pub fn accent(&self) -> eframe::egui::Color32 {
+        self.prefs
+            .as_ref()
+            .and_then(|prefs| crate::palette::parse_accent(&prefs.accent))
+            .unwrap_or(crate::palette::THEME_ACCENT)
+    }
+
+    pub fn compact_seek_bar(&self) -> bool {
+        self.prefs
+            .as_ref()
+            .map_or(DEFAULT_COMPACT_SEEK_BAR, |prefs| prefs.compact_seek_bar)
+    }
+
+    pub fn system_titlebar(&self) -> bool {
+        self.prefs
+            .as_ref()
+            .map_or(DEFAULT_SYSTEM_TITLEBAR, |prefs| prefs.system_titlebar)
+    }
+
+    pub fn double_click_to_play(&self) -> bool {
+        self.prefs
+            .as_ref()
+            .map_or(DEFAULT_DOUBLE_CLICK_TO_PLAY, |prefs| {
+                prefs.double_click_to_play
+            })
+    }
+
+    pub fn minimize_to_tray(&self) -> bool {
+        self.prefs
+            .as_ref()
+            .map_or(DEFAULT_MINIMIZE_TO_TRAY, |prefs| prefs.minimize_to_tray)
+    }
+
+    pub fn logging_enabled(&self) -> bool {
+        self.prefs
+            .as_ref()
+            .map_or(DEFAULT_LOGGING_ENABLED, |prefs| prefs.logging_enabled)
+    }
+
+    pub fn discord_rpc_enabled(&self) -> bool {
+        self.prefs
+            .as_ref()
+            .map_or(DEFAULT_DISCORD_RPC_ENABLED, |prefs| {
+                prefs.discord_rpc_enabled
+            })
+    }
+
+    pub fn mix_after_queue(&self) -> bool {
+        self.prefs
+            .as_ref()
+            .map_or(DEFAULT_MIX_AFTER_QUEUE, |prefs| prefs.mix_after_queue)
+    }
+
+    pub fn crossfade(&self) -> (bool, u8) {
+        self.prefs
+            .as_ref()
+            .map_or((false, DEFAULT_CROSSFADE_SECONDS), |prefs| {
+                (prefs.crossfade, prefs.crossfade_seconds)
+            })
+    }
+
+    pub fn loudness_normalization(&self) -> bool {
+        self.prefs
+            .as_ref()
+            .is_some_and(|prefs| prefs.loudness_normalization)
+    }
+
+    pub fn ui_scale(&self) -> u16 {
+        self.prefs
+            .as_ref()
+            .map_or(DEFAULT_UI_SCALE, |prefs| prefs.ui_scale)
+    }
+
+    pub fn auto_ui_scale(&self) -> bool {
+        self.prefs.as_ref().is_some_and(|prefs| prefs.auto_ui_scale)
+    }
+
+    pub fn search_lists(&self) -> (bool, bool) {
+        self.prefs.as_ref().map_or((true, true), |prefs| {
+            (prefs.search_history, prefs.popular_searches)
+        })
+    }
+
+    pub fn track_buttons(&self) -> (crate::track_buttons::Set, crate::track_buttons::Set) {
+        self.prefs.as_ref().map_or(
+            (
+                crate::track_buttons::Set::PLAYER,
+                crate::track_buttons::Set::LISTS,
+            ),
+            |prefs| {
+                (
+                    crate::track_buttons::Set::from_bits(prefs.track_buttons_player),
+                    crate::track_buttons::Set::from_bits(prefs.track_buttons_lists),
+                )
+            },
+        )
+    }
+
+    pub fn download_dir(&self) -> String {
+        self.prefs
+            .as_ref()
+            .map(|prefs| prefs.download_dir.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn local_music(&self) -> (bool, String) {
+        self.prefs
+            .as_ref()
+            .map(|prefs| (prefs.local_music, prefs.local_music_dir.clone()))
+            .unwrap_or_default()
+    }
+
+    pub fn local_cover(&self) -> String {
+        self.prefs
+            .as_ref()
+            .map(|prefs| prefs.local_music_cover.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn explicit_badge(&self) -> bool {
+        self.prefs
+            .as_ref()
+            .map_or(DEFAULT_EXPLICIT_BADGE, |prefs| prefs.explicit_badge)
+    }
+
+    pub fn show_bitrate(&self) -> bool {
+        self.prefs.as_ref().is_some_and(|prefs| prefs.show_bitrate)
+    }
+
+    pub fn deezer_covers(&self) -> bool {
+        self.prefs.as_ref().is_none_or(|prefs| prefs.deezer_covers)
+    }
+
+    pub fn volume_keys(&self) -> bool {
+        self.prefs.as_ref().is_some_and(|prefs| prefs.volume_keys)
+    }
+
+    pub fn animated_backdrop(&self) -> bool {
+        self.prefs
+            .as_ref()
+            .map_or(DEFAULT_ANIMATED_BACKDROP, |prefs| prefs.animated_backdrop)
+    }
+
+    pub fn cover_opens_fullscreen(&self) -> bool {
+        self.prefs
+            .as_ref()
+            .is_some_and(|prefs| prefs.cover_opens_fullscreen)
+    }
+
+    pub fn animations(&self) -> crate::animations::Settings {
+        self.prefs
+            .as_ref()
+            .map_or_else(Default::default, |prefs| prefs.animations)
+    }
+
+    pub fn fullscreen_in_window(&self) -> bool {
+        self.prefs
+            .as_ref()
+            .is_some_and(|prefs| prefs.fullscreen_in_window)
+    }
+
+    pub fn hide_player_in_fullscreen(&self) -> bool {
+        self.prefs
+            .as_ref()
+            .is_some_and(|prefs| prefs.hide_player_in_fullscreen)
+    }
+
+    pub fn broadcast(&self) -> bool {
+        self.prefs.as_ref().is_some_and(|prefs| prefs.broadcast)
+    }
+
+    pub fn middle_autoscroll(&self) -> bool {
+        self.prefs
+            .as_ref()
+            .is_some_and(|prefs| prefs.middle_autoscroll)
+    }
+
+    pub fn search_on_enter(&self) -> bool {
+        self.prefs
+            .as_ref()
+            .map_or(DEFAULT_SEARCH_ON_ENTER, |prefs| prefs.search_on_enter)
+    }
+
+    #[cfg(any(windows, test))]
+    pub fn auto_updates(&self) -> bool {
+        self.prefs
+            .as_ref()
+            .map_or(DEFAULT_AUTO_UPDATES, |prefs| prefs.auto_updates)
+    }
+}
+
+pub fn load_snapshot() -> Snapshot {
     preferences_path()
-        .ok()
-        .and_then(|path| load_preferences_at(&path).ok().flatten())
-        .map(|prefs| (prefs.shuffle, prefs.repeat))
+        .map(|path| Snapshot::from_path(&path))
         .unwrap_or_default()
 }
 
@@ -1096,24 +1339,8 @@ pub fn save_volume(volume: f32) -> io::Result<()> {
     save_at(&preferences_path()?, volume)
 }
 
-pub fn load_cache_limit_mb() -> u32 {
-    preferences_path()
-        .ok()
-        .and_then(|path| load_preferences_at(&path).ok().flatten())
-        .map_or(DEFAULT_CACHE_MB, |preferences| preferences.cache_limit_mb)
-}
-
 pub fn save_cache_limit_mb(limit_mb: u32) -> io::Result<()> {
     save_cache_at(&preferences_path()?, limit_mb)
-}
-
-pub fn load_cache_max_age_days() -> u16 {
-    preferences_path()
-        .ok()
-        .and_then(|path| load_preferences_at(&path).ok().flatten())
-        .map_or(DEFAULT_CACHE_AGE_DAYS, |preferences| {
-            preferences.cache_max_age_days
-        })
 }
 
 pub fn save_cache_max_age_days(days: u16) -> io::Result<()> {
@@ -1130,25 +1357,8 @@ fn save_cache_age_at(path: &Path, days: u16) -> io::Result<()> {
     update_at(path, |preferences| preferences.cache_max_age_days = days)
 }
 
-pub fn load_language() -> Language {
-    preferences_path()
-        .ok()
-        .and_then(|path| load_preferences_at(&path).ok().flatten())
-        .and_then(|preferences| Language::from_code(&preferences.language))
-        .unwrap_or_else(Language::system)
-}
-
 pub fn save_language(language: Language) -> io::Result<()> {
     save_language_at(&preferences_path()?, language)
-}
-
-/// The appearance theme; the original dark one unless another was chosen.
-pub fn load_theme() -> Theme {
-    preferences_path()
-        .ok()
-        .and_then(|path| load_preferences_at(&path).ok().flatten())
-        .and_then(|preferences| Theme::from_code(&preferences.theme))
-        .unwrap_or_default()
 }
 
 pub fn save_theme(theme: Theme) -> io::Result<()> {
@@ -1157,116 +1367,34 @@ pub fn save_theme(theme: Theme) -> io::Result<()> {
     })
 }
 
-/// The accent colour; the theme's own unless one was chosen.
-pub fn load_accent() -> eframe::egui::Color32 {
-    preferences_path()
-        .ok()
-        .and_then(|path| load_preferences_at(&path).ok().flatten())
-        .and_then(|preferences| crate::palette::parse_accent(&preferences.accent))
-        .unwrap_or(crate::palette::THEME_ACCENT)
-}
-
 pub fn save_accent(accent: eframe::egui::Color32) -> io::Result<()> {
     update_at(&preferences_path()?, |preferences| {
         preferences.accent = crate::palette::accent_code(accent)
     })
 }
 
-pub fn load_compact_seek_bar() -> bool {
-    preferences_path()
-        .ok()
-        .and_then(|path| load_preferences_at(&path).ok().flatten())
-        .map_or(DEFAULT_COMPACT_SEEK_BAR, |preferences| {
-            preferences.compact_seek_bar
-        })
-}
-
 pub fn save_compact_seek_bar(compact: bool) -> io::Result<()> {
     save_compact_seek_at(&preferences_path()?, compact)
-}
-
-pub fn load_system_titlebar() -> bool {
-    preferences_path()
-        .ok()
-        .and_then(|path| load_preferences_at(&path).ok().flatten())
-        .map_or(DEFAULT_SYSTEM_TITLEBAR, |preferences| {
-            preferences.system_titlebar
-        })
 }
 
 pub fn save_system_titlebar(system: bool) -> io::Result<()> {
     save_system_titlebar_at(&preferences_path()?, system)
 }
 
-pub fn load_double_click_to_play() -> bool {
-    preferences_path()
-        .ok()
-        .and_then(|path| load_preferences_at(&path).ok().flatten())
-        .map_or(DEFAULT_DOUBLE_CLICK_TO_PLAY, |preferences| {
-            preferences.double_click_to_play
-        })
-}
-
 pub fn save_double_click_to_play(double_click: bool) -> io::Result<()> {
     save_double_click_at(&preferences_path()?, double_click)
-}
-
-pub fn load_minimize_to_tray() -> bool {
-    preferences_path()
-        .ok()
-        .and_then(|path| load_preferences_at(&path).ok().flatten())
-        .map_or(DEFAULT_MINIMIZE_TO_TRAY, |preferences| {
-            preferences.minimize_to_tray
-        })
 }
 
 pub fn save_minimize_to_tray(enabled: bool) -> io::Result<()> {
     save_minimize_to_tray_at(&preferences_path()?, enabled)
 }
 
-pub fn load_logging_enabled() -> bool {
-    preferences_path()
-        .ok()
-        .and_then(|path| load_preferences_at(&path).ok().flatten())
-        .map_or(DEFAULT_LOGGING_ENABLED, |preferences| {
-            preferences.logging_enabled
-        })
-}
-
 pub fn save_logging_enabled(enabled: bool) -> io::Result<()> {
     save_logging_at(&preferences_path()?, enabled)
 }
 
-pub fn load_discord_rpc_enabled() -> bool {
-    preferences_path()
-        .ok()
-        .and_then(|path| load_preferences_at(&path).ok().flatten())
-        .map_or(DEFAULT_DISCORD_RPC_ENABLED, |preferences| {
-            preferences.discord_rpc_enabled
-        })
-}
-
 pub fn save_discord_rpc_enabled(enabled: bool) -> io::Result<()> {
     save_discord_rpc_at(&preferences_path()?, enabled)
-}
-
-pub fn load_mix_after_queue() -> bool {
-    preferences_path()
-        .ok()
-        .and_then(|path| load_preferences_at(&path).ok().flatten())
-        .map_or(DEFAULT_MIX_AFTER_QUEUE, |preferences| {
-            preferences.mix_after_queue
-        })
-}
-
-/// Whether tracks crossfade, and over how many seconds.
-pub fn load_crossfade() -> (bool, u8) {
-    preferences_path()
-        .ok()
-        .and_then(|path| load_preferences_at(&path).ok().flatten())
-        .map_or((false, DEFAULT_CROSSFADE_SECONDS), |preferences| {
-            (preferences.crossfade, preferences.crossfade_seconds)
-        })
 }
 
 pub fn save_crossfade(enabled: bool, seconds: u8) -> io::Result<()> {
@@ -1276,34 +1404,10 @@ pub fn save_crossfade(enabled: bool, seconds: u8) -> io::Result<()> {
     })
 }
 
-/// Volume normalization; off by default.
-pub fn load_loudness_normalization() -> bool {
-    preferences_path()
-        .ok()
-        .and_then(|path| load_preferences_at(&path).ok().flatten())
-        .is_some_and(|preferences| preferences.loudness_normalization)
-}
-
 pub fn save_loudness_normalization(enabled: bool) -> io::Result<()> {
     update_at(&preferences_path()?, |preferences| {
         preferences.loudness_normalization = enabled
     })
-}
-
-/// The interface scale in percent.
-pub fn load_ui_scale() -> u16 {
-    preferences_path()
-        .ok()
-        .and_then(|path| load_preferences_at(&path).ok().flatten())
-        .map_or(DEFAULT_UI_SCALE, |preferences| preferences.ui_scale)
-}
-
-/// Whether the scale follows the monitor's resolution.
-pub fn load_auto_ui_scale() -> bool {
-    preferences_path()
-        .ok()
-        .and_then(|path| load_preferences_at(&path).ok().flatten())
-        .is_some_and(|preferences| preferences.auto_ui_scale)
 }
 
 pub fn save_auto_ui_scale(enabled: bool) -> io::Result<()> {
@@ -1324,43 +1428,11 @@ pub fn save_mix_after_queue(enabled: bool) -> io::Result<()> {
     })
 }
 
-/// The "E" badge by explicit tracks; on unless turned off in Settings.
-/// Whether recent searches are kept and shown, and whether VK's popular
-/// searches are shown: both on unless turned off.
-pub fn load_search_lists() -> (bool, bool) {
-    preferences_path()
-        .ok()
-        .and_then(|path| load_preferences_at(&path).ok().flatten())
-        .map_or((true, true), |preferences| {
-            (preferences.search_history, preferences.popular_searches)
-        })
-}
-
 pub fn save_search_lists(history: bool, popular: bool) -> io::Result<()> {
     update_at(&preferences_path()?, |preferences| {
         preferences.search_history = history;
         preferences.popular_searches = popular;
     })
-}
-
-/// The buttons beside a track in the player and in track lists.
-pub fn load_track_buttons() -> (crate::track_buttons::Set, crate::track_buttons::Set) {
-    let read = |preferences: Preferences| {
-        (
-            crate::track_buttons::Set::from_bits(preferences.track_buttons_player),
-            crate::track_buttons::Set::from_bits(preferences.track_buttons_lists),
-        )
-    };
-    preferences_path()
-        .ok()
-        .and_then(|path| load_preferences_at(&path).ok().flatten())
-        .map_or(
-            (
-                crate::track_buttons::Set::PLAYER,
-                crate::track_buttons::Set::LISTS,
-            ),
-            read,
-        )
 }
 
 pub fn save_track_buttons(
@@ -1373,15 +1445,6 @@ pub fn save_track_buttons(
     })
 }
 
-/// The folder for downloaded tracks; empty for the system's Downloads.
-pub fn load_download_dir() -> String {
-    preferences_path()
-        .ok()
-        .and_then(|path| load_preferences_at(&path).ok().flatten())
-        .map(|preferences| preferences.download_dir)
-        .unwrap_or_default()
-}
-
 pub fn save_download_dir(path: &str) -> io::Result<()> {
     if !path.is_empty() && !valid_download_dir(path) {
         return Err(io::Error::new(
@@ -1392,25 +1455,6 @@ pub fn save_download_dir(path: &str) -> io::Result<()> {
     update_at(&preferences_path()?, |preferences| {
         preferences.download_dir = path.to_owned()
     })
-}
-
-/// Whether local music is on (off by default) and its folder (empty for
-/// the system's Music).
-pub fn load_local_music() -> (bool, String) {
-    preferences_path()
-        .ok()
-        .and_then(|path| load_preferences_at(&path).ok().flatten())
-        .map(|preferences| (preferences.local_music, preferences.local_music_dir))
-        .unwrap_or_default()
-}
-
-/// The local files playlist's own cover file, or empty.
-pub fn load_local_cover() -> String {
-    preferences_path()
-        .ok()
-        .and_then(|path| load_preferences_at(&path).ok().flatten())
-        .map(|preferences| preferences.local_music_cover)
-        .unwrap_or_default()
 }
 
 pub fn save_local_cover(name: &str) -> io::Result<()> {
@@ -1435,27 +1479,10 @@ pub fn save_local_music(enabled: bool, path: &str) -> io::Result<()> {
     })
 }
 
-pub fn load_explicit_badge() -> bool {
-    preferences_path()
-        .ok()
-        .and_then(|path| load_preferences_at(&path).ok().flatten())
-        .map_or(DEFAULT_EXPLICIT_BADGE, |preferences| {
-            preferences.explicit_badge
-        })
-}
-
 pub fn save_explicit_badge(enabled: bool) -> io::Result<()> {
     update_at(&preferences_path()?, |preferences| {
         preferences.explicit_badge = enabled
     })
-}
-
-/// The playing track's bitrate next to its title; off by default.
-pub fn load_show_bitrate() -> bool {
-    preferences_path()
-        .ok()
-        .and_then(|path| load_preferences_at(&path).ok().flatten())
-        .is_some_and(|preferences| preferences.show_bitrate)
 }
 
 pub fn save_show_bitrate(enabled: bool) -> io::Result<()> {
@@ -1464,26 +1491,10 @@ pub fn save_show_bitrate(enabled: bool) -> io::Result<()> {
     })
 }
 
-/// Covers from Deezer for tracks VK has none for; on by default.
-pub fn load_deezer_covers() -> bool {
-    preferences_path()
-        .ok()
-        .and_then(|path| load_preferences_at(&path).ok().flatten())
-        .is_none_or(|preferences| preferences.deezer_covers)
-}
-
 pub fn save_deezer_covers(enabled: bool) -> io::Result<()> {
     update_at(&preferences_path()?, |preferences| {
         preferences.deezer_covers = enabled
     })
-}
-
-/// Ctrl + the volume keys change VK Fast's volume; off by default.
-pub fn load_volume_keys() -> bool {
-    preferences_path()
-        .ok()
-        .and_then(|path| load_preferences_at(&path).ok().flatten())
-        .is_some_and(|preferences| preferences.volume_keys)
 }
 
 pub fn save_volume_keys(enabled: bool) -> io::Result<()> {
@@ -1492,28 +1503,10 @@ pub fn save_volume_keys(enabled: bool) -> io::Result<()> {
     })
 }
 
-/// The animated blurred backdrop of the fullscreen player; on by default.
-pub fn load_animated_backdrop() -> bool {
-    preferences_path()
-        .ok()
-        .and_then(|path| load_preferences_at(&path).ok().flatten())
-        .map_or(DEFAULT_ANIMATED_BACKDROP, |preferences| {
-            preferences.animated_backdrop
-        })
-}
-
 pub fn save_animated_backdrop(enabled: bool) -> io::Result<()> {
     update_at(&preferences_path()?, |preferences| {
         preferences.animated_backdrop = enabled
     })
-}
-
-/// A click on the player's cover opens fullscreen lyrics; off by default.
-pub fn load_cover_opens_fullscreen() -> bool {
-    preferences_path()
-        .ok()
-        .and_then(|path| load_preferences_at(&path).ok().flatten())
-        .is_some_and(|preferences| preferences.cover_opens_fullscreen)
 }
 
 pub fn save_cover_opens_fullscreen(enabled: bool) -> io::Result<()> {
@@ -1522,26 +1515,10 @@ pub fn save_cover_opens_fullscreen(enabled: bool) -> io::Result<()> {
     })
 }
 
-/// The animations' choices; all on at their default lengths by default.
-pub fn load_animations() -> crate::animations::Settings {
-    preferences_path()
-        .ok()
-        .and_then(|path| load_preferences_at(&path).ok().flatten())
-        .map_or_else(Default::default, |preferences| preferences.animations)
-}
-
 pub fn save_animations(animations: crate::animations::Settings) -> io::Result<()> {
     update_at(&preferences_path()?, |preferences| {
         preferences.animations = animations
     })
-}
-
-/// Fullscreen lyrics within the window; off by default.
-pub fn load_fullscreen_in_window() -> bool {
-    preferences_path()
-        .ok()
-        .and_then(|path| load_preferences_at(&path).ok().flatten())
-        .is_some_and(|preferences| preferences.fullscreen_in_window)
 }
 
 pub fn save_fullscreen_in_window(enabled: bool) -> io::Result<()> {
@@ -1550,25 +1527,10 @@ pub fn save_fullscreen_in_window(enabled: bool) -> io::Result<()> {
     })
 }
 
-/// Fullscreen lyrics without the player bar; off by default.
-pub fn load_hide_player_in_fullscreen() -> bool {
-    preferences_path()
-        .ok()
-        .and_then(|path| load_preferences_at(&path).ok().flatten())
-        .is_some_and(|preferences| preferences.hide_player_in_fullscreen)
-}
-
 pub fn save_hide_player_in_fullscreen(enabled: bool) -> io::Result<()> {
     update_at(&preferences_path()?, |preferences| {
         preferences.hide_player_in_fullscreen = enabled
     })
-}
-
-pub fn load_broadcast() -> bool {
-    preferences_path()
-        .ok()
-        .and_then(|path| load_preferences_at(&path).ok().flatten())
-        .is_some_and(|preferences| preferences.broadcast)
 }
 
 pub fn save_broadcast(enabled: bool) -> io::Result<()> {
@@ -1577,40 +1539,16 @@ pub fn save_broadcast(enabled: bool) -> io::Result<()> {
     })
 }
 
-pub fn load_middle_autoscroll() -> bool {
-    preferences_path()
-        .ok()
-        .and_then(|path| load_preferences_at(&path).ok().flatten())
-        .is_some_and(|preferences| preferences.middle_autoscroll)
-}
-
 pub fn save_middle_autoscroll(enabled: bool) -> io::Result<()> {
     update_at(&preferences_path()?, |preferences| {
         preferences.middle_autoscroll = enabled
     })
 }
 
-pub fn load_search_on_enter() -> bool {
-    preferences_path()
-        .ok()
-        .and_then(|path| load_preferences_at(&path).ok().flatten())
-        .map_or(DEFAULT_SEARCH_ON_ENTER, |preferences| {
-            preferences.search_on_enter
-        })
-}
-
 pub fn save_search_on_enter(enabled: bool) -> io::Result<()> {
     update_at(&preferences_path()?, |preferences| {
         preferences.search_on_enter = enabled
     })
-}
-
-#[cfg(any(windows, test))]
-pub fn load_auto_updates() -> bool {
-    preferences_path()
-        .ok()
-        .and_then(|path| load_preferences_at(&path).ok().flatten())
-        .map_or(DEFAULT_AUTO_UPDATES, |preferences| preferences.auto_updates)
 }
 
 #[cfg(any(windows, test))]
@@ -3009,5 +2947,90 @@ mod tests {
         let linked_parent = directory.0.join("linked-parent");
         symlink(&real_parent, &linked_parent).unwrap();
         assert!(save_at(&linked_parent.join("preferences.json"), 0.5).is_err());
+    }
+
+    #[test]
+    fn snapshot_reads_defaults_custom_values_and_legacy_volume_in_one_pass() {
+        let directory = TestDirectory::new();
+        let path = directory.0.join("preferences.json");
+
+        let missing = Snapshot::from_path(&path);
+        assert_eq!(missing.volume(), None);
+        assert_eq!(missing.cache_limit_mb(), DEFAULT_CACHE_MB);
+        assert_eq!(missing.cache_max_age_days(), DEFAULT_CACHE_AGE_DAYS);
+        assert_eq!(missing.compact_seek_bar(), DEFAULT_COMPACT_SEEK_BAR);
+        assert_eq!(missing.system_titlebar(), DEFAULT_SYSTEM_TITLEBAR);
+        assert_eq!(missing.double_click_to_play(), DEFAULT_DOUBLE_CLICK_TO_PLAY);
+        assert_eq!(missing.minimize_to_tray(), DEFAULT_MINIMIZE_TO_TRAY);
+        assert_eq!(missing.logging_enabled(), DEFAULT_LOGGING_ENABLED);
+        assert_eq!(missing.discord_rpc_enabled(), DEFAULT_DISCORD_RPC_ENABLED);
+        assert_eq!(missing.mix_after_queue(), DEFAULT_MIX_AFTER_QUEUE);
+        assert_eq!(missing.crossfade(), (false, DEFAULT_CROSSFADE_SECONDS));
+        assert_eq!(missing.ui_scale(), DEFAULT_UI_SCALE);
+        assert_eq!(missing.search_lists(), (true, true));
+        assert_eq!(missing.explicit_badge(), DEFAULT_EXPLICIT_BADGE);
+        assert!(missing.deezer_covers());
+        assert_eq!(missing.animated_backdrop(), DEFAULT_ANIMATED_BACKDROP);
+        assert_eq!(missing.search_on_enter(), DEFAULT_SEARCH_ON_ENTER);
+        assert_eq!(missing.auto_updates(), DEFAULT_AUTO_UPDATES);
+
+        fs::write(
+            &path,
+            r#"{
+                "volume": 0.125,
+                "cache_limit_mb": 2048,
+                "cache_max_age_days": 30,
+                "language": "en",
+                "theme": "tokyo-night",
+                "system_titlebar": true,
+                "minimize_to_tray": true,
+                "logging_enabled": true,
+                "discord_rpc_enabled": false,
+                "crossfade": true,
+                "crossfade_seconds": 9,
+                "loudness_normalization": true,
+                "ui_scale": 125,
+                "auto_ui_scale": true,
+                "search_history": false,
+                "popular_searches": true,
+                "local_music": true,
+                "local_music_cover": "cover0123abcd.jpg",
+                "show_bitrate": true,
+                "deezer_covers": false,
+                "volume_keys": true,
+                "broadcast": true,
+                "middle_autoscroll": true,
+                "auto_updates": false
+            }"#,
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let custom = Snapshot::from_path(&path);
+        assert_eq!(custom.volume(), Some(0.5));
+        assert_eq!(custom.cache_limit_mb(), 2048);
+        assert_eq!(custom.cache_max_age_days(), 30);
+        assert_eq!(custom.language(), Language::English);
+        assert_eq!(custom.theme().code(), "tokyo-night");
+        assert!(custom.system_titlebar());
+        assert!(custom.minimize_to_tray());
+        assert!(custom.logging_enabled());
+        assert!(!custom.discord_rpc_enabled());
+        assert_eq!(custom.crossfade(), (true, 9));
+        assert!(custom.loudness_normalization());
+        assert_eq!(custom.ui_scale(), 125);
+        assert!(custom.auto_ui_scale());
+        assert_eq!(custom.search_lists(), (false, true));
+        assert_eq!(custom.local_music(), (true, String::new()));
+        assert_eq!(custom.local_cover(), "cover0123abcd.jpg");
+        assert!(custom.show_bitrate());
+        assert!(!custom.deezer_covers());
+        assert!(custom.volume_keys());
+        assert!(custom.broadcast());
+        assert!(custom.middle_autoscroll());
+        assert!(!custom.auto_updates());
     }
 }

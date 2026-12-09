@@ -319,16 +319,17 @@ fn main() -> eframe::Result {
     if preferences::migrate_legacy().is_err() {
         eprintln!("Не удалось перенести настройки VK Fast в каталог конфигурации.");
     }
-    if diagnostics::init(preferences::load_logging_enabled()).is_err() {
+    let prefs = preferences::load_snapshot();
+    if diagnostics::init(prefs.logging_enabled()).is_err() {
         eprintln!("Could not enable VK Fast diagnostic logging.");
     }
     themes::initialize();
-    let language = language_override.unwrap_or_else(preferences::load_language);
+    let language = language_override.unwrap_or_else(|| prefs.language());
     let demo = args.iter().any(|arg| arg == "--demo");
     let qr_sign_in = args
         .iter()
         .any(|arg| arg == "--login" || arg == "--qr-login");
-    let system_titlebar = preferences::load_system_titlebar();
+    let system_titlebar = prefs.system_titlebar();
     ui_fonts::preload();
     #[cfg(windows)]
     let _ = app_icon::tray_icon(eframe::windows_small_icon_size().unwrap_or(32));
@@ -347,7 +348,7 @@ fn main() -> eframe::Result {
         "vk-fast",
         options,
         Box::new(move |cc: &eframe::CreationContext<'_>| {
-            let mut app = app::MusicApp::new(&cc.egui_ctx, demo, language);
+            let mut app = app::MusicApp::new_with_preferences(&cc.egui_ctx, demo, language, &prefs);
             app.attach_instance(activation);
             if qr_sign_in {
                 app.connect_qr(&cc.egui_ctx);

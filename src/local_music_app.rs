@@ -82,11 +82,11 @@ struct LibraryStamp {
 }
 
 impl LocalMusic {
-    pub(super) fn load() -> Self {
+    pub(super) fn load_from(prefs: &preferences::Snapshot) -> Self {
         let (enabled, dir) = if cfg!(test) {
             (false, String::new())
         } else {
-            preferences::load_local_music()
+            prefs.local_music()
         };
         let likes = if cfg!(test) {
             Vec::new()
@@ -96,7 +96,7 @@ impl LocalMusic {
         let cover = if cfg!(test) {
             String::new()
         } else {
-            preferences::load_local_cover()
+            prefs.local_cover()
         };
         let order = if cfg!(test) {
             Vec::new()

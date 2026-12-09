@@ -428,6 +428,8 @@ enum CacheAction {
     Info,
     Apply(u64),
     Clear,
+    /// One-time startup maintenance (PCM cleanup, age sweep, limit prune).
+    Startup(u16),
     /// Remove the tracks not played for these many days.
     Sweep(u16),
 }
@@ -1998,20 +2000,30 @@ impl MusicApp {
         }
     }
 
+    #[cfg(test)]
     pub fn new(ctx: &egui::Context, demo: bool, language: Language) -> Self {
+        Self::new_with_preferences(ctx, demo, language, &preferences::load_snapshot())
+    }
+
+    pub fn new_with_preferences(
+        ctx: &egui::Context,
+        demo: bool,
+        language: Language,
+        prefs: &preferences::Snapshot,
+    ) -> Self {
         // Before the first frame, so the window never shows another theme.
         // Tests keep the default theme: it is one global for all of them.
         let (appearance, accent) = if cfg!(test) {
             (theme::Theme::default(), crate::palette::THEME_ACCENT)
         } else {
-            (preferences::load_theme(), preferences::load_accent())
+            (prefs.theme(), prefs.accent())
         };
         crate::palette::set_active(appearance);
         crate::palette::set_accent(accent);
         theme::install(ctx);
         // The animations as chosen; tests keep the defaults.
         if !cfg!(test) {
-            crate::animations::apply(preferences::load_animations());
+            crate::animations::apply(prefs.animations());
         }
         // Theme files changed by hand show at once; tests never watch the
         // user's themes folder.
@@ -2029,19 +2041,19 @@ impl MusicApp {
         let ui_scale = if cfg!(test) {
             preferences::DEFAULT_UI_SCALE
         } else {
-            preferences::load_ui_scale()
+            prefs.ui_scale()
         };
         ctx.set_zoom_factor(f32::from(ui_scale) / 100.0);
-        let cache_limit_mb = preferences::load_cache_limit_mb();
+        let cache_limit_mb = prefs.cache_limit_mb();
         let cache_max_age_days = if cfg!(test) {
             preferences::DEFAULT_CACHE_AGE_DAYS
         } else {
-            preferences::load_cache_max_age_days()
+            prefs.cache_max_age_days()
         };
         let search_lists = if cfg!(test) {
             (true, true)
         } else {
-            preferences::load_search_lists()
+            prefs.search_lists()
         };
         let (track_buttons, download_dir) = if cfg!(test) {
             (
@@ -2052,13 +2064,10 @@ impl MusicApp {
                 String::new(),
             )
         } else {
-            (
-                preferences::load_track_buttons(),
-                preferences::load_download_dir(),
-            )
+            (prefs.track_buttons(), prefs.download_dir())
         };
         #[cfg(not(test))]
-        let audio_cache = AudioCache::new(u64::from(cache_limit_mb) * 1024 * 1024).ok();
+        let audio_cache = AudioCache::open_lazy(u64::from(cache_limit_mb) * 1024 * 1024).ok();
         // UI tests inject a temporary cache and must never prune the user's cache.
         #[cfg(test)]
         let audio_cache: Option<AudioCache> = None;
@@ -2066,7 +2075,7 @@ impl MusicApp {
             .clone()
             .map(Player::with_cache)
             .unwrap_or_else(Player::new);
-        if let Some(volume) = preferences::load_volume() {
+        if let Some(volume) = prefs.volume() {
             player.set_volume(volume);
         }
         #[cfg(not(test))]
@@ -2079,17 +2088,17 @@ impl MusicApp {
         };
         player.set_equalizer(equalizer.enabled, &equalizer.gains);
         // UI tests never read the user's preferences for it.
-        let loudness_normalization = !cfg!(test) && preferences::load_loudness_normalization();
+        let loudness_normalization = !cfg!(test) && prefs.loudness_normalization();
         player.set_normalization(loudness_normalization);
         #[cfg(not(test))]
-        let (crossfade, crossfade_seconds) = preferences::load_crossfade();
+        let (crossfade, crossfade_seconds) = prefs.crossfade();
         // UI tests never read the user's preferences for it.
         #[cfg(test)]
         let (crossfade, crossfade_seconds) = {
-            let _ = (preferences::load_crossfade, preferences::save_crossfade);
+            let _ = preferences::save_crossfade;
             (false, preferences::DEFAULT_CROSSFADE_SECONDS)
         };
-        let (shuffle, repeat) = preferences::load_playback_modes();
+        let (shuffle, repeat) = prefs.playback_modes();
         let mut app = Self {
             session: None,
             pending: None,
@@ -2197,14 +2206,13 @@ impl MusicApp {
             playback_retry: playback_retry::State::default(),
             system_media: system_media_app::State::default(),
             tray: tray_app::State::default(),
-            minimize_to_tray: preferences::load_minimize_to_tray(),
+            minimize_to_tray: prefs.minimize_to_tray(),
             tray_save_failed: false,
-            logging_enabled: preferences::load_logging_enabled(),
+            logging_enabled: prefs.logging_enabled(),
             logging_save_failed: false,
-            logging_runtime_failed: preferences::load_logging_enabled()
-                && !crate::diagnostics::enabled(),
+            logging_runtime_failed: prefs.logging_enabled() && !crate::diagnostics::enabled(),
             discord_rpc: discord_rpc_app::State::default(),
-            discord_rpc_enabled: preferences::load_discord_rpc_enabled(),
+            discord_rpc_enabled: prefs.discord_rpc_enabled(),
             discord_rpc_save_failed: false,
             link_handler: None,
             link_handler_pending: None,
@@ -2215,7 +2223,7 @@ impl MusicApp {
             updater: if cfg!(test) {
                 update_app::State::default()
             } else {
-                update_app::State::new(preferences::load_auto_updates())
+                update_app::State::new(prefs.auto_updates())
             },
             playing: None,
             playback_pending: None,
@@ -2240,20 +2248,20 @@ impl MusicApp {
             equalizer_ui: crate::equalizer_ui::State::default(),
             equalizer_save_at: None,
             equalizer_save_failed: false,
-            compact_seek_bar: preferences::load_compact_seek_bar(),
+            compact_seek_bar: prefs.compact_seek_bar(),
             seek_layout_save_failed: false,
-            system_titlebar: preferences::load_system_titlebar(),
+            system_titlebar: prefs.system_titlebar(),
             titlebar_save_failed: false,
-            double_click_to_play: preferences::load_double_click_to_play(),
+            double_click_to_play: prefs.double_click_to_play(),
             click_behavior_save_failed: false,
-            search_on_enter: preferences::load_search_on_enter(),
+            search_on_enter: prefs.search_on_enter(),
             search_history: search_lists.0,
             popular_searches: search_lists.1,
             search_lists_save_failed: false,
             search_history_writer: Default::default(),
             track_buttons_player: track_buttons.0,
             track_buttons_lists: track_buttons.1,
-            local: local_music_app::LocalMusic::load(),
+            local: local_music_app::LocalMusic::load_from(prefs),
             track_buttons_save_failed: false,
             download_dir,
             download_dir_save_failed: false,
@@ -2261,27 +2269,27 @@ impl MusicApp {
             downloads: Vec::new(),
             add_tracks: None,
             search_on_enter_save_failed: false,
-            middle_autoscroll: preferences::load_middle_autoscroll(),
+            middle_autoscroll: prefs.middle_autoscroll(),
             middle_autoscroll_save_failed: false,
-            explicit_badge: preferences::load_explicit_badge(),
+            explicit_badge: prefs.explicit_badge(),
             explicit_badge_save_failed: false,
-            show_bitrate: !cfg!(test) && preferences::load_show_bitrate(),
+            show_bitrate: !cfg!(test) && prefs.show_bitrate(),
             show_bitrate_save_failed: false,
-            deezer_covers: preferences::load_deezer_covers(),
+            deezer_covers: prefs.deezer_covers(),
             deezer_covers_save_failed: false,
             cover_lookup: crate::cover_lookup::Lookup::new(
                 RepaintTarget::new(ctx),
                 !cfg!(test) && !demo,
             ),
             preloaded_cover: None,
-            animated_backdrop: preferences::load_animated_backdrop(),
-            cover_opens_fullscreen: !cfg!(test) && preferences::load_cover_opens_fullscreen(),
+            animated_backdrop: prefs.animated_backdrop(),
+            cover_opens_fullscreen: !cfg!(test) && prefs.cover_opens_fullscreen(),
             cover_opens_fullscreen_save_failed: false,
-            fullscreen_in_window: !cfg!(test) && preferences::load_fullscreen_in_window(),
+            fullscreen_in_window: !cfg!(test) && prefs.fullscreen_in_window(),
             fullscreen_in_window_save_failed: false,
             animations_save_failed: false,
             like_asked: None,
-            hide_player_in_fullscreen: !cfg!(test) && preferences::load_hide_player_in_fullscreen(),
+            hide_player_in_fullscreen: !cfg!(test) && prefs.hide_player_in_fullscreen(),
             hide_player_in_fullscreen_save_failed: false,
             theme: appearance,
             accent,
@@ -2313,17 +2321,17 @@ impl MusicApp {
             ui_scale_save_at: None,
             ui_scale_save_failed: false,
             ui_scale_set_frame: Some(ctx.cumulative_frame_nr()),
-            auto_ui_scale: !cfg!(test) && preferences::load_auto_ui_scale(),
+            auto_ui_scale: !cfg!(test) && prefs.auto_ui_scale(),
             auto_ui_scale_save_failed: false,
             animated_backdrop_save_failed: false,
-            volume_keys_enabled: preferences::load_volume_keys(),
+            volume_keys_enabled: prefs.volume_keys(),
             volume_keys_save_failed: false,
             volume_keys: crate::volume_keys::VolumeKeys::default(),
             seek_pixels: 0.0,
             autoscroll: Default::default(),
             page_rect: egui::Rect::NOTHING,
             page_key: None,
-            mix_after_queue: preferences::load_mix_after_queue(),
+            mix_after_queue: prefs.mix_after_queue(),
             mix_after_queue_save_failed: false,
             crossfade,
             crossfade_seconds,
@@ -2343,7 +2351,7 @@ impl MusicApp {
             library_tail_request: None,
             row_number_offset: 0,
             row_number_count: 0,
-            broadcast: preferences::load_broadcast(),
+            broadcast: prefs.broadcast(),
             broadcast_save_failed: false,
             broadcast_sent: None,
             window_reopen: false,
@@ -12052,9 +12060,18 @@ impl MusicApp {
     /// thread.
     fn sweep_audio_cache(&mut self, ctx: &egui::Context) {
         const EVERY: Duration = Duration::from_secs(12 * 3600);
+        let Some(cache) = &self.audio_cache else {
+            return;
+        };
+        if self.cache_pending.is_some() {
+            return;
+        }
+        if cache.needs_startup() {
+            self.cache_swept_at = Some(Instant::now());
+            self.start_cache_job(ctx, CacheAction::Startup(self.cache_max_age_days));
+            return;
+        }
         if self.cache_max_age_days == 0
-            || self.audio_cache.is_none()
-            || self.cache_pending.is_some()
             || self.cache_swept_at.is_some_and(|at| at.elapsed() < EVERY)
         {
             return;
@@ -12078,9 +12095,22 @@ impl MusicApp {
             .name("vk-audio-cache".into())
             .spawn(move || {
                 let result = match action {
-                    CacheAction::Info => Ok(()),
-                    CacheAction::Apply(limit) => cache.set_limit(limit),
-                    CacheAction::Clear => cache.clear(),
+                    CacheAction::Info => Ok(cache.stats()),
+                    CacheAction::Apply(limit) => cache.set_limit(limit).map(|()| cache.stats()),
+                    CacheAction::Clear => cache.clear().map(|()| cache.stats()),
+                    CacheAction::Startup(days) => {
+                        let max_age =
+                            (days > 0).then(|| Duration::from_secs(u64::from(days) * 86_400));
+                        cache.maintain_startup(max_age).map(|(removed, stats)| {
+                            if days > 0 {
+                                crate::diagnostics::event(
+                                    "cache",
+                                    &format!("unused tracks removed count={removed} days={days}"),
+                                );
+                            }
+                            stats
+                        })
+                    }
                     CacheAction::Sweep(days) => cache
                         .remove_unused_for(Duration::from_secs(u64::from(days) * 86_400))
                         .map(|removed| {
@@ -12088,9 +12118,9 @@ impl MusicApp {
                                 "cache",
                                 &format!("unused tracks removed count={removed} days={days}"),
                             );
+                            cache.stats()
                         }),
                 }
-                .map(|()| cache.stats())
                 .map_err(|_| ());
                 let _ = sender.send(result);
                 ctx.request_repaint();
@@ -14998,9 +15028,9 @@ impl eframe::App for MusicApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.render(ui);
-        if ui.ctx().cumulative_frame_nr() == 0 {
-            // An activation queued during startup is handled after presenting
-            // this first frame, preserving the native no-flash reveal order.
+        if ui.ctx().cumulative_frame_nr() < 3 {
+            // Keep startup reveal frames flowing until the window finishes its
+            // cloaked native presents, then run deferred init on frame 3.
             ui.ctx().request_repaint();
         }
         #[cfg(feature = "screenshot")]
@@ -15010,20 +15040,26 @@ impl eframe::App for MusicApp {
 
 impl MusicApp {
     pub(super) fn background_tick(&mut self, ctx: &egui::Context, frame: Option<&eframe::Frame>) {
-        #[cfg(any(windows, test))]
-        {
-            if self.updater.tick(&self.repaint_target) {
-                self.request_quit(ctx);
+        // Defer non-visual native initialization across the cloaked startup
+        // reveal frames (0..3) so tray/SMTC/hotkey setup cannot delay reveal.
+        let startup_reveal_frame = frame.is_some() && ctx.cumulative_frame_nr() < 3;
+        if !startup_reveal_frame {
+            #[cfg(any(windows, test))]
+            {
+                if self.updater.tick(&self.repaint_target) {
+                    self.request_quit(ctx);
+                }
+                if let Some(delay) = self.updater.next_check_in() {
+                    ctx.request_repaint_after(delay);
+                }
             }
-            if let Some(delay) = self.updater.next_check_in() {
-                ctx.request_repaint_after(delay);
-            }
+            self.sweep_audio_cache(ctx);
+            self.poll_volume_keys();
+            self.poll_system_tray(ctx, frame);
+            self.poll_system_media(ctx, frame);
         }
         self.save_session_cookies();
-        self.sweep_audio_cache(ctx);
         crate::ui_fonts::refresh(ctx);
-        self.poll_volume_keys();
-        self.poll_system_tray(ctx, frame);
         self.poll_instance_activation(ctx);
         self.poll_links(ctx);
         self.poll_link_track(ctx);
@@ -15033,7 +15069,6 @@ impl MusicApp {
             crate::cover_lookup::prefetch(self.view_tracks());
         }
         self.preload_fullscreen_cover(ctx);
-        self.poll_system_media(ctx, frame);
         self.poll_lyrics(ctx);
         self.poll(ctx);
         // The saved Home and sidebar are read right after sign-in, before
