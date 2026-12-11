@@ -121,10 +121,24 @@ impl WindowGeometry {
     }
 
     fn remember(&mut self, viewport: &egui::ViewportInfo, zoom_factor: f32) {
+        self.remember_on(viewport, zoom_factor, cfg!(target_os = "macos"));
+    }
+
+    /// `zoomed_frames`: macOS has no maximized state. It reports a window
+    /// whose frame fills the screen (zoomed, or still sized by fullscreen) as
+    /// maximized, and kept as such the window reopened maximized every start
+    /// without its size ever being remembered again. There the frame is kept
+    /// as it is, like other macOS apps.
+    fn remember_on(
+        &mut self,
+        viewport: &egui::ViewportInfo,
+        zoom_factor: f32,
+        zoomed_frames: bool,
+    ) {
         if viewport.minimized == Some(true) {
             return;
         }
-        self.maximized = viewport.maximized.unwrap_or(self.maximized);
+        self.maximized = !zoomed_frames && viewport.maximized.unwrap_or(self.maximized);
         self.fullscreen = viewport.fullscreen.unwrap_or(self.fullscreen);
         // Keep the last restored size/position, rather than reopening a
         // maximized window with its screen-sized bounds as the restored size.
@@ -167,7 +181,8 @@ impl WindowGeometry {
 
     fn restore(&mut self, saved: crate::window_state::SavedWindow) {
         self.size = egui::Vec2::from(saved.size);
-        self.maximized = saved.maximized;
+        // Saved as maximized by an earlier macOS build: see `remember_on`.
+        self.maximized = saved.maximized && !cfg!(target_os = "macos");
         self.position_pixels = saved.position_pixels;
         self.panels = saved.panels;
         self.right_panel = saved.right_panel;
@@ -764,6 +779,40 @@ mod tests {
             );
             assert_eq!(geometry.position_pixels, Some([92, 50]));
         }
+    }
+
+    #[test]
+    fn macos_keeps_a_window_reported_as_maximized_at_its_frame() {
+        let mut geometry = WindowGeometry::from_viewport(&egui::ViewportBuilder::default());
+        geometry.remember_on(
+            &egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 800.0),
+                )),
+                maximized: Some(true),
+                fullscreen: Some(false),
+                ..Default::default()
+            },
+            1.0,
+            true,
+        );
+        assert!(!geometry.maximized);
+        assert_eq!(geometry.size, egui::vec2(1280.0, 800.0));
+        geometry.remember_on(
+            &egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 1000.0),
+                )),
+                maximized: Some(false),
+                fullscreen: Some(true),
+                ..Default::default()
+            },
+            1.0,
+            true,
+        );
+        assert_eq!(geometry.size, egui::vec2(1280.0, 800.0));
     }
 
     #[test]
