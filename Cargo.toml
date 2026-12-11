@@ -65,6 +65,10 @@ pipewire = { version = "0.10", features = ["v0_3_49"] }
 global-hotkey = "0.10.0"
 zbus-secret-service-keyring-store = { version = "1.0.1", features = ["crypto-rust"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# Experimental macOS build: the folder watcher needs its FSEvents backend.
+notify = { version = "9.0.0", default-features = false, features = ["macos_fsevent"] }
+
 [target.'cfg(unix)'.dependencies]
 socket2 = "0.6"
 
