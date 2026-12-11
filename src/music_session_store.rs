@@ -2,8 +2,9 @@
 //!
 //! The file is sealed (AES-256-GCM) with a random key kept in the system
 //! keyring: Secret Service on Linux (GNOME Keyring, KWallet, KeePassXC and
-//! others), Credential Manager on Windows. Without a keyring it is written
-//! as before, readable only by its owner, and sealed once a keyring answers.
+//! others), Credential Manager on Windows, the login keychain on macOS.
+//! Without a keyring it is written as before, readable only by its owner, and
+//! sealed once a keyring answers.
 //! A sealed file whose key cannot be had is kept as it is, never replaced.
 
 use std::{
@@ -53,8 +54,6 @@ fn invalid() -> io::Error {
 
 /// The keyring entry of the key that seals the session file.
 const KEY_SERVICE: &str = "VK Fast";
-// macOS has no keyring store yet.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 const KEY_USER: &str = "music-session-key";
 /// Bound into every sealed file: a sealed blob from anything else never opens.
 const SEALED_CONTEXT: &[u8] = b"vk-fast music session v2";
@@ -104,12 +103,17 @@ impl SystemSecrets {
         #[cfg(windows)]
         let store: std::sync::Arc<keyring_core::CredentialStore> =
             windows_native_keyring_store::Store::new().map_err(io::Error::other)?;
-        #[cfg(any(target_os = "linux", windows))]
+        // The login keychain: the "protected data" store needs a provisioning
+        // profile, which an app without an Apple developer account has not.
+        #[cfg(target_os = "macos")]
+        let store: std::sync::Arc<keyring_core::CredentialStore> =
+            apple_native_keyring_store::keychain::Store::new().map_err(io::Error::other)?;
+        #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
         {
             keyring_core::Entry::new_in_store(&store, self.service, KEY_USER)
                 .map_err(io::Error::other)
         }
-        #[cfg(not(any(target_os = "linux", windows)))]
+        #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
         {
             let _ = self.service;
             Err(io::Error::new(

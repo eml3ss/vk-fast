@@ -71,6 +71,8 @@ notify = { version = "9.0.0", default-features = false, features = ["macos_fseve
 cpal = { version = "0.18.2", default-features = false }
 # The OTA updater (src/updater.rs, src/updater/macos.rs).
 semver = "1"
+# The login keychain keeps the key that seals the saved session.
+apple-native-keyring-store = { version = "1.0.3", default-features = false, features = ["keychain"] }
 
 [target.'cfg(unix)'.dependencies]
 socket2 = "0.6"
