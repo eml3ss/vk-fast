@@ -261,7 +261,7 @@ fn primary(
     }))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 mod platform {
     use super::*;
     use std::{
@@ -298,8 +298,16 @@ mod platform {
         }
     }
 
+    #[cfg(target_os = "linux")]
     fn uid() -> io::Result<u32> {
         Ok(fs::metadata("/proc/self")?.uid())
+    }
+
+    /// No procfs here: the home directory belongs to the user.
+    #[cfg(not(target_os = "linux"))]
+    fn uid() -> io::Result<u32> {
+        let home = std::env::home_dir().ok_or_else(|| invalid("No home directory"))?;
+        Ok(fs::metadata(home)?.uid())
     }
 
     pub fn default_address() -> io::Result<Address> {
@@ -637,8 +645,8 @@ mod platform {
     }
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
-compile_error!("Single-instance transport supports Linux and Windows");
+#[cfg(not(any(unix, windows)))]
+compile_error!("Single-instance transport supports Unix and Windows");
 
 #[cfg(test)]
 mod tests {

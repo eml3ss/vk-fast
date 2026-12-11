@@ -213,8 +213,30 @@ pub fn available() -> bool {
 
 #[cfg(target_os = "linux")]
 pub use linux::{disable, enable, forward, refresh_registration, status};
+#[cfg(not(any(target_os = "linux", windows)))]
+pub use other::{disable, enable, forward, refresh_registration, status};
 #[cfg(windows)]
 pub use windows::{disable, enable, forward, refresh_registration, status};
+
+/// Platforms without a link handler integration yet.
+#[cfg(not(any(target_os = "linux", windows)))]
+mod other {
+    use super::*;
+
+    pub fn status() -> Status {
+        Status::default()
+    }
+    pub fn enable() -> Result<(), RouterError> {
+        Err(RouterError::System)
+    }
+    pub fn disable() -> Result<(), RouterError> {
+        Ok(())
+    }
+    pub fn refresh_registration() {}
+    pub fn forward(_: &str) -> Result<(), RouterError> {
+        Err(RouterError::NoBrowser)
+    }
+}
 
 #[cfg(target_os = "linux")]
 mod linux {

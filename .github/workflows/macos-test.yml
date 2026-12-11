@@ -1,0 +1,51 @@
+# Experimental macOS test build: only checks that the window opens.
+name: macOS test build
+
+on:
+  push:
+    branches: [macos-test]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-test
+      - name: Build
+        run: cargo build --locked --release
+      - name: Package app bundle
+        run: |
+          app="dist/VK Fast.app/Contents"
+          mkdir -p "$app/MacOS"
+          cp target/release/vk-fast "$app/MacOS/vk-fast"
+          cat > "$app/Info.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleExecutable</key><string>vk-fast</string>
+            <key>CFBundleIdentifier</key><string>io.github.eml3ss.VkFast</string>
+            <key>CFBundleName</key><string>VK Fast</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict></plist>
+          PLIST
+          codesign --force --deep --sign - "dist/VK Fast.app"
+          cd dist && ditto -c -k --keepParent "VK Fast.app" VK-Fast-macos-arm64.zip
+      - name: Check that it starts
+        run: ./target/release/vk-fast --help
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/VK-Fast-macos-arm64.zip
+          if-no-files-found: error
