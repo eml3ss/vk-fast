@@ -38,7 +38,7 @@ jobs:
           app="dist/VK Fast.app/Contents"
           mkdir -p "$app/MacOS" "$app/Resources"
           cp target/release/vk-fast "$app/MacOS/vk-fast"
-          # macOS-only icon: rounded square with a rim and gradient, shaped and padded
+          # macOS-only icon: rounded square with a gradient, shaped and padded
           # like system app icons (Windows and Linux keep the round icon).
           iconset=dist/VkFast.iconset
           mkdir -p "$iconset"
