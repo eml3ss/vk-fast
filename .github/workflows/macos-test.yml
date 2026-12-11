@@ -15,13 +15,22 @@ env:
 
 jobs:
   macos:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # QEMU macOS guests are Intel.
+          - runner: macos-15-intel
+            arch: x86_64
+          - runner: macos-latest
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: macos-test
+          key: macos-test-${{ matrix.arch }}
       - name: Build
         run: cargo build --locked --release
       - name: Package app bundle
@@ -41,11 +50,13 @@ jobs:
           </dict></plist>
           PLIST
           codesign --force --deep --sign - "dist/VK Fast.app"
-          cd dist && ditto -c -k --keepParent "VK Fast.app" VK-Fast-macos-arm64.zip
+          ln -s /Applications dist/Applications
+          hdiutil create -volname "VK Fast" -srcfolder dist -ov -format UDZO \
+            "VK-Fast-macos-${{ matrix.arch }}.dmg"
       - name: Check that it starts
         run: ./target/release/vk-fast --help
       - uses: actions/upload-artifact@v4
         with:
-          name: macos
-          path: dist/VK-Fast-macos-arm64.zip
+          name: macos-${{ matrix.arch }}
+          path: VK-Fast-macos-${{ matrix.arch }}.dmg
           if-no-files-found: error
