@@ -1,4 +1,4 @@
-# Experimental macOS test build: only checks that the window opens.
+# Experimental macOS build: one universal DMG for Intel and Apple Silicon.
 name: macOS test build
 
 on:
@@ -12,32 +12,35 @@ permissions:
 env:
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: "0"
+  MACOSX_DEPLOYMENT_TARGET: "11.0"
 
 jobs:
   macos:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # QEMU macOS guests are Intel.
-          - runner: macos-15-intel
-            arch: x86_64
-          - runner: macos-latest
-            arch: arm64
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+          components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          key: macos-test-${{ matrix.arch }}
-      - name: Build
-        run: cargo build --locked --release
-      - name: Package app bundle
+          key: macos-universal
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Build both architectures
         run: |
+          cargo build --locked --release --target aarch64-apple-darwin
+          cargo build --locked --release --target x86_64-apple-darwin
+      - name: Package universal app bundle
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
           app="dist/VK Fast.app/Contents"
           mkdir -p "$app/MacOS" "$app/Resources"
-          cp target/release/vk-fast "$app/MacOS/vk-fast"
+          lipo -create -output "$app/MacOS/vk-fast" \
+            target/aarch64-apple-darwin/release/vk-fast \
+            target/x86_64-apple-darwin/release/vk-fast
+          lipo -info "$app/MacOS/vk-fast"
           # macOS-only icon: rounded square with a gradient, shaped and padded
           # like system app icons (Windows and Linux keep the round icon).
           iconset=dist/VkFast.iconset
@@ -49,7 +52,7 @@ jobs:
           done
           iconutil -c icns "$iconset" -o "$app/Resources/VkFast.icns"
           rm -r "$iconset"
-          cat > "$app/Info.plist" <<'PLIST'
+          cat > "$app/Info.plist" <<PLIST
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0"><dict>
@@ -57,18 +60,25 @@ jobs:
             <key>CFBundleIconFile</key><string>VkFast</string>
             <key>CFBundleIdentifier</key><string>io.github.eml3ss.VkFast</string>
             <key>CFBundleName</key><string>VK Fast</string>
+            <key>CFBundleDisplayName</key><string>VK Fast</string>
             <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>$version</string>
+            <key>CFBundleVersion</key><string>$version</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
             <key>NSHighResolutionCapable</key><true/>
           </dict></plist>
           PLIST
           codesign --force --deep --sign - "dist/VK Fast.app"
+          codesign --verify --strict "dist/VK Fast.app"
           ln -s /Applications dist/Applications
           hdiutil create -volname "VK Fast" -srcfolder dist -ov -format UDZO \
-            "VK-Fast-macos-${{ matrix.arch }}.dmg"
+            "VK-Fast-$version-macos-universal.dmg"
       - name: Check that it starts
-        run: ./target/release/vk-fast --help
+        run: |
+          "dist/VK Fast.app/Contents/MacOS/vk-fast" --help
+          "dist/VK Fast.app/Contents/MacOS/vk-fast" --check-tls
       - uses: actions/upload-artifact@v4
         with:
-          name: macos-${{ matrix.arch }}
-          path: VK-Fast-macos-${{ matrix.arch }}.dmg
+          name: macos-universal
+          path: VK-Fast-*-macos-universal.dmg
           if-no-files-found: error

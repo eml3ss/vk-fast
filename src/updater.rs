@@ -1,10 +1,10 @@
-//! Windows updates use the public release API, never the VK HTTP client or session.
-//! The portable payload serves both installed and portable copies; user data is
-//! deliberately outside the executable replacement transaction.
+//! Windows and macOS updates use the public release API, never the VK HTTP
+//! client or session. On Windows the portable payload serves both installed and
+//! portable copies; on macOS the release DMG carries the app bundle. User data
+//! is deliberately outside the program replacement transaction.
 use std::{
-    collections::HashSet,
     fs::{self, File},
-    io::{self, Read, Seek, SeekFrom, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub mod install;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -29,6 +31,11 @@ const MAX_METADATA: u64 = 1024 * 1024;
 const MAX_DOWNLOAD: u64 = 128 * 1024 * 1024;
 const MAX_EXECUTABLE: u64 = 128 * 1024 * 1024;
 const STAGE_PREFIX: &str = "VK-Fast-update-";
+/// The helper: a copy of the running executable in the stage.
+#[cfg(not(target_os = "macos"))]
+const RUNNER: &str = "runner.exe";
+#[cfg(target_os = "macos")]
+const RUNNER: &str = "runner";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -56,7 +63,7 @@ impl Error {
         match self {
             Self::Network => language.text("Не удалось связаться с GitHub. Попробуйте позже.", "Could not connect to GitHub. Try again later."),
             Self::RateLimited => language.text("GitHub временно ограничил запросы. Попробуйте позже.", "GitHub temporarily limited requests. Try again later."),
-            Self::InvalidRelease => language.text("В выпуске пока нет подходящего обновления Windows.", "This release does not have a compatible Windows update yet."),
+            Self::InvalidRelease => language.text("В выпуске пока нет подходящего обновления для этой системы.", "This release does not have a compatible update for this system yet."),
             Self::Integrity => language.text("Проверка обновления не пройдена. Загрузите его заново.", "Update verification failed. Download it again."),
             Self::InvalidPackage => language.text("Архив обновления повреждён или имеет неподходящий формат.", "The update archive is damaged or incompatible."),
             Self::Disk => language.text("Не удалось записать обновление. Проверьте свободное место и доступ к папке программы.", "Could not write the update. Check free space and access to the application folder."),
@@ -157,7 +164,7 @@ fn offered(release: &GithubRelease, current: &Version, channel: Channel) -> Opti
 fn accept(release: GithubRelease, version: Version) -> Result<Option<Release>, Error> {
     // Only our exact runtime archive is executable update input. Source code,
     // installers, other architectures and arbitrary asset URLs are not accepted.
-    let name = format!("VK-Fast-{version}-windows-x86_64.zip");
+    let name = asset_name(&version);
     let mut assets = release
         .assets
         .into_iter()
@@ -192,6 +199,16 @@ fn accept(release: GithubRelease, version: Version) -> Result<Option<Release>, E
         asset_size: asset.size,
         digest,
     }))
+}
+
+/// The release file this platform updates from: the Windows portable archive
+/// or the universal macOS disk image.
+fn asset_name(version: &Version) -> String {
+    if cfg!(target_os = "macos") {
+        format!("VK-Fast-{version}-macos-universal.dmg")
+    } else {
+        format!("VK-Fast-{version}-windows-x86_64.zip")
+    }
 }
 
 fn allowed_download_url(url: &Url) -> bool {
@@ -324,7 +341,11 @@ pub fn download(
     {
         return Err(Error::Network);
     }
-    let archive = stage.path.join("download.zip");
+    let archive = stage.path.join(if cfg!(target_os = "macos") {
+        "download.dmg"
+    } else {
+        "download.zip"
+    });
     let mut file = File::create_new(&archive)?;
     receive_archive(
         response,
@@ -339,13 +360,24 @@ pub fn download(
     if canceled.load(Ordering::Acquire) {
         return Err(Error::Canceled);
     }
-    let executable = extract_package(&archive, &stage.path, &release.version)?;
+    #[cfg(not(target_os = "macos"))]
+    let (executable, current, install_dir) = {
+        let executable = extract_package(&archive, &stage.path, &release.version)?;
+        let current = fs::canonicalize(std::env::current_exe()?)?;
+        if current.file_name().and_then(|name| name.to_str()) != Some("vk-fast.exe") {
+            return Err(Error::Helper);
+        }
+        let install_dir = current.parent().ok_or(Error::Disk)?.to_path_buf();
+        (executable, current, install_dir)
+    };
+    // macOS: the "install directory" is the running app bundle itself.
+    #[cfg(target_os = "macos")]
+    let (executable, current, install_dir) = {
+        let executable = macos::extract_bundle(&archive, &stage.path)?;
+        let install_dir = macos::current_bundle()?;
+        (executable, install_dir.join(macos::EXECUTABLE), install_dir)
+    };
     fs::remove_file(archive)?;
-    let current = fs::canonicalize(std::env::current_exe()?)?;
-    if current.file_name().and_then(|name| name.to_str()) != Some("vk-fast.exe") {
-        return Err(Error::Helper);
-    }
-    let install_dir = current.parent().ok_or(Error::Disk)?.to_path_buf();
     plain(&install_dir, true)?;
     let job = Job {
         schema: 2,
@@ -356,7 +388,7 @@ pub fn download(
         executable,
         english: false,
     };
-    fs::copy(current, stage.path.join("runner.exe"))?;
+    fs::copy(current, stage.path.join(RUNNER))?;
     write_job(&stage.path, &job)?;
     Ok(stage)
 }
@@ -397,7 +429,9 @@ fn receive_archive(
     Ok(())
 }
 
+#[cfg(not(target_os = "macos"))]
 fn extract_package(archive: &Path, stage: &Path, version: &Version) -> Result<String, Error> {
+    use std::collections::HashSet;
     let mut archive =
         zip::ZipArchive::new(File::open(archive)?).map_err(|_| Error::InvalidPackage)?;
     let entries = archive.len();
@@ -459,7 +493,9 @@ fn extract_package(archive: &Path, stage: &Path, version: &Version) -> Result<St
     exe.ok_or(Error::InvalidPackage)
 }
 
+#[cfg(not(target_os = "macos"))]
 fn validate_pe(path: &Path) -> Result<(), Error> {
+    use std::io::{Seek, SeekFrom};
     let mut file = File::open(path)?;
     let mut header = [0; 64];
     file.read_exact(&mut header)

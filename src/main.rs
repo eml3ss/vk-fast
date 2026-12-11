@@ -89,7 +89,7 @@ mod track_buttons;
 mod track_drag;
 mod track_menu;
 mod ui_fonts;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 mod updater;
 mod vk_pace;
 mod volume_keys;
@@ -103,7 +103,7 @@ use eframe::egui;
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if args.first().is_some_and(|arg| arg == "--apply-update") {
         if args.len() != 2 {
             std::process::exit(2);
@@ -114,7 +114,7 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let update_stage = if args.iter().any(|arg| arg == "--update-complete") {
         if args.len() != 2 || args[0] != "--update-complete" {
             std::process::exit(2);
@@ -374,7 +374,7 @@ fn main() -> eframe::Result {
             app.screenshot_scene(&cc.egui_ctx, &args);
             #[cfg(feature = "screenshot")]
             let app = app.with_screenshot(screenshot_path.clone());
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             if let Some(stage) = &update_stage {
                 updater::install::complete_restart(stage)
                     .map_err(|error| std::io::Error::other(error.message(language)))?;

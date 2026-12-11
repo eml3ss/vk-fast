@@ -80,7 +80,7 @@ mod tray_app;
 mod unavailable_library_tests;
 #[path = "unavailable_playback.rs"]
 mod unavailable_playback;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 #[path = "update_app.rs"]
 mod update_app;
 
@@ -1579,7 +1579,7 @@ pub struct MusicApp {
     pending_link: Option<crate::link_router::Target>,
     /// A linked track being looked up before it starts playing.
     link_track: Option<LinkTrackRequest>,
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, target_os = "macos", test))]
     updater: update_app::State,
     playing: Option<Track>,
     playback_pending: Option<Receiver<Result<ResolvedTrack, UiError>>>,
@@ -2224,7 +2224,7 @@ impl MusicApp {
             link_handler_error: None,
             pending_link: None,
             link_track: None,
-            #[cfg(any(windows, test))]
+            #[cfg(any(windows, target_os = "macos", test))]
             updater: if cfg!(test) {
                 update_app::State::default()
             } else {
@@ -6268,9 +6268,9 @@ impl MusicApp {
                 } else {
                     0.0
                 };
-            #[cfg(any(windows, test))]
+            #[cfg(any(windows, target_os = "macos", test))]
             let update_width = self.updater.notification_width();
-            #[cfg(not(any(windows, test)))]
+            #[cfg(not(any(windows, target_os = "macos", test)))]
             let update_width = 0.0;
             let available = (ui.available_width() - 96.0 - caption_room - update_width).max(80.0);
             let search_width = if self.settings_open {
@@ -6315,7 +6315,7 @@ impl MusicApp {
                         self.open_settings(ui.ctx());
                     }
                 }
-                #[cfg(any(windows, test))]
+                #[cfg(any(windows, target_os = "macos", test))]
                 self.updater.notification_button(ui, language);
             });
         });
@@ -13507,7 +13507,7 @@ impl MusicApp {
             ],
             SettingsSection::About => &[
                 Setting::About,
-                #[cfg(any(windows, test))]
+                #[cfg(any(windows, target_os = "macos", test))]
                 Setting::Updates,
             ],
         };
@@ -14576,7 +14576,7 @@ impl MusicApp {
                     ui.add_space(12.0);
                     ui.label(RichText::new("GPL-3.0-only").small().color(theme::muted()));
                 }
-                #[cfg(any(windows, test))]
+                #[cfg(any(windows, target_os = "macos", test))]
                 if query.matches(Setting::Updates) {
                     self.updater.settings(ui, language, &self.repaint_target);
                 }
@@ -14918,7 +14918,7 @@ impl MusicApp {
         if self.audio_upload.has_modal() {
             return;
         }
-        #[cfg(any(windows, test))]
+        #[cfg(any(windows, target_os = "macos", test))]
         {
             self.updater
                 .dialog(ui.ctx(), self.language, &self.repaint_target);
@@ -15117,7 +15117,7 @@ impl MusicApp {
         // reveal frames (0..3) so tray/SMTC/hotkey setup cannot delay reveal.
         let startup_reveal_frame = frame.is_some() && ctx.cumulative_frame_nr() < 3;
         if !startup_reveal_frame {
-            #[cfg(any(windows, test))]
+            #[cfg(any(windows, target_os = "macos", test))]
             {
                 if self.updater.tick(&self.repaint_target) {
                     self.request_quit(ctx);
@@ -15956,7 +15956,7 @@ mod tests {
             link_handler_error: None,
             pending_link: None,
             link_track: None,
-            #[cfg(any(windows, test))]
+            #[cfg(any(windows, target_os = "macos", test))]
             updater: update_app::State::default(),
             playing: None,
             playback_pending: None,

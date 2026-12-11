@@ -22,7 +22,7 @@ pub fn launch(mut stage: StagedUpdate, english: bool) -> Result<(), Error> {
         *parent = Some(lock);
     }
     let result = (|| {
-        let mut command = std::process::Command::new(stage.path.join("runner.exe"));
+        let mut command = std::process::Command::new(stage.path.join(RUNNER));
         command
             .arg("--apply-update")
             .arg(&stage.path)
@@ -61,18 +61,21 @@ fn hide_console(command: &mut std::process::Command) {
     let _ = command;
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub fn run_helper(stage: &Path) -> Result<(), Error> {
-    run_helper_with(stage, restart_and_confirm)
+    #[cfg(windows)]
+    return run_helper_with(stage, restart_and_confirm);
+    #[cfg(target_os = "macos")]
+    return run_helper_with(stage, super::macos::restart_and_confirm);
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn run_helper_with(
     stage: &Path,
     restart: impl FnOnce(&Path, &Job) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let stage = fs::canonicalize(stage)?;
-    if fs::canonicalize(std::env::current_exe()?)? != stage.join("runner.exe") {
+    if fs::canonicalize(std::env::current_exe()?)? != stage.join(RUNNER) {
         return Err(Error::Helper);
     }
     let job = read_job(&stage)?;
@@ -88,7 +91,10 @@ fn run_helper_with(
         .open(stage.join("parent.lock"))?;
     write_marker(&stage.join("ready"), &job.nonce)?;
     wait_for_parent(&parent, Duration::from_secs(60))?;
+    #[cfg(windows)]
     let program_lock_path = job.install_dir.join(".vk-fast-update.lock");
+    #[cfg(target_os = "macos")]
+    let program_lock_path = super::macos::program_lock(&job)?;
     if program_lock_path.exists() {
         plain(&program_lock_path, false)?;
     }
@@ -99,7 +105,11 @@ fn run_helper_with(
         .truncate(false)
         .open(&program_lock_path)?;
     program_lock.try_lock().map_err(|_| Error::Busy)?;
+    #[cfg(windows)]
     let result = apply(&stage, &job, |job| restart(&stage, job));
+    #[cfg(target_os = "macos")]
+    let result = super::macos::apply(&stage, &job, |job| restart(&stage, job));
+    #[cfg(windows)]
     if result.is_ok() {
         update_installer_version(&job);
     }
@@ -108,10 +118,15 @@ fn run_helper_with(
     if result.is_err() && result != Err(Error::Rollback) {
         // This is our own previous executable, never an arbitrary command or
         // one taken from release notes. User data and storage selection remain.
-        let mut command = std::process::Command::new(job.install_dir.join("vk-fast.exe"));
-        command.current_dir(&job.install_dir);
-        hide_console(&mut command);
-        let _ = command.spawn();
+        #[cfg(windows)]
+        {
+            let mut command = std::process::Command::new(job.install_dir.join("vk-fast.exe"));
+            command.current_dir(&job.install_dir);
+            hide_console(&mut command);
+            let _ = command.spawn();
+        }
+        #[cfg(target_os = "macos")]
+        let _ = super::macos::open(&job.install_dir, None);
     }
     result
 }
@@ -140,12 +155,16 @@ fn restart_and_confirm(stage: &Path, job: &Job) -> Result<(), Error> {
     Err(Error::Helper)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub fn complete_restart(stage: &Path) -> Result<(), Error> {
     let stage = fs::canonicalize(stage)?;
     let job = read_job(&stage)?;
     let executable = fs::canonicalize(std::env::current_exe()?)?;
-    if executable != job.install_dir.join("vk-fast.exe")
+    #[cfg(windows)]
+    let installed = job.install_dir.join("vk-fast.exe");
+    #[cfg(target_os = "macos")]
+    let installed = job.install_dir.join(super::macos::EXECUTABLE);
+    if executable != installed
         || job.version != env!("CARGO_PKG_VERSION")
         || hash_file(&executable, MAX_EXECUTABLE)? != job.executable
     {
@@ -195,7 +214,7 @@ fn update_installer_version(job: &Job) {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub fn report_error(stage: &Path, error: Error) {
     let language = if read_job(stage).is_ok_and(|job| job.english) {
         crate::i18n::Language::English
@@ -209,7 +228,7 @@ pub fn report_error(stage: &Path, error: Error) {
         .show();
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 fn wait_for_parent(lock: &File, timeout: Duration) -> Result<(), Error> {
     let deadline = Instant::now() + timeout;
     loop {
@@ -223,7 +242,7 @@ fn wait_for_parent(lock: &File, timeout: Duration) -> Result<(), Error> {
     }
 }
 
-fn marker_matches(path: &Path, nonce: &str) -> bool {
+pub(super) fn marker_matches(path: &Path, nonce: &str) -> bool {
     let mut bytes = Vec::new();
     File::open(path)
         .and_then(|file| file.take(64).read_to_end(&mut bytes))
@@ -231,7 +250,7 @@ fn marker_matches(path: &Path, nonce: &str) -> bool {
         && bytes == nonce.as_bytes()
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 fn write_marker(path: &Path, nonce: &str) -> Result<(), Error> {
     let mut file = File::create_new(path)?;
     file.write_all(nonce.as_bytes())?;
