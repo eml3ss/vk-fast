@@ -17,13 +17,111 @@ const CORNER: f32 = 8.0;
 const EDGE_REACH: f32 = 12.0;
 
 /// Room above the left panel for the macOS window buttons, which sit at the
-/// top left of the native frame (`window_shell::decorations`).
-pub fn native_buttons_inset(ctx: &Context) -> f32 {
-    if cfg!(target_os = "macos") && ctx.input(|input| input.viewport().fullscreen != Some(true)) {
-        28.0
-    } else {
-        0.0
+/// top left of the native frame (`window_shell::decorations`), and in
+/// fullscreen in the same place (`fullscreen_buttons`).
+pub fn native_buttons_inset(_ctx: &Context) -> f32 {
+    if cfg!(target_os = "macos") { 28.0 } else { 0.0 }
+}
+
+/// macOS hides its window buttons in fullscreen and only shows them when the
+/// pointer reaches the top edge. These stand in their place all the time:
+/// close, minimize (after leaving fullscreen) and leave fullscreen.
+pub fn fullscreen_buttons(ctx: &Context, language: Language) {
+    if !cfg!(target_os = "macos") || ctx.input(|input| input.viewport().fullscreen != Some(true)) {
+        return;
     }
+    const RADIUS: f32 = 6.0;
+    const STEP: f32 = 20.0;
+    let origin = ctx.viewport_rect().min + egui::vec2(20.0, 14.0);
+    egui::Area::new(Id::new("macos-fullscreen-buttons"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(origin - egui::vec2(RADIUS + 4.0, RADIUS + 4.0))
+        .show(ctx, |ui| {
+            let (group, _) = ui.allocate_exact_size(
+                egui::vec2(2.0 * STEP + 2.0 * RADIUS + 8.0, 2.0 * RADIUS + 8.0),
+                Sense::hover(),
+            );
+            let hovered = ui.rect_contains_pointer(group);
+            let glyph = Color32::from_black_alpha(150);
+            for (index, fill, label) in [
+                (
+                    0,
+                    Color32::from_rgb(255, 95, 87),
+                    language.text("Закрыть окно", "Close window"),
+                ),
+                (
+                    1,
+                    Color32::from_rgb(254, 188, 46),
+                    language.text("Свернуть окно", "Minimize window"),
+                ),
+                (
+                    2,
+                    Color32::from_rgb(40, 200, 64),
+                    language.text("Выйти из полноэкранного режима", "Exit full screen"),
+                ),
+            ] {
+                let center = origin + egui::vec2(STEP * index as f32, 0.0);
+                let rect = Rect::from_center_size(center, egui::Vec2::splat(2.0 * RADIUS + 4.0));
+                let response = ui.interact(rect, ui.id().with(("button", index)), Sense::click());
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
+                });
+                let painter = ui.painter();
+                painter.circle_filled(center, RADIUS, fill);
+                if hovered {
+                    let stroke = Stroke::new(1.2, glyph);
+                    let d = 2.6;
+                    match index {
+                        0 => {
+                            painter.line_segment(
+                                [center + egui::vec2(-d, -d), center + egui::vec2(d, d)],
+                                stroke,
+                            );
+                            painter.line_segment(
+                                [center + egui::vec2(-d, d), center + egui::vec2(d, -d)],
+                                stroke,
+                            );
+                        }
+                        1 => {
+                            painter.line_segment(
+                                [
+                                    center + egui::vec2(-3.2, 0.0),
+                                    center + egui::vec2(3.2, 0.0),
+                                ],
+                                stroke,
+                            );
+                        }
+                        _ => {
+                            // Two corners pointing at the centre: leave fullscreen.
+                            for sign in [-1.0, 1.0] {
+                                let tip = center + egui::vec2(0.6, -0.6) * sign;
+                                painter.add(egui::Shape::convex_polygon(
+                                    vec![
+                                        tip,
+                                        tip + egui::vec2(0.0, -3.4) * sign,
+                                        tip + egui::vec2(3.4, 0.0) * sign,
+                                    ],
+                                    glyph,
+                                    Stroke::NONE,
+                                ));
+                            }
+                        }
+                    }
+                }
+                if response.clicked() {
+                    match index {
+                        0 => send_once(ctx, egui::ViewportCommand::Close),
+                        1 => {
+                            // A fullscreen window cannot be minimized.
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                        }
+                        _ => send_once(ctx, egui::ViewportCommand::Fullscreen(false)),
+                    }
+                }
+                response.on_hover_text(label);
+            }
+        });
 }
 
 pub fn controls_width(ctx: &Context) -> f32 {

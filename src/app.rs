@@ -14912,6 +14912,9 @@ impl MusicApp {
     }
 
     fn render_overlays_and_shortcuts(&mut self, ui: &mut egui::Ui) {
+        if !self.system_titlebar {
+            titlebar::fullscreen_buttons(ui.ctx(), self.language);
+        }
         if self.audio_upload.has_modal() {
             return;
         }
