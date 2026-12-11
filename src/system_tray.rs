@@ -22,7 +22,9 @@ mod platform;
 #[path = "system_tray/windows.rs"]
 mod platform;
 
+// macOS has no tray backend yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub enum Command {
     Show,
     ToggleWindow,
@@ -48,12 +50,14 @@ const URGENT_UNAVAILABLE: u8 = 4;
 const URGENT_TOGGLE_WINDOW: u8 = 8;
 
 #[derive(Clone)]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 struct Relay {
     sender: SyncSender<Command>,
     urgent: Arc<AtomicU8>,
     repaint: RepaintTarget,
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 impl Relay {
     fn emit(&self, command: Command) {
         match command {
@@ -80,6 +84,7 @@ impl Relay {
     }
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 struct Labels {
     show: &'static str,
     playback: &'static str,
@@ -88,6 +93,7 @@ struct Labels {
     quit: &'static str,
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn labels(language: Language, playing: bool) -> Labels {
     Labels {
         show: language.text("Открыть VK Fast", "Open VK Fast"),

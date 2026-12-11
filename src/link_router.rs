@@ -155,6 +155,7 @@ fn release(text: &str, album: bool) -> Option<Target> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub enum RouterError {
     /// No other browser is known to receive the remaining links.
     NoBrowser,

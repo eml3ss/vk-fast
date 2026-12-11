@@ -67,7 +67,7 @@ fn support_in(windows: bool, linux: bool, env: impl Fn(&str) -> Option<String>) 
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(test, allow(dead_code))]
+#[cfg_attr(any(test, target_os = "macos"), allow(dead_code))]
 pub enum Error {
     /// Another program already holds the combinations.
     Taken,

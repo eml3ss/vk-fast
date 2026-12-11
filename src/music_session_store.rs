@@ -53,6 +53,8 @@ fn invalid() -> io::Error {
 
 /// The keyring entry of the key that seals the session file.
 const KEY_SERVICE: &str = "VK Fast";
+// macOS has no keyring store yet.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 const KEY_USER: &str = "music-session-key";
 /// Bound into every sealed file: a sealed blob from anything else never opens.
 const SEALED_CONTEXT: &[u8] = b"vk-fast music session v2";

@@ -800,6 +800,7 @@ fn load_json_at(path: &Path) -> io::Result<Option<serde_json::Value>> {
     Ok(Some(preferences))
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn load_preferences_at(path: &Path) -> io::Result<Option<Preferences>> {
     load_json_at(path)?
         .map(|json| serde_json::from_value(json).map_err(|_| invalid()))
@@ -1689,6 +1690,8 @@ pub fn save_update_channel(channel: UpdateChannel) -> io::Result<()> {
     })
 }
 
+// macOS has no link handler yet.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn load_link_browser() -> Option<String> {
     if cfg!(test) {
         return None;
@@ -1700,6 +1703,7 @@ pub fn load_link_browser() -> Option<String> {
         .filter(|id| crate::link_router::valid_handler(id))
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn save_link_browser(id: &str) -> io::Result<()> {
     if !crate::link_router::valid_handler(id) {
         return Err(invalid());
