@@ -45,7 +45,7 @@ pub enum Setting {
     CacheClear,
     CacheStatus,
     About,
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, target_os = "macos", test))]
     Updates,
 }
 
@@ -193,9 +193,9 @@ impl Query {
             Setting::About => {
                 "о приложении приложение описание версия лицензия about application version license gpl vk fast"
             }
-            #[cfg(any(windows, test))]
+            #[cfg(any(windows, target_os = "macos", test))]
             Setting::Updates => {
-                "о приложении обновление обновления автоматически проверить новая версия windows github ota update updates automatically automatic check download version release канал стабильный бета channel stable beta pre-release"
+                "о приложении обновление обновления автоматически проверить новая версия windows macos github ota update updates automatically automatic check download version release канал стабильный бета channel stable beta pre-release"
             }
         };
         self.words.iter().all(|word| keywords.contains(word))

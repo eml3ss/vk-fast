@@ -1,10 +1,9 @@
 use super::*;
 use serde_json::{Value, json};
 use std::io::Cursor;
-use zip::{ZipWriter, write::SimpleFileOptions};
 
 pub(super) fn release_json(version: &str) -> Value {
-    let name = format!("VK-Fast-{version}-windows-x86_64.zip");
+    let name = asset_name(&Version::parse(version).unwrap());
     json!({
         "tag_name": format!("v{version}"), "draft": false, "prerelease": false,
         "body": "A small release.",
@@ -45,7 +44,10 @@ fn checks_numeric_stable_versions_and_never_downgrades_or_uses_prereleases() {
     assert_eq!(next.version, Version::new(0, 10, 0));
     assert_eq!(
         next.asset_url.as_str(),
-        format!("{RELEASES_URL}/download/v0.10.0/VK-Fast-0.10.0-windows-x86_64.zip")
+        format!(
+            "{RELEASES_URL}/download/v0.10.0/{}",
+            asset_name(&Version::new(0, 10, 0))
+        )
     );
     assert!(parse(&release_json("0.9.6"), "0.10.0").unwrap().is_none());
     for current in ["0.1.10", "0.2.0", "1.0.0", "0.1.10+local"] {
@@ -90,7 +92,10 @@ fn the_beta_channel_takes_the_newest_pre_release_or_stable_release() {
     assert_eq!(newest.version, Version::new(0, 14, 1));
     assert_eq!(
         newest.asset_url.as_str(),
-        format!("{RELEASES_URL}/download/v0.14.1/VK-Fast-0.14.1-windows-x86_64.zip")
+        format!(
+            "{RELEASES_URL}/download/v0.14.1/{}",
+            asset_name(&Version::new(0, 14, 1))
+        )
     );
     // A stable release newer than every beta comes on the beta channel too.
     let list = json!([release_json("0.15.0"), prerelease_json("0.14.1")]);
@@ -264,128 +269,136 @@ fn streaming_checks_complete_size_digest_and_cancellation_before_extraction() {
     assert!(output.len() < bytes.len());
 }
 
-fn archive(path: &Path, entries: &[(&str, &[u8])]) {
-    let mut zip = ZipWriter::new(File::create(path).unwrap());
-    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-    for (name, content) in entries {
-        if name.ends_with('/') {
-            zip.add_directory(*name, options).unwrap();
-        } else {
-            zip.start_file(*name, options).unwrap();
-            zip.write_all(content).unwrap();
+/// The Windows portable archive; macOS updates from a disk image instead.
+#[cfg(not(target_os = "macos"))]
+mod windows_archive {
+    use super::*;
+    use zip::{ZipWriter, write::SimpleFileOptions};
+
+    fn archive(path: &Path, entries: &[(&str, &[u8])]) {
+        let mut zip = ZipWriter::new(File::create(path).unwrap());
+        let options =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        for (name, content) in entries {
+            if name.ends_with('/') {
+                zip.add_directory(*name, options).unwrap();
+            } else {
+                zip.start_file(*name, options).unwrap();
+                zip.write_all(content).unwrap();
+            }
         }
+        zip.finish().unwrap();
     }
-    zip.finish().unwrap();
-}
 
-#[test]
-fn extraction_accepts_only_x64_program_files_and_ignores_empty_data_directories() {
-    let stage = StagedUpdate::new().unwrap();
-    let exe = pe("app");
-    let path = stage.path.join("test.zip");
-    archive(
-        &path,
-        &[
-            ("VK-Fast-0.1.2-windows-x86_64/vk-fast.exe", &exe),
-            ("VK-Fast-0.1.2-windows-x86_64/config/", b""),
-            ("VK-Fast-0.1.2-windows-x86_64/cache/", b""),
-        ],
-    );
-    let first = extract_package(&path, &stage.path, &Version::new(0, 1, 2)).unwrap();
-    assert_eq!(first, hex_hash(&Sha256::digest(&exe)));
-    assert!(!stage.path.join("config").exists() && !stage.path.join("cache").exists());
-}
-
-#[test]
-fn extraction_accepts_a_bare_executable_but_rejects_extra_entries_and_mixed_layouts() {
-    let stage = StagedUpdate::new().unwrap();
-    let exe = pe("single portable app");
-    let path = stage.path.join("single.zip");
-    archive(&path, &[("vk-fast.exe", &exe)]);
-    assert_eq!(
-        extract_package(&path, &stage.path, &Version::new(0, 2, 0)).unwrap(),
-        hex_hash(&Sha256::digest(&exe))
-    );
-    assert!(!stage.path.join("config").exists() && !stage.path.join("cache").exists());
-    for extra in [
-        "config/",
-        "cache/",
-        "config/session.json",
-        "unrelated.dll",
-        "VK-Fast-0.2.0-windows-x86_64/vk-fast.exe",
-    ] {
+    #[test]
+    fn extraction_accepts_only_x64_program_files_and_ignores_empty_data_directories() {
         let stage = StagedUpdate::new().unwrap();
-        let path = stage.path.join("mixed.zip");
+        let exe = pe("app");
+        let path = stage.path.join("test.zip");
         archive(
             &path,
             &[
-                ("vk-fast.exe", &exe),
-                (extra, if extra.ends_with('/') { b"" } else { &exe }),
+                ("VK-Fast-0.1.2-windows-x86_64/vk-fast.exe", &exe),
+                ("VK-Fast-0.1.2-windows-x86_64/config/", b""),
+                ("VK-Fast-0.1.2-windows-x86_64/cache/", b""),
             ],
         );
-        assert_eq!(
-            extract_package(&path, &stage.path, &Version::new(0, 2, 0)),
-            Err(Error::InvalidPackage),
-            "{extra}"
-        );
+        let first = extract_package(&path, &stage.path, &Version::new(0, 1, 2)).unwrap();
+        assert_eq!(first, hex_hash(&Sha256::digest(&exe)));
+        assert!(!stage.path.join("config").exists() && !stage.path.join("cache").exists());
     }
-}
 
-#[test]
-fn archive_cannot_write_traversal_data_payloads_other_versions_or_non_pe_binaries() {
-    let exe = pe("app");
-    for bad in [
-        "../escaped.exe",
-        "VK-Fast-0.1.2-windows-x86_64/config/session.json",
-        "VK-Fast-0.1.2-windows-x86_64/bin/plugin.dll",
-        "VK-Fast-0.1.1-windows-x86_64/vk-fast.exe",
-        "VK-Fast-0.1.2-windows-x86_64/bin/../vk-fast.exe",
-        "C:/escaped.exe",
-    ] {
+    #[test]
+    fn extraction_accepts_a_bare_executable_but_rejects_extra_entries_and_mixed_layouts() {
+        let stage = StagedUpdate::new().unwrap();
+        let exe = pe("single portable app");
+        let path = stage.path.join("single.zip");
+        archive(&path, &[("vk-fast.exe", &exe)]);
+        assert_eq!(
+            extract_package(&path, &stage.path, &Version::new(0, 2, 0)).unwrap(),
+            hex_hash(&Sha256::digest(&exe))
+        );
+        assert!(!stage.path.join("config").exists() && !stage.path.join("cache").exists());
+        for extra in [
+            "config/",
+            "cache/",
+            "config/session.json",
+            "unrelated.dll",
+            "VK-Fast-0.2.0-windows-x86_64/vk-fast.exe",
+        ] {
+            let stage = StagedUpdate::new().unwrap();
+            let path = stage.path.join("mixed.zip");
+            archive(
+                &path,
+                &[
+                    ("vk-fast.exe", &exe),
+                    (extra, if extra.ends_with('/') { b"" } else { &exe }),
+                ],
+            );
+            assert_eq!(
+                extract_package(&path, &stage.path, &Version::new(0, 2, 0)),
+                Err(Error::InvalidPackage),
+                "{extra}"
+            );
+        }
+    }
+
+    #[test]
+    fn archive_cannot_write_traversal_data_payloads_other_versions_or_non_pe_binaries() {
+        let exe = pe("app");
+        for bad in [
+            "../escaped.exe",
+            "VK-Fast-0.1.2-windows-x86_64/config/session.json",
+            "VK-Fast-0.1.2-windows-x86_64/bin/plugin.dll",
+            "VK-Fast-0.1.1-windows-x86_64/vk-fast.exe",
+            "VK-Fast-0.1.2-windows-x86_64/bin/../vk-fast.exe",
+            "C:/escaped.exe",
+        ] {
+            let stage = StagedUpdate::new().unwrap();
+            let path = stage.path.join("test.zip");
+            archive(&path, &[(bad, &exe)]);
+            assert!(
+                extract_package(&path, &stage.path, &Version::new(0, 1, 2)).is_err(),
+                "{bad}"
+            );
+        }
         let stage = StagedUpdate::new().unwrap();
         let path = stage.path.join("test.zip");
-        archive(&path, &[(bad, &exe)]);
-        assert!(
-            extract_package(&path, &stage.path, &Version::new(0, 1, 2)).is_err(),
-            "{bad}"
+        archive(
+            &path,
+            &[(
+                "VK-Fast-0.1.2-windows-x86_64/vk-fast.exe",
+                b"not a PE executable",
+            )],
+        );
+        assert_eq!(
+            extract_package(&path, &stage.path, &Version::new(0, 1, 2)),
+            Err(Error::InvalidPackage)
         );
     }
-    let stage = StagedUpdate::new().unwrap();
-    let path = stage.path.join("test.zip");
-    archive(
-        &path,
-        &[(
-            "VK-Fast-0.1.2-windows-x86_64/vk-fast.exe",
-            b"not a PE executable",
-        )],
-    );
-    assert_eq!(
-        extract_package(&path, &stage.path, &Version::new(0, 1, 2)),
-        Err(Error::InvalidPackage)
-    );
-}
 
-#[test]
-fn archive_symlink_and_other_architectures_are_rejected() {
-    let stage = StagedUpdate::new().unwrap();
-    let path = stage.path.join("test.zip");
-    let mut zip = ZipWriter::new(File::create(&path).unwrap());
-    zip.add_symlink(
-        "VK-Fast-0.1.2-windows-x86_64/vk-fast.exe",
-        "../../outside.exe",
-        SimpleFileOptions::default(),
-    )
-    .unwrap();
-    zip.finish().unwrap();
-    assert_eq!(
-        extract_package(&path, &stage.path, &Version::new(0, 1, 2)),
-        Err(Error::InvalidPackage)
-    );
-    for machine in [0x014cu16, 0xaa64u16] {
-        let mut bytes = pe("wrong architecture");
-        bytes[132..134].copy_from_slice(&machine.to_le_bytes());
-        let file = stage.path.join(format!("{machine}.exe"));
-        fs::write(&file, bytes).unwrap();
-        assert_eq!(validate_pe(&file), Err(Error::InvalidPackage));
+    #[test]
+    fn archive_symlink_and_other_architectures_are_rejected() {
+        let stage = StagedUpdate::new().unwrap();
+        let path = stage.path.join("test.zip");
+        let mut zip = ZipWriter::new(File::create(&path).unwrap());
+        zip.add_symlink(
+            "VK-Fast-0.1.2-windows-x86_64/vk-fast.exe",
+            "../../outside.exe",
+            SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.finish().unwrap();
+        assert_eq!(
+            extract_package(&path, &stage.path, &Version::new(0, 1, 2)),
+            Err(Error::InvalidPackage)
+        );
+        for machine in [0x014cu16, 0xaa64u16] {
+            let mut bytes = pe("wrong architecture");
+            bytes[132..134].copy_from_slice(&machine.to_le_bytes());
+            let file = stage.path.join(format!("{machine}.exe"));
+            fs::write(&file, bytes).unwrap();
+            assert_eq!(validate_pe(&file), Err(Error::InvalidPackage));
+        }
     }
 }

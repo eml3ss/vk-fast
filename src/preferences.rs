@@ -1401,21 +1401,21 @@ impl Snapshot {
             .map_or(DEFAULT_SEARCH_ON_ENTER, |prefs| prefs.search_on_enter)
     }
 
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, target_os = "macos", test))]
     pub fn auto_updates(&self) -> bool {
         self.prefs
             .as_ref()
             .map_or(DEFAULT_AUTO_UPDATES, |prefs| prefs.auto_updates)
     }
 
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, target_os = "macos", test))]
     pub fn update_check_hours(&self) -> u16 {
         self.prefs
             .as_ref()
             .map_or(DEFAULT_UPDATE_CHECK_HOURS, |prefs| prefs.update_check_hours)
     }
 
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, target_os = "macos", test))]
     pub fn update_channel(&self) -> UpdateChannel {
         self.prefs
             .as_ref()
@@ -1662,14 +1662,14 @@ pub fn save_search_on_enter(enabled: bool) -> io::Result<()> {
     })
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 pub fn save_auto_updates(enabled: bool) -> io::Result<()> {
     update_at(&preferences_path()?, |preferences| {
         preferences.auto_updates = enabled
     })
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 pub fn save_update_check_hours(hours: u16) -> io::Result<()> {
     if !UPDATE_CHECK_CHOICES.contains(&hours) {
         return Err(io::Error::new(
@@ -1682,7 +1682,7 @@ pub fn save_update_check_hours(hours: u16) -> io::Result<()> {
     })
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 pub fn save_update_channel(channel: UpdateChannel) -> io::Result<()> {
     update_at(&preferences_path()?, |preferences| {
         preferences.update_channel = channel

@@ -668,7 +668,7 @@ mod tests {
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
             fs::create_dir(&path).unwrap();
-            #[cfg(target_os = "linux")]
+            #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
                 fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
@@ -686,7 +686,7 @@ mod tests {
     }
 
     fn address(value: &str) -> platform::Address {
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         {
             PathBuf::from(value)
         }
@@ -929,7 +929,7 @@ mod tests {
         assert!(!activation.take_pending());
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     #[test]
     fn second_launch_waits_for_the_socket_when_the_first_holds_the_startup_lock() {
         use std::{
