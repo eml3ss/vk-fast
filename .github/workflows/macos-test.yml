@@ -36,13 +36,24 @@ jobs:
       - name: Package app bundle
         run: |
           app="dist/VK Fast.app/Contents"
-          mkdir -p "$app/MacOS"
+          mkdir -p "$app/MacOS" "$app/Resources"
           cp target/release/vk-fast "$app/MacOS/vk-fast"
+          # Full-bleed square icon; macOS applies its own corner shape.
+          iconset=dist/VkFast.iconset
+          mkdir -p "$iconset"
+          for size in 16 32 128 256 512; do
+            sips -z $size $size assets/vk-fast-icon-macos.png --out "$iconset/icon_${size}x${size}.png" >/dev/null
+            double=$((size * 2))
+            sips -z $double $double assets/vk-fast-icon-macos.png --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+          done
+          iconutil -c icns "$iconset" -o "$app/Resources/VkFast.icns"
+          rm -r "$iconset"
           cat > "$app/Info.plist" <<'PLIST'
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0"><dict>
             <key>CFBundleExecutable</key><string>vk-fast</string>
+            <key>CFBundleIconFile</key><string>VkFast</string>
             <key>CFBundleIdentifier</key><string>io.github.eml3ss.VkFast</string>
             <key>CFBundleName</key><string>VK Fast</string>
             <key>CFBundlePackageType</key><string>APPL</string>

@@ -14813,7 +14813,12 @@ impl MusicApp {
                     .inner_margin(egui::Margin {
                         left: 18,
                         right: 18,
-                        top: 18,
+                        top: 18
+                            + if self.system_titlebar {
+                                0
+                            } else {
+                                titlebar::native_buttons_inset(ui.ctx()) as i8
+                            },
                         bottom: if self.settings_open { 18 } else { 9 },
                     }),
             )

@@ -16,8 +16,19 @@ const CORNER: f32 = 8.0;
 /// How far caption buttons reach across a gap to the window's edge.
 const EDGE_REACH: f32 = 12.0;
 
+/// Room above the left panel for the macOS window buttons, which sit at the
+/// top left of the native frame (`window_shell::decorations`).
+pub fn native_buttons_inset(ctx: &Context) -> f32 {
+    if cfg!(target_os = "macos") && ctx.input(|input| input.viewport().fullscreen != Some(true)) {
+        28.0
+    } else {
+        0.0
+    }
+}
+
 pub fn controls_width(ctx: &Context) -> f32 {
-    if ctx.input(|input| input.viewport().fullscreen == Some(true)) {
+    // macOS keeps its own window buttons.
+    if cfg!(target_os = "macos") || ctx.input(|input| input.viewport().fullscreen == Some(true)) {
         0.0
     } else {
         CONTROLS_WIDTH
@@ -276,6 +287,10 @@ fn resizable(ctx: &Context) -> bool {
 }
 
 pub fn resize(ctx: &Context) {
+    // The native macOS frame resizes the window itself.
+    if cfg!(target_os = "macos") {
+        return;
+    }
     let (pointer, pressed) = ctx.input(|input| {
         (
             input.pointer.interact_pos(),

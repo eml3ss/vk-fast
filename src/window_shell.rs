@@ -12,7 +12,8 @@ use eframe::egui;
 use crate::app::MusicApp;
 
 /// Window frame. On macOS the custom title bar keeps the native frame with a
-/// hidden, transparent title bar: a borderless window there has square
+/// hidden, transparent title bar and its own window buttons at the top left
+/// (`titlebar::native_buttons_inset`): a borderless window there has square
 /// corners and no shadow.
 pub fn decorations(
     viewport: egui::ViewportBuilder,
@@ -23,7 +24,6 @@ pub fn decorations(
             .with_decorations(true)
             .with_titlebar_shown(false)
             .with_title_shown(false)
-            .with_titlebar_buttons_shown(false)
             .with_fullsize_content_view(true)
     } else {
         viewport.with_decorations(system_titlebar)

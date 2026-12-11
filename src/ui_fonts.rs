@@ -282,6 +282,27 @@ fn candidates() -> Vec<Candidate> {
         index: 0,
     })
     .collect::<Vec<_>>();
+    // macOS system fonts: Japanese first, as above, then the other scripts.
+    #[cfg(target_os = "macos")]
+    {
+        let system = [
+            "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
+            "/System/Library/Fonts/Hiragino Sans GB.ttc",
+            "/System/Library/Fonts/AppleSDGothicNeo.ttc",
+            "/System/Library/Fonts/GeezaPro.ttc",
+            "/System/Library/Fonts/ArialHB.ttc",
+            "/System/Library/Fonts/Kohinoor.ttc",
+            "/System/Library/Fonts/Thonburi.ttc",
+            "/System/Library/Fonts/Apple Symbols.ttf",
+            "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+        ]
+        .into_iter()
+        .map(|path| Candidate {
+            path: path.into(),
+            index: 0,
+        });
+        result = system.chain(result).collect();
+    }
     // Fonts made for one script come before fontconfig's general list: its
     // first general font (often DejaVu Sans) would otherwise take Arabic
     // and Hebrew with oversized, unjoined letters.
