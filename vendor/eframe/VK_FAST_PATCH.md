@@ -148,3 +148,6 @@ cargo test --manifest-path vendor/eframe/Cargo.toml --target-dir target \
   (`WindowAttributesExtStartupNotify::with_activation_token`), so KWin,
   Mutter and other Wayland compositors focus the re-created window. No unsafe
   code and no new dependencies.
+- macOS: an app started from its `.app` bundle keeps the bundle's icon in the
+  Dock (`set_title_and_icon_mac`); the window icon is not applied over it, so
+  macOS shapes the icon like every other app icon.

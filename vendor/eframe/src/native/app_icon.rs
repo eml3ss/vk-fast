@@ -213,6 +213,12 @@ fn set_title_and_icon_mac(title: &str, icon_data: Option<&IconData>) -> AppIconS
     // Some MacOS versions have a bug where creating an `NSImage` from a png will cause it to load an arbitrary `libpng.dylib`.
     // If this dylib isn't the right version, the application will crash with SIGBUS.
     // For details see https://github.com/emilk/egui/issues/7155
+    // VK Fast: an app started from its bundle keeps the bundle's icon, which
+    // macOS shapes like every other app icon; the window icon would replace
+    // it in the Dock while the app runs.
+    let bundled = std::env::current_exe()
+        .is_ok_and(|path| path.to_string_lossy().contains(".app/Contents/MacOS/"));
+    let icon_data = icon_data.filter(|_| !bundled);
     let image = if let Some(icon_data) = icon_data {
         match icon_data.to_image() {
             Ok(image) => Some(image),
