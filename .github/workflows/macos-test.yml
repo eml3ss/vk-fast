@@ -71,7 +71,8 @@ jobs:
           codesign --force --deep --sign - "dist/VK Fast.app"
           codesign --verify --strict "dist/VK Fast.app"
           ln -s /Applications dist/Applications
-          hdiutil create -volname "VK Fast" -srcfolder dist -ov -format UDZO \
+          # hdiutil underestimates the volume for the universal binary.
+          hdiutil create -volname "VK Fast" -srcfolder dist -ov -format UDZO -fs HFS+ -size 256m \
             "VK-Fast-$version-macos-universal.dmg"
       - name: Check that it starts
         run: |
