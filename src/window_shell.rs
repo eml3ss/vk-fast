@@ -11,6 +11,25 @@ use eframe::egui;
 
 use crate::app::MusicApp;
 
+/// Window frame. On macOS the custom title bar keeps the native frame with a
+/// hidden, transparent title bar: a borderless window there has square
+/// corners and no shadow.
+pub fn decorations(
+    viewport: egui::ViewportBuilder,
+    system_titlebar: bool,
+) -> egui::ViewportBuilder {
+    if cfg!(target_os = "macos") && !system_titlebar {
+        viewport
+            .with_decorations(true)
+            .with_titlebar_shown(false)
+            .with_title_shown(false)
+            .with_titlebar_buttons_shown(false)
+            .with_fullsize_content_view(true)
+    } else {
+        viewport.with_decorations(system_titlebar)
+    }
+}
+
 pub trait ResidentApp: eframe::App {
     fn window_reopen_requested(&self) -> bool;
     fn prepare_reopened_window(&mut self, ctx: &egui::Context);
@@ -311,9 +330,7 @@ pub fn run_native<A: ResidentApp + 'static>(
         };
         if let Some(app) = &retained {
             options = geometry.apply_options(options);
-            options.viewport = options
-                .viewport
-                .with_decorations(app.uses_system_titlebar());
+            options.viewport = decorations(options.viewport, app.uses_system_titlebar());
         }
         let creator = if retained.is_none() {
             initial.take()

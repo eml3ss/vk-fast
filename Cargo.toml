@@ -68,6 +68,7 @@ zbus-secret-service-keyring-store = { version = "1.0.1", features = ["crypto-rus
 [target.'cfg(target_os = "macos")'.dependencies]
 # Experimental macOS build: the folder watcher needs its FSEvents backend.
 notify = { version = "9.0.0", default-features = false, features = ["macos_fsevent"] }
+cpal = { version = "0.18.2", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 socket2 = "0.6"

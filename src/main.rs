@@ -334,13 +334,15 @@ fn main() -> eframe::Result {
     #[cfg(windows)]
     let _ = app_icon::tray_icon(eframe::windows_small_icon_size().unwrap_or(32));
     let options = move || eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("VK Fast")
-            .with_icon(app_icon::native_icon())
-            .with_app_id(app_icon::window_id())
-            .with_decorations(system_titlebar)
-            .with_inner_size([1040.0, 720.0])
-            .with_min_inner_size([800.0, 540.0]),
+        viewport: window_shell::decorations(
+            egui::ViewportBuilder::default()
+                .with_title("VK Fast")
+                .with_icon(app_icon::native_icon())
+                .with_app_id(app_icon::window_id())
+                .with_inner_size([1040.0, 720.0])
+                .with_min_inner_size([800.0, 540.0]),
+            system_titlebar,
+        ),
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };

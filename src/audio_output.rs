@@ -1,4 +1,4 @@
-//! Native PipeWire (Linux) and WASAPI (Windows) output. Backend objects stay on their owning thread;
+//! Native PipeWire (Linux), WASAPI (Windows) and Core Audio (macOS) output. Backend objects stay on their owning thread;
 //! callers only hold a stop flag and the thread's join handle.
 //! API references: pipewire-rs 0.10.1 stream/main-loop documentation and the
 //! PipeWire raw-audio stream format contract. No ALSA/Pulse compatibility path.
@@ -38,23 +38,24 @@ pub fn open(
     {
         linux::open(render, on_error)
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
         windows::open(render, on_error)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
         let _ = (render, on_error);
         Err(())
     }
 }
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "macos", test))]
 mod windows_channels;
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "macos", test))]
 mod windows_status;
 
-#[cfg(target_os = "windows")]
+/// CPAL output: WASAPI on Windows, Core Audio on macOS (same stream code).
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 mod windows {
     use std::{
         sync::mpsc::{self, SyncSender},
@@ -75,10 +76,18 @@ mod windows {
     const STOP_INTERVAL: Duration = Duration::from_millis(20);
     const START_TIMEOUT: Duration = Duration::from_secs(3);
     const ROUTE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+    #[cfg(target_os = "windows")]
+    const LOG: &str = "wasapi";
+    #[cfg(target_os = "macos")]
+    const LOG: &str = "coreaudio";
+    #[cfg(target_os = "windows")]
+    const HOST: cpal::HostId = cpal::HostId::Wasapi;
+    #[cfg(target_os = "macos")]
+    const HOST: cpal::HostId = cpal::HostId::CoreAudio;
 
     fn failure(stage: &str, error: cpal::Error) {
         crate::diagnostics::event(
-            "wasapi",
+            LOG,
             &format!(
                 "{stage}: kind={:?} native={} detail={error}",
                 error.kind(),
@@ -114,14 +123,14 @@ mod windows {
         let worker_stop = stop.clone();
         let (sender, receiver) = mpsc::sync_channel(1);
         let worker = thread::Builder::new()
-            .name("vk-wasapi".into())
+            .name(format!("vk-{LOG}"))
             .spawn(move || {
                 if run(render, on_error, worker_stop, &sender).is_err() {
                     let _ = sender.try_send(Err(()));
                 }
             })
             .map_err(|error| {
-                crate::diagnostics::event("wasapi", &format!("worker_spawn: {error}"));
+                crate::diagnostics::event(LOG, &format!("worker_spawn: {error}"));
             })?;
         match receiver.recv_timeout(OPEN_TIMEOUT) {
             Ok(Ok(())) => Ok(OutputStream {
@@ -130,7 +139,7 @@ mod windows {
             }),
             _ => {
                 stop.store(true, Ordering::Release);
-                crate::diagnostics::event("wasapi", "open_failed_or_timed_out");
+                crate::diagnostics::event(LOG, "open_failed_or_timed_out");
                 let _ = worker.join();
                 Err(())
             }
@@ -144,11 +153,11 @@ mod windows {
         ready: &SyncSender<Result<(), ()>>,
     ) -> Result<(), ()> {
         let on_error = Arc::new(on_error);
-        let host = cpal::host_from_id(cpal::HostId::Wasapi).map_err(|error| {
-            crate::diagnostics::event("wasapi", &format!("host_open: {error}"));
+        let host = cpal::host_from_id(HOST).map_err(|error| {
+            crate::diagnostics::event(LOG, &format!("host_open: {error}"));
         })?;
         let default = host.default_output_device().ok_or_else(|| {
-            crate::diagnostics::event("wasapi", "default_endpoint: not_available");
+            crate::diagnostics::event(LOG, "default_endpoint: not_available");
         })?;
         let endpoint_id = default
             .id()
@@ -156,14 +165,14 @@ mod windows {
         // CPAL's default-device proxy uses ActivateAudioInterfaceAsync. Resolve
         // the exact selected endpoint so desktop playback uses IMMDevice::Activate.
         let device = host.device_by_id(&endpoint_id).ok_or_else(|| {
-            crate::diagnostics::event("wasapi", "resolve_selected_endpoint: not_available");
+            crate::diagnostics::event(LOG, "resolve_selected_endpoint: not_available");
         })?;
         let native = device
             .default_output_config()
             .map_err(|error| failure("mix_format", error))?;
         let channels = native.channels();
         crate::diagnostics::event(
-            "wasapi",
+            LOG,
             &format!(
                 "selected_endpoint channels={channels} mix_rate_khz={:.3} mix_format={:?} output_rate_khz=48.000 output_format=f32",
                 f64::from(native.sample_rate()) / 1000.0,
@@ -172,7 +181,7 @@ mod windows {
         );
         if let Ok(description) = device.description() {
             crate::diagnostics::event(
-                "wasapi",
+                LOG,
                 &format!(
                     "output_device name={} interface={:?}",
                     description.name(),
@@ -181,7 +190,7 @@ mod windows {
             );
         }
         let mut mapper = ChannelMapper::new(channels).ok_or_else(|| {
-            crate::diagnostics::event("wasapi", "channel_mapping: unsupported_channel_count");
+            crate::diagnostics::event(LOG, "channel_mapping: unsupported_channel_count");
         })?;
         let config = cpal::StreamConfig {
             channels,
@@ -232,7 +241,7 @@ mod windows {
         while !status.started.load(Ordering::Acquire) {
             if status.failed() {
                 crate::diagnostics::event(
-                    "wasapi",
+                    LOG,
                     &format!("stream_start_failed {}", status.diagnostic()),
                 );
                 return Err(());
@@ -241,26 +250,23 @@ mod windows {
                 return Err(());
             }
             if Instant::now() >= start_deadline {
-                crate::diagnostics::event("wasapi", "stream_start_timeout: no_output_callback");
+                crate::diagnostics::event(LOG, "stream_start_timeout: no_output_callback");
                 return Err(());
             }
             thread::sleep(STOP_INTERVAL);
         }
         if status.failed() {
-            crate::diagnostics::event(
-                "wasapi",
-                &format!("stream_start_failed {}", status.diagnostic()),
-            );
+            crate::diagnostics::event(LOG, &format!("stream_start_failed {}", status.diagnostic()));
             return Err(());
         }
-        crate::diagnostics::event("wasapi", "stream_started: output_callback_confirmed");
+        crate::diagnostics::event(LOG, "stream_started: output_callback_confirmed");
         let _ = ready.try_send(Ok(()));
         let mut route_check = Instant::now();
         while !stop.load(Ordering::Acquire) && !status.failed() {
             if route_check.elapsed() >= ROUTE_CHECK_INTERVAL {
                 route_check = Instant::now();
                 if default.id().ok().as_ref() != Some(&endpoint_id) {
-                    crate::diagnostics::event("wasapi", "default_endpoint_changed");
+                    crate::diagnostics::event(LOG, "default_endpoint_changed");
                     if status.fail(2, None) {
                         on_error();
                     }
@@ -271,7 +277,7 @@ mod windows {
         }
         if status.failed() {
             crate::diagnostics::event(
-                "wasapi",
+                LOG,
                 &format!("stream_runtime_failed {}", status.diagnostic()),
             );
         }

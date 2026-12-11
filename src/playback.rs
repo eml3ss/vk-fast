@@ -50,7 +50,14 @@ impl PlaybackError {
                         "Could not open the WASAPI audio output.",
                     )
                 }
-                #[cfg(not(windows))]
+                #[cfg(target_os = "macos")]
+                {
+                    language.text(
+                        "Не удалось открыть аудиовыход Core Audio.",
+                        "Could not open the Core Audio output.",
+                    )
+                }
+                #[cfg(not(any(windows, target_os = "macos")))]
                 {
                     language.text(
                         "Не удалось открыть аудиовыход PipeWire.",
