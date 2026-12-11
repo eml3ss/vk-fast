@@ -74,6 +74,10 @@ impl Query {
         if matches!(setting, Setting::LinkHandler) && !crate::link_router::available() {
             return false;
         }
+        // macOS keeps its own window frame and buttons (`window_shell::decorations`).
+        if matches!(setting, Setting::SystemTitlebar) && cfg!(target_os = "macos") {
+            return false;
+        }
         // Wayland lets no application take keys globally: no switch at all.
         if matches!(setting, Setting::VolumeKeys)
             && crate::volume_keys::support() == crate::volume_keys::Support::Wayland

@@ -12825,7 +12825,7 @@ impl MusicApp {
     fn ui_scale_settings(&mut self, ui: &mut egui::Ui) {
         let language = self.language;
         let t = |ru, en| language.text(ru, en);
-        let auto = self.auto_ui_scale && !wayland_session();
+        let auto = self.auto_ui_scale && !system_scales_monitors();
         if auto {
             ui.label(format!(
                 "{}: {} % ({})",
@@ -12872,7 +12872,7 @@ impl MusicApp {
         );
         // On Wayland the compositor scales each monitor itself; scaling by
         // its resolution on top would enlarge everything twice.
-        if !wayland_session() {
+        if !system_scales_monitors() {
             ui.add_space(10.0);
             let mut enabled = self.auto_ui_scale;
             if theme::switch(
@@ -13095,7 +13095,7 @@ impl MusicApp {
     /// While the scale follows the monitor, the one its resolution calls
     /// for; looked at again when the window moves to another monitor.
     fn follow_monitor_scale(&mut self, ctx: &egui::Context) {
-        if !self.auto_ui_scale || wayland_session() {
+        if !self.auto_ui_scale || system_scales_monitors() {
             return;
         }
         // egui reports the monitor in points of the zoom in effect when it
@@ -15488,6 +15488,12 @@ impl Drop for MusicApp {
             let _ = write_playback_resume(owner, &snapshot);
         }
     }
+}
+
+/// The system scales each monitor itself (a Wayland compositor, macOS), so
+/// there is no scale to follow the monitor's resolution.
+fn system_scales_monitors() -> bool {
+    cfg!(target_os = "macos") || wayland_session()
 }
 
 /// A Wayland session: the compositor scales each monitor itself.

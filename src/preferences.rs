@@ -1222,10 +1222,13 @@ impl Snapshot {
             .map_or(DEFAULT_COMPACT_SEEK_BAR, |prefs| prefs.compact_seek_bar)
     }
 
+    /// Never on macOS: the setting is hidden there (`settings_search`).
     pub fn system_titlebar(&self) -> bool {
-        self.prefs
-            .as_ref()
-            .map_or(DEFAULT_SYSTEM_TITLEBAR, |prefs| prefs.system_titlebar)
+        !cfg!(target_os = "macos")
+            && self
+                .prefs
+                .as_ref()
+                .map_or(DEFAULT_SYSTEM_TITLEBAR, |prefs| prefs.system_titlebar)
     }
 
     pub fn double_click_to_play(&self) -> bool {
