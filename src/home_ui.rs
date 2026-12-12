@@ -1188,13 +1188,18 @@ fn hero(ui: &mut egui::Ui, view: &HomeView<'_>) -> Option<Action> {
     let veil_style = buttons.style().clone();
     theme::on_primary_widgets(buttons.style_mut());
     // While the mix connects: the spinner every other loading place shows.
-    let mut clicked = if view.connected && view.mix_loading {
+    let response = if view.connected && view.mix_loading {
         icons::busy_button(&mut buttons, label)
     } else {
         icons::button(&mut buttons, icon, label, true)
-    }
-    .clicked()
-    .then_some(action);
+    };
+    // Sign-in buttons show a pointing hand, as in the account menu.
+    let response = if view.connected {
+        response
+    } else {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    };
+    let mut clicked = response.clicked().then_some(action);
     if view.connected {
         buttons.add_space(8.0);
         buttons.set_style(veil_style);

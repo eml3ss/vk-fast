@@ -73,6 +73,10 @@ pub enum Icon {
     Block,
     /// A ball rushing right with speed lines behind it: animations.
     Motion,
+    /// An open eye: show a hidden password.
+    Eye,
+    /// The eye struck through: hide the password again.
+    EyeOff,
 }
 
 impl Icon {
@@ -897,6 +901,16 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(2.5, 12.0), (7.0, 12.0)]);
             line(&[(5.0, 16.0), (8.0, 16.0)]);
         }
+        Icon::Eye | Icon::EyeOff => {
+            // Two arcs through the corners (2.5, 12) and (21.5, 12) meeting
+            // 6.5 above and below the middle, round the pupil.
+            arc((12.0, 15.69), 10.19, 201.2, 338.8);
+            arc((12.0, 8.31), 10.19, 21.2, 158.8);
+            painter.circle_stroke(point(12.0, 12.0), 3.0 * scale, stroke);
+            if matches!(icon, Icon::EyeOff) {
+                line(&[(4.5, 4.5), (19.5, 19.5)]);
+            }
+        }
         Icon::Folder => {
             line(&[
                 (3.5, 18.5),
@@ -1709,6 +1723,27 @@ pub fn button_at_least(
 }
 
 /// How wide [`button`] is for `label`.
+/// A dialog's close cross at `rect` (28 points): highlighted under the
+/// pointer or focus, with a pointing hand, as in every other dialog.
+pub fn close_button(ui: &mut egui::Ui, rect: Rect, label: &str) -> bool {
+    let response = ui.interact(rect, ui.id().with(("dialog-close", label)), Sense::click());
+    if response.hovered() || response.has_focus() {
+        ui.painter()
+            .rect_filled(rect, 8.0, crate::theme::selected());
+    }
+    paint(
+        ui.painter(),
+        rect.shrink(7.0),
+        Icon::Close,
+        crate::theme::muted(),
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(label)
+        .clicked()
+}
+
 pub fn button_width(ui: &egui::Ui, label: &str) -> f32 {
     let font = egui::TextStyle::Button.resolve(ui.style());
     ui.fonts_mut(|fonts| fonts.layout_no_wrap(label.into(), font, Color32::PLACEHOLDER))

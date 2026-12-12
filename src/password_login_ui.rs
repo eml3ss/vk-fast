@@ -12,6 +12,14 @@ use crate::{
 const TEXT: Color32 = Color32::from_rgb(230, 235, 244);
 const BORDER: Color32 = Color32::from_rgb(44, 53, 67);
 const SOFT_BLUE: Color32 = Color32::from_rgb(149, 185, 236);
+/// The title row, a field's or button's height, a label's, and the gap
+/// between stacked buttons.
+const HEADER: f32 = 32.0;
+const FIELD: f32 = 44.0;
+const LABEL: f32 = 18.0;
+const GAP: f32 = 10.0;
+/// A quiet text link's row.
+const LINK: f32 = 28.0;
 
 pub struct View<'a> {
     pub language: Language,
@@ -67,50 +75,37 @@ fn button(
     primary: bool,
     enabled: bool,
 ) -> egui::Response {
-    ui.add_enabled_ui(enabled, |ui| {
-        ui.put(
-            rect,
-            egui::Button::new({
-                let text = RichText::new(text).size(14.0).family(theme::semibold());
-                if primary {
-                    theme::on_primary_text(text)
-                } else {
-                    text
-                }
-            })
-            .fill(if primary {
-                theme::primary()
-            } else {
-                theme::tone(Color32::from_rgb(31, 38, 48))
-            })
-            .stroke(if primary {
-                Stroke::NONE
-            } else {
-                Stroke::new(1.0, theme::tone(BORDER))
-            })
-            .corner_radius(10),
-        )
-    })
-    .inner
+    let text = RichText::new(text).size(14.0).family(theme::semibold());
+    let button = if primary && enabled {
+        egui::Button::new(theme::on_primary_text(text)).fill(theme::primary())
+    } else if primary {
+        // Not ready yet: a plain grey button with muted text, rather than
+        // the accent made see-through (it read as a dirty pink).
+        egui::Button::new(text.color(theme::muted()))
+            .fill(theme::tone(Color32::from_rgb(31, 38, 48)))
+            .sense(Sense::hover())
+    } else {
+        egui::Button::new(text)
+            .fill(theme::tone(Color32::from_rgb(31, 38, 48)))
+            .stroke(Stroke::new(1.0, theme::tone(BORDER)))
+    };
+    let response = ui.put(rect, button.corner_radius(10));
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
 }
 
-fn cancel_button(ui: &mut egui::Ui, rect: Rect, language: Language) -> egui::Response {
-    ui.put(
-        rect,
-        egui::Button::new(
-            RichText::new(language.text("Отмена", "Cancel"))
-                .size(14.0)
-                .color(theme::muted()),
-        )
-        .frame(false)
-        .corner_radius(10),
-    )
-}
-
-fn field_frame(has_error: bool) -> egui::Frame {
+fn field_frame(has_error: bool, right: i8) -> egui::Frame {
     egui::Frame::new()
         .fill(theme::background())
-        .inner_margin(egui::Margin::symmetric(12, 8))
+        .inner_margin(egui::Margin {
+            left: 14,
+            right,
+            top: 8,
+            bottom: 8,
+        })
         .corner_radius(10)
         .stroke(Stroke::new(
             1.0,
@@ -153,11 +148,29 @@ fn code_prompt(language: Language, method: ValidationMethod, mask: Option<&str>)
     }
 }
 
+/// Rows stacked down the dialog, each as wide as it.
+struct Column {
+    left: f32,
+    width: f32,
+    y: f32,
+}
+
+impl Column {
+    /// The next row, `height` tall, with `gap` below it.
+    fn next(&mut self, height: f32, gap: f32) -> Rect {
+        let rect = Rect::from_min_size(
+            egui::pos2(self.left, self.y),
+            egui::vec2(self.width, height),
+        );
+        self.y += height + gap;
+        rect
+    }
+}
+
 pub fn show(ctx: &egui::Context, view: View<'_>) -> Option<Action> {
     let t = |ru, en| view.language.text(ru, en);
     let mut action = None;
-    let width = (ctx.content_rect().width() - 80.0).clamp(340.0, 440.0);
-    let height = (ctx.content_rect().height() - 96.0).clamp(360.0, 420.0);
+    let width = (ctx.content_rect().width() - 80.0).clamp(340.0, 400.0);
     let modal = egui::Modal::new(egui::Id::new("vk-fast-password-login"))
         .frame(
             egui::Frame::popup(&ctx.global_style())
@@ -171,13 +184,66 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Option<Action> {
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
             ui.spacing_mut().interact_size.y = 28.0;
             ui.style_mut().interaction.selectable_labels = false;
-            let (canvas, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
 
-            let header = Rect::from_min_size(canvas.min, egui::vec2(width, 32.0));
+            let awaiting_code = view.pending && view.stage == Some(Stage::AwaitingCode);
+            let working = view.pending && !awaiting_code;
+            // Every field, button and line spans the dialog's width; the
+            // dialog is as tall as its step needs, with no gaps to fill.
+            let wrapped = |text: &str, size: f32, color: Color32| {
+                ui.painter()
+                    .layout(text.to_owned(), FontId::proportional(size), color, width)
+            };
+            let error = view.error.map(|error| wrapped(error, 12.5, theme::error()));
+            let prompt = awaiting_code.then(|| {
+                wrapped(
+                    &code_prompt(
+                        view.language,
+                        view.code_method.unwrap_or(ValidationMethod::App),
+                        view.code_mask,
+                    ),
+                    13.0,
+                    theme::muted(),
+                )
+            });
+            let notice = (awaiting_code && error.is_none())
+                .then_some(view.sms_notice)
+                .flatten()
+                .map(|notice| wrapped(notice, 12.5, theme::accent_light(SOFT_BLUE)));
+            let below_field = error
+                .as_ref()
+                .or(notice.as_ref())
+                .map_or(0.0, |galley| 10.0 + galley.size().y);
+            let body_height = if working {
+                96.0
+            } else if awaiting_code {
+                prompt.as_ref().map_or(0.0, |galley| galley.size().y)
+                    + 18.0
+                    + FIELD
+                    + below_field
+                    + 24.0
+                    + FIELD
+                    + if view.can_request_sms {
+                        GAP + FIELD
+                    } else {
+                        0.0
+                    }
+            } else {
+                2.0 * (LABEL + 6.0 + FIELD) + 16.0 + below_field + 24.0 + FIELD + 16.0 + LINK
+            };
+            let (canvas, _) = ui.allocate_exact_size(
+                egui::vec2(width, HEADER + 24.0 + body_height),
+                Sense::hover(),
+            );
+
+            let header = Rect::from_min_size(canvas.min, egui::vec2(width, HEADER));
             ui.painter().text(
                 header.center(),
                 Align2::CENTER_CENTER,
-                t("Вход по паролю", "Sign in with password"),
+                if awaiting_code {
+                    t("Подтверждение входа", "Two-factor verification")
+                } else {
+                    t("Вход", "Sign in")
+                },
                 FontId::new(22.0, theme::semibold()),
                 TEXT,
             );
@@ -185,18 +251,18 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Option<Action> {
                 header.right_center() - egui::vec2(14.0, 0.0),
                 Vec2::splat(28.0),
             );
-            let close_resp = ui.put(close, egui::Button::new("").frame(false).corner_radius(8));
-            icons::paint(ui.painter(), close.shrink(7.0), Icon::Close, theme::muted());
-            if close_resp.on_hover_text(t("Закрыть", "Close")).clicked() {
+            if icons::close_button(ui, close, t("Закрыть", "Close")) {
                 action = Some(Action::Cancel);
             }
 
-            let body = Rect::from_min_max(canvas.min + egui::vec2(0.0, 52.0), canvas.max);
-            let center_x = body.center().x;
-            let field_w = (width - 16.0).min(360.0);
-
-            let awaiting_code = view.pending && view.stage == Some(Stage::AwaitingCode);
-            let working = view.pending && !awaiting_code;
+            let mut column = Column {
+                left: canvas.left(),
+                width,
+                y: header.bottom() + 24.0,
+            };
+            let text_at = |ui: &mut egui::Ui, rect: Rect, galley: std::sync::Arc<egui::Galley>| {
+                ui.painter().galley(rect.min, galley, Color32::PLACEHOLDER);
+            };
 
             let code_focus_id = ui.make_persistent_id("password-2fa-step-visible");
             let was_code = ctx
@@ -212,94 +278,54 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Option<Action> {
             ctx.data_mut(|data| data.insert_temp(cred_focus_id, cred_visible));
 
             if working {
-                let center = body.center();
+                let spinner = column.next(28.0, 16.0);
                 ui.put(
-                    Rect::from_center_size(center - egui::vec2(0.0, 36.0), Vec2::splat(28.0)),
+                    Rect::from_center_size(spinner.center(), Vec2::splat(28.0)),
                     egui::Spinner::new()
                         .size(28.0)
                         .color(theme::accent_light(SOFT_BLUE)),
                 );
-                let title = if view.stage == Some(Stage::Finishing) {
-                    t("Вход подтверждён", "Sign-in approved")
-                } else {
-                    t("Выполняем вход…", "Signing in…")
-                };
-                let subtitle = if view.stage == Some(Stage::Finishing) {
-                    t("Подключаем вашу музыку…", "Connecting your music…")
-                } else {
-                    t("Проверяем данные в VK…", "Checking credentials with VK…")
-                };
+                let finishing = view.stage == Some(Stage::Finishing);
                 label(
                     ui,
-                    Rect::from_center_size(center + egui::vec2(0.0, 10.0), egui::vec2(width, 26.0)),
-                    title,
+                    column.next(26.0, 6.0),
+                    if finishing {
+                        t("Вход подтверждён", "Sign-in approved")
+                    } else {
+                        t("Выполняем вход…", "Signing in…")
+                    },
                     18.0,
                     TEXT,
                     true,
                 );
                 label(
                     ui,
-                    Rect::from_center_size(center + egui::vec2(0.0, 40.0), egui::vec2(width, 22.0)),
-                    subtitle,
+                    column.next(20.0, 0.0),
+                    if finishing {
+                        t("Подключаем вашу музыку…", "Connecting your music…")
+                    } else {
+                        t("Проверяем данные в VK…", "Checking credentials with VK…")
+                    },
                     13.0,
                     theme::muted(),
                     true,
                 );
-                let cancel = cancel_button(
-                    ui,
-                    Rect::from_center_size(
-                        egui::pos2(center_x, body.bottom() - 16.0),
-                        egui::vec2(216.0, 28.0),
-                    ),
-                    view.language,
-                );
-                if cancel.clicked() {
-                    action = Some(Action::Cancel);
-                }
             } else if awaiting_code {
-                let top = body.top();
-                label(
-                    ui,
-                    Rect::from_center_size(
-                        egui::pos2(center_x, top + 20.0),
-                        egui::vec2(width, 26.0),
-                    ),
-                    t("Подтверждение входа", "Two-factor verification"),
-                    18.0,
-                    TEXT,
-                    true,
-                );
-                let prompt = code_prompt(
-                    view.language,
-                    view.code_method.unwrap_or(ValidationMethod::App),
-                    view.code_mask,
-                );
-                label(
-                    ui,
-                    Rect::from_center_size(
-                        egui::pos2(center_x, top + 58.0),
-                        egui::vec2(width - 24.0, 40.0),
-                    ),
-                    &prompt,
-                    13.0,
-                    theme::muted(),
-                    true,
-                );
-                let code_w = 220.0;
-                let code_rect = Rect::from_center_size(
-                    egui::pos2(center_x, top + 114.0),
-                    egui::vec2(code_w, 48.0),
-                );
+                if let Some(prompt) = prompt {
+                    let rect = column.next(prompt.size().y, 18.0);
+                    text_at(ui, rect, prompt);
+                }
+                let message = error.or(notice);
                 let code_field = ui.put(
-                    code_rect,
+                    column.next(FIELD, if message.is_some() { 10.0 } else { 24.0 }),
                     egui::TextEdit::singleline(view.code)
                         .id_salt("password-2fa-code")
-                        .font(FontId::monospace(24.0))
+                        .font(FontId::monospace(22.0))
                         .horizontal_align(Align::Center)
                         .vertical_align(Align::Center)
                         .hint_text("000000")
                         .char_limit(16)
-                        .frame(field_frame(view.error.is_some())),
+                        .frame(field_frame(view.error.is_some(), 14)),
                 );
                 if code_field.changed() {
                     view.code.retain(|ch| ch.is_ascii_digit());
@@ -309,41 +335,15 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Option<Action> {
                     code_field.request_focus();
                 }
                 clear_undoer(ctx, code_field.id);
-
-                if let Some(error) = view.error {
-                    let rect = Rect::from_center_size(
-                        egui::pos2(center_x, top + 154.0),
-                        egui::vec2(width, 20.0),
-                    );
-                    ui.put(
-                        rect,
-                        egui::Label::new(RichText::new(error).size(12.0).color(theme::error()))
-                            .halign(Align::Center)
-                            .truncate(),
-                    )
-                    .on_hover_text(error);
-                } else if let Some(notice) = view.sms_notice {
-                    label(
-                        ui,
-                        Rect::from_center_size(
-                            egui::pos2(center_x, top + 154.0),
-                            egui::vec2(width, 20.0),
-                        ),
-                        notice,
-                        12.0,
-                        theme::accent_light(SOFT_BLUE),
-                        true,
-                    );
+                if let Some(galley) = message {
+                    let rect = column.next(galley.size().y, 24.0);
+                    text_at(ui, rect, galley);
                 }
 
                 let valid_code = normalize_code(view.code).is_some();
-                let confirm_rect = Rect::from_center_size(
-                    egui::pos2(center_x, top + 194.0),
-                    egui::vec2(code_w, 40.0),
-                );
                 let confirm = button(
                     ui,
-                    confirm_rect,
+                    column.next(FIELD, GAP),
                     t("Подтвердить", "Confirm"),
                     true,
                     valid_code,
@@ -355,58 +355,35 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Option<Action> {
                 {
                     action = Some(Action::SubmitCode);
                 }
-
-                if view.can_request_sms {
-                    let sms_rect = Rect::from_center_size(
-                        egui::pos2(center_x, top + 244.0),
-                        egui::vec2(code_w, 34.0),
-                    );
-                    if button(
+                if view.can_request_sms
+                    && button(
                         ui,
-                        sms_rect,
+                        column.next(FIELD, 0.0),
                         t("Отправить SMS", "Send SMS code"),
                         false,
                         true,
                     )
                     .clicked()
-                    {
-                        action = Some(Action::RequestSms);
-                    }
-                }
-
-                let cancel = cancel_button(
-                    ui,
-                    Rect::from_center_size(
-                        egui::pos2(center_x, body.bottom() - 16.0),
-                        egui::vec2(code_w, 28.0),
-                    ),
-                    view.language,
-                );
-                if cancel.clicked() {
-                    action = Some(Action::Cancel);
+                {
+                    action = Some(Action::RequestSms);
                 }
             } else {
-                let top = body.top();
-                let left = center_x - field_w * 0.5;
                 label(
                     ui,
-                    Rect::from_min_size(egui::pos2(left, top + 4.0), egui::vec2(field_w, 20.0)),
+                    column.next(LABEL, 6.0),
                     t("Телефон или почта", "Phone or email"),
                     13.0,
                     theme::muted(),
                     false,
                 );
-                let login_rect =
-                    Rect::from_min_size(egui::pos2(left, top + 26.0), egui::vec2(field_w, 40.0));
                 let login_field = ui.put(
-                    login_rect,
+                    column.next(FIELD, 16.0),
                     egui::TextEdit::singleline(view.login)
                         .id_salt("password-login-input")
                         .font(FontId::proportional(15.0))
                         .vertical_align(Align::Center)
-                        .hint_text(t("+79991234567 или email", "+79991234567 or email"))
                         .char_limit(128)
-                        .frame(field_frame(view.error.is_some())),
+                        .frame(field_frame(view.error.is_some(), 14)),
                 );
                 if !was_cred {
                     login_field.request_focus();
@@ -414,17 +391,15 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Option<Action> {
 
                 label(
                     ui,
-                    Rect::from_min_size(egui::pos2(left, top + 80.0), egui::vec2(field_w, 20.0)),
+                    column.next(LABEL, 6.0),
                     t("Пароль", "Password"),
                     13.0,
                     theme::muted(),
                     false,
                 );
-                let toggle_w = 72.0;
-                let pass_rect = Rect::from_min_size(
-                    egui::pos2(left, top + 102.0),
-                    egui::vec2(field_w - toggle_w - 8.0, 40.0),
-                );
+                // The eye that shows or hides the password sits inside the
+                // field, at its right; the text stops short of it.
+                let pass_rect = column.next(FIELD, if error.is_some() { 10.0 } else { 24.0 });
                 let pass_field = ui.put(
                     pass_rect,
                     egui::TextEdit::singleline(view.password)
@@ -432,42 +407,57 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Option<Action> {
                         .password(!*view.show_password)
                         .font(FontId::proportional(15.0))
                         .vertical_align(Align::Center)
-                        .hint_text(t("Пароль от VK", "VK password"))
                         .char_limit(256)
-                        .frame(field_frame(view.error.is_some())),
+                        .frame(field_frame(view.error.is_some(), 44)),
                 );
                 clear_undoer(ctx, pass_field.id);
-
-                let toggle_rect = Rect::from_min_size(
-                    egui::pos2(pass_rect.right() + 8.0, top + 102.0),
-                    egui::vec2(toggle_w, 40.0),
+                let eye = Rect::from_center_size(
+                    pass_rect.right_center() - egui::vec2(24.0, 0.0),
+                    Vec2::splat(32.0),
                 );
-                let toggle_label = if *view.show_password {
-                    t("Скрыть", "Hide")
-                } else {
-                    t("Показ.", "Show")
-                };
-                if button(ui, toggle_rect, toggle_label, false, true).clicked() {
+                let eye_resp = ui.interact(eye, ui.id().with("password-eye"), Sense::click());
+                if eye_resp.hovered() {
+                    ui.painter()
+                        .rect_filled(eye, 8.0, ui.visuals().widgets.hovered.weak_bg_fill);
+                }
+                icons::paint(
+                    ui.painter(),
+                    eye.shrink(7.0),
+                    if *view.show_password {
+                        Icon::EyeOff
+                    } else {
+                        Icon::Eye
+                    },
+                    if eye_resp.hovered() {
+                        theme::strong()
+                    } else {
+                        theme::muted()
+                    },
+                );
+                if eye_resp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(if *view.show_password {
+                        t("Скрыть пароль", "Hide password")
+                    } else {
+                        t("Показать пароль", "Show password")
+                    })
+                    .clicked()
+                {
                     *view.show_password = !*view.show_password;
                 }
-
-                if let Some(error) = view.error {
-                    let err_rect = Rect::from_min_size(
-                        egui::pos2(left, top + 150.0),
-                        egui::vec2(field_w, 36.0),
-                    );
-                    ui.put(
-                        err_rect,
-                        egui::Label::new(RichText::new(error).size(12.5).color(theme::error()))
-                            .halign(Align::Center)
-                            .wrap(),
-                    );
+                if let Some(galley) = error {
+                    let rect = column.next(galley.size().y, 24.0);
+                    text_at(ui, rect, galley);
                 }
 
                 let ready = !view.login.trim().is_empty() && !view.password.is_empty();
-                let submit_rect =
-                    Rect::from_min_size(egui::pos2(left, top + 196.0), egui::vec2(field_w, 40.0));
-                let submit = button(ui, submit_rect, t("Войти", "Sign in"), true, ready);
+                let submit = button(
+                    ui,
+                    column.next(FIELD, 16.0),
+                    t("Войти", "Sign in"),
+                    true,
+                    ready,
+                );
                 if submit.clicked()
                     || (ready
                         && (login_field.has_focus()
@@ -478,31 +468,23 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Option<Action> {
                 {
                     action = Some(Action::SubmitCredentials);
                 }
-
-                let qr_rect =
-                    Rect::from_min_size(egui::pos2(left, top + 246.0), egui::vec2(field_w, 36.0));
-                if button(
-                    ui,
-                    qr_rect,
-                    t("Войти по QR-коду", "Sign in with QR code"),
-                    false,
-                    true,
-                )
-                .clicked()
+                // The other way in is a quiet link under the button, as the
+                // QR dialog offers this one.
+                if ui
+                    .put(
+                        column.next(LINK, 0.0),
+                        egui::Button::new(
+                            RichText::new(t("Войти по QR-коду", "Sign in with QR code"))
+                                .size(13.0)
+                                .color(theme::accent_light(SOFT_BLUE)),
+                        )
+                        .frame(false)
+                        .corner_radius(8),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
                 {
                     action = Some(Action::UseQr);
-                }
-
-                let cancel = cancel_button(
-                    ui,
-                    Rect::from_center_size(
-                        egui::pos2(center_x, body.bottom() - 16.0),
-                        egui::vec2(field_w, 28.0),
-                    ),
-                    view.language,
-                );
-                if cancel.clicked() {
-                    action = Some(Action::Cancel);
                 }
             }
         });

@@ -2604,6 +2604,9 @@ impl MusicApp {
         if has("--search-popup") {
             self.search_popup_demo();
         }
+        if has("--password-login") {
+            self.password_login.open = true;
+        }
         if has("--anti-bot") {
             self.page = MusicPage::Library;
             self.audio_error = Some(UiError::Music(WebAudioError::Temporary));
@@ -4884,30 +4887,28 @@ impl MusicApp {
         let ctx = ui.ctx().clone();
         let can_login = self.pending.is_none();
         let button_size = egui::vec2(ui.available_width(), 36.0);
-        if ui
-            .add_enabled(
+        let pointing =
+            |response: egui::Response| response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if pointing(
+            ui.add_enabled(
                 can_login,
-                egui::Button::new(theme::on_primary_text(t(
-                    "Войти по QR-коду",
-                    "Sign in with QR code",
-                )))
-                .fill(theme::primary())
-                .min_size(button_size),
-            )
-            .clicked()
-        {
-            self.connect_qr(&ctx);
-            egui::Popup::close_id(&ctx, egui::Id::new("account-popup"));
-        }
-        if ui
-            .add_enabled(
-                can_login,
-                egui::Button::new(t("Войти по паролю", "Sign in with password"))
+                egui::Button::new(theme::on_primary_text(t("Войти", "Sign in")))
+                    .fill(theme::primary())
                     .min_size(button_size),
-            )
-            .clicked()
+            ),
+        )
+        .clicked()
         {
             self.open_password_login();
+            egui::Popup::close_id(&ctx, egui::Id::new("account-popup"));
+        }
+        if pointing(ui.add_enabled(
+            can_login,
+            egui::Button::new(t("Войти по QR-коду", "Sign in with QR code")).min_size(button_size),
+        ))
+        .clicked()
+        {
+            self.connect_qr(&ctx);
             egui::Popup::close_id(&ctx, egui::Id::new("account-popup"));
         }
         if self.restoring {
@@ -4959,15 +4960,7 @@ impl MusicApp {
             ui.label(
                 RichText::new(t("Подключение к VK", "Connect to VK")).family(theme::semibold()),
             );
-            ui.label(
-                RichText::new(t(
-                    "Вход на официальном сайте VK",
-                    "Sign in on the official VK website",
-                ))
-                .small()
-                .color(theme::muted()),
-            );
-            ui.add_space(8.0);
+            ui.add_space(4.0);
             ui.push_id("account-menu-login", |ui| self.login_controls(ui));
         }
     }
@@ -6516,7 +6509,13 @@ impl MusicApp {
                 "Войдите в VK для поиска музыки.",
                 "Sign in with VK to search music.",
             ));
-            self.login_controls(ui);
+            // The same buttons as the account menu, as wide as there, not
+            // the whole page.
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width().min(260.0), 0.0),
+                Layout::top_down(Align::Min),
+                |ui| self.login_controls(ui),
+            );
             return;
         }
         let mut action = None;
@@ -10008,7 +10007,7 @@ impl MusicApp {
                     self.play_track(&ctx, key);
                 }
             }
-            Some(home_ui::Action::SignIn) => self.connect_qr(&ctx),
+            Some(home_ui::Action::SignIn) => self.open_password_login(),
             None => {}
         }
     }
