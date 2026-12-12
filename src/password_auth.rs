@@ -126,6 +126,7 @@ pub enum Stage {
 pub enum ValidationMethod {
     App,
     Sms,
+    Call,
     Push,
     Email,
 }
@@ -313,7 +314,8 @@ enum OAuthOutcome {
 fn parse_validation_method(raw: &str) -> Option<ValidationMethod> {
     match raw {
         "2fa_app" | "codegen" => Some(ValidationMethod::App),
-        "2fa_sms" | "2fa_callreset" | "sms" | "callreset" => Some(ValidationMethod::Sms),
+        "2fa_sms" | "sms" => Some(ValidationMethod::Sms),
+        "2fa_callreset" | "callreset" => Some(ValidationMethod::Call),
         "2fa_push" | "push" => Some(ValidationMethod::Push),
         "2fa_email" | "email" => Some(ValidationMethod::Email),
         _ => None,
@@ -500,8 +502,10 @@ pub fn start_token(
         }
         OAuthOutcome::NeedValidation { method, sid, mask } => {
             log(&format!("oauth: need_validation method={method:?}"));
-            if matches!(method, ValidationMethod::Sms | ValidationMethod::Push)
-                && let Some(validation_sid) = sid.as_deref()
+            if matches!(
+                method,
+                ValidationMethod::Sms | ValidationMethod::Call | ValidationMethod::Push
+            ) && let Some(validation_sid) = sid.as_deref()
             {
                 // Ask VK to deliver the SMS/push code; tolerate transient errors
                 // because VK may have already sent it.

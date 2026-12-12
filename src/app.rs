@@ -12275,8 +12275,16 @@ impl MusicApp {
             .as_ref()
             .map(|error| error.message(self.language));
         let sms_notice = self.password_login.sms_notice.map(|_| {
-            self.language
-                .text("Код отправлен по SMS.", "SMS code sent.")
+            let base = self.language.text("Код отправлен по SMS", "SMS code sent");
+            match self
+                .password_login
+                .code_mask
+                .as_deref()
+                .filter(|mask| !mask.is_empty())
+            {
+                Some(mask) => format!("{base} ({mask})."),
+                None => format!("{base}."),
+            }
         });
         let action = crate::password_login_ui::show(
             ctx,
@@ -12291,7 +12299,7 @@ impl MusicApp {
                 code_method: self.password_login.code_method,
                 code_mask: self.password_login.code_mask.as_deref(),
                 can_request_sms: self.password_login.can_request_sms,
-                sms_notice,
+                sms_notice: sms_notice.as_deref(),
                 error: error.as_deref(),
             },
         );

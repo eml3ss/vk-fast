@@ -133,6 +133,10 @@ fn code_prompt(language: Language, method: ValidationMethod, mask: Option<&str>)
         ValidationMethod::Sms => {
             language.text("Введите код из SMS от VK.", "Enter the SMS code from VK.")
         }
+        ValidationMethod::Call => language.text(
+            "Введите код из звонка от VK.",
+            "Enter the code from VK's call.",
+        ),
         ValidationMethod::Push => language.text(
             "Введите код из уведомления в приложении VK.",
             "Enter the code from the VK notification.",
@@ -143,7 +147,12 @@ fn code_prompt(language: Language, method: ValidationMethod, mask: Option<&str>)
         ),
     };
     match mask {
-        Some(mask) if !mask.is_empty() => format!("{base} ({mask})"),
+        Some(mask)
+            if !mask.is_empty()
+                && matches!(method, ValidationMethod::Sms | ValidationMethod::Call) =>
+        {
+            format!("{base} ({mask})")
+        }
         _ => base.into(),
     }
 }
@@ -587,5 +596,22 @@ mod tests {
             run(Some(Stage::AwaitingCode), true, vec![escape]).0,
             Some(Action::Cancel)
         );
+    }
+
+    #[test]
+    fn code_prompt_shows_phone_only_for_sms_and_call() {
+        let mask = Some("+373 *** * ** 55");
+        for method in [
+            ValidationMethod::App,
+            ValidationMethod::Push,
+            ValidationMethod::Email,
+        ] {
+            assert!(!code_prompt(Language::Russian, method, mask).contains("+373"));
+            assert!(!code_prompt(Language::English, method, mask).contains("+373"));
+        }
+        for method in [ValidationMethod::Sms, ValidationMethod::Call] {
+            assert!(code_prompt(Language::Russian, method, mask).contains("+373 *** * ** 55"));
+            assert!(code_prompt(Language::English, method, mask).contains("+373 *** * ** 55"));
+        }
     }
 }
