@@ -102,7 +102,34 @@ pub struct CoverCache {
     stand_ins: HashMap<Key, Option<std::time::Instant>>,
     /// What the fullscreen cover last showed, logged when it changes.
     fullscreen_status: Option<(u64, String)>,
+    /// The blurred picture behind an artist's header.
+    blurred: Blurred,
 }
+
+/// One picture's blurred copy, made on a worker thread from the file the
+/// picture itself left on disk.
+#[derive(Default)]
+struct Blurred {
+    url: String,
+    state: BlurredState,
+}
+
+#[derive(Default)]
+enum BlurredState {
+    #[default]
+    Idle,
+    Pending(Receiver<Option<ColorImage>>),
+    Ready(TextureHandle),
+    /// Not on disk yet (the picture may still be being stored): asked again
+    /// a moment later.
+    Missing(f64),
+}
+
+/// The blurred copy's longer side, in pixels, and its blur.
+const BLURRED_EDGE: u32 = 96;
+const BLURRED_SIGMA: f32 = 6.0;
+/// How opaque the blurred picture lies over its header's backing.
+const BLURRED_ALPHA: u8 = 120;
 
 impl CoverCache {
     /// The artwork files on disk, shared with the download workers.
@@ -176,6 +203,7 @@ impl CoverCache {
             kept: None,
             stand_ins: HashMap::new(),
             fullscreen_status: None,
+            blurred: Blurred::default(),
         }
     }
 
@@ -585,6 +613,122 @@ impl CoverCache {
         rect: egui::Rect,
         radius: u8,
     ) -> Option<Option<Color32>> {
+        self.paint_fill_colored_crop(ui, url, rect, radius, 0.0)
+    }
+
+    /// Like `paint_fill_colored`, trimming `top_crop` from the top of square
+    /// covers (`height <= width`) while keeping full horizontal width so
+    /// vertical-rib patterns stay at their native scale.
+    pub fn paint_fill_colored_crop(
+        &mut self,
+        ui: &egui::Ui,
+        url: &str,
+        rect: egui::Rect,
+        radius: u8,
+        top_crop: f32,
+    ) -> Option<Option<Color32>> {
+        let (texture, color) = self.fill_texture(ui, url, rect)?;
+        let image = texture.size_vec2();
+        if image.x <= 0.0 || image.y <= 0.0 || !ui.is_rect_visible(rect) {
+            return None;
+        }
+        egui::Image::from_texture(&texture)
+            .uv(fill_uv(image, rect, top_crop))
+            .corner_radius(radius)
+            .show_loading_spinner(false)
+            .paint_at(ui, rect);
+        Some(color)
+    }
+
+    /// `url`'s picture, heavily blurred and dimmed, filling a header `rect`
+    /// (cut to its proportions), once the blurred copy is made from the file
+    /// the picture left on disk. Returns whether it was painted.
+    pub fn paint_blurred(
+        &mut self,
+        ui: &egui::Ui,
+        url: &str,
+        rect: egui::Rect,
+        radius: u8,
+    ) -> bool {
+        if url.is_empty() || !ui.is_rect_visible(rect) {
+            return false;
+        }
+        let now = ui.input(|input| input.time);
+        let Some(texture) = self.blurred_texture(ui.ctx(), url, now) else {
+            return false;
+        };
+        // Half see-through over the header's own backing: dimmer than the
+        // picture in a dark theme, paler in a light one.
+        egui::Image::from_texture(&texture)
+            .uv(fill_uv(texture.size_vec2(), rect, 0.0))
+            .tint(Color32::from_white_alpha(BLURRED_ALPHA))
+            .corner_radius(radius)
+            .show_loading_spinner(false)
+            .paint_at(ui, rect);
+        true
+    }
+
+    /// The blurred copy of `url`'s picture, once made; starts making it.
+    fn blurred_texture(
+        &mut self,
+        context: &egui::Context,
+        url: &str,
+        now: f64,
+    ) -> Option<TextureHandle> {
+        if self.blurred.url != url {
+            self.blurred = Blurred {
+                url: url.to_owned(),
+                state: BlurredState::Idle,
+            };
+        }
+        let start = match &self.blurred.state {
+            BlurredState::Ready(texture) => return Some(texture.clone()),
+            BlurredState::Pending(receiver) => match receiver.try_recv() {
+                Ok(Some(image)) => {
+                    let texture =
+                        context.load_texture("vk-fast-blurred", image, TextureOptions::LINEAR);
+                    self.blurred.state = BlurredState::Ready(texture.clone());
+                    return Some(texture);
+                }
+                Ok(None) | Err(mpsc::TryRecvError::Disconnected) => {
+                    self.blurred.state = BlurredState::Missing(now);
+                    false
+                }
+                Err(mpsc::TryRecvError::Empty) => false,
+            },
+            BlurredState::Missing(since) => now - since >= 1.0,
+            BlurredState::Idle => true,
+        };
+        if start {
+            let (sender, receiver) = mpsc::sync_channel(1);
+            let disk = self.disk.clone();
+            let url = url.to_owned();
+            let repaint = context.clone();
+            let spawned = thread::Builder::new()
+                .name("vk-blurred-picture".into())
+                .spawn(move || {
+                    let _ = sender.send(stored(&disk, &url).and_then(|bytes| blurred(&bytes)));
+                    repaint.request_repaint();
+                });
+            self.blurred.state = match spawned {
+                Ok(_) => BlurredState::Pending(receiver),
+                Err(_) => BlurredState::Missing(now),
+            };
+        }
+        if matches!(self.blurred.state, BlurredState::Missing(_)) {
+            context.request_repaint_after(Duration::from_secs(1));
+        }
+        None
+    }
+
+    /// The best loaded copy of `url` kept in its proportions for `rect`,
+    /// asking for a sharper one when needed.
+    fn fill_texture(
+        &mut self,
+        ui: &egui::Ui,
+        url: &str,
+        rect: egui::Rect,
+    ) -> Option<(TextureHandle, Option<Color32>)> {
         if url.is_empty() || !rect.is_positive() || !near_view(ui, rect) {
             return None;
         }
@@ -620,27 +764,7 @@ impl CoverCache {
                     _ => None,
                 }
             })?;
-        let image = texture.size_vec2();
-        if image.x <= 0.0 || image.y <= 0.0 || !ui.is_rect_visible(rect) {
-            return None;
-        }
-        // The share of the image that keeps the rect's proportions.
-        let scale = (rect.width() / image.x).max(rect.height() / image.y);
-        let span = egui::vec2(
-            (rect.width() / (image.x * scale)).min(1.0),
-            (rect.height() / (image.y * scale)).min(1.0),
-        );
-        let center = egui::vec2(0.5, 0.5);
-        let min = egui::pos2(
-            (center.x - span.x / 2.0).clamp(0.0, 1.0 - span.x),
-            (center.y - span.y / 2.0).clamp(0.0, 1.0 - span.y),
-        );
-        egui::Image::from_texture(&texture)
-            .uv(egui::Rect::from_min_size(min, span))
-            .corner_radius(radius)
-            .show_loading_spinner(false)
-            .paint_at(ui, rect);
-        Some(color)
+        Some((texture, color))
     }
 
     /// Uses the same thumbnail job as artwork rendering. Its representative
@@ -738,6 +862,28 @@ impl CoverCache {
 /// screens above or below. A section further down (friends' cards on Home)
 /// then shows its pictures as it comes into view, not a moment after, and
 /// they are read from disk at startup like the ones on screen.
+fn fill_uv(image: egui::Vec2, rect: egui::Rect, top_crop: f32) -> egui::Rect {
+    if top_crop > 0.0 && image.y <= image.x {
+        // Trim the baked-in header of VK's square «Для вас» (-21) cover while
+        // keeping the full horizontal width (0..1) so vertical ribs stay the
+        // exact same width as the neighboring tall cards.
+        let top = top_crop.clamp(0.0, 0.5);
+        return egui::Rect::from_min_max(egui::pos2(0.0, top), egui::pos2(1.0, 1.0));
+    }
+    // The share of the image that keeps the rect's proportions.
+    let scale = (rect.width() / image.x).max(rect.height() / image.y);
+    let span = egui::vec2(
+        (rect.width() / (image.x * scale)).min(1.0),
+        (rect.height() / (image.y * scale)).min(1.0),
+    );
+    let center = egui::vec2(0.5, 0.5);
+    let min = egui::pos2(
+        (center.x - span.x / 2.0).clamp(0.0, 1.0 - span.x),
+        (center.y - span.y / 2.0).clamp(0.0, 1.0 - span.y),
+    );
+    egui::Rect::from_min_size(min, span)
+}
+
 fn near_view(ui: &egui::Ui, rect: egui::Rect) -> bool {
     let clip = ui.clip_rect();
     ui.is_visible()
@@ -1273,6 +1419,38 @@ pub(crate) fn stored(disk: &DiskCache, value: &str) -> Option<Vec<u8>> {
 /// A whole image at its own size (bounded like any cover), for the clipboard.
 pub(crate) fn decode_full(bytes: &[u8]) -> Result<ColorImage, ()> {
     decode_sized(bytes, HIGH_RES_TEXTURE_SIZE | KEEP_ASPECT)
+}
+
+/// A picture shrunk and heavily blurred, for a header's backdrop. Call on a
+/// worker thread.
+fn blurred(bytes: &[u8]) -> Option<ColorImage> {
+    let image = decode_sized(bytes, FILL_TEXTURE_SIZE | KEEP_ASPECT).ok()?;
+    let [width, height] = image.size;
+    let rgba: Vec<u8> = image
+        .pixels
+        .iter()
+        .flat_map(|pixel| pixel.to_srgba_unmultiplied())
+        .collect();
+    let source = image::RgbaImage::from_raw(width as u32, height as u32, rgba)?;
+    let scale = BLURRED_EDGE as f32 / width.max(height) as f32;
+    let columns = ((width as f32 * scale).round() as u32).max(1);
+    let rows = ((height as f32 * scale).round() as u32).max(1);
+    let small = image::imageops::resize(&source, columns, rows, FilterType::Triangle);
+    // Blurred with its border pixels repeated around it: blurring the bare
+    // image darkened its rim, as if black lay beyond it.
+    let pad = (BLURRED_SIGMA * 3.0).ceil() as u32;
+    let padded = image::RgbaImage::from_fn(columns + 2 * pad, rows + 2 * pad, |x, y| {
+        let x = x.saturating_sub(pad).min(columns - 1);
+        let y = y.saturating_sub(pad).min(rows - 1);
+        *small.get_pixel(x, y)
+    });
+    let soft = image::imageops::blur(&padded, BLURRED_SIGMA);
+    let soft = image::imageops::crop_imm(&soft, pad, pad, columns, rows).to_image();
+    let pixels = soft
+        .pixels()
+        .map(|pixel| Color32::from_rgb(pixel[0], pixel[1], pixel[2]))
+        .collect();
+    Some(ColorImage::new([columns as usize, rows as usize], pixels))
 }
 
 pub(crate) fn decode(bytes: &[u8]) -> Result<ColorImage, ()> {
@@ -1911,6 +2089,23 @@ mod tests {
         assert_eq!(square.size, [800, 800], "covers stay square crops");
     }
 
+    #[test]
+    fn a_blurred_picture_keeps_its_proportions_and_has_no_dark_rim() {
+        let picture = image::RgbaImage::from_pixel(1440, 720, image::Rgba([20, 40, 220, 255]));
+        let mut bytes = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(picture)
+            .write_to(&mut bytes, ImageFormat::Png)
+            .unwrap();
+        let soft = blurred(bytes.get_ref()).unwrap();
+        assert_eq!(
+            soft.size,
+            [BLURRED_EDGE as usize, BLURRED_EDGE as usize / 2]
+        );
+        let corner = soft.pixels[0];
+        let middle = soft.pixels[soft.size[0] * soft.size[1] / 2 + soft.size[0] / 2];
+        assert!(corner.b().abs_diff(middle.b()) <= 2);
+    }
+
     struct CacheFixture(std::path::PathBuf);
 
     impl CacheFixture {
@@ -2279,5 +2474,19 @@ mod tests {
         .unwrap();
         assert_eq!(image.size, [96, 96]);
         assert!(decode_sized(&disk.load(url, 96).unwrap(), 96).is_ok());
+    }
+
+    #[test]
+    fn top_crop_on_square_cover_keeps_full_width_and_leaves_tall_covers_untouched() {
+        let card = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(196.0, 238.0));
+        let square = fill_uv(egui::vec2(594.0, 594.0), card, 0.34);
+        assert_eq!(square.min.x, 0.0);
+        assert_eq!(square.max.x, 1.0);
+        assert!((square.min.y - 0.34).abs() < 1e-6);
+        assert_eq!(square.max.y, 1.0);
+
+        let tall = fill_uv(egui::vec2(792.0, 960.0), card, 0.34);
+        assert_eq!(tall.min.y, 0.0);
+        assert_eq!(tall.max.y, 1.0);
     }
 }

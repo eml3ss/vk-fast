@@ -26,6 +26,8 @@ struct ProfileWire {
     #[serde(default)]
     avatar: Option<serde_json::Value>,
     #[serde(default)]
+    photo_base: Option<serde_json::Value>,
+    #[serde(default)]
     photo_100: Option<serde_json::Value>,
     #[serde(default)]
     photo_50: Option<serde_json::Value>,
@@ -38,6 +40,7 @@ impl From<ProfileWire> for Profile {
             wire.photo_200_orig.as_ref(),
             wire.photo_200.as_ref(),
             wire.avatar.as_ref(),
+            wire.photo_base.as_ref(),
             wire.photo_100.as_ref(),
             wire.photo_50.as_ref(),
         ]);
@@ -58,6 +61,9 @@ pub(crate) fn profile_avatar_from_object(value: &serde_json::Value) -> Option<St
         value.get("photo_200_orig"),
         value.get("photo_200"),
         value.get("avatar"),
+        // The VK app's API sends only this: the whole avatar crop, servable
+        // as is (its `as` lists the sizes VK keeps, none is picked).
+        value.get("photo_base"),
         value.get("photo_100"),
         value.get("photo_50"),
     ])
@@ -1100,6 +1106,18 @@ mod tests {
         let restored: Profile =
             serde_json::from_slice(&serde_json::to_vec(&profile).unwrap()).unwrap();
         assert_eq!(restored.avatar_url, profile.avatar_url);
+        // The VK app's API sends only `photo_base`.
+        let app = serde_json::json!({"id":42,"first_name":"Test","last_name":"User",
+            "photo_base":"https://images.example.test/base.jpg?as=32x32,48x48&ava=1"});
+        let expected = Some("https://images.example.test/base.jpg?as=32x32,48x48&ava=1");
+        assert_eq!(
+            serde_json::from_value::<Profile>(app.clone())
+                .unwrap()
+                .avatar_url
+                .as_deref(),
+            expected
+        );
+        assert_eq!(profile_avatar_from_object(&app).as_deref(), expected);
         value["avatar"] = serde_json::Value::Null;
         for invalid in [
             "http://images.example.test/a.jpg",

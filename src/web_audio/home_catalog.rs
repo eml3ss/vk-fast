@@ -235,12 +235,15 @@ fn owner_identity(value: &Value, owner: i64) -> (String, Option<String>) {
     } else {
         text(entry, "name", 128).unwrap_or_default()
     };
-    let photo = ["photo_50", "photo_100"].into_iter().find_map(|key| {
-        entry
-            .get(key)
-            .and_then(Value::as_str)
-            .and_then(valid_cover_url)
-    });
+    // The VK app's API sends only `photo_base`, the whole avatar crop.
+    let photo = ["photo_50", "photo_100", "photo_base"]
+        .into_iter()
+        .find_map(|key| {
+            entry
+                .get(key)
+                .and_then(Value::as_str)
+                .and_then(valid_cover_url)
+        });
     (name, photo)
 }
 
@@ -318,6 +321,40 @@ fn friends(
         .collect()
 }
 
+fn photo_cover(object: &Value) -> Option<String> {
+    // Prefer `photo_1200`: for `recomms_slider` it is the uncropped 594×720
+    // tall card (exact 3× of COLLECTION_SIZE) rather than square-cropped thumbs.
+    [
+        "photo_1200",
+        "photo_600",
+        "photo_300",
+        "photo_270",
+        "photo_135",
+        "photo_68",
+    ]
+    .into_iter()
+    .find_map(|key| {
+        object
+            .get(key)
+            .and_then(Value::as_str)
+            .and_then(valid_cover_url)
+    })
+}
+
+fn playlist_cover(playlist: &Value) -> Option<String> {
+    playlist
+        .get("photo")
+        .and_then(photo_cover)
+        .or_else(|| cover_from_object(playlist))
+        .or_else(|| {
+            playlist
+                .get("thumbs")
+                .and_then(Value::as_array)
+                .and_then(|thumbs| thumbs.first())
+                .and_then(photo_cover)
+        })
+}
+
 pub(super) fn parse_home_catalog(value: &Value) -> Result<(HomeCatalog, StreamMap), WebAudioError> {
     let sections = value
         .pointer("/catalog/sections")
@@ -373,6 +410,143 @@ pub(super) fn parse_home_catalog(value: &Value) -> Result<(HomeCatalog, StreamMa
         }
     }
     Ok((catalog, streams))
+}
+
+pub(super) fn parse_home_collection(playlist: &Value) -> Option<HomeCollection> {
+    let owner_id = playlist
+        .get("owner_id")
+        .and_then(number)
+        .filter(|id| *id != 0)?;
+    let playlist_id = playlist.get("id").and_then(number).filter(|id| *id != 0)?;
+    let title = text(playlist, "title", 128)?;
+    let subtitle = text(playlist, "subtitle", 160)
+        .or_else(|| text(playlist, "description", 160))
+        .unwrap_or_default();
+    let cover_url = playlist_cover(playlist);
+    let access_key = home_access(playlist.get("access_key"));
+    Some(HomeCollection {
+        id: format!("{owner_id}_{playlist_id}"),
+        owner_id,
+        playlist_id,
+        title,
+        subtitle,
+        cover_url,
+        access_key,
+        tracks: Vec::new(),
+    })
+}
+
+pub(super) fn parse_home_collections(value: &Value) -> Result<ParsedHome, WebAudioError> {
+    let sections = value
+        .pointer("/catalog/sections")
+        .and_then(Value::as_array)
+        .ok_or(WebAudioError::Format)?;
+    let default = value
+        .pointer("/catalog/default_section")
+        .and_then(Value::as_str);
+    let section = sections
+        .iter()
+        .find(|section| default.is_some() && section.get("id").and_then(Value::as_str) == default)
+        .or_else(|| sections.first())
+        .ok_or(WebAudioError::Format)?;
+    let mut streams = StreamMap::new();
+    for raw in value
+        .get("audios")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .take(MAX_QUEUED_TRACKS)
+    {
+        if let Ok(track) = parse_track(raw) {
+            streams.insert(track.key(), stream_info(raw, track.key()));
+        }
+    }
+    let playlists: Vec<&Value> = value
+        .get("playlists")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .collect();
+    let friend_keys: HashSet<(i64, i64)> = value
+        .get("recommended_playlists")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let owner = entry.get("owner_id").and_then(number)?;
+            let id = entry.get("id").and_then(number)?;
+            Some((owner, id))
+        })
+        .collect();
+    let mut seen = HashSet::new();
+    let mut collections = Vec::new();
+    let mut try_push = |collections: &mut Vec<HomeCollection>, playlist: &Value| {
+        if let Some(collection) = parse_home_collection(playlist)
+            && seen.insert((collection.owner_id, collection.playlist_id))
+        {
+            collections.push(collection);
+        }
+    };
+    let blocks: Vec<&Value> = section
+        .get("blocks")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .collect();
+    let has_recomms_slider = blocks.iter().any(|block| {
+        block.get("data_type").and_then(Value::as_str) == Some("music_playlists")
+            && block.pointer("/layout/name").and_then(Value::as_str) == Some("recomms_slider")
+    });
+    for block in &blocks {
+        if block.get("data_type").and_then(Value::as_str) != Some("music_playlists") {
+            continue;
+        }
+        let anchor = block.pointer("/meta/anchor").and_then(Value::as_str);
+        if matches!(anchor, Some("vibes" | "genres" | "listenothers")) {
+            continue;
+        }
+        if has_recomms_slider
+            && block.pointer("/layout/name").and_then(Value::as_str) != Some("recomms_slider")
+        {
+            continue;
+        }
+        for key in block
+            .get("playlists_ids")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter_map(pair)
+        {
+            if let Some(playlist) = lookup(&playlists, key) {
+                if !has_recomms_slider
+                    && playlist.get("type").and_then(Value::as_str) == Some("album")
+                {
+                    continue;
+                }
+                try_push(&mut collections, playlist);
+            }
+        }
+    }
+    if collections.is_empty() {
+        for playlist in &playlists {
+            if playlist.get("type").and_then(Value::as_str) == Some("album") {
+                continue;
+            }
+            if let (Some(owner), Some(id)) = (
+                playlist.get("owner_id").and_then(number),
+                playlist.get("id").and_then(number),
+            ) && friend_keys.contains(&(owner, id))
+            {
+                continue;
+            }
+            try_push(&mut collections, playlist);
+        }
+    }
+    Ok(ParsedHome {
+        collections,
+        streams,
+    })
 }
 
 pub(super) type StreamMap = HashMap<(i64, i64), StreamInfo>;
@@ -528,5 +702,149 @@ mod tests {
             parse_home_catalog(&json!({"catalog": {"sections": [{"id": "x", "blocks": []}]}}))
                 .unwrap();
         assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn home_collections_extract_catalog_playlists_and_skip_friend_duplicates() {
+        let mut data = catalog();
+        data["playlists"].as_array_mut().unwrap().push(json!({
+            "owner_id": -2000123,
+            "id": 99,
+            "title": "Daily Mix",
+            "subtitle": "Updated today",
+            "access_key": "synthetic-key-99",
+            "photo": {"photo_300": "https://images.example.test/daily.jpg"}
+        }));
+        data["catalog"]["sections"][1]["blocks"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "data_type": "music_playlists",
+                "playlists_ids": ["-2000123_99"]
+            }));
+        let parsed = parse_home_collections(&data).expect("home collections");
+        assert_eq!(parsed.collections.len(), 1);
+        let first = &parsed.collections[0];
+        assert_eq!(first.owner_id, -2000123);
+        assert_eq!(first.playlist_id, 99);
+        assert_eq!(first.title, "Daily Mix");
+        assert_eq!(first.subtitle, "Updated today");
+        assert_eq!(
+            first.access_key.as_deref().map(String::as_str),
+            Some("synthetic-key-99")
+        );
+        assert!(first.cover_url.is_some());
+        assert!(parsed.streams.contains_key(&(7, 1)));
+    }
+
+    #[test]
+    fn home_collections_picks_only_recomms_slider_and_prefers_tall_photo_1200() {
+        let data = json!({
+            "playlists": [
+                {
+                    "owner_id": 7, "id": -24, "title": "Открытия", "subtitle": "В вашем вкусе",
+                    "type": "generated", "access_key": "k24",
+                    "photo": {
+                        "photo_600": "https://images.example.test/discovery-600.jpg",
+                        "photo_1200": "https://images.example.test/discovery-1200.jpg"
+                    }
+                },
+                {
+                    "owner_id": -2000100, "id": 500, "title": "New Album", "type": "album",
+                    "photo": {"photo_1200": "https://images.example.test/album.jpg"}
+                },
+                {
+                    "owner_id": -2000200, "id": 600, "title": "Editorial", "type": "ugc",
+                    "photo": {"photo_1200": "https://images.example.test/editorial.jpg"}
+                }
+            ],
+            "catalog": {
+                "default_section": "main",
+                "sections": [{
+                    "id": "main",
+                    "blocks": [
+                        {"data_type": "music_playlists", "layout": {"name": "large_slider"}, "playlists_ids": ["-2000100_500"]},
+                        {"data_type": "music_playlists", "layout": {"name": "recomms_slider"}, "playlists_ids": ["7_-24"]},
+                        {"data_type": "music_playlists", "layout": {"name": "large_slider"}, "playlists_ids": ["-2000200_600"]}
+                    ]
+                }]
+            }
+        });
+        let parsed = parse_home_collections(&data).expect("collections");
+        assert_eq!(parsed.collections.len(), 1);
+        assert_eq!(parsed.collections[0].title, "Открытия");
+        assert_eq!(
+            parsed.collections[0].cover_url.as_deref(),
+            Some("https://images.example.test/discovery-1200.jpg"),
+            "photo_1200 keeps the tall 594x720 card aspect ratio"
+        );
+    }
+
+    /// Opt-in, read-only check of Home collections, genres, moods, friends and
+    /// artist mixes against VK; prints only counts and non-sensitive flags.
+    #[test]
+    #[ignore = "requires a saved VK Fast session; reads Home catalog only"]
+    fn home_and_catalog_readonly() {
+        let (profile, tokens) = crate::music_session_store::restore_session()
+            .expect("saved session should be readable")
+            .expect("requires a saved session");
+        let client = WebAudioClient::new_token(tokens).expect("valid token session");
+        client.verify_owner(profile.id).expect("verify owner");
+        let canceled = AtomicBool::new(false);
+        let collections = client.home(profile.id, &canceled).expect("home");
+        let catalog = client
+            .home_catalog(profile.id, &canceled)
+            .expect("home_catalog");
+        println!(
+            "collections={} (first_has_cover={}), genres={} (first_has_img={}), moods={} (first_has_img={}), friends={}, artist_mixes={} (first_has_photo={}, first_has_bg={})",
+            collections.len(),
+            collections
+                .first()
+                .is_some_and(|item| item.cover_url.is_some()),
+            catalog.genres.len(),
+            catalog
+                .genres
+                .first()
+                .is_some_and(|item| item.image_url.is_some()),
+            catalog.moods.len(),
+            catalog
+                .moods
+                .first()
+                .is_some_and(|item| item.image_url.is_some()),
+            catalog.friends.len(),
+            catalog.artist_mixes.len(),
+            catalog
+                .artist_mixes
+                .first()
+                .is_some_and(|item| item.photo_url.is_some()),
+            catalog
+                .artist_mixes
+                .first()
+                .is_some_and(|item| item.background_url.is_some()),
+        );
+        assert!(!collections.is_empty());
+        assert!(!catalog.genres.is_empty());
+        assert!(!catalog.moods.is_empty());
+        assert!(!catalog.artist_mixes.is_empty());
+        assert!(catalog.artist_mixes[0].background_url.is_some());
+        let genre_mix = client
+            .catalog_mix(profile.id, &catalog.genres[0].mix, 1, &canceled)
+            .expect("genre mix should start");
+        assert!(!genre_mix.tracks.is_empty());
+        let artist_mix = client
+            .catalog_mix(profile.id, &catalog.artist_mixes[0].mix, 2, &canceled)
+            .expect("artist mix should start");
+        assert!(!artist_mix.tracks.is_empty());
+        println!(
+            "mix playback verified: genre_batch={}, artist_batch={}",
+            genre_mix.tracks.len(),
+            artist_mix.tracks.len()
+        );
+        assert_eq!(collections[0].playlist_id, -21);
+        let for_you_tracks = client
+            .playlist_tracks(profile.id, &collections[0], &canceled)
+            .expect("for-you (-21) playlist tracks should load");
+        assert!(!for_you_tracks.is_empty());
+        println!("for-you (-21) verified: tracks={}", for_you_tracks.len());
     }
 }

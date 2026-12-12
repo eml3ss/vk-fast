@@ -23,29 +23,78 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
 use serde::{Deserialize, Serialize};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
     model::{Profile, valid_cover_url},
-    web_session::SessionCookie,
+    vk_tokens::{self, TokenSession},
 };
 
 const MAX_BYTES: u64 = 128 * 1024;
 /// A sealed file is base64 of the sealed record: a third larger.
 const MAX_FILE_BYTES: u64 = MAX_BYTES * 3 / 2 + 1024;
-const MAX_COOKIES: usize = 256;
 // Serialize metadata updates with login/logout so a delayed refresh cannot
 // recreate a deleted session or write over a different account's credentials.
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
-// No Debug implementation: cookie values grant access to the website session.
+// No Debug implementation: tokens grant access to the account.
+#[derive(Deserialize, Serialize)]
+struct StoredTokens {
+    access_token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exchange_token: Option<String>,
+}
+
+impl Drop for StoredTokens {
+    fn drop(&mut self) {
+        self.access_token.zeroize();
+        if let Some(exchange) = &mut self.exchange_token {
+            exchange.zeroize();
+        }
+    }
+}
+
+impl StoredTokens {
+    fn from_session(tokens: &TokenSession) -> Self {
+        Self {
+            access_token: tokens.access_token.as_str().to_owned(),
+            exchange_token: tokens
+                .exchange_token
+                .as_deref()
+                .map(|token| token.as_str().to_owned()),
+        }
+    }
+
+    fn to_session(&self) -> TokenSession {
+        TokenSession {
+            access_token: Zeroizing::new(self.access_token.clone()),
+            exchange_token: self
+                .exchange_token
+                .as_ref()
+                .map(|token| Zeroizing::new(token.clone())),
+        }
+    }
+
+    fn is_valid(&self) -> bool {
+        vk_tokens::valid_token(&self.access_token)
+            && self
+                .exchange_token
+                .as_deref()
+                .is_none_or(vk_tokens::valid_token)
+    }
+}
+
+// No Debug implementation: cookies (legacy) and tokens grant access to the session.
 #[derive(Deserialize, Serialize)]
 struct StoredSession {
     format_version: u8,
     owner_id: i64,
-    cookies: Vec<SessionCookie>,
     #[serde(default)]
+    cookies: Vec<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     profile: Option<Profile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tokens: Option<StoredTokens>,
 }
 
 fn invalid() -> io::Error {
@@ -294,66 +343,19 @@ struct FileFormat {
     format_version: u8,
 }
 
-fn allowed_domain(domain: &str) -> bool {
-    matches!(
-        domain,
-        "vk.ru"
-            | ".vk.ru"
-            | "www.vk.ru"
-            | ".www.vk.ru"
-            | "vk.com"
-            | ".vk.com"
-            | "www.vk.com"
-            | ".www.vk.com"
-            | "login.vk.ru"
-            | "login.vk.com"
-    )
-}
-
-fn valid_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 1024
-        && name.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric()
-                || matches!(
-                    byte,
-                    b'!' | b'#'
-                        | b'$'
-                        | b'%'
-                        | b'&'
-                        | b'\''
-                        | b'*'
-                        | b'+'
-                        | b'-'
-                        | b'.'
-                        | b'^'
-                        | b'_'
-                        | b'`'
-                        | b'|'
-                        | b'~'
-                )
-        })
-}
-
-fn valid_cookie(cookie: &SessionCookie) -> bool {
-    allowed_domain(&cookie.domain)
-        && valid_name(&cookie.name)
-        && cookie.value.len() <= 16 * 1024
-        // RFC 6265 cookie-octet: exclude separators and header injection.
-        && cookie.value.bytes().all(|byte| {
-            matches!(byte, 0x21 | 0x23..=0x2b | 0x2d..=0x3a | 0x3c..=0x5b | 0x5d..=0x7e)
-        })
-        && cookie.path.starts_with('/')
-        && cookie.path.len() <= 2048
-        && !cookie.path.bytes().any(|byte| byte.is_ascii_control())
-        && cookie.expires_unix.is_none_or(|expiry| expiry >= 0)
-}
-
-fn validate(owner_id: i64, cookies: &[SessionCookie]) -> io::Result<()> {
-    if owner_id <= 0
-        || cookies.is_empty()
-        || cookies.len() > MAX_COOKIES
-        || !cookies.iter().all(valid_cookie)
+fn validate_session(
+    owner_id: i64,
+    has_legacy_cookies: bool,
+    tokens: Option<&StoredTokens>,
+) -> io::Result<()> {
+    if owner_id <= 0 {
+        return Err(invalid());
+    }
+    if tokens.is_none() && !has_legacy_cookies {
+        return Err(invalid());
+    }
+    if let Some(tokens) = tokens
+        && !tokens.is_valid()
     {
         return Err(invalid());
     }
@@ -460,30 +462,26 @@ fn sync_parent(parent: &Path) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
-fn save_at(path: &Path, owner_id: i64, cookies: &[SessionCookie], keys: &Keys) -> io::Result<()> {
-    save_record_at(path, owner_id, cookies, None, keys, KeyUse::Any)
-}
-
-fn save_profile_at(
+fn save_token_profile_at(
     path: &Path,
     profile: &Profile,
-    cookies: &[SessionCookie],
+    tokens: &TokenSession,
     keys: &Keys,
     using: KeyUse,
 ) -> io::Result<()> {
-    save_record_at(path, profile.id, cookies, Some(profile), keys, using)
+    let stored = StoredTokens::from_session(tokens);
+    save_record_at(path, profile.id, Some(profile), &stored, keys, using)
 }
 
 fn save_record_at(
     path: &Path,
     owner_id: i64,
-    cookies: &[SessionCookie],
     profile: Option<&Profile>,
+    tokens: &StoredTokens,
     keys: &Keys,
     using: KeyUse,
 ) -> io::Result<()> {
-    validate(owner_id, cookies)?;
+    validate_session(owner_id, false, Some(tokens))?;
     if let Some(profile) = profile {
         validate_profile(owner_id, profile)?;
     }
@@ -491,16 +489,16 @@ fn save_record_at(
     struct BorrowedSession<'a> {
         format_version: u8,
         owner_id: i64,
-        cookies: &'a [SessionCookie],
         #[serde(skip_serializing_if = "Option::is_none")]
         profile: Option<&'a Profile>,
+        tokens: &'a StoredTokens,
     }
     let bytes = Zeroizing::new(
         serde_json::to_vec(&BorrowedSession {
             format_version: 1,
             owner_id,
-            cookies,
             profile,
+            tokens,
         })
         .map_err(|_| invalid())?,
     );
@@ -546,34 +544,24 @@ fn save_record_at(
     sync_parent(parent)
 }
 
-fn load_at(path: &Path, owner_id: i64, keys: &Keys) -> io::Result<Option<Vec<SessionCookie>>> {
-    if owner_id <= 0 {
-        return Err(invalid());
-    }
-    let Some((session, _)) = load_record_at(path, keys)? else {
+/// The saved token session; a file from before the keyring is sealed now, if a
+/// keyring answers (the record stays as it is otherwise). Legacy cookie-only
+/// files are removed once opened so the user signs in once via QR.
+fn restore_session_at(path: &Path, keys: &Keys) -> io::Result<Option<(Profile, TokenSession)>> {
+    let Some((session, sealed)) = load_record_at(path, keys)? else {
         return Ok(None);
     };
-    if session.owner_id != owner_id {
-        return Err(invalid());
-    }
-    Ok(Some(session.cookies))
-}
-
-/// The saved session; a file from before the keyring is sealed now, if a
-/// keyring answers (the record stays as it is otherwise).
-fn restore_profile_at(
-    path: &Path,
-    keys: &Keys,
-) -> io::Result<Option<(Profile, Vec<SessionCookie>)>> {
-    let Some((session, sealed)) = load_record_at(path, keys)? else {
+    let Some(tokens) = &session.tokens else {
+        let _ = clear_at(path);
+        crate::diagnostics::event("session", "retired legacy cookie session");
         return Ok(None);
     };
     if !sealed && keys.existing_or_new().is_ok() {
         let resealed = save_record_at(
             path,
             session.owner_id,
-            &session.cookies,
             session.profile.as_ref(),
+            tokens,
             keys,
             KeyUse::Any,
         )
@@ -587,7 +575,9 @@ fn restore_profile_at(
             },
         );
     }
-    Ok(session.profile.map(|profile| (profile, session.cookies)))
+    Ok(session
+        .profile
+        .map(|profile| (profile, tokens.to_session())))
 }
 
 /// The record and whether it was sealed.
@@ -635,7 +625,11 @@ fn load_record_at(path: &Path, keys: &Keys) -> io::Result<Option<(StoredSession,
     if session.format_version != 1 {
         return Err(invalid());
     }
-    validate(session.owner_id, &session.cookies)?;
+    validate_session(
+        session.owner_id,
+        !session.cookies.is_empty(),
+        session.tokens.as_ref(),
+    )?;
     if let Some(profile) = &session.profile {
         validate_profile(session.owner_id, profile)?;
     }
@@ -651,10 +645,6 @@ fn clear_at(path: &Path) -> io::Result<()> {
     sync_parent(parent)
 }
 
-pub fn load(owner_id: i64) -> io::Result<Option<Vec<SessionCookie>>> {
-    load_at(&session_path()?, owner_id, &SYSTEM_KEYS)
-}
-
 /// Get the sealing key from the keyring (or put a new one there) ahead of a
 /// save on the UI thread, which only takes it from memory. Called off the UI
 /// thread; without a keyring the save writes the file as before.
@@ -662,14 +652,14 @@ pub fn prepare_key() -> bool {
     !cfg!(test) && SYSTEM_KEYS.existing_or_new().is_ok()
 }
 
-/// Save a verified website profile alongside its cookies, without an OAuth
-/// token. Called on the UI thread: it seals with the key [`prepare_key`] got.
-pub fn save_profile(profile: &Profile, cookies: &[SessionCookie]) -> io::Result<()> {
+/// Save a verified profile alongside its OAuth tokens. Called on the UI thread:
+/// it seals with the key [`prepare_key`] got.
+pub fn save_token_profile(profile: &Profile, tokens: &TokenSession) -> io::Result<()> {
     let _write = WRITE_LOCK.lock().map_err(|_| invalid())?;
-    save_profile_at(
+    save_token_profile_at(
         &session_path()?,
         profile,
-        cookies,
+        tokens,
         &SYSTEM_KEYS,
         KeyUse::CachedOnly,
     )
@@ -685,27 +675,31 @@ fn update_profile_at(path: &Path, fresh: &Profile, keys: &Keys) -> io::Result<()
     }
     let missing_profile = session.profile.is_none();
     let mut profile = session.profile.unwrap_or_else(|| fresh.clone());
-    if profile.merge_metadata(fresh) || missing_profile {
-        save_profile_at(path, &profile, &session.cookies, keys, KeyUse::Any)?;
+    if let Some(tokens) = session.tokens.as_ref()
+        && (profile.merge_metadata(fresh) || missing_profile)
+    {
+        save_record_at(
+            path,
+            session.owner_id,
+            Some(&profile),
+            tokens,
+            keys,
+            KeyUse::Any,
+        )?;
     }
     Ok(())
 }
 
-/// VK renewed the session's cookies: keep them for the same, still signed-in
-/// account. A deleted session is not recreated, another account's is not
-/// touched, and a set without its sign-in cookie is never written.
-fn update_cookies_at(
+/// Renewed OAuth tokens for the same, still signed-in account. A deleted
+/// session is not recreated and another account's session is not touched.
+fn update_tokens_at(
     path: &Path,
     owner_id: i64,
-    cookies: &[SessionCookie],
+    tokens: &TokenSession,
     keys: &Keys,
 ) -> io::Result<()> {
-    validate(owner_id, cookies)?;
-    if !cookies.iter().any(|cookie| {
-        matches!(cookie.name.as_str(), "remixsid" | "remixsid6") && !cookie.value.is_empty()
-    }) {
-        return Err(invalid());
-    }
+    let stored = StoredTokens::from_session(tokens);
+    validate_session(owner_id, false, Some(&stored))?;
     let Some((session, _)) = load_record_at(path, keys)? else {
         return Ok(());
     };
@@ -715,17 +709,17 @@ fn update_cookies_at(
     save_record_at(
         path,
         owner_id,
-        cookies,
         session.profile.as_ref(),
+        &stored,
         keys,
         KeyUse::Any,
     )
 }
 
-/// Called off the UI thread.
-pub fn update_cookies(owner_id: i64, cookies: &[SessionCookie]) -> io::Result<()> {
+/// Called off the UI thread when `auth.refreshTokens` renews a token session.
+pub fn update_tokens(owner_id: i64, tokens: &TokenSession) -> io::Result<()> {
     let _write = WRITE_LOCK.lock().map_err(|_| invalid())?;
-    update_cookies_at(&session_path()?, owner_id, cookies, &SYSTEM_KEYS)
+    update_tokens_at(&session_path()?, owner_id, tokens, &SYSTEM_KEYS)
 }
 
 /// Update only a still-existing account. Called off the UI thread.
@@ -734,11 +728,10 @@ pub fn update_profile(fresh: &Profile) -> io::Result<()> {
     update_profile_at(&session_path()?, fresh, &SYSTEM_KEYS)
 }
 
-/// Legacy cookie-only records still load through `load(owner_id)`, but cannot
-/// restore a standalone website login until a verified profile has been saved.
-pub fn restore_profile() -> io::Result<Option<(Profile, Vec<SessionCookie>)>> {
+/// Restores a saved token session; retires legacy cookie-only files on sight.
+pub fn restore_session() -> io::Result<Option<(Profile, TokenSession)>> {
     let _write = WRITE_LOCK.lock().map_err(|_| invalid())?;
-    restore_profile_at(&session_path()?, &SYSTEM_KEYS)
+    restore_session_at(&session_path()?, &SYSTEM_KEYS)
 }
 
 /// Delete data left by the retired website and VK ID sign-in methods: the
@@ -877,32 +870,78 @@ mod tests {
         value["format_version"].as_u64().unwrap()
     }
 
+    fn tokens() -> TokenSession {
+        TokenSession {
+            access_token: Zeroizing::new("vk1.a.synthetic-token-value".into()),
+            exchange_token: Some(Zeroizing::new("synthetic-exchange-value".into())),
+        }
+    }
+
+    fn write_legacy_cookie_file(path: &Path, profile: &Profile, keys: &Keys) {
+        let plain = serde_json::to_vec(&serde_json::json!({
+            "format_version": 1,
+            "owner_id": profile.id,
+            "cookies": [{
+                "domain": ".vk.ru",
+                "path": "/",
+                "name": "remixsid",
+                "value": "synthetic-cookie-value",
+                "secure": true
+            }],
+            "profile": profile,
+        }))
+        .unwrap();
+        let bytes = match keys.for_save(KeyUse::Any) {
+            Ok(key) => serde_json::to_vec(&SealedSession {
+                format_version: 2,
+                sealed: seal(&key, &plain).unwrap(),
+            })
+            .unwrap(),
+            Err(_) => plain,
+        };
+        let parent = checked_parent(path, true).unwrap();
+        let _ = parent;
+        fs::write(path, &bytes).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+
     #[test]
-    fn a_sealed_file_shows_no_cookie_and_opens_only_with_its_key() {
+    fn a_sealed_file_shows_no_token_and_opens_only_with_its_key() {
         let directory = TestDirectory::new();
         let path = directory.0.join("state/music-session.json");
         let (keys, secrets) = keys_with(MemorySecrets::default());
-        save_profile_at(&path, &profile(), &fixture(), &keys, KeyUse::Any).unwrap();
+        save_token_profile_at(&path, &profile(), &tokens(), &keys, KeyUse::Any).unwrap();
         let bytes = fs::read(&path).unwrap();
         let text = String::from_utf8_lossy(&bytes);
         assert_eq!(format_of(&path), 2);
-        for hidden in ["synthetic-cookie-value", "remixsid", "Synthetic", "vk.ru"] {
+        for hidden in [
+            "synthetic-token-value",
+            "synthetic-exchange-value",
+            "Synthetic",
+        ] {
             assert!(!text.contains(hidden), "{hidden} is in the sealed file");
         }
-        let (restored, cookies) = restore_profile_at(&path, &keys).unwrap().unwrap();
+        let (restored, restored_tokens) = restore_session_at(&path, &keys).unwrap().unwrap();
         assert_eq!(restored.first_name, "Synthetic");
-        assert_eq!(cookies[0].value, "synthetic-cookie-value");
+        assert_eq!(
+            restored_tokens.access_token.as_str(),
+            "vk1.a.synthetic-token-value"
+        );
         // A fresh run reads the key from the keyring again.
         let (again, _) = keys_with(MemorySecrets {
             secret: Mutex::new(secrets.secret.lock().unwrap().clone()),
             ..Default::default()
         });
-        assert_eq!(load_at(&path, 42, &again).unwrap().unwrap().len(), 1);
+        assert!(restore_session_at(&path, &again).unwrap().is_some());
         // Another key, no key or no keyring: the file is kept, untouched.
         let (other, _) = keys_with(MemorySecrets::default());
         other.existing_or_new().unwrap();
         for keys in [other, keyring(), no_keyring()] {
-            let Err(error) = restore_profile_at(&path, &keys) else {
+            let Err(error) = restore_session_at(&path, &keys) else {
                 panic!("a sealed file opened without its key");
             };
             assert!(is_key_unavailable(&error), "{error}");
@@ -915,35 +954,35 @@ mod tests {
         *sealed.last_mut().unwrap() ^= 1;
         value["sealed"] = STANDARD.encode(sealed).into();
         fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
-        assert!(load_at(&path, 42, &keys).is_err());
+        assert!(restore_session_at(&path, &keys).is_err());
     }
 
     #[test]
     fn a_session_from_before_the_keyring_is_sealed_once_one_answers() {
         let directory = TestDirectory::new();
         let path = directory.0.join("state/music-session.json");
-        save_profile_at(&path, &profile(), &fixture(), &no_keyring(), KeyUse::Any).unwrap();
+        save_token_profile_at(&path, &profile(), &tokens(), &no_keyring(), KeyUse::Any).unwrap();
         assert_eq!(format_of(&path), 1);
         assert!(
             String::from_utf8(fs::read(&path).unwrap())
                 .unwrap()
-                .contains("synthetic-cookie-value")
+                .contains("synthetic-token-value")
         );
         // Still no keyring: it restores and stays as it is.
-        assert!(restore_profile_at(&path, &no_keyring()).unwrap().is_some());
+        assert!(restore_session_at(&path, &no_keyring()).unwrap().is_some());
         assert_eq!(format_of(&path), 1);
         let keys = keyring();
-        let (restored, _) = restore_profile_at(&path, &keys).unwrap().unwrap();
+        let (restored, _) = restore_session_at(&path, &keys).unwrap().unwrap();
         assert_eq!(restored.id, 42);
         assert_eq!(format_of(&path), 2);
-        assert!(restore_profile_at(&path, &keys).unwrap().is_some());
+        assert!(restore_session_at(&path, &keys).unwrap().is_some());
         // A keyring that takes the key and keeps none never seals a file.
         let (dropping, _) = keys_with(MemorySecrets {
             drops_writes: true,
             ..Default::default()
         });
         let other = directory.0.join("other/music-session.json");
-        save_profile_at(&other, &profile(), &fixture(), &dropping, KeyUse::Any).unwrap();
+        save_token_profile_at(&other, &profile(), &tokens(), &dropping, KeyUse::Any).unwrap();
         assert_eq!(format_of(&other), 1);
     }
 
@@ -952,7 +991,7 @@ mod tests {
         let directory = TestDirectory::new();
         let path = directory.0.join("state/music-session.json");
         let (keys, secrets) = keys_with(MemorySecrets::default());
-        save_profile_at(&path, &profile(), &fixture(), &keys, KeyUse::CachedOnly).unwrap();
+        save_token_profile_at(&path, &profile(), &tokens(), &keys, KeyUse::CachedOnly).unwrap();
         assert_eq!(secrets.calls.load(std::sync::atomic::Ordering::Relaxed), 0);
         assert_eq!(
             format_of(&path),
@@ -961,7 +1000,7 @@ mod tests {
         );
         keys.existing_or_new().unwrap();
         let asked = secrets.calls.load(std::sync::atomic::Ordering::Relaxed);
-        save_profile_at(&path, &profile(), &fixture(), &keys, KeyUse::CachedOnly).unwrap();
+        save_token_profile_at(&path, &profile(), &tokens(), &keys, KeyUse::CachedOnly).unwrap();
         assert_eq!(
             secrets.calls.load(std::sync::atomic::Ordering::Relaxed),
             asked
@@ -974,7 +1013,7 @@ mod tests {
         let directory = TestDirectory::new();
         let path = directory.0.join("state/music-session.json");
         let (keys, secrets) = keys_with(MemorySecrets::default());
-        save_profile_at(&path, &profile(), &fixture(), &keys, KeyUse::Any).unwrap();
+        save_token_profile_at(&path, &profile(), &tokens(), &keys, KeyUse::Any).unwrap();
         forget_key_at(&path, &keys).unwrap();
         assert!(
             secrets.secret.lock().unwrap().is_some(),
@@ -985,9 +1024,9 @@ mod tests {
         assert!(secrets.secret.lock().unwrap().is_none());
         assert!(keys.cached().is_none());
         // The next sign-in makes a new key.
-        save_profile_at(&path, &profile(), &fixture(), &keys, KeyUse::Any).unwrap();
+        save_token_profile_at(&path, &profile(), &tokens(), &keys, KeyUse::Any).unwrap();
         assert_eq!(format_of(&path), 2);
-        assert!(restore_profile_at(&path, &keys).unwrap().is_some());
+        assert!(restore_session_at(&path, &keys).unwrap().is_some());
     }
 
     /// The real Secret Service, in a private D-Bus session with its own
@@ -1004,12 +1043,12 @@ mod tests {
         }));
         let directory = TestDirectory::new();
         let path = directory.0.join("state/music-session.json");
-        save_profile_at(&path, &profile(), &fixture(), &keys, KeyUse::Any).unwrap();
+        save_token_profile_at(&path, &profile(), &tokens(), &keys, KeyUse::Any).unwrap();
         assert_eq!(format_of(&path), 2);
         let fresh = Keys::new(Box::new(SystemSecrets {
             service: "VK Fast isolated test",
         }));
-        assert!(restore_profile_at(&path, &fresh).unwrap().is_some());
+        assert!(restore_session_at(&path, &fresh).unwrap().is_some());
         clear_at(&path).unwrap();
         forget_key_at(&path, &fresh).unwrap();
         let after = Keys::new(Box::new(SystemSecrets {
@@ -1040,81 +1079,13 @@ mod tests {
         }
     }
 
-    fn fixture() -> Vec<SessionCookie> {
-        vec![SessionCookie {
-            domain: ".vk.ru".into(),
-            path: "/".into(),
-            name: "remixsid".into(),
-            value: "synthetic-cookie-value".into(),
-            secure: true,
-            expires_unix: Some(2_000_000_000),
-        }]
-    }
-
-    #[test]
-    fn renewed_cookies_update_only_the_same_still_saved_account() {
-        let keys = keyring();
-        let directory = TestDirectory::new();
-        let path = directory.0.join("state/music-session.json");
-        let profile = Profile {
-            id: 42,
-            first_name: "Synthetic".into(),
-            last_name: "User".into(),
-            avatar_url: None,
-        };
-        let mut renewed = fixture();
-        renewed[0].value = "renewed-cookie-value".into();
-        renewed.push(SessionCookie {
-            domain: "vk.ru".into(),
-            path: "/".into(),
-            name: "remixnsid".into(),
-            value: "synthetic-new".into(),
-            secure: true,
-            expires_unix: None,
-        });
-        // Signed out meanwhile: the session is not recreated.
-        update_cookies_at(&path, 42, &renewed, &keys).unwrap();
-        assert!(load_record_at(&path, &keys).unwrap().is_none());
-
-        save_profile_at(&path, &profile, &fixture(), &keys, KeyUse::Any).unwrap();
-        // Another account signed in meanwhile: its session is untouched.
-        update_cookies_at(&path, 7, &renewed, &keys).unwrap();
-        assert_eq!(
-            load_at(&path, 42, &keys).unwrap().unwrap()[0].value,
-            "synthetic-cookie-value"
-        );
-
-        update_cookies_at(&path, 42, &renewed, &keys).unwrap();
-        let (restored, cookies) = restore_profile_at(&path, &keys).unwrap().unwrap();
-        assert_eq!(restored.first_name, "Synthetic", "the profile is kept");
-        assert_eq!(cookies.len(), 2);
-        assert_eq!(cookies[0].value, "renewed-cookie-value");
-
-        // A set without the sign-in cookie is never written.
-        assert!(update_cookies_at(&path, 42, &renewed[1..], &keys).is_err());
-        assert_eq!(load_at(&path, 42, &keys).unwrap().unwrap().len(), 2);
-    }
-
     #[test]
     fn music_cache_is_private_account_bound_atomic_and_clearable() {
         let keys = keyring();
         let directory = TestDirectory::new();
         let path = directory.0.join("state/music-session.json");
-        assert!(load_at(&path, 42, &keys).unwrap().is_none());
-        let mut cookies = fixture();
-        save_at(&path, 42, &cookies, &keys).unwrap();
-        assert!(restore_profile_at(&path, &keys).unwrap().is_none());
-        assert_eq!(
-            load_at(&path, 42, &keys).unwrap().unwrap()[0].value,
-            cookies[0].value
-        );
-        assert!(load_at(&path, 43, &keys).is_err());
-        cookies[0].value = "synthetic-updated-cookie".into();
-        save_at(&path, 42, &cookies, &keys).unwrap();
-        assert_eq!(
-            load_at(&path, 42, &keys).unwrap().unwrap()[0].value,
-            cookies[0].value
-        );
+        assert!(restore_session_at(&path, &keys).unwrap().is_none());
+        save_token_profile_at(&path, &profile(), &tokens(), &keys, KeyUse::Any).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -1134,30 +1105,7 @@ mod tests {
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
         clear_at(&path).unwrap();
         clear_at(&path).unwrap();
-        assert!(load_at(&path, 42, &keys).unwrap().is_none());
-    }
-
-    #[test]
-    fn verified_website_profile_restores_without_an_oauth_record() {
-        let keys = keyring();
-        let directory = TestDirectory::new();
-        let path = directory.0.join("state/music-session.json");
-        assert!(restore_profile_at(&path, &keys).unwrap().is_none());
-        let profile = Profile {
-            id: 42,
-            first_name: "Test".into(),
-            last_name: "Пользователь".into(),
-            avatar_url: Some("https://images.example.test/self.jpg".into()),
-        };
-        save_profile_at(&path, &profile, &fixture(), &keys, KeyUse::Any).unwrap();
-        let (restored, cookies) = restore_profile_at(&path, &keys).unwrap().unwrap();
-        assert_eq!(restored.id, profile.id);
-        assert_eq!(restored.first_name, profile.first_name);
-        assert_eq!(restored.last_name, profile.last_name);
-        assert_eq!(restored.avatar_url, profile.avatar_url);
-        assert_eq!(cookies[0].value, "synthetic-cookie-value");
-        assert_eq!(load_at(&path, profile.id, &keys).unwrap().unwrap().len(), 1);
-        assert!(load_at(&path, profile.id + 1, &keys).is_err());
+        assert!(restore_session_at(&path, &keys).unwrap().is_none());
     }
 
     #[test]
@@ -1169,16 +1117,16 @@ mod tests {
         fs::write(state.join("webview/profile/Cookies"), "synthetic").unwrap();
         fs::write(state.join("session.json"), "{}").unwrap();
         let music = state.join("music-session.json");
-        save_at(&music, 42, &fixture(), &keys).unwrap();
+        save_token_profile_at(&music, &profile(), &tokens(), &keys, KeyUse::Any).unwrap();
         remove_retired_at(&state);
         assert!(!state.join("webview").exists());
         assert!(!state.join("session.json").exists());
-        assert!(load_at(&music, 42, &keys).unwrap().is_some());
+        assert!(restore_session_at(&music, &keys).unwrap().is_some());
         remove_retired_at(&state);
     }
 
     #[test]
-    fn metadata_refresh_repairs_legacy_names_without_replacing_cookies_or_reviving_logout() {
+    fn metadata_refresh_repairs_legacy_names_without_replacing_tokens_or_reviving_logout() {
         let keys = keyring();
         let directory = TestDirectory::new();
         let path = directory.0.join("music-session.json");
@@ -1194,12 +1142,15 @@ mod tests {
             last_name: "Test".into(),
             avatar_url: None,
         };
-        save_profile_at(&path, &old, &fixture(), &keys, KeyUse::Any).unwrap();
+        save_token_profile_at(&path, &old, &tokens(), &keys, KeyUse::Any).unwrap();
         update_profile_at(&path, &fresh, &keys).unwrap();
-        let (saved, cookies) = restore_profile_at(&path, &keys).unwrap().unwrap();
+        let (saved, saved_tokens) = restore_session_at(&path, &keys).unwrap().unwrap();
         assert_eq!(saved.display_name(), "Анна Test");
         assert_eq!(saved.avatar_url, old.avatar_url);
-        assert_eq!(cookies[0].value, "synthetic-cookie-value");
+        assert_eq!(
+            saved_tokens.access_token.as_str(),
+            "vk1.a.synthetic-token-value"
+        );
         let before = fs::read(&path).unwrap();
         for incoming in [
             old.clone(),
@@ -1226,13 +1177,13 @@ mod tests {
             id: 43,
             ..fresh.clone()
         };
-        save_profile_at(&path, &other, &fixture(), &keys, KeyUse::Any).unwrap();
+        save_token_profile_at(&path, &other, &tokens(), &keys, KeyUse::Any).unwrap();
         update_profile_at(&path, &fresh, &keys).unwrap();
-        assert_eq!(restore_profile_at(&path, &keys).unwrap().unwrap().0.id, 43);
+        assert_eq!(restore_session_at(&path, &keys).unwrap().unwrap().0.id, 43);
     }
 
     #[test]
-    fn foreign_or_oversized_website_profile_cannot_restore() {
+    fn foreign_or_oversized_profile_cannot_restore() {
         let keys = no_keyring();
         let directory = TestDirectory::new();
         let path = directory.0.join("music-session.json");
@@ -1242,39 +1193,21 @@ mod tests {
             last_name: String::new(),
             avatar_url: None,
         };
-        save_profile_at(&path, &profile, &fixture(), &keys, KeyUse::Any).unwrap();
+        save_token_profile_at(&path, &profile, &tokens(), &keys, KeyUse::Any).unwrap();
         let mut value: serde_json::Value =
             serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         value["profile"]["id"] = serde_json::json!(43);
         fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
-        assert!(restore_profile_at(&path, &keys).is_err());
-        assert!(load_at(&path, 42, &keys).is_err());
+        assert!(restore_session_at(&path, &keys).is_err());
         value["profile"]["id"] = serde_json::json!(42);
         value["profile"]["last_name"] = serde_json::json!("x".repeat(1025));
         fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
-        assert!(restore_profile_at(&path, &keys).is_err());
+        assert!(restore_session_at(&path, &keys).is_err());
         profile.first_name = "x".repeat(1025);
-        assert!(save_profile_at(&path, &profile, &fixture(), &keys, KeyUse::Any).is_err());
+        assert!(save_token_profile_at(&path, &profile, &tokens(), &keys, KeyUse::Any).is_err());
         profile.first_name.clear();
         profile.id = 0;
-        assert!(save_profile_at(&path, &profile, &fixture(), &keys, KeyUse::Any).is_err());
-    }
-
-    #[test]
-    fn only_vk_root_domains_and_safe_cookie_headers_are_accepted() {
-        let mut cookies = fixture();
-        for domain in ["id.vk.ru", "vk.ru.example.com", ".example.com", "VK.RU"] {
-            cookies[0].domain = domain.into();
-            assert!(validate(42, &cookies).is_err());
-        }
-        cookies[0].domain = ".vk.com".into();
-        assert!(validate(42, &cookies).is_ok());
-        cookies[0].value = "value\r\nHeader: injected".into();
-        assert!(validate(42, &cookies).is_err());
-        cookies[0].value = "safe".into();
-        cookies[0].name = "name=value".into();
-        assert!(validate(42, &cookies).is_err());
-        assert!(validate(42, &[]).is_err());
+        assert!(save_token_profile_at(&path, &profile, &tokens(), &keys, KeyUse::Any).is_err());
     }
 
     #[test]
@@ -1282,18 +1215,18 @@ mod tests {
         let keys = no_keyring();
         let directory = TestDirectory::new();
         let path = directory.0.join("music-session.json");
-        save_at(&path, 42, &fixture(), &keys).unwrap();
+        save_token_profile_at(&path, &profile(), &tokens(), &keys, KeyUse::Any).unwrap();
         let mut value: serde_json::Value =
             serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         value["format_version"] = serde_json::json!(2);
         fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
-        assert!(load_at(&path, 42, &keys).is_err());
+        assert!(restore_session_at(&path, &keys).is_err());
         value["format_version"] = serde_json::json!(1);
-        value["cookies"][0]["domain"] = serde_json::json!("example.com");
+        value["tokens"]["access_token"] = serde_json::json!("bad token");
         fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
-        assert!(load_at(&path, 42, &keys).is_err());
+        assert!(restore_session_at(&path, &keys).is_err());
         fs::write(&path, vec![b'x'; MAX_BYTES as usize + 1]).unwrap();
-        assert!(load_at(&path, 42, &keys).is_err());
+        assert!(restore_session_at(&path, &keys).is_err());
     }
 
     #[cfg(unix)]
@@ -1304,14 +1237,159 @@ mod tests {
         let directory = TestDirectory::new();
         let path = directory.0.join("music-session.json");
         let target = directory.0.join("real.json");
-        save_at(&target, 42, &fixture(), &keys).unwrap();
+        save_token_profile_at(&target, &profile(), &tokens(), &keys, KeyUse::Any).unwrap();
         fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
         assert!(
-            matches!(load_at(&target, 42, &keys), Err(error) if error.kind() == io::ErrorKind::PermissionDenied)
+            matches!(restore_session_at(&target, &keys), Err(error) if error.kind() == io::ErrorKind::PermissionDenied)
         );
         symlink(&target, &path).unwrap();
-        assert!(load_at(&path, 42, &keys).is_err());
-        assert!(save_at(&path, 42, &fixture(), &keys).is_err());
+        assert!(restore_session_at(&path, &keys).is_err());
+        assert!(save_token_profile_at(&path, &profile(), &tokens(), &keys, KeyUse::Any).is_err());
         assert!(clear_at(&path).is_err());
+    }
+
+    #[test]
+    fn token_session_roundtrips_sealed_updates_and_preserves_profile_and_account_bound() {
+        let keys = keyring();
+        let directory = TestDirectory::new();
+        let path = directory.0.join("music-session.json");
+        let profile = Profile {
+            id: 42,
+            first_name: "Ada".into(),
+            last_name: "Lovelace".into(),
+            avatar_url: None,
+        };
+        let initial = TokenSession {
+            access_token: Zeroizing::new("vk1.a.synthetic-access-1".into()),
+            exchange_token: Some(Zeroizing::new("synthetic-exchange-1".into())),
+        };
+        save_token_profile_at(&path, &profile, &initial, &keys, KeyUse::Any).unwrap();
+        // Raw file must be sealed (format 2) and must never contain plaintext tokens.
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("\"format_version\":2"));
+        assert!(!raw.contains("synthetic-access-1"));
+        assert!(!raw.contains("synthetic-exchange-1"));
+
+        match restore_session_at(&path, &keys).unwrap() {
+            Some((restored_profile, restored_tokens)) => {
+                assert_eq!(restored_profile.id, profile.id);
+                assert_eq!(restored_profile.first_name, profile.first_name);
+                assert_eq!(restored_profile.last_name, profile.last_name);
+                assert_eq!(restored_profile.avatar_url, profile.avatar_url);
+                assert_eq!(
+                    restored_tokens.access_token.as_str(),
+                    "vk1.a.synthetic-access-1"
+                );
+                assert_eq!(
+                    restored_tokens
+                        .exchange_token
+                        .as_deref()
+                        .map(String::as_str),
+                    Some("synthetic-exchange-1")
+                );
+            }
+            _ => panic!("expected restored token session"),
+        }
+
+        // Updating profile metadata preserves tokens.
+        let refreshed_profile = Profile {
+            id: 42,
+            first_name: "Ada".into(),
+            last_name: "Byron".into(),
+            avatar_url: None,
+        };
+        update_profile_at(&path, &refreshed_profile, &keys).unwrap();
+        match restore_session_at(&path, &keys).unwrap() {
+            Some((p, t)) => {
+                assert_eq!(p.last_name, "Byron");
+                assert_eq!(t.access_token.as_str(), "vk1.a.synthetic-access-1");
+            }
+            _ => panic!("expected tokens preserved after profile update"),
+        }
+
+        // Updating tokens for the same owner succeeds; another owner is ignored.
+        let renewed = TokenSession {
+            access_token: Zeroizing::new("vk1.a.synthetic-access-2".into()),
+            exchange_token: Some(Zeroizing::new("synthetic-exchange-2".into())),
+        };
+        update_tokens_at(&path, 99, &renewed, &keys).unwrap();
+        match restore_session_at(&path, &keys).unwrap() {
+            Some((_, t)) => {
+                assert_eq!(t.access_token.as_str(), "vk1.a.synthetic-access-1");
+            }
+            _ => panic!("wrong owner update must be ignored"),
+        }
+        update_tokens_at(&path, 42, &renewed, &keys).unwrap();
+        match restore_session_at(&path, &keys).unwrap() {
+            Some((_, t)) => {
+                assert_eq!(t.access_token.as_str(), "vk1.a.synthetic-access-2");
+                assert_eq!(
+                    t.exchange_token.as_deref().map(String::as_str),
+                    Some("synthetic-exchange-2")
+                );
+            }
+            _ => panic!("expected renewed tokens"),
+        }
+
+        // Invalid tokens are rejected; cleared sessions are never recreated by update_tokens.
+        let invalid_tok = TokenSession {
+            access_token: Zeroizing::new("bad token".into()),
+            exchange_token: None,
+        };
+        assert!(update_tokens_at(&path, 42, &invalid_tok, &keys).is_err());
+        clear_at(&path).unwrap();
+        update_tokens_at(&path, 42, &renewed, &keys).unwrap();
+        assert!(restore_session_at(&path, &keys).unwrap().is_none());
+    }
+
+    #[test]
+    fn unsealed_token_session_reseals_and_legacy_cookie_sessions_retire_only_after_unlock() {
+        let directory = TestDirectory::new();
+        let path = directory.0.join("music-session.json");
+        let profile = Profile {
+            id: 42,
+            first_name: "Ada".into(),
+            last_name: "Lovelace".into(),
+            avatar_url: None,
+        };
+        let tokens = TokenSession {
+            access_token: Zeroizing::new("vk1.a.synthetic-unsealed".into()),
+            exchange_token: None,
+        };
+        save_token_profile_at(&path, &profile, &tokens, &no_keyring(), KeyUse::Any).unwrap();
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains("\"format_version\":1")
+        );
+
+        let live_keys = keyring();
+        match restore_session_at(&path, &live_keys).unwrap() {
+            Some((p, t)) => {
+                assert_eq!(p.id, 42);
+                assert_eq!(t.access_token.as_str(), "vk1.a.synthetic-unsealed");
+            }
+            _ => panic!("expected resealed token session"),
+        }
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains("\"format_version\":2")
+        );
+
+        // Sealed legacy cookie session stays intact while keyring is locked,
+        // and is quietly removed once unlocked so the user signs in via QR.
+        let cookie_path = directory.0.join("legacy-session.json");
+        write_legacy_cookie_file(&cookie_path, &profile, &live_keys);
+        let locked = restore_session_at(&cookie_path, &no_keyring());
+        assert!(matches!(locked, Err(error) if is_key_unavailable(&error)));
+        assert!(cookie_path.exists());
+
+        assert!(
+            restore_session_at(&cookie_path, &live_keys)
+                .unwrap()
+                .is_none()
+        );
+        assert!(!cookie_path.exists());
     }
 }

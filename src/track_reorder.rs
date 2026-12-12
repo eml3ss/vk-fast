@@ -317,15 +317,7 @@ mod drag_tests {
     fn a_row_carried_out_of_my_music_joins_the_queue_or_an_own_playlist() {
         let ctx = egui::Context::default();
         let mut app = account_ui_app(&ctx, Language::English);
-        let client = WebAudioClient::new(vec![crate::web_session::SessionCookie {
-            domain: ".vk.ru".into(),
-            path: "/".into(),
-            name: "remixsid".into(),
-            value: "synthetic-carry-test".into(),
-            secure: true,
-            expires_unix: None,
-        }])
-        .unwrap();
+        let client = WebAudioClient::synthetic();
         app.session = Some(Session {
             profile: Profile {
                 id: 42,
@@ -575,15 +567,7 @@ mod drag_tests {
     fn the_wheel_scrolls_the_list_while_a_row_is_dragged() {
         let ctx = egui::Context::default();
         let mut app = account_ui_app(&ctx, Language::English);
-        let client = WebAudioClient::new(vec![crate::web_session::SessionCookie {
-            domain: ".vk.ru".into(),
-            path: "/".into(),
-            name: "remixsid".into(),
-            value: "synthetic-wheel-test".into(),
-            secure: true,
-            expires_unix: None,
-        }])
-        .unwrap();
+        let client = WebAudioClient::synthetic();
         app.session = Some(Session {
             profile: Profile {
                 id: 42,
@@ -810,15 +794,7 @@ mod drag_tests {
     fn my_music_rows_lift_and_slide_and_escape_cancels_without_vk() {
         let ctx = egui::Context::default();
         let mut app = account_ui_app(&ctx, Language::English);
-        let client = WebAudioClient::new(vec![crate::web_session::SessionCookie {
-            domain: ".vk.ru".into(),
-            path: "/".into(),
-            name: "remixsid".into(),
-            value: "synthetic-reorder-test".into(),
-            secure: true,
-            expires_unix: None,
-        }])
-        .unwrap();
+        let client = WebAudioClient::synthetic();
         app.session = Some(Session {
             profile: Profile {
                 id: 42,

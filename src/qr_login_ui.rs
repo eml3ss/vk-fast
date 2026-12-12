@@ -28,6 +28,7 @@ pub enum Action {
     Cancel,
     Refresh,
     Submit,
+    UsePassword,
 }
 
 pub type Layout = (Rect, Rect, Option<[Rect; 2]>, [Rect; 2]);
@@ -90,6 +91,7 @@ fn button(
             })
             .corner_radius(10),
         )
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
     })
     .inner
 }
@@ -105,6 +107,7 @@ fn cancel_button(ui: &mut egui::Ui, rect: Rect, language: Language) -> egui::Res
         .frame(false)
         .corner_radius(10),
     )
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 fn step(ui: &mut egui::Ui, rect: Rect, number: &str, title: &str, detail: &str) {
@@ -189,9 +192,7 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Output {
                 header.right_center() - egui::vec2(14.0, 0.0),
                 Vec2::splat(28.0),
             );
-            let response = ui.put(close, egui::Button::new("").frame(false).corner_radius(8));
-            icons::paint(ui.painter(), close.shrink(7.0), Icon::Close, theme::muted());
-            if response.on_hover_text(t("Закрыть", "Close")).clicked() {
+            if icons::close_button(ui, close, t("Закрыть", "Close")) {
                 action = Some(Action::Cancel);
             }
 
@@ -546,6 +547,29 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Output {
                 }
                 if cancel.clicked() {
                     action = Some(Action::Cancel);
+                }
+                let password_rect = Rect::from_center_size(
+                    egui::pos2(canvas.center().x, canvas.bottom() - 14.0),
+                    egui::vec2(width, 28.0),
+                );
+                if ui
+                    .put(
+                        password_rect,
+                        egui::Button::new(
+                            RichText::new(t(
+                                "Войти по логину и паролю",
+                                "Sign in with login and password",
+                            ))
+                            .size(13.0)
+                            .color(theme::accent_light(SOFT_BLUE)),
+                        )
+                        .frame(false)
+                        .corner_radius(8),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    action = Some(Action::UsePassword);
                 }
             }
             canvas

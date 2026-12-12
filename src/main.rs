@@ -19,7 +19,6 @@ mod avatar_cache;
 mod backdrop;
 mod blocked_artists;
 mod carousel;
-mod chrome_http;
 mod client_platform;
 mod cover_art;
 mod cover_cache;
@@ -53,6 +52,8 @@ mod nav_pill;
 mod owner_ui;
 mod page_flight;
 mod palette;
+mod password_auth;
+mod password_login_ui;
 mod play_order;
 mod playback;
 mod playback_modes;
@@ -91,10 +92,11 @@ mod track_menu;
 mod ui_fonts;
 #[cfg(any(windows, target_os = "macos", test))]
 mod updater;
+mod vk_http;
 mod vk_pace;
+mod vk_tokens;
 mod volume_keys;
 mod web_audio;
-mod web_session;
 mod window_focus;
 mod window_shell;
 mod window_state;
@@ -123,11 +125,11 @@ fn main() -> eframe::Result {
     } else {
         None
     };
-    // A service check for CI: the Chrome client's TLS (BoringSSL and its
-    // root certificates) reaches a well-known site. 0.9.2 shipped a Windows
-    // build that could not verify any certificate.
+    // A service check for CI: the VK client's TLS and its root certificates
+    // reach a well-known site. 0.9.2 shipped a Windows build that could not
+    // verify any certificate.
     if args.iter().any(|arg| arg == "--check-tls") {
-        match chrome_http::check_tls() {
+        match vk_http::check_tls() {
             Ok(status) => {
                 println!("tls ok status={status}");
                 return Ok(());
@@ -410,13 +412,20 @@ fn forward_link(link: &str) -> eframe::Result {
     std::process::exit(1);
 }
 
-fn check_playlists() -> Result<(), String> {
-    let language = i18n::Language::Russian;
-    let (profile, cookies) = music_session_store::restore_profile()
+fn restored_client(
+    language: i18n::Language,
+) -> Result<(model::Profile, web_audio::WebAudioClient), String> {
+    let (profile, tokens) = music_session_store::restore_session()
         .map_err(|_| "Не удалось прочитать сохранённый вход.")?
         .ok_or("Сохранённого входа нет.")?;
     let client =
-        web_audio::WebAudioClient::new(cookies).map_err(|error| error.localized(language))?;
+        web_audio::WebAudioClient::new_token(tokens).map_err(|error| error.localized(language))?;
+    Ok((profile, client))
+}
+
+fn check_playlists() -> Result<(), String> {
+    let language = i18n::Language::Russian;
+    let (profile, client) = restored_client(language)?;
     client
         .verify_owner(profile.id)
         .map_err(|error| error.localized(language))?;
@@ -446,11 +455,7 @@ fn check_playlists() -> Result<(), String> {
 
 fn check_search() -> Result<(), String> {
     let language = i18n::Language::Russian;
-    let (profile, cookies) = music_session_store::restore_profile()
-        .map_err(|_| "Не удалось прочитать сохранённый вход.")?
-        .ok_or("Сохранённого входа нет.")?;
-    let client =
-        web_audio::WebAudioClient::new(cookies).map_err(|error| error.localized(language))?;
+    let (profile, client) = restored_client(language)?;
     client
         .verify_owner(profile.id)
         .map_err(|error| error.localized(language))?;
@@ -500,11 +505,7 @@ fn check_search() -> Result<(), String> {
 
 fn check_track_versions() -> Result<(), String> {
     let language = i18n::Language::Russian;
-    let (profile, cookies) = music_session_store::restore_profile()
-        .map_err(|_| "Не удалось прочитать сохранённый вход.")?
-        .ok_or("Сохранённого входа нет.")?;
-    let client =
-        web_audio::WebAudioClient::new(cookies).map_err(|error| error.localized(language))?;
+    let (profile, client) = restored_client(language)?;
     client
         .verify_owner(profile.id)
         .map_err(|error| error.localized(language))?;
@@ -567,11 +568,7 @@ fn check_track_versions() -> Result<(), String> {
 
 fn check_details() -> Result<(), String> {
     let language = i18n::Language::Russian;
-    let (profile, cookies) = music_session_store::restore_profile()
-        .map_err(|_| "Не удалось прочитать сохранённый вход.")?
-        .ok_or("Сохранённого входа нет.")?;
-    let client =
-        web_audio::WebAudioClient::new(cookies).map_err(|error| error.localized(language))?;
+    let (profile, client) = restored_client(language)?;
     client
         .verify_owner(profile.id)
         .map_err(|error| error.localized(language))?;
@@ -650,11 +647,7 @@ fn check_details() -> Result<(), String> {
 
 fn check_mix() -> Result<(), String> {
     let language = i18n::Language::Russian;
-    let (profile, cookies) = music_session_store::restore_profile()
-        .map_err(|_| "Не удалось прочитать сохранённый вход.")?
-        .ok_or("Сохранённого входа нет.")?;
-    let client =
-        web_audio::WebAudioClient::new(cookies).map_err(|error| error.localized(language))?;
+    let (profile, client) = restored_client(language)?;
     client
         .verify_owner(profile.id)
         .map_err(|error| error.localized(language))?;
@@ -687,11 +680,7 @@ fn check_mix() -> Result<(), String> {
 
 fn check_home() -> Result<(), String> {
     let language = i18n::Language::Russian;
-    let (profile, cookies) = music_session_store::restore_profile()
-        .map_err(|_| "Не удалось прочитать сохранённый вход.")?
-        .ok_or("Сохранённого входа нет.")?;
-    let client =
-        web_audio::WebAudioClient::new(cookies).map_err(|error| error.localized(language))?;
+    let (profile, client) = restored_client(language)?;
     client
         .verify_owner(profile.id)
         .map_err(|error| error.localized(language))?;
@@ -717,7 +706,7 @@ fn check_qr_start() -> Result<(), String> {
     let control = qr_auth::Control::default();
     let worker_control = control.clone();
     let (sender, events) = mpsc::sync_channel(8);
-    let worker = std::thread::spawn(move || qr_auth::start(worker_control, sender));
+    let worker = std::thread::spawn(move || qr_auth::start_token(worker_control, sender));
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut ready = false;
     while Instant::now() < deadline {
@@ -745,13 +734,6 @@ fn check_qr_start() -> Result<(), String> {
     Ok(())
 }
 
-fn saved_profile() -> Result<model::Profile, String> {
-    music_session_store::restore_profile()
-        .map_err(|_| "Не удалось прочитать сохранённый профиль.")?
-        .map(|(profile, _)| profile)
-        .ok_or_else(|| "Сначала войдите в VK Fast.".into())
-}
-
 fn check_playback() -> Result<(), String> {
     use playback::{PlaybackState, Player};
     use std::{
@@ -759,12 +741,7 @@ fn check_playback() -> Result<(), String> {
         time::{Duration, Instant},
     };
     let language = i18n::Language::Russian;
-    let saved = saved_profile()?;
-    let cookies = music_session_store::load(saved.id)
-        .map_err(|_| "Не удалось прочитать подключение музыки.")?
-        .ok_or("Сохранённого подключения музыки нет.")?;
-    let client =
-        web_audio::WebAudioClient::new(cookies).map_err(|error| error.localized(language))?;
+    let (saved, client) = restored_client(language)?;
     client
         .verify_owner(saved.id)
         .map_err(|error| error.localized(language))?;
@@ -907,12 +884,7 @@ fn check_audio_cache() -> Result<(), String> {
     use audio_cache::{AudioCache, CacheKey, DEFAULT_LIMIT_BYTES};
     use playback::{PlaybackState, Player};
     let language = i18n::Language::Russian;
-    let saved = saved_profile()?;
-    let cookies = music_session_store::load(saved.id)
-        .map_err(|_| "Не удалось прочитать подключение музыки.")?
-        .ok_or("Нет сохранённого подключения музыки.")?;
-    let client =
-        web_audio::WebAudioClient::new(cookies).map_err(|error| error.localized(language))?;
+    let (saved, client) = restored_client(language)?;
     client
         .verify_owner(saved.id)
         .map_err(|error| error.localized(language))?;
@@ -989,12 +961,7 @@ fn check_audio_cache() -> Result<(), String> {
 
 fn check_music(check_covers: bool) -> Result<(), String> {
     let language = i18n::Language::Russian;
-    let saved = saved_profile()?;
-    let cookies = music_session_store::load(saved.id)
-        .map_err(|_| "Не удалось прочитать сохранённое подключение музыки.")?
-        .ok_or("Сохранённого подключения музыки нет.")?;
-    let client =
-        web_audio::WebAudioClient::new(cookies).map_err(|error| error.localized(language))?;
+    let (saved, client) = restored_client(language)?;
     client
         .verify_owner(saved.id)
         .map_err(|error| error.localized(language))?;

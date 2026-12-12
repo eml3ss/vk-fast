@@ -2,23 +2,9 @@ use super::*;
 use serde_json::json;
 
 fn client() -> WebAudioClient {
-    let client = WebAudioClient::new(vec![SessionCookie {
-        domain: "vk.ru".into(),
-        path: "/".into(),
-        name: "remixsid".into(),
-        value: "synthetic-playlist-mix-session".into(),
-        secure: true,
-        expires_unix: None,
-    }])
-    .unwrap();
+    let client = WebAudioClient::synthetic();
     client.accept_profile(42).unwrap();
     let mut state = client.state.lock().unwrap();
-    state.cursor = Some(Cursor {
-        owner: 42,
-        offset: 17,
-        next: Some("library-cursor".into()),
-        ..Default::default()
-    });
     state.mix = Some(MixSession {
         token: Zeroizing::new("synthetic-web-token".into()),
         expires: now() + 3600,
@@ -98,11 +84,6 @@ fn native_playlist_mix_uses_playlist_identity_and_keeps_its_continuation_separat
         Err(WebAudioError::Pagination)
     ));
     let state = client.state.lock().unwrap();
-    assert_eq!(state.cursor.as_ref().unwrap().offset, 17);
-    assert_eq!(
-        state.cursor.as_ref().unwrap().next.as_deref(),
-        Some("library-cursor")
-    );
     assert!(state.streams[&(-7, 101)].original_url.is_some());
     assert!(state.mix.as_ref().unwrap().previous_source == seed);
 }
@@ -171,16 +152,15 @@ fn verified_viewer_refresh_preserves_the_active_playlist_radio_and_prefetched_st
     assert!(state.mix.as_ref().unwrap().previous_source == seed);
     assert_eq!(state.mix.as_ref().unwrap().previous_batch, [(-7, 301)]);
     assert!(state.streams[&(-7, 301)].original_url.is_some());
-    assert_eq!(state.cursor.as_ref().unwrap().offset, 17);
 }
 
 #[test]
 #[ignore = "requires a saved VK Fast session; only fetches playlist recommendations"]
 fn native_playlist_mix_readonly() {
-    let (profile, cookies) = crate::music_session_store::restore_profile()
+    let (profile, tokens) = crate::music_session_store::restore_session()
         .unwrap()
         .unwrap();
-    let client = WebAudioClient::new(cookies).unwrap();
+    let client = WebAudioClient::new_token(tokens).unwrap();
     client.verify_owner(profile.id).unwrap();
     let canceled = AtomicBool::new(false);
     let playlists = client.playlists(profile.id, &canceled).unwrap();

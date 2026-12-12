@@ -1188,13 +1188,18 @@ fn hero(ui: &mut egui::Ui, view: &HomeView<'_>) -> Option<Action> {
     let veil_style = buttons.style().clone();
     theme::on_primary_widgets(buttons.style_mut());
     // While the mix connects: the spinner every other loading place shows.
-    let mut clicked = if view.connected && view.mix_loading {
+    let response = if view.connected && view.mix_loading {
         icons::busy_button(&mut buttons, label)
     } else {
         icons::button(&mut buttons, icon, label, true)
-    }
-    .clicked()
-    .then_some(action);
+    };
+    // Sign-in buttons show a pointing hand, as in the account menu.
+    let response = if view.connected {
+        response
+    } else {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    };
+    let mut clicked = response.clicked().then_some(action);
     if view.connected {
         buttons.add_space(8.0);
         buttons.set_style(veil_style);
@@ -1572,9 +1577,14 @@ fn collection_card(
             .and_then(crate::cover_lookup::cover)
             .map(std::borrow::Cow::into_owned)
     });
+    let top_crop = if collection.id.ends_with("_-21") {
+        0.34
+    } else {
+        0.0
+    };
     let painted = url
         .as_deref()
-        .and_then(|url| covers.paint_fill_colored(ui, url, picture, radius - 1));
+        .and_then(|url| covers.paint_fill_colored_crop(ui, url, picture, radius - 1, top_crop));
     let pictured = painted.is_some();
     let painter = ui.painter();
     if let Some(color) = painted {
