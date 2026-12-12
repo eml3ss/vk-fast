@@ -85,14 +85,18 @@ cargo build --release --locked
 cargo run --release --locked
 ```
 
-Для Linux нужны pkg-config, Clang/libclang, X11/Wayland, OpenGL/EGL и PipeWire. Пакеты для сборки:
+Для Linux нужны pkg-config, Clang/libclang, X11/Wayland, OpenGL/EGL и PipeWire; для Windows — MSVC
+(Visual Studio Build Tools с «Разработкой классических приложений на C++»), Git с Git Bash и Python 3.11+.
+Пакеты для сборки:
 
 | Система | Пакеты |
 | --- | --- |
 | Arch Linux | `base-devel rust pkgconf clang libx11 libxcursor libxi libxrandr libxkbcommon wayland mesa libpipewire` |
 | Debian / Ubuntu | `build-essential pkg-config libclang-dev libxkbcommon-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev libwayland-dev libegl1-mesa-dev libgl1-mesa-dev libpipewire-0.3-dev libspa-0.2-dev` |
+| Windows (winget) | `Rustlang.Rustup Microsoft.VisualStudio.2022.BuildTools Git.Git Python.Python.3.12` |
 
-Для запуска Linux-пакетов используются библиотеки дистрибутива. [Linux: запуск и упаковка](docs/linux.md).
+Для запуска Linux-пакетов используются библиотеки дистрибутива. Подробнее: [Linux: запуск и упаковка](docs/linux.md),
+[Windows: сборка](docs/windows.md).
 Пакеты выпусков собирает GitHub Actions: [выпуск](docs/release.md).
 
 ## Лицензия
