@@ -75,7 +75,10 @@ impl Query {
             return false;
         }
         // macOS keeps its own window frame and buttons (`window_shell::decorations`).
-        if matches!(setting, Setting::SystemTitlebar) && cfg!(target_os = "macos") {
+        // A closed macOS window always stays in the Dock (`preferences::minimize_to_tray`).
+        if matches!(setting, Setting::SystemTitlebar | Setting::MinimizeToTray)
+            && cfg!(target_os = "macos")
+        {
             return false;
         }
         // Wayland lets no application take keys globally, and macOS gives its

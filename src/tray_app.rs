@@ -200,6 +200,12 @@ impl MusicApp {
                 return;
             }
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            // A hidden fullscreen window would leave its empty Space behind.
+            if cfg!(target_os = "macos")
+                && ctx.input(|input| input.viewport().fullscreen == Some(true))
+            {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+            }
             self.hide_native_window(ctx);
             crate::diagnostics::event("tray", "close: hide_native_window");
         }

@@ -21,8 +21,11 @@ mod platform;
 #[cfg(target_os = "windows")]
 #[path = "system_tray/windows.rs"]
 mod platform;
+#[cfg(target_os = "macos")]
+#[path = "system_tray/macos.rs"]
+mod platform;
 
-// macOS has no tray backend yet.
+// The Dock sends neither a window toggle nor a quit (its "Quit" is AppKit's).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub enum Command {
@@ -50,14 +53,12 @@ const URGENT_UNAVAILABLE: u8 = 4;
 const URGENT_TOGGLE_WINDOW: u8 = 8;
 
 #[derive(Clone)]
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 struct Relay {
     sender: SyncSender<Command>,
     urgent: Arc<AtomicU8>,
     repaint: RepaintTarget,
 }
 
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 impl Relay {
     fn emit(&self, command: Command) {
         match command {
@@ -93,7 +94,6 @@ struct Labels {
     quit: &'static str,
 }
 
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn labels(language: Language, playing: bool) -> Labels {
     Labels {
         show: language.text("Открыть VK Fast", "Open VK Fast"),
@@ -119,6 +119,7 @@ pub struct SystemTray {
 impl SystemTray {
     /// Windows must create/drop this on the Win32 event-loop thread. Linux's
     /// StatusNotifier service owns a separate worker and needs no GTK loop.
+    /// macOS needs the main thread too (the Dock menu is AppKit's).
     pub fn new(repaint: RepaintTarget, language: Language) -> Result<Self, Error> {
         let (sender, receiver) = mpsc::sync_channel(128);
         let urgent = Arc::new(AtomicU8::new(0));
@@ -172,7 +173,7 @@ fn drain_commands(receiver: &Receiver<Command>, urgent: &AtomicU8) -> Vec<Comman
     commands
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
 mod platform {
     use super::*;
     pub(super) struct Backend;

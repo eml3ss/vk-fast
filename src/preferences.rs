@@ -1240,10 +1240,14 @@ impl Snapshot {
             })
     }
 
+    /// On macOS closing the window never quits, as with every Mac app: the
+    /// app stays in the Dock until it is quit.
     pub fn minimize_to_tray(&self) -> bool {
-        self.prefs
-            .as_ref()
-            .map_or(DEFAULT_MINIMIZE_TO_TRAY, |prefs| prefs.minimize_to_tray)
+        cfg!(target_os = "macos")
+            || self
+                .prefs
+                .as_ref()
+                .map_or(DEFAULT_MINIMIZE_TO_TRAY, |prefs| prefs.minimize_to_tray)
     }
 
     pub fn logging_enabled(&self) -> bool {

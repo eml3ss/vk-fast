@@ -74,3 +74,208 @@ fn ns_view_from_handle(handle: &AppKitWindowHandle) -> Option<&NSView> {
         }
     }
 }
+
+// ----------------------------------------------------------------------------
+// VK Fast: the Dock icon's menu, and the click on it.
+
+/// What the Dock asks of the application.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DockEvent {
+    /// The Dock icon was clicked (or the app opened again from Finder).
+    Reopen,
+    /// A Dock menu item with this tag was chosen.
+    Item(isize),
+}
+
+type DockHandler = Box<dyn Fn(DockEvent) + Send + Sync>;
+
+static DOCK_HANDLER: std::sync::Mutex<Option<DockHandler>> = std::sync::Mutex::new(None);
+
+thread_local! {
+    /// The menu `applicationDockMenu:` hands out; main thread only.
+    static DOCK_MENU: std::cell::RefCell<Option<objc2::rc::Retained<objc2_app_kit::NSMenu>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn emit_dock_event(event: DockEvent) {
+    let handler = DOCK_HANDLER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(handler) = handler.as_ref() {
+        handler(event);
+    }
+}
+
+extern "C-unwind" fn dock_menu(
+    _this: &objc2::runtime::AnyObject,
+    _cmd: objc2::runtime::Sel,
+    _sender: *mut objc2::runtime::AnyObject,
+) -> *mut objc2_app_kit::NSMenu {
+    // Returned unretained (+0): the thread-local keeps it alive.
+    DOCK_MENU.with(|menu| {
+        menu.borrow()
+            .as_ref()
+            .map_or(std::ptr::null_mut(), |menu| {
+                objc2::rc::Retained::as_ptr(menu).cast_mut()
+            })
+    })
+}
+
+extern "C-unwind" fn dock_reopen(
+    _this: &objc2::runtime::AnyObject,
+    _cmd: objc2::runtime::Sel,
+    _sender: *mut objc2::runtime::AnyObject,
+    _has_visible_windows: objc2::runtime::Bool,
+) -> objc2::runtime::Bool {
+    emit_dock_event(DockEvent::Reopen);
+    // AppKit's own handling (un-minimizing) still applies.
+    objc2::runtime::Bool::YES
+}
+
+extern "C-unwind" fn dock_item(
+    _this: &objc2::runtime::AnyObject,
+    _cmd: objc2::runtime::Sel,
+    sender: Option<&objc2_app_kit::NSMenuItem>,
+) {
+    if let Some(item) = sender {
+        emit_dock_event(DockEvent::Item(item.tag()));
+    }
+}
+
+/// Adds the Dock methods to winit's application delegate once. winit itself
+/// declares neither the Dock menu nor the reopen callback.
+#[expect(unsafe_code)]
+fn install_dock_methods(mtm: objc2::MainThreadMarker) -> bool {
+    use objc2::{Encode as _, ffi, runtime::{AnyObject, Bool, Imp, Sel}, sel};
+    use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem};
+
+    static INSTALLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *INSTALLED.get_or_init(|| {
+        let app = NSApplication::sharedApplication(mtm);
+        let Some(delegate) = app.delegate() else {
+            return false;
+        };
+        let object: &AnyObject = delegate.as_ref();
+        let class = object.class();
+        let bool_type = Bool::ENCODING.to_string();
+        let methods: [(Sel, Imp, String); 3] = [
+            (
+                sel!(applicationDockMenu:),
+                // SAFETY: an IMP is called with the receiver, the selector and
+                // the arguments of the type encoding given beside it ("@@:@":
+                // object in, object out), which is this function's signature.
+                unsafe {
+                    std::mem::transmute::<
+                        extern "C-unwind" fn(&AnyObject, Sel, *mut AnyObject) -> *mut NSMenu,
+                        Imp,
+                    >(dock_menu)
+                },
+                "@@:@".to_owned(),
+            ),
+            (
+                sel!(applicationShouldHandleReopen:hasVisibleWindows:),
+                // SAFETY: as above; "B@:@B" (object and BOOL in, BOOL out)
+                // with the platform's BOOL encoding.
+                unsafe {
+                    std::mem::transmute::<
+                        extern "C-unwind" fn(&AnyObject, Sel, *mut AnyObject, Bool) -> Bool,
+                        Imp,
+                    >(dock_reopen)
+                },
+                format!("{bool_type}@:@{bool_type}"),
+            ),
+            (
+                sel!(vkFastDockItem:),
+                // SAFETY: as above; "v@:@" (menu item in, nothing out).
+                unsafe {
+                    std::mem::transmute::<
+                        extern "C-unwind" fn(&AnyObject, Sel, Option<&NSMenuItem>),
+                        Imp,
+                    >(dock_item)
+                },
+                "v@:@".to_owned(),
+            ),
+        ];
+        let mut added = true;
+        for (selector, imp, types) in methods {
+            let Ok(types) = std::ffi::CString::new(types) else {
+                return false;
+            };
+            // SAFETY: `class` is a registered class; `class_addMethod` only
+            // adds a method that the class does not define yet (it returns NO
+            // otherwise) and copies the type string.
+            added &= unsafe {
+                ffi::class_addMethod(
+                    std::ptr::from_ref(class).cast_mut(),
+                    selector,
+                    imp,
+                    types.as_ptr(),
+                )
+            }
+            .as_bool();
+        }
+        // NSApplication notes which delegate methods exist when the delegate
+        // is set: setting it again makes it see the new ones.
+        app.setDelegate(Some(&delegate));
+        added
+    })
+}
+
+/// Calls `handler` for Dock clicks and Dock menu choices, on the main thread.
+/// Returns `false` off the main thread or when the methods could not be added.
+pub fn set_dock_handler(handler: impl Fn(DockEvent) + Send + Sync + 'static) -> bool {
+    let Some(mtm) = objc2::MainThreadMarker::new() else {
+        return false;
+    };
+    if !install_dock_methods(mtm) {
+        return false;
+    }
+    *DOCK_HANDLER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(handler));
+    true
+}
+
+/// Stops calling the Dock handler and removes the Dock menu items.
+pub fn clear_dock_handler() {
+    *DOCK_HANDLER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    DOCK_MENU.with(|menu| menu.borrow_mut().take());
+}
+
+/// Replaces the items of the Dock icon's menu: a title and the tag that
+/// [`DockEvent::Item`] reports. Main thread only; elsewhere nothing changes.
+#[expect(unsafe_code)]
+pub fn set_dock_menu(items: &[(&str, isize)]) {
+    use objc2::{MainThreadOnly as _, runtime::AnyObject, sel};
+    use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem};
+    use objc2_foundation::NSString;
+
+    let Some(mtm) = objc2::MainThreadMarker::new() else {
+        return;
+    };
+    let delegate = NSApplication::sharedApplication(mtm).delegate();
+    let menu = NSMenu::new(mtm);
+    for &(title, tag) in items {
+        // SAFETY: the action takes one object argument (the item), which is
+        // how `vkFastDockItem:` was added to the delegate.
+        let item = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &NSString::from_str(title),
+                Some(sel!(vkFastDockItem:)),
+                &NSString::new(),
+            )
+        };
+        item.setTag(tag);
+        if let Some(delegate) = &delegate {
+            let target: &AnyObject = delegate.as_ref();
+            // SAFETY: the target is the application delegate, which lives as
+            // long as the application and responds to the action above.
+            unsafe { item.setTarget(Some(target)) };
+        }
+        menu.addItem(&item);
+    }
+    DOCK_MENU.with(|slot| *slot.borrow_mut() = Some(menu));
+}
