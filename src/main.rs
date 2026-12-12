@@ -307,6 +307,17 @@ fn main() -> eframe::Result {
     if let Some(link) = &open_link {
         activation.open_link(link);
     }
+    // macOS hands the app its own `vkfast://` links (Info.plist), also the
+    // one that launched it, instead of a command line.
+    #[cfg(target_os = "macos")]
+    {
+        let activation = activation.clone();
+        eframe::set_url_handler(move |link| {
+            if link_router::parse(&link).is_some() {
+                activation.open_link(&link);
+            }
+        });
+    }
     // Keep an enabled link handler pointing at this copy of the application.
     if link_router::available() {
         let _ = std::thread::Builder::new()

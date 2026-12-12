@@ -207,9 +207,11 @@ fn pick_browser(
 }
 
 /// Whether VK Fast may become the system's link handler. A Flatpak sandbox
-/// cannot change the host's default applications.
+/// cannot change the host's default applications. Mac apps do not take the
+/// default browser's place for their links: macOS opens only VK Fast's own
+/// `vkfast://` scheme in it (Info.plist).
 pub fn available() -> bool {
-    !crate::flatpak::active()
+    !cfg!(target_os = "macos") && !crate::flatpak::active()
 }
 
 #[cfg(target_os = "linux")]

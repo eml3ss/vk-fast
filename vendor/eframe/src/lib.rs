@@ -248,7 +248,9 @@ mod native;
 pub use native::macos::WindowChromeMetrics;
 
 #[cfg(target_os = "macos")]
-pub use native::macos::{DockEvent, clear_dock_handler, set_dock_handler, set_dock_menu};
+pub use native::macos::{
+    DockEvent, clear_dock_handler, set_dock_handler, set_dock_menu, set_url_handler,
+};
 
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(any(feature = "glow", feature = "wgpu_no_default_features"))]

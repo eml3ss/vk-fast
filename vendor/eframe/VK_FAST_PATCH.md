@@ -31,14 +31,19 @@ Changes:
   glyphs drawn are ever touched. The usual font-file assumption applies: the
   file is not truncated in place while mapped.
 
-- macOS Dock: safe `set_dock_handler`, `set_dock_menu` and
-  `clear_dock_handler`. winit's application delegate declares neither
+- macOS Dock and links: safe `set_dock_handler`, `set_dock_menu`,
+  `clear_dock_handler` and `set_url_handler`. winit's application delegate declares neither
   `applicationDockMenu:` nor `applicationShouldHandleReopen:hasVisibleWindows:`,
   so they (and the menu action `vkFastDockItem:`) are added to its class once
   with `class_addMethod`, which never replaces an existing method, and the
   delegate is set again so NSApplication sees them. The handler only receives
   "reopen" and the chosen item's tag; the menu lives in a main-thread
   thread-local and is handed out unretained.
+  `application:openURLs:` is added the same way and passes each opened link
+  (the URL schemes of `Info.plist`) to `set_url_handler`. The methods are
+  added right after the event loop is built, before the run loop starts, so
+  the link that launched the application is not lost; links that come before
+  a handler is set are kept (up to 16) and handed to it.
 
 - A safe Windows `windows_small_icon_size()` wrapper reads `SM_CXSMICON`,
   so the application builds its tray image at the notification area's exact

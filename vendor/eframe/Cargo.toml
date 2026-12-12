@@ -211,8 +211,10 @@ version = "0.3.2"
 features = [
     "std",
     "block2",
+    "NSArray",
     "NSData",
     "NSString",
+    "NSURL",
 ]
 default-features = false
 

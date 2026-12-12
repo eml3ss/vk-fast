@@ -76,7 +76,7 @@ fn ns_view_from_handle(handle: &AppKitWindowHandle) -> Option<&NSView> {
 }
 
 // ----------------------------------------------------------------------------
-// VK Fast: the Dock icon's menu, and the click on it.
+// VK Fast: the Dock icon's menu, the click on it and opened links.
 
 /// What the Dock asks of the application.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,6 +95,47 @@ thread_local! {
     /// The menu `applicationDockMenu:` hands out; main thread only.
     static DOCK_MENU: std::cell::RefCell<Option<objc2::rc::Retained<objc2_app_kit::NSMenu>>> =
         const { std::cell::RefCell::new(None) };
+}
+
+type UrlHandler = Box<dyn Fn(String) + Send + Sync>;
+
+/// The link handler, and links that came before it was set.
+static URLS: std::sync::Mutex<(Option<UrlHandler>, Vec<String>)> =
+    std::sync::Mutex::new((None, Vec::new()));
+
+/// Links kept until a handler is set; a launch brings one or a few.
+const MAX_QUEUED_URLS: usize = 16;
+
+fn emit_url(url: String) {
+    let mut urls = URLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    match &urls.0 {
+        Some(handler) => handler(url),
+        None if urls.1.len() < MAX_QUEUED_URLS => urls.1.push(url),
+        None => {}
+    }
+}
+
+/// Calls `handler` with every link macOS opens in the app (its URL schemes
+/// in `Info.plist`), including those that came before it was set.
+pub fn set_url_handler(handler: impl Fn(String) + Send + Sync + 'static) {
+    let mut urls = URLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    for url in std::mem::take(&mut urls.1) {
+        handler(url);
+    }
+    urls.0 = Some(Box::new(handler));
+}
+
+extern "C-unwind" fn open_urls(
+    _this: &objc2::runtime::AnyObject,
+    _cmd: objc2::runtime::Sel,
+    _application: *mut objc2::runtime::AnyObject,
+    urls: Option<&objc2_foundation::NSArray<objc2_foundation::NSURL>>,
+) {
+    for url in urls.into_iter().flat_map(|urls| urls.iter()) {
+        if let Some(text) = url.absoluteString() {
+            emit_url(text.to_string());
+        }
+    }
 }
 
 fn emit_dock_event(event: DockEvent) {
@@ -142,12 +183,17 @@ extern "C-unwind" fn dock_item(
     }
 }
 
-/// Adds the Dock methods to winit's application delegate once. winit itself
-/// declares neither the Dock menu nor the reopen callback.
+/// Adds the Dock and link methods to winit's application delegate once,
+/// after the event loop has made it. winit itself declares none of them.
+pub(crate) fn install_app_methods() -> bool {
+    objc2::MainThreadMarker::new().is_some_and(install_methods)
+}
+
 #[expect(unsafe_code)]
-fn install_dock_methods(mtm: objc2::MainThreadMarker) -> bool {
+fn install_methods(mtm: objc2::MainThreadMarker) -> bool {
     use objc2::{Encode as _, ffi, runtime::{AnyObject, Bool, Imp, Sel}, sel};
     use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem};
+    use objc2_foundation::{NSArray, NSURL};
 
     static INSTALLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *INSTALLED.get_or_init(|| {
@@ -158,7 +204,7 @@ fn install_dock_methods(mtm: objc2::MainThreadMarker) -> bool {
         let object: &AnyObject = delegate.as_ref();
         let class = object.class();
         let bool_type = Bool::ENCODING.to_string();
-        let methods: [(Sel, Imp, String); 3] = [
+        let methods: [(Sel, Imp, String); 4] = [
             (
                 sel!(applicationDockMenu:),
                 // SAFETY: an IMP is called with the receiver, the selector and
@@ -195,6 +241,23 @@ fn install_dock_methods(mtm: objc2::MainThreadMarker) -> bool {
                 },
                 "v@:@".to_owned(),
             ),
+            (
+                sel!(application:openURLs:),
+                // SAFETY: as above; "v@:@@" (application and URL array in,
+                // nothing out).
+                unsafe {
+                    std::mem::transmute::<
+                        extern "C-unwind" fn(
+                            &AnyObject,
+                            Sel,
+                            *mut AnyObject,
+                            Option<&NSArray<NSURL>>,
+                        ),
+                        Imp,
+                    >(open_urls)
+                },
+                "v@:@@".to_owned(),
+            ),
         ];
         let mut added = true;
         for (selector, imp, types) in methods {
@@ -227,7 +290,7 @@ pub fn set_dock_handler(handler: impl Fn(DockEvent) + Send + Sync + 'static) -> 
     let Some(mtm) = objc2::MainThreadMarker::new() else {
         return false;
     };
-    if !install_dock_methods(mtm) {
+    if !install_methods(mtm) {
         return false;
     }
     *DOCK_HANDLER

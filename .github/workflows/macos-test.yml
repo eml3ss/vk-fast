@@ -66,6 +66,10 @@ jobs:
             <key>CFBundleVersion</key><string>$version</string>
             <key>LSMinimumSystemVersion</key><string>11.0</string>
             <key>NSHighResolutionCapable</key><true/>
+            <key>CFBundleURLTypes</key><array><dict>
+              <key>CFBundleURLName</key><string>io.github.eml3ss.VkFast</string>
+              <key>CFBundleURLSchemes</key><array><string>vkfast</string></array>
+            </dict></array>
           </dict></plist>
           PLIST
           codesign --force --deep --sign - "dist/VK Fast.app"

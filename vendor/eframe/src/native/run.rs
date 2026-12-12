@@ -64,7 +64,11 @@ fn create_event_loop(native_options: &mut epi::NativeOptions) -> Result<EventLoo
     }
 
     profiling::scope!("EventLoopBuilder::build");
-    Ok(builder.build()?)
+    let event_loop = builder.build()?;
+    // VK Fast: before the run loop, so a link that launched the app arrives.
+    #[cfg(target_os = "macos")]
+    super::macos::install_app_methods();
+    Ok(event_loop)
 }
 
 /// Access a thread-local event loop.
