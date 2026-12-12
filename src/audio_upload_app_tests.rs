@@ -4,15 +4,7 @@ use crate::app::tests::{account_ui_click, account_ui_shapes};
 
 fn connected(ctx: &egui::Context, language: Language) -> MusicApp {
     let mut app = account_ui_app(ctx, language);
-    let client = WebAudioClient::new(vec![crate::web_session::SessionCookie {
-        domain: ".vk.ru".into(),
-        path: "/".into(),
-        name: "remixsid".into(),
-        value: "synthetic-upload-test".into(),
-        secure: true,
-        expires_unix: None,
-    }])
-    .unwrap();
+    let client = WebAudioClient::synthetic();
     app.session = Some(Session {
         profile: Profile {
             id: 42,

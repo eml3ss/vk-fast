@@ -511,17 +511,7 @@ mod tests {
             cover_url: None,
         });
         let account = app.session.as_ref().unwrap().profile.id;
-        app.session.as_mut().unwrap().music = Some(
-            WebAudioClient::new(vec![SessionCookie {
-                domain: ".vk.ru".into(),
-                path: "/".into(),
-                name: "remixsid6".into(),
-                value: "synthetic".into(),
-                secure: true,
-                expires_unix: None,
-            }])
-            .unwrap(),
-        );
+        app.session.as_mut().unwrap().music = Some(WebAudioClient::synthetic());
         let now = Instant::now();
         let target = LinkTarget::new(account, &track);
         let (_, sender) = fake_job(&mut app.discord_rpc.links, target, now);

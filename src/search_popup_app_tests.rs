@@ -522,17 +522,7 @@ fn enter_shows_a_fresh_first_page_without_asking_vk_again() {
     let mut app = library_app(&ctx);
     app.demo = false;
     // Unverified, so nothing reaches VK.
-    app.session.as_mut().unwrap().music = Some(
-        WebAudioClient::new(vec![SessionCookie {
-            domain: ".vk.ru".into(),
-            path: "/".into(),
-            name: "remixsid".into(),
-            value: "synthetic-session".into(),
-            secure: true,
-            expires_unix: None,
-        }])
-        .unwrap(),
-    );
+    app.session.as_mut().unwrap().music = Some(WebAudioClient::synthetic());
     app.library.offset = 100;
     assert!(app.search_ready());
     let found = results();

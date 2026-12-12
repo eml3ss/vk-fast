@@ -409,24 +409,11 @@ mod tests {
     use serde_json::json;
 
     fn client() -> WebAudioClient {
-        let client = WebAudioClient::new(vec![SessionCookie {
-            domain: ".vk.ru".into(),
-            path: "/".into(),
-            name: "remixsid".into(),
-            value: "synthetic-management-session".into(),
-            secure: true,
-            expires_unix: None,
-        }])
-        .unwrap();
+        let client = WebAudioClient::synthetic();
         {
             let mut state = client.state.lock().unwrap();
             state.verified_owner = Some(42);
             state.generation = 7;
-            state.cursor = Some(Cursor {
-                owner: 42,
-                offset: 100,
-                ..Default::default()
-            });
             state.mix = Some(MixSession {
                 token: Zeroizing::new("synthetic-radio-token".into()),
                 expires: now() + 3600,
@@ -568,7 +555,6 @@ mod tests {
             ["audio.getPlaylistById", "audio.editPlaylist"]
         );
         let state = client.state.lock().unwrap();
-        assert_eq!(state.cursor.as_ref().unwrap().offset, 100);
         assert_eq!(state.mix.as_ref().unwrap().previous_batch, [(42, 71)]);
     }
 

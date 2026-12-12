@@ -640,17 +640,7 @@ mod tests {
             Some("BANANATEKK - Slowed")
         );
         app.demo = false;
-        app.session.as_mut().unwrap().music = Some(
-            WebAudioClient::new(vec![crate::web_session::SessionCookie {
-                domain: ".vk.ru".into(),
-                path: "/".into(),
-                name: "remixsid".into(),
-                value: "synthetic-release-title".into(),
-                secure: true,
-                expires_unix: None,
-            }])
-            .unwrap(),
-        );
+        app.session.as_mut().unwrap().music = Some(WebAudioClient::synthetic());
         assert_eq!(app.player_album(&track), None, "not asked yet");
         let (_sender, receiver) = mpsc::sync_channel(1);
         app.album_titles.releases_attempted.insert((-9, 5));

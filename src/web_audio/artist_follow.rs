@@ -398,15 +398,7 @@ mod tests {
     use super::*;
     use serde_json::json;
     fn client() -> WebAudioClient {
-        let client = WebAudioClient::new(vec![SessionCookie {
-            domain: ".vk.ru".into(),
-            path: "/".into(),
-            name: "remixsid".into(),
-            value: "synthetic-artists".into(),
-            secure: true,
-            expires_unix: None,
-        }])
-        .unwrap();
+        let client = WebAudioClient::synthetic();
         client.accept_profile(42).unwrap();
         client
             .followed_artists_request(42, &AtomicBool::new(false), |_, _, _| {

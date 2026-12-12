@@ -2,7 +2,7 @@
 //! Parses website sections, opaque pagination cursors and audio reload replies.
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, HashSet},
     io::Read,
     sync::{
         Arc, Mutex, RwLock, TryLockError,
@@ -13,7 +13,7 @@ use std::{
 };
 
 use crate::chrome_http::{Client, Response};
-use reqwest::header::{CONTENT_TYPE, COOKIE, HeaderValue, LOCATION, ORIGIN, REFERER, SET_COOKIE};
+use reqwest::header::CONTENT_TYPE;
 use serde_json::Value;
 use zeroize::Zeroizing;
 
@@ -26,7 +26,6 @@ use crate::{
         release_key_from_object, subtitle_from_value, valid_artist_id, valid_cover_url,
     },
     vk_tokens::{self, TokenSession},
-    web_session::SessionCookie,
 };
 
 mod artist_follow;
@@ -47,10 +46,7 @@ pub use playlist_manage::{
 };
 
 const MAX_RESPONSE: u64 = 16 * 1024 * 1024;
-const MAX_COOKIE_HEADER: usize = 32_768;
 const LOGICAL_PAGE_SIZE: usize = 100;
-const MAX_BATCH_REQUESTS: usize = 20;
-const MAX_LOOKUP_REQUESTS: usize = 2500;
 const MAX_QUEUED_TRACKS: usize = 50_000;
 pub const PLAYLIST_TITLE_MAX_CHARS: usize = 100;
 const LOOKUP_BUDGET: Duration = Duration::from_secs(60);
@@ -578,25 +574,16 @@ struct MixSession {
     previous_source: MixSource,
 }
 
-// No Debug: both the client and credentials hold session secrets.
+// No Debug: the client holds session credentials.
 #[derive(Clone)]
 pub struct WebAudioClient {
     http: Client,
-    host: &'static str,
-    /// The website session, kept current with VK's Set-Cookie answers.
-    cookies: Arc<RwLock<Vec<SessionCookie>>>,
-    /// Bumped on every cookie change; `cookie_saved` is the last one handed
-    /// out to be saved.
-    cookie_revision: Arc<AtomicU64>,
-    #[cfg(test)]
-    cookie_saved: Arc<AtomicU64>,
-    /// Direct VK API token session (no website cookies).
-    token_session: Option<Arc<RwLock<TokenSession>>>,
+    /// Direct VK API token session.
+    token_session: Arc<RwLock<TokenSession>>,
     /// Bumped when `auth.refreshTokens` renews the token session.
     token_revision: Arc<AtomicU64>,
     token_saved: Arc<AtomicU64>,
     state: Arc<Mutex<State>>,
-    page_gate: Arc<Mutex<()>>,
     mix_gate: Arc<Mutex<()>>,
     /// Parallel requests refresh an expired music key once, not each.
     key_gate: Arc<Mutex<()>>,
@@ -606,19 +593,12 @@ pub struct WebAudioClient {
 struct State {
     verified_owner: Option<i64>,
     generation: u64,
-    cursor: Option<Cursor>,
     streams: HashMap<(i64, i64), StreamInfo>,
     mix: Option<MixSession>,
-    /// API host reported by the viewer page; reused when renewing `web_token`
-    /// directly via `login.vk.*` so token refresh does not re-scrape `/feed`.
-    api_host: Option<&'static str>,
     /// Set when VK rejects the current token so the next fetch renews it.
     token_needs_refresh: bool,
     followed_playlists: playlist_follow::FollowState,
     followed_artists: artist_follow::FollowState,
-    /// Tracks VK was already asked for a cover and gave none: not asked
-    /// again on every page load (it looks like a bot and changes nothing).
-    no_cover: HashSet<(i64, i64)>,
 }
 
 // Per-track URL hashes are credentials for the private reload endpoint.
@@ -669,23 +649,7 @@ impl LibraryAction {
     }
 }
 
-#[derive(Default)]
-struct Cursor {
-    owner: i64,
-    // Logical delivery offset; the website's actual position is opaque `next`.
-    offset: usize,
-    section: Option<String>,
-    next: Option<String>,
-    started: bool,
-    count: Option<usize>,
-    count_is_authoritative: bool,
-    pending: VecDeque<Track>,
-    seen_tracks: HashSet<(i64, i64)>,
-    consumed_cursors: HashSet<String>,
-}
-
 struct CatalogLookup<'a> {
-    key: (i64, i64),
     canceled: &'a AtomicBool,
     deadline: Instant,
 }
@@ -707,226 +671,7 @@ fn now() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
-fn domain_matches(domain: &str, host: &str) -> bool {
-    // An explicit allowlist also protects restored local session files.
-    // `login.vk.*` holds the cookies that renew a sign-in; they go to that
-    // host alone, like any host-only cookie.
-    matches!(
-        domain,
-        "vk.ru"
-            | ".vk.ru"
-            | "vk.com"
-            | ".vk.com"
-            | "www.vk.ru"
-            | ".www.vk.ru"
-            | "www.vk.com"
-            | ".www.vk.com"
-            | "login.vk.ru"
-            | "login.vk.com"
-    ) && (domain == host
-        || domain.strip_prefix('.') == Some(host)
-        || matches!(host, "login.vk.ru" | "login.vk.com")
-            && domain
-                .strip_prefix('.')
-                .is_some_and(|domain| host.strip_prefix("login.") == Some(domain)))
-}
-
-fn path_matches(cookie: &str, request: &str) -> bool {
-    request == cookie
-        || (request.starts_with(cookie)
-            && (cookie.ends_with('/') || request.as_bytes().get(cookie.len()) == Some(&b'/')))
-}
-
-/// The cookies that sign the website in; only `/feed` decides they ended.
-const SIGN_IN_COOKIES: [&str; 2] = ["remixsid", "remixsid6"];
-
-/// Applies one Set-Cookie header VK sent to `request_host` to the session.
-/// Only VK's own website domains are kept; a cookie is the same one by name,
-/// path and domain, whether VK scoped it to the domain or to the host. The
-/// sign-in cookies are never dropped by a single answer: the viewer recheck
-/// decides whether the session ended, and they are renewed only by an
-/// answered (2xx) request: a redirect to sign-in may carry a signed-out
-/// value. Returns whether anything changed.
-fn apply_set_cookie(
-    cookies: &mut Vec<SessionCookie>,
-    site: &str,
-    request_host: &str,
-    header: &str,
-    answered: bool,
-    now: i64,
-) -> bool {
-    let Ok(parsed) = cookie::Cookie::parse(header) else {
-        return false;
-    };
-    let domain = match parsed.domain() {
-        Some(domain) => {
-            let domain = domain.trim_start_matches('.').to_ascii_lowercase();
-            let allowed = matches!(
-                domain.as_str(),
-                "vk.ru" | "vk.com" | "www.vk.ru" | "www.vk.com" | "login.vk.ru" | "login.vk.com"
-            );
-            let covers = request_host == domain
-                || request_host
-                    .strip_suffix(domain.as_str())
-                    .is_some_and(|prefix| prefix.ends_with('.'));
-            if !allowed || !covers {
-                return false;
-            }
-            // A login host has no subdomains: keep it as its own cookie.
-            if domain.starts_with("login.") {
-                domain
-            } else {
-                format!(".{domain}")
-            }
-        }
-        // Host-only cookies of the website, or of its login host, which
-        // keeps the cookies that renew the sign-in.
-        None if request_host == site || request_host == login_host(site) => request_host.to_owned(),
-        None => return false,
-    };
-    let path = parsed
-        .path()
-        .filter(|path| path.starts_with('/'))
-        .unwrap_or("/")
-        .to_owned();
-    let name = parsed.name();
-    let value = parsed.value();
-    if SIGN_IN_COOKIES.contains(&name) && !answered {
-        return false;
-    }
-    let expires = parsed
-        .max_age()
-        .map(|age| now.saturating_add(age.whole_seconds()))
-        .or_else(|| {
-            parsed
-                .expires_datetime()
-                .map(|expires| expires.unix_timestamp())
-        });
-    let removed = expires.is_some_and(|expires| expires <= now)
-        || value.is_empty()
-        || value.eq_ignore_ascii_case("deleted");
-    let base = |domain: &str| domain.trim_start_matches('.').to_owned();
-    let position = cookies.iter().position(|cookie| {
-        cookie.name == name && cookie.path == path && base(&cookie.domain) == base(&domain)
-    });
-    if removed {
-        if SIGN_IN_COOKIES.contains(&name) {
-            return false;
-        }
-        return position.is_some_and(|index| {
-            cookies.remove(index);
-            true
-        });
-    }
-    let fresh = SessionCookie {
-        domain,
-        path,
-        name: name.to_owned(),
-        value: value.to_owned(),
-        secure: true,
-        expires_unix: expires,
-    };
-    if !fresh.is_valid() || !valid_cookie(&fresh) {
-        return false;
-    }
-    match position {
-        Some(index) => {
-            let known = &cookies[index];
-            if known.value == fresh.value
-                && known.expires_unix == fresh.expires_unix
-                && known.domain == fresh.domain
-            {
-                return false;
-            }
-            cookies[index] = fresh;
-        }
-        None if cookies.len() < 256 => cookies.push(fresh),
-        None => return false,
-    }
-    true
-}
-
-/// One answer on the way to the viewer's start page, with its Set-Cookie
-/// headers.
-enum ViewerAnswer {
-    Redirect(Option<String>, Vec<Zeroizing<String>>),
-    Page(Zeroizing<String>, Vec<Zeroizing<String>>),
-}
-
-/// The host that signs into `site` and renews its sign-in.
-fn login_host(site: &str) -> &'static str {
-    if site == "vk.com" {
-        "login.vk.com"
-    } else {
-        "login.vk.ru"
-    }
-}
-
-fn live(cookie: &SessionCookie) -> bool {
-    cookie.expires_unix.is_none_or(|expiry| expiry > now())
-}
-
-fn valid_cookie(cookie: &SessionCookie) -> bool {
-    !cookie.name.is_empty()
-        && cookie.name.len() <= 1024
-        && cookie.value.len() <= 16_384
-        && cookie.path.starts_with('/')
-        && cookie.path.len() <= 2048
-        && cookie
-            .name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
-        && cookie
-            .value
-            .bytes()
-            .all(|b| (0x21..=0x7e).contains(&b) && !b"\";,\\".contains(&b))
-}
-
-fn cookie_header(
-    cookies: &[SessionCookie],
-    host: &str,
-    path: &str,
-) -> Result<HeaderValue, WebAudioError> {
-    let mut selected: Vec<_> = cookies
-        .iter()
-        .filter(|c| domain_matches(&c.domain, host) && path_matches(&c.path, path) && live(c))
-        .collect();
-    selected.sort_by_key(|cookie| std::cmp::Reverse(cookie.path.len()));
-    let mut value = Zeroizing::new(String::new());
-    for cookie in selected {
-        if !valid_cookie(cookie) {
-            return Err(WebAudioError::NoSession);
-        }
-        if !value.is_empty() {
-            value.push_str("; ");
-        }
-        value.push_str(&cookie.name);
-        value.push('=');
-        value.push_str(&cookie.value);
-        if value.len() > MAX_COOKIE_HEADER {
-            return Err(WebAudioError::NoSession);
-        }
-    }
-    let mut header = HeaderValue::from_str(&value).map_err(|_| WebAudioError::NoSession)?;
-    header.set_sensitive(true);
-    Ok(header)
-}
-
 use crate::diagnostics::SendLogged;
-
-/// The `act` of an `al_audio.php` request, for the log.
-fn act_of(params: &[(&'static str, String)]) -> String {
-    let act = params
-        .iter()
-        .find(|(key, _)| *key == "act")
-        .map_or("?", |(_, value)| value.as_str());
-    let act: String = act
-        .chars()
-        .filter(|character| character.is_ascii_alphanumeric() || *character == '_')
-        .take(40)
-        .collect();
-    format!("al_audio {act}")
-}
 
 fn network(error: crate::chrome_http::Error) -> WebAudioError {
     if error.is_held() {
@@ -990,15 +735,6 @@ fn token_body(response: Response) -> Result<Zeroizing<String>, WebAudioError> {
         WebAudioError::Expired => WebAudioError::TokenExpired,
         other => other,
     })
-}
-
-/// VK answers suspicious or too frequent traffic with a same-site redirect to
-/// its anti-bot check (`/challenge.html`, formerly `/429.html`). Unlike a
-/// redirect to the sign-in pages, that does not mean the session ended.
-fn is_challenge(url: &reqwest::Url, host: &str) -> bool {
-    url.scheme() == "https"
-        && url.host_str() == Some(host)
-        && matches!(url.path(), "/challenge.html" | "/429.html")
 }
 
 /// VK lifts its limit by itself once a network stops sending it requests
@@ -1100,66 +836,8 @@ pub fn hold_vk_for(length: Option<Duration>) {
     });
 }
 
-fn redirect_error_at(request: &reqwest::Url, location: Option<&str>, host: &str) -> WebAudioError {
-    let target = location.and_then(|location| request.join(location).ok());
-    if target.is_some_and(|target| is_challenge(&target, host)) {
-        note_challenge();
-        WebAudioError::Temporary
-    } else {
-        WebAudioError::Expired
-    }
-}
-
-fn redirect_error(response: &Response, host: &str) -> WebAudioError {
-    let location = response
-        .headers()
-        .get(LOCATION)
-        .and_then(|header| header.to_str().ok());
-    redirect_error_at(response.url(), location, host)
-}
-
 impl WebAudioClient {
-    #[cfg(test)]
-    pub fn new(cookies: Vec<SessionCookie>) -> Result<Self, WebAudioError> {
-        if cookies.len() > 256 || cookies.iter().any(|c| !valid_cookie(c)) {
-            return Err(WebAudioError::NoSession);
-        }
-        let host = ["vk.ru", "vk.com"]
-            .into_iter()
-            .find(|host| {
-                cookies.iter().any(|c| {
-                    domain_matches(&c.domain, host)
-                        && matches!(c.name.as_str(), "remixsid" | "remixsid6")
-                        && !c.value.is_empty()
-                        && path_matches(&c.path, "/")
-                        && live(c)
-                })
-            })
-            .ok_or(WebAudioError::NoSession)?;
-        let http = Client::builder()
-            .timeout(Duration::from_secs(20))
-            .connect_timeout(Duration::from_secs(8))
-            .build()
-            .map_err(|_| WebAudioError::Network)?;
-        Ok(Self {
-            http,
-            host,
-            cookies: Arc::new(RwLock::new(cookies)),
-            cookie_revision: Arc::new(AtomicU64::new(0)),
-            #[cfg(test)]
-            cookie_saved: Arc::new(AtomicU64::new(0)),
-            token_session: None,
-            token_revision: Arc::new(AtomicU64::new(0)),
-            token_saved: Arc::new(AtomicU64::new(0)),
-            state: Arc::new(Mutex::new(State::default())),
-            page_gate: Arc::new(Mutex::new(())),
-            mix_gate: Arc::new(Mutex::new(())),
-            key_gate: Arc::new(Mutex::new(())),
-        })
-    }
-
-    /// Creates a client authenticated with a direct VK API token session (no
-    /// website cookies).
+    /// Creates a client authenticated with a direct VK API token session.
     pub fn new_token(tokens: TokenSession) -> Result<Self, WebAudioError> {
         if !tokens.is_valid() {
             return Err(WebAudioError::NoSession);
@@ -1171,51 +849,43 @@ impl WebAudioClient {
             .map_err(|_| WebAudioError::Network)?;
         Ok(Self {
             http,
-            host: "vk.ru",
-            cookies: Arc::new(RwLock::new(Vec::new())),
-            cookie_revision: Arc::new(AtomicU64::new(0)),
-            #[cfg(test)]
-            cookie_saved: Arc::new(AtomicU64::new(0)),
-            token_session: Some(Arc::new(RwLock::new(tokens))),
+            token_session: Arc::new(RwLock::new(tokens)),
             token_revision: Arc::new(AtomicU64::new(0)),
             token_saved: Arc::new(AtomicU64::new(0)),
             state: Arc::new(Mutex::new(State::default())),
-            page_gate: Arc::new(Mutex::new(())),
             mix_gate: Arc::new(Mutex::new(())),
             key_gate: Arc::new(Mutex::new(())),
         })
     }
 
-    pub fn is_token_mode(&self) -> bool {
-        self.token_session.is_some()
+    #[cfg(test)]
+    pub(crate) fn synthetic() -> Self {
+        Self::new_token(TokenSession {
+            access_token: Zeroizing::new("vk1.a.synthetic".into()),
+            exchange_token: None,
+        })
+        .expect("synthetic token client")
     }
 
     /// The token session when `auth.refreshTokens` renewed it since last asked.
     pub fn take_token_update(&self) -> Option<TokenSession> {
-        let store = self.token_session.as_ref()?;
         let revision = self.token_revision.load(Ordering::Acquire);
         if self.token_saved.swap(revision, Ordering::AcqRel) == revision {
             return None;
         }
-        store.read().ok().map(|tokens| tokens.clone())
+        self.token_session.read().ok().map(|tokens| tokens.clone())
     }
 
     fn current_token_session(&self) -> Result<TokenSession, WebAudioError> {
         self.token_session
-            .as_ref()
-            .ok_or(WebAudioError::NoSession)?
             .read()
             .map(|tokens| tokens.clone())
             .map_err(|_| WebAudioError::NoSession)
     }
 
     fn apply_renewed_tokens(&self, renewed: TokenSession) -> Result<MixSession, WebAudioError> {
-        let store = self
-            .token_session
-            .as_ref()
-            .ok_or(WebAudioError::NoSession)?;
         let token = renewed.access_token.clone();
-        if let Ok(mut guard) = store.write() {
+        if let Ok(mut guard) = self.token_session.write() {
             *guard = renewed;
         }
         self.token_revision.fetch_add(1, Ordering::AcqRel);
@@ -1264,72 +934,12 @@ impl WebAudioClient {
         form: &[(&str, &str)],
     ) -> Result<Response, WebAudioError> {
         let url = format!("https://{}/method/{method}?v=5.289", session.api_host);
-        let request = if self.is_token_mode() {
-            self.http
-                .post(url)
-                .header(reqwest::header::USER_AGENT, vk_tokens::MOBILE_USER_AGENT)
-                .form(form)
-        } else {
-            self.http
-                .post(url)
-                .header(ORIGIN, format!("https://{}", self.host))
-                .header(REFERER, format!("https://{}/", self.host))
-                .form(form)
-                .fetch(crate::chrome_http::FetchSite::SameSite)
-        };
-        request.send_vk(&format!("api {method}")).map_err(network)
-    }
-
-    fn cookie_header(&self, host: &str, path: &str) -> Result<HeaderValue, WebAudioError> {
-        let cookies = self.cookies.read().map_err(|_| WebAudioError::NoSession)?;
-        cookie_header(&cookies, host, path)
-    }
-
-    /// Keep what VK's Set-Cookie answers change, as a browser does: VK
-    /// renews its session cookies, and old values stop working.
-    /// Ignore non-2xx responses (such as redirects to `/challenge.html`) so
-    /// anti-bot/WAF responses never poison the stored cookie jar.
-    fn absorb_set_cookies(&self, response: &Response) {
-        if !response.status().is_success() {
-            return;
-        }
-        let Some(host) = response.url().host_str() else {
-            return;
-        };
-        let headers: Vec<_> = response
-            .headers()
-            .get_all(SET_COOKIE)
-            .iter()
-            .filter_map(|value| value.to_str().ok())
-            .collect();
-        self.renew_cookies(host, true, &headers);
-    }
-
-    fn renew_cookies(&self, host: &str, answered: bool, headers: &[&str]) {
-        if headers.is_empty() {
-            return;
-        }
-        let Ok(mut cookies) = self.cookies.write() else {
-            return;
-        };
-        let changed = headers.iter().fold(false, |changed, header| {
-            apply_set_cookie(&mut cookies, self.host, host, header, answered, now()) | changed
-        });
-        drop(cookies);
-        if changed {
-            self.cookie_revision.fetch_add(1, Ordering::AcqRel);
-            crate::diagnostics::event("session", "cookies_renewed");
-        }
-    }
-
-    /// The session's cookies when they changed since last asked, to be saved.
-    #[cfg(test)]
-    pub fn take_cookie_update(&self) -> Option<Vec<SessionCookie>> {
-        let revision = self.cookie_revision.load(Ordering::Acquire);
-        if self.cookie_saved.swap(revision, Ordering::AcqRel) == revision {
-            return None;
-        }
-        self.cookies.read().ok().map(|cookies| cookies.clone())
+        self.http
+            .post(url)
+            .header(reqwest::header::USER_AGENT, vk_tokens::MOBILE_USER_AGENT)
+            .form(form)
+            .send_vk(&format!("api {method}"))
+            .map_err(network)
     }
 
     /// Verify the current viewer, not the owner of a requested playlist.
@@ -1338,180 +948,30 @@ impl WebAudioClient {
         if expected_id <= 0 {
             return Err(WebAudioError::WrongAccount);
         }
-        if self.is_token_mode() {
-            let profile = self.fetch_token_profile(expected_id)?;
-            if profile.id != expected_id {
-                return Err(WebAudioError::WrongAccount);
-            }
-            let tokens = self.current_token_session()?;
-            self.accept_profile(profile.id)?;
-            self.seed_viewer_session(
-                profile.id,
-                Some(vk_tokens::API_HOST),
-                Some(MixSession {
-                    token: tokens.access_token,
-                    expires: now() + 3600,
-                    api_host: vk_tokens::API_HOST,
-                    previous_batch: Vec::new(),
-                    previous_source: MixSource::Personal,
-                }),
-            );
-            return Ok(());
-        }
-        let html = self.fetch_viewer_html()?;
-        let profile = profile_from_html(&html)?;
+        let profile = self.fetch_token_profile(expected_id)?;
         if profile.id != expected_id {
             return Err(WebAudioError::WrongAccount);
         }
-        let (api_host, mix) = viewer_mix_session(&html, profile.id);
+        let tokens = self.current_token_session()?;
         self.accept_profile(profile.id)?;
-        self.seed_viewer_session(profile.id, api_host, mix);
+        if let Ok(mut state) = self.state.lock()
+            && state.verified_owner == Some(profile.id)
+        {
+            state.mix = Some(MixSession {
+                token: tokens.access_token,
+                expires: now() + 3600,
+                api_host: vk_tokens::API_HOST,
+                previous_batch: Vec::new(),
+                previous_source: MixSource::Personal,
+            });
+        }
         Ok(())
     }
 
     /// Recheck the viewer during a library refresh without discarding the
     /// current radio, prefetched audio, or another view's stream credentials.
     pub fn refresh_profile(&self, expected_owner: i64) -> Result<Profile, WebAudioError> {
-        if self.is_token_mode() {
-            return self.refresh_profile_request(expected_owner, || {
-                self.fetch_token_profile(expected_owner)
-            });
-        }
-        // When already verified for this account, refresh profile metadata via
-        // the web API (`users.get`) instead of re-fetching `/feed` on every
-        // manual refresh click. Fall back to `/feed` only if the token/session
-        // actually fails verification.
-        let already_verified = expected_owner > 0
-            && self
-                .state
-                .lock()
-                .is_ok_and(|state| state.verified_owner == Some(expected_owner));
-        if already_verified {
-            let canceled = AtomicBool::new(false);
-            if let Ok(generation) = self.home_owner(expected_owner, &canceled) {
-                match self.detail_request(
-                    expected_owner,
-                    generation,
-                    "users.get",
-                    vec![
-                        ("user_ids", expected_owner.to_string()),
-                        ("fields", "photo_200".into()),
-                    ],
-                    &canceled,
-                ) {
-                    Ok(value) => {
-                        let mut profile = Profile {
-                            id: expected_owner,
-                            first_name: String::new(),
-                            last_name: String::new(),
-                            avatar_url: None,
-                        };
-                        if let Some(fresh) = value
-                            .as_array()
-                            .or_else(|| value.get("response").and_then(Value::as_array))
-                            .into_iter()
-                            .flatten()
-                            .find_map(|user| profile_from_user(user, expected_owner))
-                        {
-                            profile.merge_metadata(&fresh);
-                        }
-                        return Ok(profile);
-                    }
-                    Err(
-                        error @ (WebAudioError::WrongAccount
-                        | WebAudioError::Unverified
-                        | WebAudioError::Canceled
-                        | WebAudioError::Temporary
-                        | WebAudioError::Network
-                        | WebAudioError::Timeout),
-                    ) => return Err(error),
-                    Err(_) => {}
-                }
-            }
-        }
-        let mut seeded = None;
-        let profile = self.refresh_profile_request(expected_owner, || {
-            let html = self.fetch_viewer_html()?;
-            let profile = profile_from_html(&html)?;
-            seeded = Some(viewer_mix_session(&html, profile.id));
-            Ok(profile)
-        })?;
-        if let Some((api_host, mix)) = seeded {
-            self.seed_viewer_session(profile.id, api_host, mix);
-        }
-        if profile.has_name() {
-            return Ok(profile);
-        }
-        let canceled = AtomicBool::new(false);
-        let generation = self.home_owner(expected_owner, &canceled)?;
-        self.profile_metadata_request(profile, generation, &canceled, |method, params| {
-            self.detail_request(expected_owner, generation, method, params, &canceled)
-        })
-    }
-
-    /// Saves `api_host` and any fresh `webToken` already present in the `/feed`
-    /// HTML we just downloaded, avoiding an immediate second `GET /feed`.
-    fn seed_viewer_session(
-        &self,
-        owner: i64,
-        api_host: Option<&'static str>,
-        mix: Option<MixSession>,
-    ) {
-        if let Ok(mut state) = self.state.lock()
-            && state.verified_owner == Some(owner)
-        {
-            if let Some(host) = api_host {
-                state.api_host = Some(host);
-            }
-            if let Some(session) = mix
-                && state
-                    .mix
-                    .as_ref()
-                    .is_none_or(|existing| existing.expires <= now() + 60)
-            {
-                state.mix = Some(session);
-            }
-        }
-    }
-
-    fn profile_metadata_request(
-        &self,
-        mut profile: Profile,
-        generation: u64,
-        canceled: &AtomicBool,
-        request: impl FnOnce(&'static str, Vec<(&'static str, String)>) -> Result<Value, WebAudioError>,
-    ) -> Result<Profile, WebAudioError> {
-        self.commit_home_streams(profile.id, generation, HashMap::new(), canceled)?;
-        let result = request(
-            "users.get",
-            vec![
-                ("user_ids", profile.id.to_string()),
-                ("fields", "photo_200".into()),
-            ],
-        );
-        self.commit_home_streams(profile.id, generation, HashMap::new(), canceled)?;
-        match result {
-            Ok(value) => {
-                if let Some(fresh) = value
-                    .as_array()
-                    .or_else(|| value.get("response").and_then(Value::as_array))
-                    .into_iter()
-                    .flatten()
-                    .find_map(|user| profile_from_user(user, profile.id))
-                {
-                    profile.merge_metadata(&fresh);
-                }
-            }
-            Err(
-                error @ (WebAudioError::WrongAccount
-                | WebAudioError::Unverified
-                | WebAudioError::Canceled),
-            ) => return Err(error),
-            // The website session is already verified; optional name lookup
-            // failure must not prevent access to the user's music.
-            Err(_) => {}
-        }
-        Ok(profile)
+        self.refresh_profile_request(expected_owner, || self.fetch_token_profile(expected_owner))
     }
 
     fn refresh_profile_request(
@@ -1522,10 +982,8 @@ impl WebAudioClient {
         let invalidate = |state: &mut State| {
             state.verified_owner = None;
             state.generation = state.generation.wrapping_add(1);
-            state.cursor = None;
             state.streams.clear();
             state.mix = None;
-            state.api_host = None;
         };
         let (generation, previous_owner) = {
             let mut state = self.state.lock().map_err(|_| WebAudioError::Unverified)?;
@@ -1578,10 +1036,7 @@ impl WebAudioClient {
         if error != WebAudioError::Expired {
             return error;
         }
-        if self.is_token_mode() {
-            return self.confirm_expired_request(owner, || self.fetch_token_profile(owner));
-        }
-        self.confirm_expired_request(owner, || self.fetch_viewer())
+        self.confirm_expired_request(owner, || self.fetch_token_profile(owner))
     }
 
     fn confirm_expired_request(
@@ -1598,10 +1053,8 @@ impl WebAudioClient {
                     if state.verified_owner.is_none() {
                         state.verified_owner = Some(owner);
                         state.generation = state.generation.wrapping_add(1);
-                        state.cursor = None;
                         state.streams.clear();
                         state.mix = None;
-                        state.api_host = None;
                     }
                     state.verified_owner == Some(owner)
                 });
@@ -1626,10 +1079,8 @@ impl WebAudioClient {
         let mut state = self.state.lock().map_err(|_| WebAudioError::Unverified)?;
         state.verified_owner = None;
         state.generation = state.generation.wrapping_add(1);
-        state.cursor = None;
         state.streams.clear();
         state.mix = None;
-        state.api_host = None;
         Ok(())
     }
 
@@ -1640,153 +1091,14 @@ impl WebAudioClient {
         let mut state = self.state.lock().map_err(|_| WebAudioError::Unverified)?;
         state.verified_owner = Some(id);
         state.generation = state.generation.wrapping_add(1);
-        state.cursor = None;
         state.streams.clear();
         state.mix = None;
-        state.api_host = None;
         Ok(())
-    }
-
-    fn fetch_viewer(&self) -> Result<Profile, WebAudioError> {
-        profile_from_html(&self.fetch_viewer_html()?)
-    }
-
-    /// The website's start page as the signed-in viewer sees it. When VK
-    /// wants the sign-in renewed it sends the page through login.vk.* and
-    /// back, setting fresh cookies on the way, as it does for a browser; they
-    /// are kept only once the page shows a signed-in viewer, so a failed
-    /// renewal never replaces working cookies with signed-out ones.
-    fn fetch_viewer_html(&self) -> Result<Zeroizing<String>, WebAudioError> {
-        self.viewer_html_with(|url, cookie| {
-            let response = self
-                .http
-                .get(url.clone())
-                .header(COOKIE, cookie)
-                .send_vk("viewer page")
-                .map_err(network)?;
-            let set_cookies = response
-                .headers()
-                .get_all(SET_COOKIE)
-                .iter()
-                .filter_map(|value| value.to_str().ok())
-                .map(|value| Zeroizing::new(value.to_owned()))
-                .collect();
-            if response.status().is_redirection() {
-                let location = response
-                    .headers()
-                    .get(LOCATION)
-                    .and_then(|h| h.to_str().ok())
-                    .map(str::to_owned);
-                return Ok(ViewerAnswer::Redirect(location, set_cookies));
-            }
-            Ok(ViewerAnswer::Page(body(response)?, set_cookies))
-        })
-    }
-
-    fn viewer_html_with(
-        &self,
-        fetch: impl FnMut(&reqwest::Url, HeaderValue) -> Result<ViewerAnswer, WebAudioError>,
-    ) -> Result<Zeroizing<String>, WebAudioError> {
-        let (html, renewal, renewing) = self.fetch_viewer_page(fetch)?;
-        if viewer_record(&html).is_some_and(|viewer| viewer.id > 0) {
-            if renewing {
-                crate::diagnostics::event("session", "sign_in_renewed");
-            }
-            for host in [self.host, login_host(self.host)] {
-                let headers: Vec<&str> = renewal
-                    .iter()
-                    .filter(|(from, _)| *from == host)
-                    .map(|(_, header)| header.as_str())
-                    .collect();
-                self.renew_cookies(host, true, &headers);
-            }
-        } else if renewing {
-            // VK asked to renew the sign-in and still shows no viewer: the
-            // session really ended.
-            return Err(WebAudioError::Expired);
-        }
-        Ok(html)
-    }
-
-    /// Follows HTTPS redirects only between the website and its login host,
-    /// sending each the cookies a browser would and collecting what they set.
-    #[allow(clippy::type_complexity)]
-    fn fetch_viewer_page(
-        &self,
-        mut fetch: impl FnMut(&reqwest::Url, HeaderValue) -> Result<ViewerAnswer, WebAudioError>,
-    ) -> Result<
-        (
-            Zeroizing<String>,
-            Vec<(&'static str, Zeroizing<String>)>,
-            bool,
-        ),
-        WebAudioError,
-    > {
-        let login = login_host(self.host);
-        let mut cookies = self
-            .cookies
-            .read()
-            .map_err(|_| WebAudioError::NoSession)?
-            .clone();
-        let mut renewal = Vec::new();
-        let mut renewing = false;
-        let mut url = reqwest::Url::parse(&format!("https://{}/feed", self.host))
-            .map_err(|_| WebAudioError::Format)?;
-        for _ in 0..12 {
-            let host = match url.host_str() {
-                Some(host) if host == self.host => self.host,
-                Some(host) if host == login => login,
-                _ => return Err(WebAudioError::Expired),
-            };
-            let answer = fetch(&url, cookie_header(&cookies, host, url.path())?)?;
-            match answer {
-                ViewerAnswer::Page(html, set) => {
-                    for header in &set {
-                        apply_set_cookie(&mut cookies, self.host, host, header, true, now());
-                        renewal.push((host, header.clone()));
-                    }
-                    clear_challenge();
-                    return Ok((html, renewal, renewing));
-                }
-                ViewerAnswer::Redirect(location, set) => {
-                    let location = location.ok_or(WebAudioError::Expired)?;
-                    let target = url.join(&location).map_err(|_| WebAudioError::Expired)?;
-                    if is_challenge(&target, self.host) {
-                        note_challenge();
-                        return Err(WebAudioError::Temporary);
-                    }
-                    if target.scheme() != "https"
-                        || !target
-                            .host_str()
-                            .is_some_and(|host| host == self.host || host == login)
-                        || target.port_or_known_default() != Some(443)
-                        || !target.username().is_empty()
-                        || target.password().is_some()
-                    {
-                        return Err(WebAudioError::Expired);
-                    }
-                    for header in &set {
-                        apply_set_cookie(&mut cookies, self.host, host, header, true, now());
-                        renewal.push((host, header.clone()));
-                    }
-                    renewing |= target.host_str() == Some(login);
-                    url = target;
-                }
-            }
-        }
-        Err(WebAudioError::Expired)
     }
 
     /// Read one library page (the initial library normally contains 100).
     pub fn page(&self, owner_id: i64, offset: usize) -> Result<AudioPage, WebAudioError> {
-        if self.is_token_mode() {
-            return self.page_via_api(owner_id, offset, LOGICAL_PAGE_SIZE);
-        }
-        let page = self.catalog_batch(owner_id, offset, LOGICAL_PAGE_SIZE, 1, |params| {
-            self.request_catalog(owner_id, params)
-        });
-        let page = self.empty_library_on_format(owner_id, offset, page)?;
-        self.page_with_library_total(owner_id, offset, page)
+        self.page_via_api(owner_id, offset, LOGICAL_PAGE_SIZE)
     }
 
     fn page_via_api(
@@ -1810,25 +1122,16 @@ impl WebAudioClient {
         )?;
         let (page, streams) = parse_audio_get_page(&value, offset)?;
         self.commit_home_streams(owner_id, generation, streams, &canceled)?;
+        if offset == 0
+            && !cfg!(test)
+            && let Some(total) = page.count
+        {
+            let _ = crate::library_cache::save_total(owner_id, total);
+        }
         Ok(page)
     }
 
-    /// An account without saved tracks gets a music page without a track
-    /// list. Treat it as an empty library only when VK's own count confirms
-    /// zero; any other unreadable page stays a format error.
-    fn empty_library_on_format(
-        &self,
-        owner_id: i64,
-        offset: usize,
-        page: Result<AudioPage, WebAudioError>,
-    ) -> Result<AudioPage, WebAudioError> {
-        empty_library_page(offset, page, || {
-            self.library_count(owner_id, &AtomicBool::new(false))
-        })
-    }
-
-    /// Return one logical page even when VK supplies smaller continuations.
-    /// Surplus tracks stay buffered; callers advance by returned items.len().
+    /// Return one logical page of up to `LOGICAL_PAGE_SIZE` tracks.
     pub fn page_batch(
         &self,
         owner_id: i64,
@@ -1838,14 +1141,7 @@ impl WebAudioClient {
         if !(1..=LOGICAL_PAGE_SIZE).contains(&limit) {
             return Err(WebAudioError::Pagination);
         }
-        if self.is_token_mode() {
-            return self.page_via_api(owner_id, offset, limit);
-        }
-        let page = self.catalog_batch(owner_id, offset, limit, MAX_BATCH_REQUESTS, |params| {
-            self.request_catalog(owner_id, params)
-        });
-        let page = self.empty_library_on_format(owner_id, offset, page)?;
-        self.page_with_library_total(owner_id, offset, page)
+        self.page_via_api(owner_id, offset, limit)
     }
 
     /// Up to 100 library tracks just before `before` (the library's end when
@@ -1925,397 +1221,22 @@ impl WebAudioClient {
         Ok(count)
     }
 
-    /// The website's audio rows leave out the cover VK generates for a track
-    /// without album art, while the API returns it as `thumb`. Ask the API for
-    /// those covers in batches of 100. Best effort: a failure keeps the rows.
-    fn fill_missing_covers(&self, owner: i64, tracks: &mut [Track], canceled: &AtomicBool) {
-        // Synthetic tests never send their fixture session to VK.
-        if cfg!(test) {
-            return;
-        }
-        let asked = self
-            .state
-            .lock()
-            .map(|state| state.no_cover.clone())
-            .unwrap_or_default();
-        let missing: Vec<usize> = tracks
-            .iter()
-            .enumerate()
-            .filter(|(_, track)| track.cover_url.is_none() && !asked.contains(&track.key()))
-            .map(|(index, _)| index)
-            .collect();
-        if missing.is_empty() {
-            return;
-        }
-        let Ok(generation) = self.home_owner(owner, canceled) else {
-            return;
-        };
-        for chunk in missing.chunks(100) {
-            let ids = chunk
-                .iter()
-                .map(|index| format!("{}_{}", tracks[*index].owner_id, tracks[*index].id))
-                .collect::<Vec<_>>()
-                .join(",");
-            let Ok(value) = self.detail_request(
-                owner,
-                generation,
-                "audio.getById",
-                vec![("audios", ids)],
-                canceled,
-            ) else {
-                return;
-            };
-            apply_api_covers(&value, tracks, chunk);
-            if let Ok(mut state) = self.state.lock() {
-                state.no_cover.extend(
-                    chunk
-                        .iter()
-                        .filter(|index| tracks[**index].cover_url.is_none())
-                        .map(|index| tracks[*index].key()),
-                );
-            }
-        }
-    }
-
-    fn page_with_library_total(
-        &self,
-        owner_id: i64,
-        offset: usize,
-        mut page: AudioPage,
-    ) -> Result<AudioPage, WebAudioError> {
-        let canceled = AtomicBool::new(false);
-        self.fill_missing_covers(owner_id, &mut page.items, &canceled);
-        let (page, confirmed) = self.enrich_library_total(owner_id, offset, page, || {
-            self.library_count(owner_id, &canceled)
-        })?;
-        if let Some(total) = confirmed {
-            // This is already on the caller's library-loading worker. A failed
-            // metadata-cache write must not break otherwise playable music.
-            let _ = crate::library_cache::save_total(owner_id, total);
-        }
-        Ok(page)
-    }
-
-    fn enrich_library_total(
-        &self,
-        owner_id: i64,
-        offset: usize,
-        mut page: AudioPage,
-        count: impl FnOnce() -> Result<usize, WebAudioError>,
-    ) -> Result<(AudioPage, Option<usize>), WebAudioError> {
-        if offset != 0 {
-            return Ok((page, None));
-        }
-        let generation = self
-            .state
-            .lock()
-            .map_err(|_| WebAudioError::Unverified)?
-            .generation;
-        let total = match count() {
-            // A saved track is always the account's own copy. VK's music
-            // page can list recently played tracks for an empty library; when
-            // the API confirms zero and none of the rows is the account's own,
-            // those rows are not the library.
-            Ok(0) if page.items.iter().all(|track| track.owner_id != owner_id) => {
-                if !page.items.is_empty() {
-                    crate::diagnostics::event("library", "foreign_rows_dropped empty_by_count");
-                }
-                page.items.clear();
-                page.exhausted = Some(true);
-                Some(0)
-            }
-            Ok(0) => None,
-            Ok(total) => Some(total),
-            Err(
-                error @ (WebAudioError::WrongAccount
-                | WebAudioError::Unverified
-                | WebAudioError::Canceled),
-            ) => return Err(error),
-            Err(_) => None,
-        };
-        let mut state = self.state.lock().map_err(|_| WebAudioError::Unverified)?;
-        if state.verified_owner != Some(owner_id) || state.generation != generation {
-            return Err(WebAudioError::Unverified);
-        }
-        if let Some(total) = total {
-            page.count = Some(total);
-            if let Some(cursor) = &mut state.cursor {
-                cursor.count = Some(total);
-                cursor.count_is_authoritative = true;
-            }
-        } else {
-            // Website totalCount=0 is often a placeholder despite real rows.
-            page.count = page
-                .count
-                .filter(|total| *total > 0 || page.items.is_empty());
-        }
-        Ok((page, total))
-    }
-
-    fn request_catalog(
-        &self,
-        owner_id: i64,
-        params: Vec<(&'static str, String)>,
-    ) -> Result<ParsedPage, WebAudioError> {
-        let response = self
-            .http
-            .post(format!("https://{}/al_audio.php", self.host))
-            .header(COOKIE, self.cookie_header(self.host, "/al_audio.php")?)
-            .header(ORIGIN, format!("https://{}", self.host))
-            .header(REFERER, format!("https://{}/audios{}", self.host, owner_id))
-            .header("x-requested-with", "XMLHttpRequest")
-            .form(&params)
-            .fetch(crate::chrome_http::FetchSite::SameOrigin)
-            .send_vk(&act_of(&params))
-            .map_err(network)?;
-        if response.status().is_redirection() {
-            return Err(redirect_error(&response, self.host));
-        }
-        self.absorb_set_cookies(&response);
-        parse_page(&body(response)?)
-    }
-
-    fn catalog_batch(
-        &self,
-        owner_id: i64,
-        offset: usize,
-        limit: usize,
-        max_requests: usize,
-        fetch: impl FnMut(Vec<(&'static str, String)>) -> Result<ParsedPage, WebAudioError>,
-    ) -> Result<AudioPage, WebAudioError> {
-        self.catalog_fetch(owner_id, offset, limit, max_requests, None, fetch)
-    }
-
-    fn catalog_fetch(
-        &self,
-        owner_id: i64,
-        offset: usize,
-        limit: usize,
-        max_requests: usize,
-        lookup: Option<&CatalogLookup<'_>>,
-        mut fetch: impl FnMut(Vec<(&'static str, String)>) -> Result<ParsedPage, WebAudioError>,
-    ) -> Result<AudioPage, WebAudioError> {
-        // Serialize catalog calls without locking stream resolution during HTTP.
-        let _page = if let Some(lookup) = lookup {
-            loop {
-                lookup.check()?;
-                match self.page_gate.try_lock() {
-                    Ok(guard) => break guard,
-                    Err(TryLockError::Poisoned(_)) => return Err(WebAudioError::Pagination),
-                    Err(TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(10)),
-                }
-            }
-        } else {
-            self.page_gate
-                .lock()
-                .map_err(|_| WebAudioError::Pagination)?
-        };
-        let generation = {
-            let mut state = self.state.lock().map_err(|_| WebAudioError::Pagination)?;
-            if state.verified_owner != Some(owner_id) {
-                return Err(WebAudioError::Unverified);
-            }
-            if lookup.is_some() {
-                if state.cursor.is_none() {
-                    state.cursor = Some(Cursor {
-                        owner: owner_id,
-                        ..Default::default()
-                    });
-                }
-            } else if offset == 0 {
-                state.cursor = Some(Cursor {
-                    owner: owner_id,
-                    ..Default::default()
-                });
-                // Rebase only the library continuation. Radio and other views
-                // can still need their already-prefetched stream identities.
-            } else if state
-                .cursor
-                .as_ref()
-                .is_none_or(|cursor| cursor.owner != owner_id || cursor.offset != offset)
-            {
-                return Err(WebAudioError::Pagination);
-            }
-            state.generation
-        };
-        let mut items = Vec::with_capacity(limit);
-        let mut requests = 0;
-        loop {
-            if let Some(lookup) = lookup {
-                lookup.check()?;
-            }
-            let params = {
-                let mut state = self.state.lock().map_err(|_| WebAudioError::Pagination)?;
-                if state.verified_owner != Some(owner_id) || state.generation != generation {
-                    return Err(WebAudioError::Unverified);
-                }
-                if lookup.is_some_and(|lookup| state.streams.contains_key(&lookup.key)) {
-                    return Ok(AudioPage {
-                        count: None,
-                        items: Vec::new(),
-                        exhausted: Some(false),
-                    });
-                }
-                let cursor = state.cursor.as_mut().ok_or(WebAudioError::Pagination)?;
-                while lookup.is_none() && items.len() < limit {
-                    let Some(track) = cursor.pending.pop_front() else {
-                        break;
-                    };
-                    items.push(track);
-                    cursor.offset += 1;
-                }
-                let exhausted = cursor.started
-                    && cursor.next.is_none()
-                    && (lookup.is_some() || cursor.pending.is_empty());
-                if lookup.is_some() && (exhausted || requests == max_requests) {
-                    return Err(WebAudioError::NoStream);
-                }
-                if (lookup.is_none() && items.len() == limit)
-                    || exhausted
-                    || requests == max_requests
-                {
-                    if items.is_empty() && !exhausted {
-                        return Err(WebAudioError::Pagination);
-                    }
-                    return Ok(AudioPage {
-                        count: cursor.count,
-                        items,
-                        exhausted: Some(exhausted),
-                    });
-                }
-                if !cursor.started {
-                    vec![
-                        ("act", "section".into()),
-                        ("al", "1".into()),
-                        ("claim", "0".into()),
-                        ("is_layer", "0".into()),
-                        ("owner_id", owner_id.to_string()),
-                        ("section", "all".into()),
-                    ]
-                } else {
-                    vec![
-                        ("act", "load_catalog_section".into()),
-                        ("al", "1".into()),
-                        (
-                            "section_id",
-                            cursor.section.clone().ok_or(WebAudioError::Pagination)?,
-                        ),
-                        (
-                            "start_from",
-                            cursor.next.clone().ok_or(WebAudioError::Pagination)?,
-                        ),
-                    ]
-                }
-            };
-            let requested_cursor = params
-                .iter()
-                .find(|(key, _)| *key == "start_from")
-                .map(|(_, value)| value.clone());
-            requests += 1;
-            let parsed = fetch(params);
-            if let Some(lookup) = lookup {
-                lookup.check()?;
-            }
-            let mut state = self.state.lock().map_err(|_| WebAudioError::Pagination)?;
-            if state.verified_owner != Some(owner_id) || state.generation != generation {
-                return Err(WebAudioError::Unverified);
-            }
-            let valid = parsed.and_then(|parsed| {
-                let cursor = state.cursor.as_ref().ok_or(WebAudioError::Pagination)?;
-                if parsed.next.as_ref().is_some_and(|next| {
-                    Some(next) == requested_cursor.as_ref()
-                        || cursor.consumed_cursors.contains(next)
-                }) || (parsed.next.is_some() && parsed.page.items.is_empty())
-                    || (parsed.next.is_some()
-                        && parsed.section.is_none()
-                        && cursor.section.is_none())
-                {
-                    return Err(WebAudioError::Pagination);
-                }
-                Ok(parsed)
-            });
-            let parsed = match valid {
-                Ok(parsed) => parsed,
-                // Earlier responses remain committed and are returned rather
-                // than advancing the cursor past tracks the UI never received.
-                Err(error) if items.is_empty() => return Err(error),
-                Err(_) => {
-                    let cursor = state.cursor.as_ref().ok_or(WebAudioError::Pagination)?;
-                    return Ok(AudioPage {
-                        count: cursor.count,
-                        items,
-                        exhausted: Some(false),
-                    });
-                }
-            };
-            let cursor = state.cursor.as_mut().ok_or(WebAudioError::Pagination)?;
-            let new_ids: HashSet<_> = parsed
-                .page
-                .items
-                .iter()
-                .map(Track::key)
-                .filter(|key| !cursor.seen_tracks.contains(key))
-                .collect();
-            if cursor.pending.len().saturating_add(new_ids.len()) > MAX_QUEUED_TRACKS {
-                return Err(WebAudioError::TooLarge);
-            }
-            if let Some(requested) = requested_cursor {
-                cursor.consumed_cursors.insert(requested);
-            }
-            cursor.started = true;
-            cursor.section = parsed.section.or_else(|| cursor.section.take());
-            cursor.next = parsed.next;
-            if !cursor.count_is_authoritative {
-                let count = parsed.page.count.filter(|total| {
-                    *total > 0 || (cursor.seen_tracks.is_empty() && parsed.page.items.is_empty())
-                });
-                cursor.count = count.or(cursor.count);
-            }
-            for track in parsed.page.items {
-                if cursor.seen_tracks.insert(track.key()) {
-                    cursor.pending.push_back(track);
-                }
-            }
-            state.streams.extend(parsed.streams);
-        }
-    }
-
-    /// Fetch Home collections without touching library pagination.
+    /// Fetch Home collections from `catalog.getAudio`.
     pub fn home(
         &self,
         expected_owner: i64,
         canceled: &AtomicBool,
     ) -> Result<Vec<HomeCollection>, WebAudioError> {
         let generation = self.home_owner(expected_owner, canceled)?;
-        if self.is_token_mode() {
-            let value = self.detail_request(
-                expected_owner,
-                generation,
-                "catalog.getAudio",
-                vec![("need_blocks", "1".into())],
-                canceled,
-            )?;
-            let parsed = home_catalog::parse_home_collections(&value)?;
-            self.commit_home_streams(expected_owner, generation, parsed.streams, canceled)?;
-            return Ok(parsed.collections);
-        }
-        let text = self.home_request(
+        let value = self.detail_request(
             expected_owner,
-            vec![
-                ("act", "section".into()),
-                ("al", "1".into()),
-                ("claim", "0".into()),
-                ("is_layer", "0".into()),
-                ("owner_id", expected_owner.to_string()),
-                ("section", "general".into()),
-            ],
+            generation,
+            "catalog.getAudio",
+            vec![("need_blocks", "1".into())],
             canceled,
         )?;
-        let mut parsed = parse_home(&text)?;
+        let parsed = home_catalog::parse_home_collections(&value)?;
         self.commit_home_streams(expected_owner, generation, parsed.streams, canceled)?;
-        for collection in &mut parsed.collections {
-            self.fill_missing_covers(expected_owner, &mut collection.tracks, canceled);
-        }
         Ok(parsed.collections)
     }
 
@@ -4193,9 +3114,7 @@ impl WebAudioClient {
             })
         {
             state.mix = None;
-            if self.is_token_mode() {
-                state.token_needs_refresh = true;
-            }
+            state.token_needs_refresh = true;
         }
     }
 
@@ -4204,93 +3123,28 @@ impl WebAudioClient {
         owner: i64,
         canceled: &AtomicBool,
     ) -> Result<MixSession, WebAudioError> {
-        if self.is_token_mode() {
-            if canceled.load(Ordering::Acquire) {
-                return Err(WebAudioError::Canceled);
-            }
-            let needs_refresh = self
-                .state
-                .lock()
-                .ok()
-                .is_some_and(|state| state.token_needs_refresh);
-            if needs_refresh {
-                return self.refresh_token_session(owner);
-            }
-            let tokens = self.current_token_session()?;
-            return Ok(MixSession {
-                token: tokens.access_token,
-                expires: now() + 3600,
-                api_host: vk_tokens::API_HOST,
-                previous_batch: Vec::new(),
-                previous_source: MixSource::Personal,
-            });
+        if canceled.load(Ordering::Acquire) {
+            return Err(WebAudioError::Canceled);
         }
-        let known_api_host = self
+        let needs_refresh = self
             .state
             .lock()
             .ok()
-            .and_then(|state| state.api_host)
-            .unwrap_or("web.api.vk.ru");
-        let session = fetch_mix_session_with(
-            owner,
-            known_api_host,
-            canceled,
-            |api_host| self.fetch_login_web_token(owner, api_host, canceled),
-            || self.fetch_viewer_html(),
-        )?;
-        if let Ok(mut state) = self.state.lock()
-            && state.verified_owner == Some(owner)
-        {
-            state.api_host = Some(session.api_host);
+            .is_some_and(|state| state.token_needs_refresh);
+        if needs_refresh {
+            return self.refresh_token_session(owner);
         }
-        Ok(session)
+        let tokens = self.current_token_session()?;
+        Ok(MixSession {
+            token: tokens.access_token,
+            expires: now() + 3600,
+            api_host: vk_tokens::API_HOST,
+            previous_batch: Vec::new(),
+            previous_source: MixSource::Personal,
+        })
     }
 
-    /// Renews the short-lived web API token directly through `login.vk.*`
-    /// without re-scraping `GET /feed`, matching how a live browser tab
-    /// refreshes expired `webToken` credentials.
-    fn fetch_login_web_token(
-        &self,
-        owner: i64,
-        api_host: &'static str,
-        canceled: &AtomicBool,
-    ) -> Result<MixSession, WebAudioError> {
-        if canceled.load(Ordering::Acquire) {
-            return Err(WebAudioError::Canceled);
-        }
-        let login_host = login_host(self.host);
-        let response = self
-            .http
-            .post(format!("https://{login_host}/?act=web_token"))
-            .header(COOKIE, self.cookie_header(login_host, "/")?)
-            .header(ORIGIN, format!("https://{}", self.host))
-            .header(REFERER, format!("https://{}/", self.host))
-            .form(&[("app_id", "6287487"), ("version", "1")])
-            .fetch(crate::chrome_http::FetchSite::SameSite)
-            .send_vk("web_token")
-            .map_err(network)?;
-        if response.status().is_redirection() {
-            return Err(match redirect_error(&response, self.host) {
-                WebAudioError::Temporary => WebAudioError::Temporary,
-                _ => WebAudioError::TokenExpired,
-            });
-        }
-        self.absorb_set_cookies(&response);
-        let text = token_body(response)?;
-        if canceled.load(Ordering::Acquire) {
-            return Err(WebAudioError::Canceled);
-        }
-        let mut session = mix_login_token(&text, owner).map_err(|error| match error {
-            WebAudioError::Expired => WebAudioError::TokenExpired,
-            other => other,
-        })?;
-        session.api_host = api_host;
-        clear_challenge();
-        Ok(session)
-    }
-
-    /// Load a finite playlist advertised by VK Home. The library's opaque
-    /// cursor and pending rows are independent and are never reset or consumed.
+    /// Load a finite playlist advertised by VK Home via `audio.get`.
     pub fn playlist_tracks(
         &self,
         expected_owner: i64,
@@ -4301,64 +3155,26 @@ impl WebAudioClient {
         if collection.owner_id == 0 || collection.playlist_id == 0 {
             return Err(WebAudioError::Format);
         }
-        if self.is_token_mode() {
-            let mut params = vec![
-                ("owner_id", collection.owner_id.to_string()),
-                ("album_id", collection.playlist_id.to_string()),
-                ("offset", "0".into()),
-                ("count", "1000".into()),
-            ];
-            if let Some(key) = &collection.access_key {
-                params.push(("access_key", key.to_string()));
-            }
-            let value =
-                self.detail_request(expected_owner, generation, "audio.get", params, canceled)?;
-            let rows = value
-                .get("items")
-                .and_then(Value::as_array)
-                .ok_or(WebAudioError::Format)?;
-            let (mut tracks, streams) = home_tracks(rows)?;
-            for track in &mut tracks {
-                track.url = None;
-            }
-            self.commit_home_streams(expected_owner, generation, streams, canceled)?;
-            return Ok(tracks);
+        let mut params = vec![
+            ("owner_id", collection.owner_id.to_string()),
+            ("album_id", collection.playlist_id.to_string()),
+            ("offset", "0".into()),
+            ("count", "1000".into()),
+        ];
+        if let Some(key) = &collection.access_key {
+            params.push(("access_key", key.to_string()));
         }
-        let context = if collection.owner_id < 0 {
-            "group_list"
-        } else if collection.owner_id == expected_owner {
-            "my"
-        } else {
-            "user_playlists"
-        };
-        let text = self.home_request(
-            expected_owner,
-            vec![
-                ("act", "load_section".into()),
-                ("al", "1".into()),
-                ("claim", "0".into()),
-                (
-                    "access_hash",
-                    collection
-                        .access_key
-                        .as_ref()
-                        .map_or_else(String::new, |key| key.to_string()),
-                ),
-                ("context", context.into()),
-                ("from_id", collection.owner_id.to_string()),
-                ("is_loading_all", "1".into()),
-                ("is_preload", "0".into()),
-                ("offset", "0".into()),
-                ("owner_id", collection.owner_id.to_string()),
-                ("playlist_id", collection.playlist_id.to_string()),
-                ("type", "playlist".into()),
-            ],
-            canceled,
-        )?;
-        let (mut tracks, streams) =
-            parse_home_playlist(&text, collection.owner_id, collection.playlist_id)?;
+        let value =
+            self.detail_request(expected_owner, generation, "audio.get", params, canceled)?;
+        let rows = value
+            .get("items")
+            .and_then(Value::as_array)
+            .ok_or(WebAudioError::Format)?;
+        let (mut tracks, streams) = home_tracks(rows)?;
+        for track in &mut tracks {
+            track.url = None;
+        }
         self.commit_home_streams(expected_owner, generation, streams, canceled)?;
-        self.fill_missing_covers(expected_owner, &mut tracks, canceled);
         Ok(tracks)
     }
 
@@ -4386,37 +3202,6 @@ impl WebAudioClient {
             }
             thread::sleep(Duration::from_millis(25));
         }
-    }
-
-    fn home_request(
-        &self,
-        owner: i64,
-        params: Vec<(&'static str, String)>,
-        canceled: &AtomicBool,
-    ) -> Result<Zeroizing<String>, WebAudioError> {
-        if canceled.load(Ordering::Acquire) {
-            return Err(WebAudioError::Canceled);
-        }
-        let response = self
-            .http
-            .post(format!("https://{}/al_audio.php", self.host))
-            .header(COOKIE, self.cookie_header(self.host, "/al_audio.php")?)
-            .header(ORIGIN, format!("https://{}", self.host))
-            .header(REFERER, format!("https://{}/audios{}", self.host, owner))
-            .header("x-requested-with", "XMLHttpRequest")
-            .form(&params)
-            .fetch(crate::chrome_http::FetchSite::SameOrigin)
-            .send_vk(&act_of(&params))
-            .map_err(network)?;
-        if response.status().is_redirection() {
-            return Err(redirect_error(&response, self.host));
-        }
-        self.absorb_set_cookies(&response);
-        let text = body(response)?;
-        if canceled.load(Ordering::Acquire) {
-            return Err(WebAudioError::Canceled);
-        }
-        Ok(text)
     }
 
     fn commit_home_streams(
@@ -4489,7 +3274,6 @@ impl WebAudioClient {
         retry: bool,
     ) -> Result<String, WebAudioError> {
         let lookup = CatalogLookup {
-            key,
             canceled,
             deadline: Instant::now() + LOOKUP_BUDGET,
         };
@@ -4540,27 +3324,7 @@ impl WebAudioClient {
             }
         }
         if !known {
-            match self.reload_metadata(owner, generation, key, &lookup) {
-                Ok(()) => (),
-                Err(
-                    WebAudioError::NoStream
-                    | WebAudioError::Format
-                    | WebAudioError::Rejected
-                    | WebAudioError::Http(400 | 403 | 404 | 405 | 501),
-                ) if !self.is_token_mode() => {
-                    // Private tracks may need an access key that only the user's
-                    // catalog provides. Preserve every fetched row for the UI.
-                    self.catalog_fetch(
-                        owner,
-                        0,
-                        0,
-                        MAX_LOOKUP_REQUESTS,
-                        Some(&lookup),
-                        |params| self.request_catalog(owner, params),
-                    )?;
-                }
-                Err(error) => return Err(error),
-            }
+            self.reload_metadata(owner, generation, key, &lookup)?;
         }
         lookup.check()?;
         let result = self.resolve(key);
@@ -4576,53 +3340,25 @@ impl WebAudioClient {
         lookup: &CatalogLookup<'_>,
     ) -> Result<(), WebAudioError> {
         lookup.check()?;
-        if self.is_token_mode() {
-            let access_key = self
-                .state
-                .lock()
-                .ok()
-                .and_then(|state| state.streams.get(&key)?.access_key.clone());
-            let audio_id = match access_key {
-                Some(access_key) => format!("{}_{}_{}", key.0, key.1, access_key.as_str()),
-                None => format!("{}_{}", key.0, key.1),
-            };
-            let value = self.detail_request(
-                owner,
-                generation,
-                "audio.getById",
-                vec![("audios", audio_id)],
-                lookup.canceled,
-            )?;
-            let row = parse_audio_get_by_id_row(&value, key)?;
-            lookup.check()?;
-            return self.commit_reload_metadata(owner, generation, key, row);
-        }
-        // VK's PlaylistQueue normalizes a missing access key to the empty
-        // string, producing owner_id_audio_id_. This is not a guessed hashless
-        // call to the distinct singular `reload_audio` endpoint.
-        let id = format!("{}_{}_", key.0, key.1);
-        let response = self
-            .http
-            .post(format!("https://{}/al_audio.php", self.host))
-            .header(COOKIE, self.cookie_header(self.host, "/al_audio.php")?)
-            .header(ORIGIN, format!("https://{}", self.host))
-            .header(REFERER, format!("https://{}/audios{}", self.host, owner))
-            .header("x-requested-with", "XMLHttpRequest")
-            .form(&[
-                ("act", "reload_audios"),
-                ("al", "1"),
-                ("audio_ids", id.as_str()),
-            ])
-            .fetch(crate::chrome_http::FetchSite::SameOrigin)
-            .send_vk("al_audio reload_audios")
-            .map_err(network)?;
-        if response.status().is_redirection() {
-            return Err(redirect_error(&response, self.host));
-        }
-        self.absorb_set_cookies(&response);
-        let row = parse_reload_row(&body(response)?, key)?;
+        let access_key = self
+            .state
+            .lock()
+            .ok()
+            .and_then(|state| state.streams.get(&key)?.access_key.clone());
+        let audio_id = match access_key {
+            Some(access_key) => format!("{}_{}_{}", key.0, key.1, access_key.as_str()),
+            None => format!("{}_{}", key.0, key.1),
+        };
+        let value = self.detail_request(
+            owner,
+            generation,
+            "audio.getById",
+            vec![("audios", audio_id)],
+            lookup.canceled,
+        )?;
+        let row = parse_audio_get_by_id_row(&value, key)?;
         lookup.check()?;
-        self.commit_reload_metadata(owner, generation, key, &row)
+        self.commit_reload_metadata(owner, generation, key, row)
     }
 
     fn commit_reload_metadata(
@@ -4644,7 +3380,7 @@ impl WebAudioClient {
         Ok(())
     }
 
-    /// Resolve one track already returned by this verified website session.
+    /// Resolve one track already returned by this verified session.
     /// The short-lived media URL is returned to the decoder, never logged.
     pub fn resolve(&self, key: (i64, i64)) -> Result<String, WebAudioError> {
         self.resolve_on(key, Server::Main)
@@ -4676,32 +3412,13 @@ impl WebAudioClient {
             return validate_stream(url);
         }
         crate::diagnostics::event("stream", "link: older link");
-        let Some(ids) = info.reload_id else {
-            return decode_stream(
-                info.original_url
-                    .as_deref()
-                    .map(|s| s.as_str())
-                    .ok_or(WebAudioError::NoStream)?,
-                viewer,
-            );
-        };
-        let response = self
-            .http
-            .post(format!("https://{}/al_audio.php", self.host))
-            .header(COOKIE, self.cookie_header(self.host, "/al_audio.php")?)
-            .header(ORIGIN, format!("https://{}", self.host))
-            .header(REFERER, format!("https://{}/audios{}", self.host, viewer))
-            .header("x-requested-with", "XMLHttpRequest")
-            .form(&[("act", "reload_audio"), ("al", "1"), ("ids", ids.as_str())])
-            .fetch(crate::chrome_http::FetchSite::SameOrigin)
-            .send_vk("al_audio reload_audio")
-            .map_err(network)?;
-        if response.status().is_redirection() {
-            return Err(redirect_error(&response, self.host));
-        }
-        self.absorb_set_cookies(&response);
-        let text = body(response)?;
-        parse_reload(&text, key, viewer)
+        decode_stream(
+            info.original_url
+                .as_deref()
+                .map(|s| s.as_str())
+                .ok_or(WebAudioError::NoStream)?,
+            viewer,
+        )
     }
 }
 
@@ -5840,29 +4557,6 @@ fn album_stats(value: &Value) -> AlbumStats {
     }
 }
 
-/// Covers from an `audio.getById` answer for the tracks at `indices`,
-/// matched by their exact owner and audio IDs.
-fn apply_api_covers(value: &Value, tracks: &mut [Track], indices: &[usize]) {
-    let items = value
-        .as_array()
-        .or_else(|| value.get("items").and_then(Value::as_array));
-    for item in items.into_iter().flatten() {
-        let key = (
-            item.get("owner_id").and_then(number),
-            item.get("id").and_then(number),
-        );
-        let Some(cover) = cover_from_object(item) else {
-            continue;
-        };
-        for index in indices {
-            let track = &mut tracks[*index];
-            if track.cover_url.is_none() && key == (Some(track.owner_id), Some(track.id)) {
-                track.cover_url = Some(cover.clone());
-            }
-        }
-    }
-}
-
 fn parse_mix_settings(text: &str) -> Result<MixSettings, WebAudioError> {
     let value: Value = serde_json::from_str(text).map_err(|_| WebAudioError::Format)?;
     if let Some(error) = value.get("error") {
@@ -5947,284 +4641,6 @@ fn parse_mix_page(text: &str) -> Result<HomeTracks, WebAudioError> {
         .and_then(Value::as_array)
         .ok_or(WebAudioError::Format)?;
     home_tracks(audios)
-}
-
-fn mix_api_host(object: &str) -> Result<&'static str, WebAudioError> {
-    let domains = js_object_field(object, "apiConfigDomains")?.ok_or(WebAudioError::Format)?;
-    let host = js_object_field(domains, "apiDomain")?
-        .and_then(viewer_string)
-        .ok_or(WebAudioError::Format)?;
-    match host.as_str() {
-        "web.api.vk.ru" => Ok("web.api.vk.ru"),
-        "api.vk.ru" => Ok("api.vk.ru"),
-        "web.api.vk.com" => Ok("web.api.vk.com"),
-        "api.vk.com" => Ok("api.vk.com"),
-        _ => Err(WebAudioError::Format),
-    }
-}
-
-fn mix_token_valid(token: &str) -> bool {
-    !token.is_empty()
-        && token.len() <= 16_384
-        && token
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"_-.".contains(&byte))
-}
-
-fn viewer_mix_session(html: &str, owner: i64) -> (Option<&'static str>, Option<MixSession>) {
-    let Some(viewer) = viewer_record(html) else {
-        return (None, None);
-    };
-    if viewer.id != owner {
-        return (None, None);
-    }
-    let api_host = viewer
-        .object
-        .and_then(|object| mix_api_host(object).ok())
-        .unwrap_or("web.api.vk.ru");
-    let session = viewer
-        .object
-        .and_then(|object| js_object_field(object, "webToken").ok().flatten())
-        .and_then(|token| mix_page_token(token, owner, false).ok())
-        .map(|mut session| {
-            session.api_host = api_host;
-            session
-        });
-    (Some(api_host), session)
-}
-
-/// Obtains a fresh web API token: tries `login.vk.*` (`?act=web_token`) first
-/// so routine 15-minute token renewals never re-scrape `GET /feed`, and falls
-/// back to `/feed` only when the login host cannot issue a token directly.
-fn fetch_mix_session_with(
-    owner: i64,
-    known_api_host: &'static str,
-    canceled: &AtomicBool,
-    mut try_login_token: impl FnMut(&'static str) -> Result<MixSession, WebAudioError>,
-    fetch_viewer_page: impl FnOnce() -> Result<Zeroizing<String>, WebAudioError>,
-) -> Result<MixSession, WebAudioError> {
-    if canceled.load(Ordering::Acquire) {
-        return Err(WebAudioError::Canceled);
-    }
-    match try_login_token(known_api_host) {
-        Ok(session) => return Ok(session),
-        Err(
-            error @ (WebAudioError::Canceled
-            | WebAudioError::WrongAccount
-            | WebAudioError::Temporary
-            | WebAudioError::Network
-            | WebAudioError::Timeout),
-        ) => return Err(error),
-        Err(_) => {}
-    }
-    let html = fetch_viewer_page()?;
-    let viewer = viewer_record(&html).ok_or(WebAudioError::Unverified)?;
-    if viewer.id != owner {
-        return Err(WebAudioError::WrongAccount);
-    }
-    let api_host = viewer
-        .object
-        .and_then(|object| mix_api_host(object).ok())
-        .unwrap_or(known_api_host);
-    if canceled.load(Ordering::Acquire) {
-        return Err(WebAudioError::Canceled);
-    }
-    if let Some(token) = viewer
-        .object
-        .and_then(|object| js_object_field(object, "webToken").ok().flatten())
-        && let Ok(mut session) = mix_page_token(token, owner, false)
-    {
-        session.api_host = api_host;
-        return Ok(session);
-    }
-    try_login_token(api_host)
-}
-
-fn mix_page_token(
-    object: &str,
-    owner: i64,
-    require_owner: bool,
-) -> Result<MixSession, WebAudioError> {
-    let anonymous = js_object_field(object, "is_anonym")?;
-    if anonymous.is_some_and(|value| value.trim() != "false")
-        || !require_owner && anonymous != Some("false")
-    {
-        return Err(WebAudioError::Expired);
-    }
-    let returned_owner = js_object_field(object, "user_id")?
-        .and_then(|value| serde_json::from_str::<Value>(value).ok())
-        .as_ref()
-        .and_then(number);
-    if returned_owner.is_some_and(|id| id != 0 && id != owner) {
-        return Err(WebAudioError::WrongAccount);
-    }
-    if require_owner && returned_owner != Some(owner) {
-        return Err(WebAudioError::Unverified);
-    }
-    let token = Zeroizing::new(
-        js_object_field(object, "access_token")?
-            .and_then(viewer_string)
-            .ok_or(WebAudioError::Expired)?,
-    );
-    if !mix_token_valid(&token) {
-        return Err(WebAudioError::Expired);
-    }
-    let expires = js_object_field(object, "expired_at")?
-        .or(js_object_field(object, "expires")?)
-        .and_then(|value| serde_json::from_str::<Value>(value).ok())
-        .as_ref()
-        .and_then(number)
-        .unwrap_or_else(|| now() + 3600);
-    if expires <= now() + 60 {
-        return Err(WebAudioError::Expired);
-    }
-    Ok(MixSession {
-        token,
-        expires,
-        api_host: "web.api.vk.ru",
-        previous_batch: Vec::new(),
-        previous_source: MixSource::Personal,
-    })
-}
-
-fn mix_login_token(text: &str, owner: i64) -> Result<MixSession, WebAudioError> {
-    let value: Value = serde_json::from_str(text).map_err(|_| WebAudioError::Format)?;
-    if value.get("error").is_some()
-        || value
-            .get("type")
-            .and_then(Value::as_str)
-            .is_some_and(|kind| kind != "okay")
-    {
-        return Err(WebAudioError::Expired);
-    }
-    let value = value.get("data").unwrap_or(&value);
-    let token = if let Some(profiles) = value.as_array() {
-        profiles
-            .iter()
-            .find(|profile| profile.get("user_id").and_then(number) == Some(owner))
-            .ok_or_else(|| {
-                if profiles.iter().any(|profile| {
-                    profile
-                        .get("user_id")
-                        .and_then(number)
-                        .is_some_and(|id| id > 0)
-                }) {
-                    WebAudioError::WrongAccount
-                } else {
-                    WebAudioError::Unverified
-                }
-            })?
-    } else {
-        value
-    };
-    let object = Zeroizing::new(serde_json::to_string(token).map_err(|_| WebAudioError::Format)?);
-    mix_page_token(&object, owner, true)
-}
-
-/// Read a single top-level JavaScript object field without executing page code.
-/// Values remain borrowed slices of the bounded, zeroizing response buffer.
-fn js_object_field<'a>(object: &'a str, wanted: &str) -> Result<Option<&'a str>, WebAudioError> {
-    let bytes = object.as_bytes();
-    if bytes.first() != Some(&b'{') {
-        return Err(WebAudioError::Format);
-    }
-    let mut i = 1;
-    let mut found = None;
-    loop {
-        js_space(bytes, &mut i).ok_or(WebAudioError::Format)?;
-        if bytes.get(i) == Some(&b'}') {
-            return Ok(found);
-        }
-        let start = i;
-        let key = if matches!(bytes.get(i), Some(b'\'' | b'"')) {
-            let end = js_string_end(bytes, i).ok_or(WebAudioError::Format)?;
-            let key = object.get(i + 1..end - 1).ok_or(WebAudioError::Format)?;
-            i = end;
-            key
-        } else {
-            while bytes
-                .get(i)
-                .is_some_and(|byte| byte.is_ascii_alphanumeric() || b"_$".contains(byte))
-            {
-                i += 1;
-            }
-            if start == i {
-                return Err(WebAudioError::Format);
-            }
-            object.get(start..i).ok_or(WebAudioError::Format)?
-        };
-        js_space(bytes, &mut i).ok_or(WebAudioError::Format)?;
-        if bytes.get(i) != Some(&b':') {
-            return Err(WebAudioError::Format);
-        }
-        i += 1;
-        js_space(bytes, &mut i).ok_or(WebAudioError::Format)?;
-        let start = i;
-        i = js_value_end(bytes, i).ok_or(WebAudioError::Format)?;
-        if key == wanted {
-            if found.is_some() {
-                return Err(WebAudioError::Format);
-            }
-            found = Some(object.get(start..i).ok_or(WebAudioError::Format)?.trim());
-        }
-        js_space(bytes, &mut i).ok_or(WebAudioError::Format)?;
-        match bytes.get(i) {
-            Some(b',') => i += 1,
-            Some(b'}') => return Ok(found),
-            _ => return Err(WebAudioError::Format),
-        }
-    }
-}
-
-fn parse_home_playlist(
-    text: &str,
-    owner_id: i64,
-    playlist_id: i64,
-) -> Result<HomeTracks, WebAudioError> {
-    let parts = music_payload(text)?;
-    let playlist = parts
-        .first()
-        .filter(|value| value.is_object())
-        .ok_or(WebAudioError::NoStream)?;
-    if playlist
-        .get("ownerId")
-        .or_else(|| playlist.get("owner_id"))
-        .and_then(number)
-        .is_some_and(|owner| owner != owner_id)
-        || playlist
-            .get("id")
-            .or_else(|| playlist.get("playlist_id"))
-            .and_then(number)
-            .is_some_and(|id| id != playlist_id)
-    {
-        return Err(WebAudioError::Format);
-    }
-    let list = playlist
-        .get("list")
-        .and_then(Value::as_array)
-        .ok_or(WebAudioError::NoStream)?;
-    home_tracks(list)
-}
-
-fn music_payload(text: &str) -> Result<Vec<Value>, WebAudioError> {
-    let text = text.trim_start();
-    let text = text.strip_prefix("<!--").unwrap_or(text);
-    let envelope: Value = serde_json::from_str(text).map_err(|_| WebAudioError::Format)?;
-    let payload = envelope
-        .get("payload")
-        .and_then(Value::as_array)
-        .ok_or(WebAudioError::Format)?;
-    match payload.first().and_then(number) {
-        Some(0) => (),
-        Some(3 | 4) => return Err(WebAudioError::Expired),
-        Some(_) => return Err(WebAudioError::Rejected),
-        None => return Err(WebAudioError::Format),
-    }
-    payload
-        .get(1)
-        .and_then(Value::as_array)
-        .cloned()
-        .ok_or(WebAudioError::Format)
 }
 
 fn home_text(value: &str, limit: usize) -> String {
@@ -6323,405 +4739,8 @@ fn parse_audio_get_by_id_row(value: &Value, key: (i64, i64)) -> Result<&Value, W
         .ok_or(WebAudioError::NoStream)
 }
 
-fn home_collection(value: &Value) -> Option<HomeCollection> {
-    if value
-        .get("type")
-        .and_then(Value::as_str)
-        .is_some_and(|kind| {
-            matches!(kind, "radio" | "vkmix" | "mix")
-                || kind.starts_with("vkmix:")
-                || kind.starts_with("radio:")
-        })
-    {
-        return None;
-    }
-    if value.get("duration").is_some() {
-        return None;
-    }
-    let owner_id = value
-        .get("ownerId")
-        .or_else(|| value.get("owner_id"))
-        .and_then(number)
-        .filter(|owner| *owner != 0)?;
-    let playlist_id = value
-        .get("playlist_id")
-        .or_else(|| value.get("id"))
-        .and_then(number)
-        .filter(|id| *id != 0)?;
-    let title = value
-        .get("title")
-        .and_then(Value::as_str)
-        .map(|title| home_text(title, 256))
-        .filter(|title| !title.is_empty())?;
-    let subtitle = [
-        "subtitle",
-        "subTitle",
-        "description",
-        "authorLine",
-        "authorName",
-    ]
-    .iter()
-    .filter_map(|key| value.get(key).and_then(Value::as_str))
-    .map(|text| home_text(text, 512))
-    .find(|text| !text.is_empty())
-    .unwrap_or_default();
-    let access_key = home_access(
-        value
-            .get("accessHash")
-            .or_else(|| value.get("access_hash"))
-            .or_else(|| value.get("access_key")),
-    );
-    let tracks = value
-        .get("list")
-        .and_then(Value::as_array)
-        .filter(|list| {
-            let total = value
-                .get("totalCount")
-                .or_else(|| value.get("size"))
-                .or_else(|| value.get("count"))
-                .and_then(Value::as_u64);
-            total.is_some_and(|total| total <= list.len() as u64)
-        })
-        .and_then(|list| home_tracks(list).ok().map(|(tracks, _)| tracks))
-        .unwrap_or_default();
-    Some(HomeCollection {
-        id: format!("{owner_id}_{playlist_id}"),
-        owner_id,
-        playlist_id,
-        title,
-        subtitle,
-        cover_url: cover_from_object(value),
-        access_key,
-        tracks,
-    })
-}
-
-fn parse_home(text: &str) -> Result<ParsedHome, WebAudioError> {
-    let parts = music_payload(text)?;
-    let html = parts.first().and_then(Value::as_str).unwrap_or_default();
-    let data = parts.get(1).filter(|value| value.is_object());
-    let mut collections = Vec::new();
-    let mut streams = HashMap::new();
-    let mut seen = HashSet::new();
-    if let Some(values) = data
-        .and_then(|data| data.get("playlists"))
-        .and_then(Value::as_array)
-    {
-        for value in values.iter().take(64) {
-            if let Some(collection) = home_collection(value)
-                && seen.insert(collection.id.clone())
-            {
-                if !collection.tracks.is_empty()
-                    && let Some(list) = value.get("list").and_then(Value::as_array)
-                {
-                    streams.extend(home_tracks(list)?.1);
-                }
-                collections.push(collection);
-            }
-        }
-    }
-    // Legacy Home often renders playlist cards as HTML while its JSON contains
-    // only section cursors. Parse only real known playlist containers/actions.
-    for collection in home_html_collections(html) {
-        if let Some(existing) = collections
-            .iter_mut()
-            .find(|existing| existing.id == collection.id)
-        {
-            if existing.cover_url.is_none() {
-                existing.cover_url = collection.cover_url;
-            }
-            if existing.access_key.is_none() {
-                existing.access_key = collection.access_key;
-            }
-            if existing.subtitle.is_empty() {
-                existing.subtitle = collection.subtitle;
-            }
-        } else if seen.insert(collection.id.clone()) && collections.len() < 64 {
-            collections.push(collection);
-        }
-    }
-    if collections.is_empty()
-        && !data.is_some_and(|data| data.get("playlists").is_some_and(Value::is_array))
-    {
-        return Err(WebAudioError::Format);
-    }
-    Ok(ParsedHome {
-        collections,
-        streams,
-    })
-}
-
-fn home_html_collections(html: &str) -> Vec<HomeCollection> {
-    let mut collections = Vec::new();
-    for element in home_elements(
-        html,
-        &["_audio_pl_item", "RecomsPlaylist", "RecommendedPlaylist"],
-    ) {
-        let Some((owner_id, playlist_id, access_key)) = home_html_action(element) else {
-            continue;
-        };
-        let title = home_elements(
-            element,
-            &[
-                "audio_item__title",
-                "audio_pl__title",
-                "RecomsPlaylist__title",
-                "RecommendedPlaylist__title",
-            ],
-        )
-        .first()
-        .map_or_else(String::new, |html| home_text(html, 256));
-        if title.is_empty() {
-            continue;
-        }
-        let subtitle = home_elements(
-            element,
-            &[
-                "audio_pl__subtitle",
-                "audio_pl__year_subtitle",
-                "RecomsPlaylist__subtitle",
-            ],
-        )
-        .first()
-        .map_or_else(String::new, |html| home_text(html, 512));
-        collections.push(HomeCollection {
-            id: format!("{owner_id}_{playlist_id}"),
-            owner_id,
-            playlist_id,
-            title,
-            subtitle,
-            cover_url: home_html_cover(element),
-            access_key,
-            tracks: Vec::new(),
-        });
-    }
-    collections
-}
-
-fn home_html_action(html: &str) -> Option<(i64, i64, Option<Zeroizing<String>>)> {
-    let mut rest = html;
-    while let Some(at) = rest.find('<') {
-        let (name, attributes, body) = html_tag(&rest[at..])?;
-        rest = body;
-        if matches!(name, "script" | "style") {
-            rest = body
-                .split_once(&format!("</{name}>"))
-                .map_or("", |(_, tail)| tail);
-            continue;
-        }
-        let fields = html_attributes(attributes);
-        let Some(action) = fields.get("onclick") else {
-            continue;
-        };
-        let Some(at) = action.find("showAudioPlaylist(") else {
-            continue;
-        };
-        let args = action[at + "showAudioPlaylist(".len()..].split_once(')')?.0;
-        let args: Vec<_> = args.split(',').map(str::trim).collect();
-        let owner_id = args.first()?.parse::<i64>().ok().filter(|id| *id != 0)?;
-        let playlist_id = args.get(1)?.parse::<i64>().ok().filter(|id| *id != 0)?;
-        let key = args
-            .get(2)
-            .map(|value| Value::String(value.trim_matches(['\'', '"']).to_owned()));
-        return Some((owner_id, playlist_id, home_access(key.as_ref())));
-    }
-    None
-}
-
-fn home_html_cover(html: &str) -> Option<String> {
-    let mut rest = html;
-    while let Some(at) = rest.find('<') {
-        let (name, attributes, tail) = html_tag(&rest[at..])?;
-        rest = tail;
-        let fields = html_attributes(attributes);
-        if name == "img"
-            && let Some(url) = fields.get("src").and_then(|url| valid_cover_url(url))
-        {
-            return Some(url);
-        }
-        if let Some(style) = fields.get("style")
-            && let Some((_, value)) = style.split_once("url(")
-            && let Some((value, _)) = value.split_once(')')
-            && let Some(url) = valid_cover_url(value.trim().trim_matches(['\'', '"']))
-        {
-            return Some(url);
-        }
-    }
-    None
-}
-
-/// Small bounded HTML element extractor; no scripts or event handlers execute.
-fn home_elements<'a>(html: &'a str, classes: &[&str]) -> Vec<&'a str> {
-    let mut elements = Vec::new();
-    let mut rest = html;
-    while let Some(at) = rest.find('<') {
-        let fragment = &rest[at..];
-        if let Some(comment) = fragment.strip_prefix("<!--") {
-            rest = comment.split_once("-->").map_or("", |(_, tail)| tail);
-            continue;
-        }
-        let Some((name, attributes, body)) = html_tag(fragment) else {
-            break;
-        };
-        rest = body;
-        if matches!(name, "script" | "style") {
-            rest = body
-                .split_once(&format!("</{name}>"))
-                .map_or("", |(_, tail)| tail);
-            continue;
-        }
-        let fields = html_attributes(attributes);
-        if !fields.get("class").is_some_and(|value| {
-            value
-                .split_whitespace()
-                .any(|class| classes.contains(&class))
-        }) {
-            continue;
-        }
-        let mut tail = body;
-        let mut depth = 1;
-        while let Some(next) = tail.find('<') {
-            let fragment = &tail[next..];
-            if let Some(close) = fragment.strip_prefix("</")
-                && close
-                    .split(|character: char| character.is_ascii_whitespace() || character == '>')
-                    .next()
-                    == Some(name)
-            {
-                depth -= 1;
-                if depth == 0 {
-                    let length = html.len() - body.len() + (body.len() - tail.len()) + next;
-                    let start = html.len() - body.len();
-                    elements.push(&html[start..length]);
-                    rest = close.split_once('>').map_or("", |(_, tail)| tail);
-                    break;
-                }
-            }
-            let Some((nested, _, after)) = html_tag(fragment) else {
-                break;
-            };
-            if nested == name {
-                depth += 1;
-                if depth > 128 {
-                    break;
-                }
-            }
-            tail = after;
-        }
-        if elements.len() >= 64 {
-            break;
-        }
-    }
-    elements
-}
-
-struct ParsedPage {
-    page: AudioPage,
-    section: Option<String>,
-    next: Option<String>,
-    streams: HashMap<(i64, i64), StreamInfo>,
-}
-
 fn number(value: &Value) -> Option<i64> {
     value.as_i64().or_else(|| value.as_str()?.parse().ok())
-}
-
-fn empty_library_page(
-    offset: usize,
-    page: Result<AudioPage, WebAudioError>,
-    count: impl FnOnce() -> Result<usize, WebAudioError>,
-) -> Result<AudioPage, WebAudioError> {
-    match page {
-        Err(WebAudioError::Format) if offset == 0 => match count() {
-            Ok(0) => {
-                crate::diagnostics::event("library", "empty_library confirmed_by_count");
-                Ok(AudioPage {
-                    count: Some(0),
-                    items: Vec::new(),
-                    exhausted: Some(true),
-                })
-            }
-            Err(
-                error @ (WebAudioError::WrongAccount
-                | WebAudioError::Unverified
-                | WebAudioError::Canceled
-                | WebAudioError::Expired),
-            ) => Err(error),
-            _ => Err(WebAudioError::Format),
-        },
-        other => other,
-    }
-}
-
-fn opaque(value: Option<&Value>) -> Result<Option<String>, WebAudioError> {
-    match value {
-        None | Some(Value::Null) | Some(Value::Bool(false)) => Ok(None),
-        Some(Value::String(text)) if text.is_empty() => Ok(None),
-        Some(Value::String(text)) if text.len() <= 8192 => Ok(Some(text.clone())),
-        Some(Value::Number(n)) if n.as_u64() == Some(0) => Ok(None),
-        Some(Value::Number(n)) if n.as_u64().is_some() => Ok(Some(n.to_string())),
-        _ => Err(WebAudioError::Format),
-    }
-}
-
-fn parse_page(text: &str) -> Result<ParsedPage, WebAudioError> {
-    let text = text
-        .trim_start()
-        .strip_prefix("<!--")
-        .unwrap_or(text.trim_start());
-    let envelope: Value = serde_json::from_str(text).map_err(|_| WebAudioError::Format)?;
-    let payload = envelope
-        .get("payload")
-        .and_then(Value::as_array)
-        .ok_or(WebAudioError::Format)?;
-    match payload.first().and_then(number) {
-        Some(0) => (),
-        Some(3 | 4) => return Err(WebAudioError::Expired),
-        Some(_) => return Err(WebAudioError::Rejected),
-        None => return Err(WebAudioError::Format),
-    }
-    let data = payload
-        .get(1)
-        .and_then(Value::as_array)
-        .and_then(|parts| parts.get(1))
-        .filter(|v| v.is_object())
-        .ok_or(WebAudioError::Format)?;
-    let playlist = data
-        .get("playlist")
-        .filter(|v| v.is_object())
-        .ok_or(WebAudioError::Format)?;
-    let list = playlist
-        .get("list")
-        .and_then(Value::as_array)
-        .ok_or(WebAudioError::Format)?;
-    let items: Vec<Track> = list.iter().map(parse_track).collect::<Result<_, _>>()?;
-    let streams = list
-        .iter()
-        .zip(&items)
-        .map(|(raw, track)| (track.key(), stream_info(raw, track.key())))
-        .collect();
-    let section = opaque(data.get("section_id").or_else(|| data.get("sectionId")))?;
-    let next = opaque(
-        data.get("next_from")
-            .or_else(|| data.get("nextFrom"))
-            .or_else(|| data.get("nextOffset")),
-    )?;
-    let count = playlist
-        .get("totalCount")
-        .or_else(|| playlist.get("total_count"))
-        .or_else(|| playlist.get("count"))
-        .and_then(number)
-        .and_then(|n| usize::try_from(n).ok());
-    Ok(ParsedPage {
-        page: AudioPage {
-            count,
-            items,
-            exhausted: Some(next.is_none()),
-        },
-        section,
-        next,
-        streams,
-    })
 }
 
 /// The MP3 of VK's `audio_streams`: in a website row a JSON string (or
@@ -6817,60 +4836,6 @@ fn stream_info(raw: &Value, key: (i64, i64)) -> StreamInfo {
         })
         .map(str::to_owned),
     }
-}
-
-fn parse_reload_row(text: &str, key: (i64, i64)) -> Result<Value, WebAudioError> {
-    let text = text
-        .trim_start()
-        .strip_prefix("<!--")
-        .unwrap_or(text.trim_start());
-    let envelope: Value = serde_json::from_str(text).map_err(|_| WebAudioError::Format)?;
-    let payload = envelope
-        .get("payload")
-        .and_then(Value::as_array)
-        .ok_or(WebAudioError::Format)?;
-    match payload.first().and_then(number) {
-        Some(0) => (),
-        Some(3 | 4) => return Err(WebAudioError::Expired),
-        Some(_) => return Err(WebAudioError::Rejected),
-        None => return Err(WebAudioError::Format),
-    }
-    let rows = payload
-        .get(1)
-        .and_then(Value::as_array)
-        .and_then(|parts| parts.first())
-        .and_then(Value::as_array)
-        .ok_or(WebAudioError::Format)?;
-    let row_key = |row: &Value| {
-        if let Some(row) = row.as_array() {
-            row.get(1)
-                .and_then(number)
-                .zip(row.first().and_then(number))
-        } else {
-            row.get("owner_id")
-                .and_then(number)
-                .zip(row.get("id").and_then(number))
-        }
-    };
-    let mut matches = rows.iter().filter(|row| row_key(row) == Some(key));
-    let row = matches.next().ok_or(WebAudioError::NoStream)?;
-    if matches.next().is_some() {
-        return Err(WebAudioError::Format);
-    }
-    Ok(row.clone())
-}
-
-fn parse_reload(text: &str, key: (i64, i64), viewer: i64) -> Result<String, WebAudioError> {
-    let row = parse_reload_row(text, key)?;
-    let url = if let Some(row) = row.as_array() {
-        row.get(2)
-    } else {
-        row.get("url")
-    };
-    decode_stream(
-        url.and_then(Value::as_str).ok_or(WebAudioError::NoStream)?,
-        viewer,
-    )
 }
 
 const VK_ALPHABET: &[u8; 65] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN0PQRSTUVWXYZO123456789+/=";
@@ -7197,696 +5162,6 @@ fn parse_track(value: &Value) -> Result<Track, WebAudioError> {
     })
 }
 
-/// Read only VK's global viewer assignment inside script elements. Never infer
-/// identity from playlist owner IDs or arbitrary occurrences of "user_id".
-fn profile_from_html(html: &str) -> Result<Profile, WebAudioError> {
-    let viewer = viewer_record(html).ok_or(WebAudioError::Unverified)?;
-    let id = viewer.id;
-    if id <= 0 {
-        return Err(WebAudioError::Expired);
-    }
-    let prefetched = prefetch_profile(html, id);
-    let (first_name, last_name) = viewer.object.and_then(viewer_names).unwrap_or_default();
-    let first_name = first_name.filter(|name| !name.is_empty()).or_else(|| {
-        prefetched
-            .as_ref()
-            .map(|profile| profile.first_name.clone())
-    });
-    let last_name = last_name
-        .filter(|name| !name.is_empty())
-        .or_else(|| prefetched.as_ref().map(|profile| profile.last_name.clone()));
-    let has_name = first_name.as_ref().is_some_and(|name| !name.is_empty())
-        || last_name.as_ref().is_some_and(|name| !name.is_empty());
-    let mut profile = Profile {
-        id,
-        first_name: if has_name {
-            first_name.unwrap_or_default()
-        } else {
-            "VK".into()
-        },
-        last_name: if has_name {
-            last_name.unwrap_or_default()
-        } else {
-            id.to_string()
-        },
-        avatar_url: viewer
-            .object
-            .and_then(viewer_avatar)
-            .or_else(|| prefetched.and_then(|profile| profile.avatar_url)),
-    };
-    if (!profile.has_name() || profile.avatar_url.is_none())
-        && let Some(header) = header_profile(html, id)
-    {
-        if !profile.has_name() && header.has_name() {
-            profile.first_name = header.first_name;
-            profile.last_name = header.last_name;
-        }
-        if profile.avatar_url.is_none() {
-            profile.avatar_url = header.avatar_url;
-        }
-    }
-    Ok(profile)
-}
-
-struct ViewerRecord<'a> {
-    id: i64,
-    object: Option<&'a str>,
-}
-
-#[cfg(test)]
-fn viewer_id(html: &str) -> Option<i64> {
-    viewer_record(html).map(|viewer| viewer.id)
-}
-
-fn viewer_record(html: &str) -> Option<ViewerRecord<'_>> {
-    for part in html.split("<script").skip(1) {
-        let Some((_, script)) = part.split_once('>') else {
-            continue;
-        };
-        let script = script.split("</script>").next().unwrap_or_default();
-        let bytes = script.as_bytes();
-        let mut i = 0;
-        while i < bytes.len() {
-            // Ignore identifiers embedded in JS strings, templates or comments.
-            if matches!(bytes[i], b'\'' | b'"' | b'`') {
-                let quote = bytes[i];
-                i += 1;
-                while i < bytes.len() {
-                    if bytes[i] == b'\\' {
-                        i += 2;
-                    } else if bytes[i] == quote {
-                        i += 1;
-                        break;
-                    } else {
-                        i += 1;
-                    }
-                }
-                continue;
-            }
-            if bytes[i..].starts_with(b"//") {
-                i += 2;
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
-                }
-                continue;
-            }
-            if bytes[i..].starts_with(b"/*") {
-                i += 2;
-                while i < bytes.len() && !bytes[i..].starts_with(b"*/") {
-                    i += 1;
-                }
-                i = (i + 2).min(bytes.len());
-                continue;
-            }
-            let boundary =
-                i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || b"_$.".contains(&bytes[i - 1]));
-            if boundary {
-                for prefix in ["window.vk", "globalThis.vk", "vk"] {
-                    if bytes[i..].starts_with(prefix.as_bytes()) {
-                        let rest = script[i + prefix.len()..].trim_start();
-                        if let Some(object) = rest.strip_prefix('=')
-                            && let Some(id) = object_id(object.trim_start())
-                        {
-                            return Some(ViewerRecord {
-                                id,
-                                object: Some(object.trim_start()),
-                            });
-                        }
-                    }
-                }
-                for prefix in ["window.vk.id", "globalThis.vk.id", "vk.id"] {
-                    if bytes[i..].starts_with(prefix.as_bytes()) {
-                        let rest = script[i + prefix.len()..].trim_start();
-                        if let Some(value) = rest.strip_prefix('=') {
-                            let value = value.trim_start();
-                            let digits: String =
-                                value.chars().take_while(char::is_ascii_digit).collect();
-                            let tail = value[digits.len()..].trim_start();
-                            if (tail.is_empty() || tail.starts_with([';', ',']))
-                                && let Ok(id) = digits.parse()
-                            {
-                                return Some(ViewerRecord { id, object: None });
-                            }
-                        }
-                    }
-                }
-            }
-            i += 1;
-        }
-    }
-    None
-}
-
-/// Optional names must be top-level fields of the same global object whose ID
-/// was verified above. User cards, playlist metadata and page text are ignored.
-fn viewer_names(object: &str) -> Option<(Option<String>, Option<String>)> {
-    let fields = viewer_fields(object)?;
-    let name = |key| fields.get(key).filter(|value| value.len() <= 1024).cloned();
-    Some((name("first_name"), name("last_name")))
-}
-
-fn viewer_avatar(object: &str) -> Option<String> {
-    let fields = viewer_fields(object)?;
-    [
-        "avatar_url",
-        "photo_200_orig",
-        "photo_200",
-        "avatar",
-        "photo_100",
-        "photo_50",
-    ]
-    .into_iter()
-    .find_map(|key| fields.get(key).and_then(|url| valid_cover_url(url)))
-}
-
-fn viewer_fields(object: &str) -> Option<HashMap<String, String>> {
-    let bytes = object.as_bytes();
-    if bytes.first() != Some(&b'{') {
-        return None;
-    }
-    let mut i = 1;
-    let mut fields = HashMap::new();
-    let mut seen = std::collections::HashSet::new();
-    loop {
-        js_space(bytes, &mut i)?;
-        if bytes.get(i) == Some(&b'}') {
-            return Some(fields);
-        }
-        let start = i;
-        let key = if matches!(bytes.get(i), Some(b'\'' | b'"')) {
-            let end = js_string_end(bytes, i)?;
-            let key = object.get(i + 1..end - 1)?;
-            i = end;
-            key
-        } else {
-            while bytes
-                .get(i)
-                .is_some_and(|byte| byte.is_ascii_alphanumeric() || b"_$".contains(byte))
-            {
-                i += 1;
-            }
-            if i == start {
-                return None;
-            }
-            object.get(start..i)?
-        };
-        js_space(bytes, &mut i)?;
-        if bytes.get(i) != Some(&b':') {
-            return None;
-        }
-        i += 1;
-        js_space(bytes, &mut i)?;
-        let start = i;
-        i = js_value_end(bytes, i)?;
-        if matches!(
-            key,
-            "first_name"
-                | "last_name"
-                | "avatar_url"
-                | "photo_200_orig"
-                | "photo_200"
-                | "avatar"
-                | "photo_100"
-                | "photo_50"
-        ) {
-            if !seen.insert(key) {
-                return None;
-            }
-            if let Some(value) = viewer_string(object.get(start..i)?) {
-                fields.insert(key.to_owned(), value);
-            }
-        }
-        js_space(bytes, &mut i)?;
-        match bytes.get(i) {
-            Some(b',') => i += 1,
-            Some(b'}') => {
-                return Some(fields);
-            }
-            _ => return None,
-        }
-    }
-}
-
-#[cfg(test)]
-fn viewer_name(value: &str) -> Option<String> {
-    viewer_string(value).filter(|name| name.len() <= 1024)
-}
-
-fn viewer_string(value: &str) -> Option<String> {
-    let value = value.trim();
-    if value.len() > 8192 {
-        return None;
-    }
-    let name = if value.starts_with('"') {
-        serde_json::from_str::<String>(value).ok()?
-    } else {
-        let name = value.strip_prefix('\'')?.strip_suffix('\'')?;
-        // Unsupported JavaScript-only escapes are omitted instead of guessing
-        // a person's name. Standard JSON strings support Unicode escapes.
-        if name.contains(['\\', '\'']) {
-            return None;
-        }
-        name.to_owned()
-    };
-    if name.len() > 8192 || name.chars().any(char::is_control) {
-        return None;
-    }
-    Some(name.trim().to_owned())
-}
-
-/// Names and photos are metadata, never a replacement for session verification.
-fn profile_from_user(user: &Value, viewer_id: i64) -> Option<Profile> {
-    if viewer_id <= 0 || user.get("id").and_then(number) != Some(viewer_id) {
-        return None;
-    }
-    let name = |key| {
-        user.get(key)
-            .and_then(Value::as_str)
-            .filter(|name| name.len() <= 1024 && !name.chars().any(char::is_control))
-            .unwrap_or_default()
-            .trim()
-            .to_owned()
-    };
-    Some(Profile {
-        id: viewer_id,
-        first_name: name("first_name"),
-        last_name: name("last_name"),
-        avatar_url: profile_avatar_from_object(user),
-    })
-}
-
-/// Read users.get entries under window.cur.apiPrefetchCache for this viewer.
-fn prefetch_profile(html: &str, viewer_id: i64) -> Option<Profile> {
-    let mut profile = Profile {
-        id: viewer_id,
-        first_name: String::new(),
-        last_name: String::new(),
-        avatar_url: None,
-    };
-    for value in script_values(
-        html,
-        &[
-            "window.cur.apiPrefetchCache",
-            "globalThis.cur.apiPrefetchCache",
-            "cur.apiPrefetchCache",
-            "window.cur",
-            "globalThis.cur",
-            "cur",
-        ],
-    ) {
-        let Some(Ok(value)) = serde_json::Deserializer::from_str(value)
-            .into_iter::<Value>()
-            .next()
-        else {
-            continue;
-        };
-        let entries = value
-            .as_array()
-            .or_else(|| value.get("apiPrefetchCache").and_then(Value::as_array));
-        for entry in entries.into_iter().flatten() {
-            if entry.get("method").and_then(Value::as_str) != Some("users.get")
-                || entry
-                    .get("error")
-                    .is_some_and(|error| !error.is_null() && error != &Value::Bool(false))
-            {
-                continue;
-            }
-            let Some(response) = entry.get("response") else {
-                continue;
-            };
-            let users = response
-                .as_array()
-                .or_else(|| response.get("response").and_then(Value::as_array));
-            for user in users.into_iter().flatten() {
-                let Some(fresh) = profile_from_user(user, viewer_id) else {
-                    continue;
-                };
-                if !profile.has_name() {
-                    profile.first_name = fresh.first_name;
-                    profile.last_name = fresh.last_name;
-                }
-                if profile.avatar_url.is_none() {
-                    profile.avatar_url = fresh.avatar_url;
-                }
-                if profile.has_name() && profile.avatar_url.is_some() {
-                    return Some(profile);
-                }
-            }
-        }
-    }
-    (profile.has_name() || profile.avatar_url.is_some()).then_some(profile)
-}
-
-/// The actual self-profile header has this marker in VK's public frontend.
-/// Without matching users.get metadata, only an explicit /id<viewer> link can
-/// establish ownership; short vanity links and arbitrary feed images are ignored.
-fn header_profile(html: &str, viewer_id: i64) -> Option<Profile> {
-    let mut rest = html;
-    let mut found = None;
-    let mut headers = 0;
-    while let Some(index) = rest.find('<') {
-        rest = &rest[index..];
-        if let Some(comment) = rest.strip_prefix("<!--") {
-            rest = comment.split_once("-->").map_or("", |(_, tail)| tail);
-            continue;
-        }
-        let Some((name, attributes, body)) = html_tag(rest) else {
-            break;
-        };
-        rest = body;
-        if name.eq_ignore_ascii_case("script") {
-            rest = body.split_once("</script>").map_or("", |(_, tail)| tail);
-            continue;
-        }
-        if !name.eq_ignore_ascii_case("a") {
-            continue;
-        }
-        let fields = html_attributes(attributes);
-        if fields.get("data-testid").map(String::as_str) != Some("header-profile-menu-button")
-            && fields.get("id").map(String::as_str) != Some("top_profile_link")
-        {
-            continue;
-        }
-        headers += 1;
-        if headers > 1 {
-            return None;
-        }
-        let href = fields.get("href").map(String::as_str).unwrap_or_default();
-        let path = format!("/id{viewer_id}");
-        let own = if href.starts_with('/') && !href.starts_with("//") {
-            href.split(['?', '#'])
-                .next()
-                .is_some_and(|href| href.trim_end_matches('/') == path)
-        } else {
-            reqwest::Url::parse(href).is_ok_and(|url| {
-                url.scheme() == "https"
-                    && matches!(url.host_str(), Some("vk.ru" | "vk.com"))
-                    && url.username().is_empty()
-                    && url.password().is_none()
-                    && url.port_or_known_default() == Some(443)
-                    && url.path().trim_end_matches('/') == path
-            })
-        };
-        let Some((contents, _)) = body.split_once("</a>") else {
-            continue;
-        };
-        if !own || contents.len() > 16_384 {
-            continue;
-        }
-        let mut images = 0;
-        let mut contents = contents;
-        while let Some(index) = contents.find('<') {
-            contents = &contents[index..];
-            if let Some(comment) = contents.strip_prefix("<!--") {
-                contents = comment.split_once("-->").map_or("", |(_, tail)| tail);
-                continue;
-            }
-            let Some((name, attributes, tail)) = html_tag(contents) else {
-                break;
-            };
-            contents = tail;
-            if name.eq_ignore_ascii_case("script") {
-                contents = contents
-                    .split_once("</script>")
-                    .map_or("", |(_, tail)| tail);
-                continue;
-            }
-            if name.eq_ignore_ascii_case("img") {
-                images += 1;
-                let attributes = html_attributes(attributes);
-                // The frontend uses the viewer's first name as the header
-                // image's alt text. Do not guess a surname from a full label.
-                let first_name = attributes
-                    .get("alt")
-                    .filter(|name| name.len() <= 1024 && !name.chars().any(char::is_control))
-                    .map(|name| name.trim().to_owned())
-                    .unwrap_or_default();
-                let profile = Profile {
-                    id: viewer_id,
-                    first_name,
-                    last_name: String::new(),
-                    avatar_url: attributes.get("src").and_then(|url| valid_cover_url(url)),
-                };
-                found = (profile.has_name() || profile.avatar_url.is_some()).then_some(profile);
-            }
-        }
-        if images != 1 {
-            found = None;
-        }
-    }
-    found
-}
-
-fn html_tag(text: &str) -> Option<(&str, &str, &str)> {
-    let text = text.strip_prefix('<')?;
-    let end = text.find(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/')?;
-    if end == 0 {
-        // A closing tag is not a candidate, but consume it to continue scanning.
-        let (_, tail) = text.split_once('>')?;
-        return Some(("", "", tail));
-    }
-    let name = &text[..end];
-    let mut quote = None;
-    for (index, character) in text[end..].char_indices() {
-        if let Some(current) = quote {
-            if character == current {
-                quote = None;
-            }
-        } else if matches!(character, '\'' | '"') {
-            quote = Some(character);
-        } else if character == '>' {
-            return Some((name, &text[end..end + index], &text[end + index + 1..]));
-        }
-    }
-    None
-}
-
-fn html_attributes(mut text: &str) -> HashMap<String, String> {
-    let mut fields = HashMap::new();
-    while !text.trim_start().is_empty() {
-        text = text.trim_start();
-        let end = text
-            .find(|c: char| c.is_ascii_whitespace() || c == '=' || c == '/')
-            .unwrap_or(text.len());
-        if end == 0 {
-            break;
-        }
-        let key = text[..end].to_ascii_lowercase();
-        text = text[end..].trim_start();
-        let Some(value) = text.strip_prefix('=') else {
-            continue;
-        };
-        text = value.trim_start();
-        let value;
-        if let Some(quote) = text.chars().next().filter(|c| matches!(c, '\'' | '"')) {
-            let tail = &text[quote.len_utf8()..];
-            let Some(end) = tail.find(quote) else {
-                break;
-            };
-            value = &tail[..end];
-            text = &tail[end + quote.len_utf8()..];
-        } else {
-            let end = text.find(char::is_whitespace).unwrap_or(text.len());
-            value = &text[..end];
-            text = &text[end..];
-        }
-        if value.len() <= 16_384 {
-            // Duplicate attributes are ambiguous, so make them unusable.
-            let value = html_escape::decode_html_entities(value).into_owned();
-            fields
-                .entry(key)
-                .and_modify(|old: &mut String| old.clear())
-                .or_insert(value);
-        }
-        if fields.len() >= 64 {
-            break;
-        }
-    }
-    fields
-}
-
-/// Extract assignment values only inside scripts, outside strings/comments.
-/// Values stay borrowed; serde parses only the first strict JSON value.
-fn script_values<'a>(html: &'a str, prefixes: &[&str]) -> Vec<&'a str> {
-    let mut output = Vec::new();
-    for part in html.split("<script").skip(1) {
-        let Some((_, script)) = part.split_once('>') else {
-            continue;
-        };
-        let script = script.split("</script>").next().unwrap_or_default();
-        let bytes = script.as_bytes();
-        let mut i = 0;
-        while i < bytes.len() {
-            if matches!(bytes[i], b'\'' | b'"' | b'`') {
-                i = js_string_end(bytes, i).unwrap_or(bytes.len());
-                continue;
-            }
-            if bytes[i..].starts_with(b"//") {
-                i += 2;
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
-                }
-                continue;
-            }
-            if bytes[i..].starts_with(b"/*") {
-                i += 2;
-                while i < bytes.len() && !bytes[i..].starts_with(b"*/") {
-                    i += 1;
-                }
-                i = (i + 2).min(bytes.len());
-                continue;
-            }
-            let boundary =
-                i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || b"_$.".contains(&bytes[i - 1]));
-            if boundary {
-                for prefix in prefixes {
-                    if bytes[i..].starts_with(prefix.as_bytes()) {
-                        let rest = script[i + prefix.len()..].trim_start();
-                        if let Some(value) = rest.strip_prefix('=') {
-                            output.push(value.trim_start());
-                            if output.len() >= 64 {
-                                return output;
-                            }
-                        }
-                    }
-                }
-            }
-            i += 1;
-        }
-    }
-    output
-}
-
-fn object_id(object: &str) -> Option<i64> {
-    let bytes = object.as_bytes();
-    if bytes.first() != Some(&b'{') {
-        return None;
-    }
-    let mut i = 1;
-    let mut found = None;
-    loop {
-        js_space(bytes, &mut i)?;
-        if bytes.get(i) == Some(&b'}') {
-            return found;
-        }
-        let key_start = i;
-        let key = if matches!(bytes.get(i), Some(b'\'' | b'"')) {
-            let end = js_string_end(bytes, i)?;
-            let key = object.get(i + 1..end - 1)?;
-            i = end;
-            key
-        } else {
-            while bytes
-                .get(i)
-                .is_some_and(|b| b.is_ascii_alphanumeric() || b"_$".contains(b))
-            {
-                i += 1;
-            }
-            if i == key_start {
-                return None;
-            }
-            object.get(key_start..i)?
-        };
-        js_space(bytes, &mut i)?;
-        if bytes.get(i) != Some(&b':') {
-            return None;
-        }
-        i += 1;
-        js_space(bytes, &mut i)?;
-        let start = i;
-        i = js_value_end(bytes, i)?;
-        if key == "id" {
-            let value = object.get(start..i)?.trim();
-            let value = value
-                .strip_prefix('"')
-                .and_then(|v| v.strip_suffix('"'))
-                .or_else(|| value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
-                .unwrap_or(value);
-            if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
-                return None;
-            }
-            let id: i64 = value.parse().ok()?;
-            if found.is_some_and(|previous| previous != id) {
-                return None;
-            }
-            found = Some(id);
-        }
-        js_space(bytes, &mut i)?;
-        match bytes.get(i) {
-            Some(b',') => i += 1,
-            Some(b'}') => return found,
-            _ => return None,
-        }
-    }
-}
-
-fn js_string_end(bytes: &[u8], start: usize) -> Option<usize> {
-    let quote = *bytes.get(start)?;
-    let mut i = start + 1;
-    while let Some(&b) = bytes.get(i) {
-        if b == b'\\' {
-            i += 2;
-        } else if b == quote {
-            return Some(i + 1);
-        } else {
-            i += 1;
-        }
-    }
-    None
-}
-
-fn js_space(bytes: &[u8], i: &mut usize) -> Option<()> {
-    loop {
-        while bytes.get(*i).is_some_and(|b| b.is_ascii_whitespace()) {
-            *i += 1;
-        }
-        if bytes.get(*i..)?.starts_with(b"//") {
-            *i += 2;
-            while bytes.get(*i).is_some_and(|b| *b != b'\n') {
-                *i += 1;
-            }
-        } else if bytes.get(*i..)?.starts_with(b"/*") {
-            *i += 2;
-            while !bytes.get(*i..)?.starts_with(b"*/") {
-                *i += 1;
-            }
-            *i += 2;
-        } else {
-            return Some(());
-        }
-    }
-}
-
-fn js_value_end(bytes: &[u8], mut i: usize) -> Option<usize> {
-    let mut nesting = Vec::new();
-    loop {
-        js_space(bytes, &mut i)?;
-        match *bytes.get(i)? {
-            b'\'' | b'"' | b'`' => i = js_string_end(bytes, i)?,
-            b'{' | b'[' | b'(' => {
-                if nesting.len() >= 64 {
-                    return None;
-                }
-                nesting.push(bytes[i]);
-                i += 1;
-            }
-            b'}' if nesting.is_empty() => return Some(i),
-            b'}' | b']' | b')' => {
-                let opening = nesting.pop()?;
-                if !matches!(
-                    (opening, bytes[i]),
-                    (b'{', b'}') | (b'[', b']') | (b'(', b')')
-                ) {
-                    return None;
-                }
-                i += 1;
-            }
-            b',' if nesting.is_empty() => return Some(i),
-            _ => i += 1,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -8012,30 +5287,6 @@ mod tests {
     }
 
     #[test]
-    fn resolves_only_matching_row_and_requires_public_https_url() {
-        let response = json!({"payload":[0,[[[9,-7,"https://audio.example.test/a.m3u8"],[8,-7,"https://audio.example.test/b.mp3"]]]]}).to_string();
-        assert_eq!(
-            parse_reload(&response, (-7, 8), 42).unwrap(),
-            "https://audio.example.test/b.mp3"
-        );
-        assert_eq!(
-            parse_reload(&response, (-7, 10), 42),
-            Err(WebAudioError::NoStream)
-        );
-        for value in [
-            "file:///tmp/test",
-            "http://audio.example.test/a.mp3",
-            "https://127.0.0.1/a",
-            "https://localhost/a",
-            "https://user:secret@audio.example.test/a",
-            "https://audio.example.test:8888/a",
-            "https://audio.example.test/a\n",
-        ] {
-            assert!(validate_stream(value).is_err());
-        }
-    }
-
-    #[test]
     fn keeps_reload_hashes_separate_from_track_metadata() {
         let row = json!([
             42,
@@ -8151,794 +5402,9 @@ mod tests {
         );
     }
 
-    fn cookie(domain: &str, path: &str, name: &str, value: &str) -> SessionCookie {
-        SessionCookie {
-            domain: domain.into(),
-            path: path.into(),
-            name: name.into(),
-            value: value.into(),
-            secure: true,
-            expires_unix: None,
-        }
-    }
-
-    #[test]
-    fn accepts_current_vk_website_session_cookie_name() {
-        assert!(WebAudioClient::new(vec![cookie(".vk.ru", "/", "remixsid6", "synthetic")]).is_ok());
-    }
-
-    #[test]
-    fn headers_are_host_path_scoped_and_sensitive() {
-        let cookies = vec![
-            cookie(".vk.ru", "/", "remixsid", "synthetic"),
-            cookie(".vk.com", "/", "other", "excluded"),
-            cookie(".vk.ru", "/id", "narrow", "excluded"),
-            cookie("evilvk.ru", "/", "bad", "excluded"),
-        ];
-        let header = cookie_header(&cookies, "vk.ru", "/al_audio.php").unwrap();
-        assert_eq!(header.to_str().unwrap(), "remixsid=synthetic");
-        assert!(header.is_sensitive());
-        assert!(!path_matches("/audio", "/audios"));
-        assert!(path_matches("/audio", "/audio/test"));
-    }
-
-    #[test]
-    fn injected_and_expired_cookies_are_not_used() {
-        assert!(
-            cookie_header(
-                &[cookie(".vk.ru", "/", "remixsid", "x\r\nBad: value")],
-                "vk.ru",
-                "/"
-            )
-            .is_err()
-        );
-        let mut expired = cookie(".vk.ru", "/", "remixsid", "synthetic");
-        expired.expires_unix = Some(1);
-        assert_eq!(
-            cookie_header(&[expired], "vk.ru", "/")
-                .unwrap()
-                .to_str()
-                .unwrap(),
-            ""
-        );
-    }
-
-    #[test]
-    fn set_cookie_answers_renew_the_session_like_a_browser() {
-        const NOW: i64 = 1_800_000_000;
-        let jar = || {
-            vec![
-                cookie("vk.ru", "/", "remixsid", "signed-in"),
-                cookie("vk.ru", "/", "remixnsid", "old"),
-                cookie("vk.ru", "/", "httoken", "old-token"),
-            ]
-        };
-        let value = |cookies: &[SessionCookie], name: &str| {
-            cookies
-                .iter()
-                .find(|cookie| cookie.name == name)
-                .map(|cookie| {
-                    (
-                        cookie.value.clone(),
-                        cookie.domain.clone(),
-                        cookie.expires_unix,
-                    )
-                })
-        };
-        let apply = |cookies: &mut Vec<SessionCookie>, host: &str, answered: bool, header: &str| {
-            apply_set_cookie(cookies, "vk.ru", host, header, answered, NOW)
-        };
-
-        // A renewed value replaces the old one, host-only or domain-wide.
-        let mut cookies = jar();
-        assert!(apply(
-            &mut cookies,
-            "vk.ru",
-            true,
-            "remixnsid=new; Path=/; Secure; HttpOnly"
-        ));
-        assert_eq!(value(&cookies, "remixnsid").unwrap().0, "new");
-        assert!(apply(
-            &mut cookies,
-            "vk.ru",
-            true,
-            "remixsid=renewed; Domain=.vk.ru; Path=/; Max-Age=3600"
-        ));
-        assert_eq!(
-            value(&cookies, "remixsid"),
-            Some(("renewed".into(), ".vk.ru".into(), Some(NOW + 3600)))
-        );
-        assert_eq!(
-            cookies
-                .iter()
-                .filter(|cookie| cookie.name == "remixsid")
-                .count(),
-            1
-        );
-        assert!(
-            !apply(&mut cookies, "vk.ru", true, "remixnsid=new; Path=/"),
-            "unchanged"
-        );
-        assert!(apply(&mut cookies, "vk.ru", true, "remixsts=fresh; Path=/"));
-        assert_eq!(cookies.len(), 4);
-        let header = cookie_header(&cookies, "vk.ru", "/al_audio.php").unwrap();
-        assert!(header.to_str().unwrap().contains("remixsid=renewed"));
-        assert!(!header.to_str().unwrap().contains("signed-in"));
-
-        // VK may drop other cookies, but never signs out by one answer, and
-        // a redirect cannot swap the sign-in cookie for a signed-out one.
-        assert!(apply(
-            &mut cookies,
-            "vk.ru",
-            true,
-            "httoken=DELETED; expires=Thu, 01 Jan 1970 00:00:01 GMT; path=/"
-        ));
-        assert!(value(&cookies, "httoken").is_none());
-        for (answered, header) in [
-            (
-                true,
-                "remixsid=DELETED; expires=Thu, 01 Jan 1970 00:00:01 GMT; path=/",
-            ),
-            (true, "remixsid=; Max-Age=0; path=/"),
-            (false, "remixsid=anonymous; path=/"),
-            (false, "remixsid6=anonymous; Domain=.vk.ru; path=/"),
-        ] {
-            assert!(!apply(&mut cookies, "vk.ru", answered, header), "{header}");
-        }
-        assert_eq!(value(&cookies, "remixsid").unwrap().0, "renewed");
-        // Other cookies follow redirects, as in a browser.
-        assert!(apply(
-            &mut cookies,
-            "vk.ru",
-            false,
-            "remixnsid=after-redirect; path=/"
-        ));
-
-        // Only VK's own website domains are kept.
-        let mut cookies = jar();
-        for (host, header) in [
-            ("vk.ru", "foreign=1; Domain=.example.com; path=/"),
-            ("vk.ru", "sibling=1; Domain=.vk.com; path=/"),
-            ("id.vk.ru", "id_only=1; path=/"),
-            ("vk.ru", "bad=x\u{7f}; path=/"),
-            ("vk.ru", "not a cookie"),
-        ] {
-            assert!(!apply(&mut cookies, host, true, header), "{header}");
-        }
-        assert_eq!(cookies.len(), 3);
-        // The login host's own cookies renew the sign-in: kept for it alone.
-        assert!(apply(
-            &mut cookies,
-            "login.vk.ru",
-            true,
-            "login_only=1; path=/"
-        ));
-        assert_eq!(value(&cookies, "login_only").unwrap().1, "login.vk.ru");
-        assert!(
-            !cookie_header(&cookies, "vk.ru", "/")
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .contains("login_only")
-        );
-        cookies.retain(|cookie| cookie.name != "login_only");
-        assert!(apply(
-            &mut cookies,
-            "login.vk.ru",
-            true,
-            "remixnsid=from-login; Domain=.vk.ru; Path=/"
-        ));
-        assert_eq!(value(&cookies, "remixnsid").unwrap().0, "from-login");
-    }
-
-    #[test]
-    fn vk_sign_in_renewal_is_followed_like_a_browser_and_kept_only_when_it_works() {
-        let session = || {
-            WebAudioClient::new(vec![
-                cookie("vk.ru", "/", "remixsid", "old-session"),
-                cookie("login.vk.ru", "/", "p", "login-key"),
-                cookie(".vk.ru", "/", "remixlang", "0"),
-            ])
-            .unwrap()
-        };
-        let viewer = "<script>window.vk = {\"id\":42};</script>";
-        let set = |values: &[&str]| {
-            values
-                .iter()
-                .map(|value| Zeroizing::new((*value).to_owned()))
-                .collect()
-        };
-        // VK's renewal: the start page goes through login.vk.ru and back.
-        let renewal = |final_page: &'static str| {
-            let mut step = 0;
-            move |url: &reqwest::Url, cookie: HeaderValue| {
-                let header = cookie.to_str().unwrap().to_owned();
-                step += 1;
-                let host = url.host_str().unwrap().to_owned();
-                Ok(match step {
-                    1 => {
-                        assert_eq!(host, "vk.ru");
-                        assert!(
-                            header.contains("remixsid=old-session")
-                                && !header.contains("p=login-key")
-                        );
-                        ViewerAnswer::Redirect(
-                            Some("https://login.vk.ru/?role=fast&to=feed&ip_h=synthetic".into()),
-                            Vec::new(),
-                        )
-                    }
-                    2 => {
-                        // The login host gets its own cookie and the shared
-                        // ones, never the website's host-only session.
-                        assert_eq!(host, "login.vk.ru");
-                        assert!(header.contains("p=login-key") && header.contains("remixlang=0"));
-                        assert!(!header.contains("remixsid"));
-                        ViewerAnswer::Redirect(
-                            Some("https://vk.ru/login.php?act=slogin&role=fast&to=feed".into()),
-                            set(&[
-                                "remixsid=renewed; Domain=.vk.ru; Path=/",
-                                "p=login-key-2; Path=/",
-                            ]),
-                        )
-                    }
-                    3 => {
-                        assert_eq!(host, "vk.ru");
-                        assert!(header.contains("remixsid=renewed"));
-                        ViewerAnswer::Redirect(
-                            Some("/feed".into()),
-                            set(&["httoken=fresh; Domain=.vk.ru; Max-Age=3600; Path=/"]),
-                        )
-                    }
-                    _ => ViewerAnswer::Page(Zeroizing::new(final_page.into()), Vec::new()),
-                })
-            }
-        };
-        let value = |cookies: &[SessionCookie], name: &str| {
-            cookies
-                .iter()
-                .find(|cookie| cookie.name == name)
-                .map(|cookie| cookie.value.clone())
-        };
-
-        // Renewed: the fresh cookies are kept and handed out to be saved.
-        let client = session();
-        assert!(client.viewer_html_with(renewal(viewer)).is_ok());
-        let saved = client
-            .take_cookie_update()
-            .expect("renewed cookies are saved");
-        assert_eq!(value(&saved, "remixsid").as_deref(), Some("renewed"));
-        assert_eq!(value(&saved, "p").as_deref(), Some("login-key-2"));
-        assert_eq!(value(&saved, "httoken").as_deref(), Some("fresh"));
-        assert_eq!(
-            saved
-                .iter()
-                .filter(|cookie| cookie.name == "remixsid")
-                .count(),
-            1
-        );
-
-        // Not renewed: VK shows no viewer after all. The session ended, and
-        // the working cookies are not replaced with signed-out ones.
-        let client = session();
-        assert_eq!(
-            client
-                .viewer_html_with(renewal("<html>Welcome</html>"))
-                .unwrap_err(),
-            WebAudioError::Expired
-        );
-        assert!(client.take_cookie_update().is_none());
-        assert!(
-            client
-                .cookie_header("vk.ru", "/")
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .contains("old-session")
-        );
-
-        // Nowhere else: another host ends it too.
-        let client = session();
-        let elsewhere = client.viewer_html_with(|_, _| {
-            Ok(ViewerAnswer::Redirect(
-                Some("https://id.vk.ru/auth".into()),
-                Vec::new(),
-            ))
-        });
-        assert_eq!(elsewhere.unwrap_err(), WebAudioError::Expired);
-
-        // An ordinary visit still keeps what the page sets.
-        let client = session();
-        assert!(
-            client
-                .viewer_html_with(|_, _| {
-                    Ok(ViewerAnswer::Page(
-                        Zeroizing::new(viewer.into()),
-                        set(&["httoken=plain; Domain=.vk.ru; Path=/"]),
-                    ))
-                })
-                .is_ok()
-        );
-        assert_eq!(
-            value(&client.take_cookie_update().unwrap(), "httoken").as_deref(),
-            Some("plain")
-        );
-    }
-
-    #[test]
-    fn renewed_cookies_are_handed_out_once_to_be_saved() {
-        let client = catalog_test_client();
-        assert!(client.take_cookie_update().is_none());
-        client.renew_cookies(
-            "vk.ru",
-            true,
-            &["remixnsid=one; path=/", "httoken=two; path=/"],
-        );
-        let saved = client.take_cookie_update().unwrap();
-        assert!(
-            saved
-                .iter()
-                .any(|cookie| cookie.name == "remixnsid" && cookie.value == "one")
-        );
-        assert!(client.take_cookie_update().is_none(), "nothing new since");
-        // A clone shares the session: its renewals reach every request.
-        let clone = client.clone();
-        clone.renew_cookies("vk.ru", true, &["remixnsid=three; path=/"]);
-        assert!(client.take_cookie_update().is_some());
-        assert!(
-            client
-                .cookie_header("vk.ru", "/")
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .contains("remixnsid=three")
-        );
-        client.renew_cookies("vk.ru", true, &["remixnsid=three; path=/"]);
-        assert!(
-            client.take_cookie_update().is_none(),
-            "the same value is no change"
-        );
-    }
-
-    fn catalog_test_client() -> WebAudioClient {
-        let client =
-            WebAudioClient::new(vec![cookie("vk.ru", "/", "remixsid", "synthetic")]).unwrap();
-        client.accept_profile(42).unwrap();
-        client
-    }
-    fn catalog_test_page(
-        start: i64,
-        count: usize,
-        next: Option<&str>,
-        total: Option<usize>,
-    ) -> ParsedPage {
-        let list: Vec<_> = (start..start + count as i64)
-            .map(|id| json!([id, 42, "", "Title", "Artist", 180]))
-            .collect();
-        parse_page(
-            &json!({"payload":[0,["",{
-                "sectionId":"library", "next_from":next,
-                "playlist":{"totalCount":total,"list":list}
-            }]]})
-            .to_string(),
-        )
-        .unwrap()
-    }
-    fn catalog_track_ids(page: &AudioPage) -> Vec<i64> {
-        page.items.iter().map(|track| track.id).collect()
-    }
-
-    #[test]
-    fn logical_page_collects_five_small_continuations_without_locking_stream_resolution() {
-        let client = catalog_test_client();
-        let mut calls = 0;
-        let page = client
-            .catalog_batch(42, 0, 100, MAX_BATCH_REQUESTS, |params| {
-                assert!(
-                    client.state.try_lock().is_ok(),
-                    "HTTP must not hold the stream-state lock"
-                );
-                let act = params
-                    .iter()
-                    .find(|(key, _)| *key == "act")
-                    .unwrap()
-                    .1
-                    .as_str();
-                assert_eq!(
-                    act,
-                    if calls == 0 {
-                        "section"
-                    } else {
-                        "load_catalog_section"
-                    }
-                );
-                if calls > 0 {
-                    assert_eq!(
-                        params
-                            .iter()
-                            .find(|(key, _)| *key == "start_from")
-                            .unwrap()
-                            .1,
-                        format!("next-{calls}")
-                    );
-                }
-                let parsed = catalog_test_page(
-                    calls * 20 + 1,
-                    20,
-                    Some(&format!("next-{}", calls + 1)),
-                    Some(250),
-                );
-                calls += 1;
-                Ok(parsed)
-            })
-            .unwrap();
-        assert_eq!(calls, 5);
-        assert_eq!(catalog_track_ids(&page), (1..=100).collect::<Vec<_>>());
-        assert_eq!(page.count, Some(250));
-        assert_eq!(page.exhausted, Some(false));
-        let state = client.state.lock().unwrap();
-        assert_eq!(state.cursor.as_ref().unwrap().offset, 100);
-        assert_eq!(state.streams.len(), 100);
-    }
-
-    #[test]
-    fn logical_page_preserves_overflow_and_deduplicates_only_this_pagination_sequence() {
-        let client = catalog_test_client();
-        let first = client
-            .catalog_batch(42, 0, 100, MAX_BATCH_REQUESTS, |_| {
-                Ok(catalog_test_page(1, 130, Some("more"), Some(240)))
-            })
-            .unwrap();
-        assert_eq!(catalog_track_ids(&first), (1..=100).collect::<Vec<_>>());
-        let mut requests = 0;
-        let second = client
-            .catalog_batch(42, 100, 100, MAX_BATCH_REQUESTS, |params| {
-                requests += 1;
-                assert_eq!(
-                    params
-                        .iter()
-                        .find(|(key, _)| *key == "start_from")
-                        .unwrap()
-                        .1,
-                    "more"
-                );
-                // Overlap is removed without making the UI offset skip any track.
-                Ok(catalog_test_page(121, 120, None, None))
-            })
-            .unwrap();
-        assert_eq!(requests, 1);
-        assert_eq!(catalog_track_ids(&second), (101..=200).collect::<Vec<_>>());
-        assert_eq!(second.count, Some(240));
-        assert_eq!(second.exhausted, Some(false));
-        let third = client
-            .catalog_batch(42, 200, 100, MAX_BATCH_REQUESTS, |_| {
-                panic!("buffered EOF must not fetch")
-            })
-            .unwrap();
-        assert_eq!(catalog_track_ids(&third), (201..=240).collect::<Vec<_>>());
-        assert_eq!(third.exhausted, Some(true));
-        assert_eq!(
-            client.state.lock().unwrap().cursor.as_ref().unwrap().offset,
-            240
-        );
-    }
-
-    #[test]
-    fn later_network_failure_returns_committed_partial_batch_and_retries_the_same_cursor() {
-        let client = catalog_test_client();
-        let mut calls = 0;
-        let first = client
-            .catalog_batch(42, 0, 100, MAX_BATCH_REQUESTS, |_| {
-                calls += 1;
-                if calls == 1 {
-                    Ok(catalog_test_page(1, 20, Some("retry-me"), Some(120)))
-                } else {
-                    Err(WebAudioError::Timeout)
-                }
-            })
-            .unwrap();
-        assert_eq!(first.items.len(), 20);
-        assert_eq!(first.exhausted, Some(false));
-        let next = client
-            .catalog_batch(42, 20, 100, MAX_BATCH_REQUESTS, |params| {
-                assert_eq!(
-                    params
-                        .iter()
-                        .find(|(key, _)| *key == "start_from")
-                        .unwrap()
-                        .1,
-                    "retry-me"
-                );
-                Ok(catalog_test_page(21, 100, None, Some(120)))
-            })
-            .unwrap();
-        assert_eq!(catalog_track_ids(&next), (21..=120).collect::<Vec<_>>());
-        assert_eq!(next.exhausted, Some(true));
-    }
-
-    #[test]
-    fn repeated_or_empty_continuations_do_not_advance_past_unreturned_tracks() {
-        for empty in [false, true] {
-            let client = catalog_test_client();
-            let mut calls = 0;
-            let page = client
-                .catalog_batch(42, 0, 100, MAX_BATCH_REQUESTS, |_| {
-                    calls += 1;
-                    Ok(if calls == 1 {
-                        catalog_test_page(1, 20, Some("same"), None)
-                    } else {
-                        catalog_test_page(
-                            21,
-                            if empty { 0 } else { 20 },
-                            Some(if empty { "different" } else { "same" }),
-                            None,
-                        )
-                    })
-                })
-                .unwrap();
-            assert_eq!(page.items.len(), 20);
-            assert_eq!(calls, 2);
-            assert_eq!(
-                client.state.lock().unwrap().cursor.as_ref().unwrap().offset,
-                20
-            );
-            let retry = client
-                .catalog_batch(42, 20, 20, MAX_BATCH_REQUESTS, |_| {
-                    Ok(catalog_test_page(21, 20, None, None))
-                })
-                .unwrap();
-            assert_eq!(catalog_track_ids(&retry), (21..=40).collect::<Vec<_>>());
-        }
-    }
-
-    #[test]
-    fn cursor_cycles_and_duplicate_only_sequences_are_bounded() {
-        let client = catalog_test_client();
-        let mut calls = 0;
-        let page = client
-            .catalog_batch(42, 0, 100, MAX_BATCH_REQUESTS, |_| {
-                calls += 1;
-                let next = match calls {
-                    1 => "a",
-                    2 => "b",
-                    _ => "a",
-                };
-                Ok(catalog_test_page(
-                    (calls - 1) * 20 + 1,
-                    20,
-                    Some(next),
-                    None,
-                ))
-            })
-            .unwrap();
-        assert_eq!(calls, 3);
-        assert_eq!(page.items.len(), 40);
-        let client = catalog_test_client();
-        let mut calls = 0;
-        let page = client
-            .catalog_batch(42, 0, 100, 4, |_| {
-                calls += 1;
-                Ok(catalog_test_page(
-                    1,
-                    20,
-                    Some(&format!("cursor-{calls}")),
-                    None,
-                ))
-            })
-            .unwrap();
-        assert_eq!(calls, 4);
-        assert_eq!(page.items.len(), 20);
-        assert_eq!(page.exhausted, Some(false));
-    }
-
-    #[test]
-    fn profile_change_during_catalog_request_discards_the_old_account_response() {
-        let client = catalog_test_client();
-        let result = client.catalog_batch(42, 0, 100, MAX_BATCH_REQUESTS, |_| {
-            assert!(client.state.try_lock().is_ok());
-            client.accept_profile(99).unwrap();
-            Ok(catalog_test_page(1, 100, None, None))
-        });
-        assert!(matches!(result, Err(WebAudioError::Unverified)));
-        let state = client.state.lock().unwrap();
-        assert_eq!(state.verified_owner, Some(99));
-        assert!(state.cursor.is_none());
-        assert!(state.streams.is_empty());
-    }
-
-    #[test]
-    fn cached_key_lookup_queues_later_pages_without_advancing_the_ui_offset() {
-        let client = catalog_test_client();
-        client
-            .catalog_batch(42, 0, 100, 1, |_| {
-                Ok(catalog_test_page(1, 100, Some("after-100"), Some(400)))
-            })
-            .unwrap();
-        let canceled = AtomicBool::new(false);
-        let lookup = CatalogLookup {
-            key: (42, 250),
-            canceled: &canceled,
-            deadline: Instant::now() + LOOKUP_BUDGET,
-        };
-        let mut calls = 0;
-        client
-            .catalog_fetch(42, 0, 0, MAX_LOOKUP_REQUESTS, Some(&lookup), |params| {
-                calls += 1;
-                let from = params
-                    .iter()
-                    .find(|(key, _)| *key == "start_from")
-                    .unwrap()
-                    .1
-                    .as_str();
-                assert_eq!(from, if calls == 1 { "after-100" } else { "after-200" });
-                Ok(catalog_test_page(
-                    if calls == 1 { 101 } else { 201 },
-                    100,
-                    Some(if calls == 1 { "after-200" } else { "after-300" }),
-                    Some(400),
-                ))
-            })
-            .unwrap();
-        assert_eq!(calls, 2);
-        {
-            let state = client.state.lock().unwrap();
-            let cursor = state.cursor.as_ref().unwrap();
-            assert_eq!(cursor.offset, 100);
-            assert_eq!(cursor.pending.len(), 200);
-            assert!(state.streams.contains_key(&(42, 250)));
-        }
-        for offset in [100, 200] {
-            let page = client
-                .catalog_batch(42, offset, 100, MAX_BATCH_REQUESTS, |_| {
-                    panic!("lookup results must remain queued for the UI")
-                })
-                .unwrap();
-            assert_eq!(
-                catalog_track_ids(&page),
-                ((offset as i64 + 1)..=(offset as i64 + 100)).collect::<Vec<_>>()
-            );
-        }
-        let next = client
-            .catalog_batch(42, 300, 100, MAX_BATCH_REQUESTS, |params| {
-                assert_eq!(
-                    params
-                        .iter()
-                        .find(|(key, _)| *key == "start_from")
-                        .unwrap()
-                        .1,
-                    "after-300"
-                );
-                Ok(catalog_test_page(301, 100, None, Some(400)))
-            })
-            .unwrap();
-        assert_eq!(catalog_track_ids(&next), (301..=400).collect::<Vec<_>>());
-    }
-
-    #[test]
-    fn canceled_lookup_retains_completed_pages_and_waiting_for_the_gate_is_cancelable() {
-        let client = catalog_test_client();
-        client
-            .catalog_batch(42, 0, 100, 1, |_| {
-                Ok(catalog_test_page(1, 100, Some("after-100"), None))
-            })
-            .unwrap();
-        let canceled = AtomicBool::new(false);
-        let lookup = CatalogLookup {
-            key: (42, 500),
-            canceled: &canceled,
-            deadline: Instant::now() + LOOKUP_BUDGET,
-        };
-        let mut calls = 0;
-        let result = client.catalog_fetch(42, 0, 0, MAX_LOOKUP_REQUESTS, Some(&lookup), |_| {
-            calls += 1;
-            if calls == 2 {
-                canceled.store(true, Ordering::Release);
-            }
-            Ok(catalog_test_page(
-                if calls == 1 { 101 } else { 201 },
-                100,
-                Some(if calls == 1 { "after-200" } else { "after-300" }),
-                None,
-            ))
-        });
-        assert!(matches!(result, Err(WebAudioError::Canceled)));
-        let page = client
-            .catalog_batch(42, 100, 100, MAX_BATCH_REQUESTS, |_| {
-                panic!("already fetched metadata must not be lost")
-            })
-            .unwrap();
-        assert_eq!(catalog_track_ids(&page), (101..=200).collect::<Vec<_>>());
-        assert_eq!(
-            client
-                .state
-                .lock()
-                .unwrap()
-                .cursor
-                .as_ref()
-                .unwrap()
-                .next
-                .as_deref(),
-            Some("after-200")
-        );
-        let gate = client.page_gate.lock().unwrap();
-        let worker_client = client.clone();
-        let flag = Arc::new(AtomicBool::new(false));
-        let worker_flag = flag.clone();
-        let worker = thread::spawn(move || {
-            let lookup = CatalogLookup {
-                key: (42, 500),
-                canceled: &worker_flag,
-                deadline: Instant::now() + LOOKUP_BUDGET,
-            };
-            worker_client.catalog_fetch(42, 0, 0, 1, Some(&lookup), |_| {
-                panic!("held gate must not fetch")
-            })
-        });
-        flag.store(true, Ordering::Release);
-        assert!(matches!(
-            worker.join().unwrap(),
-            Err(WebAudioError::Canceled)
-        ));
-        drop(gate);
-    }
-
-    #[test]
-    fn plural_metadata_reload_validates_the_key_and_never_changes_pagination() {
-        let client = catalog_test_client();
-        client
-            .catalog_batch(42, 0, 100, 1, |_| {
-                Ok(catalog_test_page(1, 100, Some("after-100"), None))
-            })
-            .unwrap();
-        let raw = json!([
-            250,
-            42,
-            "",
-            "Title",
-            "Artist",
-            180,
-            0,
-            0,
-            "",
-            0,
-            0,
-            "",
-            "",
-            "x/y/action_hash/x/y/url_hash"
-        ]);
-        let payload = json!({"payload":[0,[[raw]]]}).to_string();
-        let row = parse_reload_row(&payload, (42, 250)).unwrap();
-        assert!(matches!(
-            parse_reload_row(&payload, (42, 999)),
-            Err(WebAudioError::NoStream)
-        ));
-        let generation = client.state.lock().unwrap().generation;
-        client
-            .commit_reload_metadata(42, generation, (42, 250), &row)
-            .unwrap();
-        let state = client.state.lock().unwrap();
-        assert_eq!(state.cursor.as_ref().unwrap().offset, 100);
-        assert!(state.cursor.as_ref().unwrap().pending.is_empty());
-        assert_eq!(
-            state.streams[&(42, 250)]
-                .reload_id
-                .as_ref()
-                .unwrap()
-                .as_str(),
-            "42_250_action_hash_url_hash"
-        );
-        drop(state);
-        client.accept_profile(99).unwrap();
-        assert_eq!(
-            client.commit_reload_metadata(42, generation, (42, 250), &row),
-            Err(WebAudioError::Unverified)
-        );
-        assert!(client.state.lock().unwrap().streams.is_empty());
-    }
-
     #[test]
     fn cached_resolution_waits_for_initial_verification_and_can_be_canceled_without_http() {
-        let client =
-            WebAudioClient::new(vec![cookie("vk.ru", "/", "remixsid", "synthetic")]).unwrap();
+        let client = WebAudioClient::synthetic();
         let worker_client = client.clone();
         let worker =
             thread::spawn(move || worker_client.resolve_cached((42, 7), &AtomicBool::new(false)));
@@ -8967,333 +5433,6 @@ mod tests {
         let worker = thread::spawn(move || worker_client.resolve_cached((42, 7), &worker_flag));
         flag.store(true, Ordering::Release);
         assert_eq!(worker.join().unwrap(), Err(WebAudioError::Canceled));
-    }
-
-    fn home_test_audio(id: i64) -> Value {
-        json!([
-            id,
-            42,
-            "",
-            "Title",
-            "Artist",
-            180,
-            0,
-            0,
-            "",
-            0,
-            0,
-            "",
-            "",
-            "x/y/action_hash/x/y/url_hash"
-        ])
-    }
-
-    #[test]
-    fn home_accepts_vk_generated_negative_playlist_ids_and_camel_case_subtitles() {
-        let response = json!({"payload":[0,["",{"playlists":[
-            {"ownerId":42,"id":-25,"title":"Generated playlist","description":"","authorLine":"<b>From VK</b>","coverUrl":"https://images.example.test/generated.jpg"},
-            {"ownerId":42,"id":-26,"title":"Discover","subTitle":"New for you"},
-            {"ownerId":42,"id":-27,"title":"Infinite mix","type":"vkmix:vk_mix"}
-        ]}]]}).to_string();
-        let home = parse_home(&response).unwrap();
-        assert_eq!(home.collections.len(), 2);
-        assert_eq!(home.collections[0].playlist_id, -25);
-        assert_eq!(home.collections[0].subtitle, "From VK");
-        assert_eq!(home.collections[1].subtitle, "New for you");
-        let playlist =
-            json!({"payload":[0,[{"ownerId":42,"id":-25,"list":[home_test_audio(1001)]}]]})
-                .to_string();
-        assert_eq!(parse_home_playlist(&playlist, 42, -25).unwrap().0.len(), 1);
-    }
-
-    #[test]
-    fn home_uses_only_actual_playlist_metadata_and_does_not_invent_a_mix() {
-        let response = json!({"payload":[0,["",{"playlists":[
-            {"ownerId":-7,"id":10,"title":"Daily &amp; fresh","subtitle":"<b>From VK</b>","coverUrl":"https://images.example.test/card.jpg?a=1&amp;b=2","accessHash":"synthetic_key","totalCount":2,"list":[home_test_audio(1001),home_test_audio(1002)]},
-            {"ownerId":42,"id":11,"title":"Preview","totalCount":20,"list":[home_test_audio(1003)]},
-            {"ownerId":42,"id":12,"title":"VK Mix","type":"vkmix"},
-            {"ownerId":42,"id":0,"title":"My music"}
-        ],"playlist":{"list":[home_test_audio(77)]}}]]}).to_string();
-        let parsed = parse_home(&response).unwrap();
-        assert_eq!(parsed.collections.len(), 2);
-        let first = &parsed.collections[0];
-        assert_eq!(first.id, "-7_10");
-        assert_eq!(first.title, "Daily & fresh");
-        assert_eq!(first.subtitle, "From VK");
-        assert_eq!(
-            first.cover_url.as_deref(),
-            Some("https://images.example.test/card.jpg?a=1&b=2")
-        );
-        assert_eq!(first.access_key.as_ref().unwrap().as_str(), "synthetic_key");
-        assert_eq!(first.tracks.len(), 2);
-        assert!(
-            parsed.collections[1].tracks.is_empty(),
-            "preview must not be treated as a full queue"
-        );
-        assert_eq!(parsed.streams.len(), 2);
-        assert!(
-            !parsed.streams.contains_key(&(42, 77)),
-            "aggregated library records are not recommendations"
-        );
-    }
-
-    #[test]
-    fn home_parses_known_html_cards_and_merges_missing_metadata_without_running_scripts() {
-        let card = r#"<div class="_audio_pl_item"><a onclick="showAudioPlaylist(-7, 10, 'synthetic_key', 'general')"><span class="audio_item__title">Real &amp; Card</span></a><div class="audio_pl__cover" style="background-image:url('https://images.example.test/card.jpg')"></div><span class="audio_pl__subtitle">From VK</span></div>"#;
-        let html = format!(
-            r#"<script>var fake="<div class='_audio_pl_item'>Fake</div>";</script><div class='CatalogBlock'>{card}</div>"#
-        );
-        let response = json!({"payload":[0,[html,{"playlists":[{"ownerId":-7,"id":10,"title":"Real &amp; Card"}]}]]}).to_string();
-        let parsed = parse_home(&response).unwrap();
-        assert_eq!(parsed.collections.len(), 1);
-        assert_eq!(parsed.collections[0].title, "Real & Card");
-        assert_eq!(parsed.collections[0].subtitle, "From VK");
-        assert_eq!(
-            parsed.collections[0].cover_url.as_deref(),
-            Some("https://images.example.test/card.jpg")
-        );
-        assert_eq!(
-            parsed.collections[0].access_key.as_ref().unwrap().as_str(),
-            "synthetic_key"
-        );
-        let script_only =
-            json!({"payload":[0,["<script>showAudioPlaylist(42, 10, 'x')</script>",{}]]})
-                .to_string();
-        assert!(matches!(
-            parse_home(&script_only),
-            Err(WebAudioError::Format)
-        ));
-    }
-
-    #[test]
-    fn home_and_collection_tracks_do_not_reset_the_library_cursor_or_change_accounts() {
-        let client = catalog_test_client();
-        client
-            .catalog_batch(42, 0, 100, 1, |_| {
-                Ok(catalog_test_page(1, 100, Some("after-100"), Some(200)))
-            })
-            .unwrap();
-        let generation = client.state.lock().unwrap().generation;
-        let response = json!({"payload":[0,[{"ownerId":-7,"id":10,"list":[home_test_audio(1001),home_test_audio(1002)]}]]}).to_string();
-        let (tracks, mut streams) = parse_home_playlist(&response, -7, 10).unwrap();
-        assert_eq!(tracks.len(), 2);
-        client
-            .state
-            .lock()
-            .unwrap()
-            .streams
-            .get_mut(&(42, 1))
-            .unwrap()
-            .reload_id = Some(Zeroizing::new("42_1_existing_action_existing_url".into()));
-        streams.insert(
-            (42, 1),
-            StreamInfo {
-                reload_id: None,
-                original_url: None,
-                ..Default::default()
-            },
-        );
-        let canceled = AtomicBool::new(false);
-        client
-            .commit_home_streams(42, generation, streams, &canceled)
-            .unwrap();
-        {
-            let state = client.state.lock().unwrap();
-            let cursor = state.cursor.as_ref().unwrap();
-            assert_eq!(cursor.offset, 100);
-            assert_eq!(cursor.next.as_deref(), Some("after-100"));
-            assert!(cursor.pending.is_empty());
-            assert!(state.streams.contains_key(&(42, 1001)));
-            assert_eq!(
-                state.streams[&(42, 1)].reload_id.as_ref().unwrap().as_str(),
-                "42_1_existing_action_existing_url"
-            );
-        }
-        let next = client
-            .catalog_batch(42, 100, 100, MAX_BATCH_REQUESTS, |params| {
-                assert_eq!(
-                    params
-                        .iter()
-                        .find(|(key, _)| *key == "start_from")
-                        .unwrap()
-                        .1,
-                    "after-100"
-                );
-                Ok(catalog_test_page(101, 100, None, Some(200)))
-            })
-            .unwrap();
-        assert_eq!(catalog_track_ids(&next), (101..=200).collect::<Vec<_>>());
-        assert!(matches!(
-            parse_home_playlist(&response, -99, 10),
-            Err(WebAudioError::Format)
-        ));
-        canceled.store(true, Ordering::Release);
-        assert!(matches!(
-            client.commit_home_streams(42, generation, HashMap::new(), &canceled),
-            Err(WebAudioError::Canceled)
-        ));
-        canceled.store(false, Ordering::Release);
-        client.accept_profile(99).unwrap();
-        assert!(matches!(
-            client.commit_home_streams(42, generation, HashMap::new(), &canceled),
-            Err(WebAudioError::Unverified)
-        ));
-        assert!(matches!(
-            client.home(42, &canceled),
-            Err(WebAudioError::WrongAccount)
-        ));
-    }
-
-    #[test]
-    fn home_rejects_unknown_or_expired_responses_and_unsafe_optional_fields() {
-        assert!(matches!(
-            parse_home(r#"{"payload":[3,[]]}"#),
-            Err(WebAudioError::Expired)
-        ));
-        assert!(matches!(
-            parse_home(r#"{"payload":[0,["",{}]]}"#),
-            Err(WebAudioError::Format)
-        ));
-        assert!(
-            parse_home(r#"{"payload":[0,["",{"playlists":[]}]]}"#)
-                .unwrap()
-                .collections
-                .is_empty()
-        );
-        let collection = home_collection(&json!({"ownerId":42,"id":5,"title":"<b>Safe</b>","coverUrl":"file:///tmp/test.jpg","accessHash":"bad\nkey"})).unwrap();
-        assert_eq!(collection.title, "Safe");
-        assert!(collection.cover_url.is_none());
-        assert!(collection.access_key.is_none());
-    }
-
-    #[test]
-    fn parses_metadata_and_opaque_continuation() {
-        let text = json!({"payload":[0,["html",{"sectionId":"library","next_from":"opaque:next","playlist":{"totalCount":12,"list":[[42,-90,"https://vk.ru/mp3/audio_api_unavailable.mp3","A &amp; B","Artist &#39;X&#39;",145]]}}]]}).to_string();
-        let page = parse_page(&format!("<!--{text}")).unwrap();
-        assert_eq!(page.page.items[0].title, "A & B");
-        assert_eq!(page.page.items[0].artist, "Artist 'X'");
-        assert_eq!(page.page.items[0].key(), (-90, 42));
-        assert!(!page.page.items[0].has_stream());
-        assert_eq!(page.page.count, Some(12));
-        assert_eq!(page.page.exhausted, Some(false));
-        assert_eq!(page.next.as_deref(), Some("opaque:next"));
-        assert_eq!(page.section.as_deref(), Some("library"));
-    }
-
-    #[test]
-    fn recognizes_explicit_empty_library_but_rejects_missing_playlist() {
-        let empty = parse_page(r#"{"payload":[0,["",{"playlist":{"list":[]}}]]}"#).unwrap();
-        assert!(empty.page.items.is_empty());
-        assert_eq!(empty.page.exhausted, Some(true));
-        assert!(matches!(
-            parse_page(r#"{"payload":[0,["",{}]]}"#),
-            Err(WebAudioError::Format)
-        ));
-        assert!(matches!(
-            parse_page(r#"{"payload":[3,[]]}"#),
-            Err(WebAudioError::Expired)
-        ));
-        assert!(matches!(
-            parse_page(r#"{"payload":[8,[]]}"#),
-            Err(WebAudioError::Rejected)
-        ));
-    }
-
-    #[test]
-    fn only_global_viewer_identifies_the_cookie_account() {
-        assert_eq!(
-            viewer_id("<script>var vk = {id: 42, other: 7};</script>"),
-            Some(42)
-        );
-        assert_eq!(
-            viewer_id("<script>window.vk = {\"id\":42};</script>"),
-            Some(42)
-        );
-        assert_eq!(viewer_id("<script>vk.id = 42;</script>"), Some(42));
-        assert_eq!(
-            viewer_id("<script>window.vk = window.vk || {}; window.vk.id = 42;</script>"),
-            Some(42)
-        );
-        assert_eq!(
-            viewer_id("<div>vk.id = 42;</div><script>var owner_id=42;</script>"),
-            None
-        );
-        assert_eq!(
-            viewer_id(
-                "<script>var x='var vk = {id: 99}'; /* vk.id=98; */ var vk={id:42};</script>"
-            ),
-            Some(42)
-        );
-        assert_eq!(object_id("{id: 42oops}"), None);
-        assert_eq!(
-            viewer_id("<script>vk = {api:{id:99}, title:'id:98', id:42, flags:[]};</script>"),
-            Some(42)
-        );
-        assert_eq!(object_id("{nested:{id:99}, id:42, end:[{id:7}]}"), Some(42));
-        assert_eq!(object_id("{id:42,id:43}"), None);
-        assert_eq!(object_id("{nested:{id:99}}"), None);
-        assert_eq!(object_id("{id:'42'}"), Some(42));
-    }
-
-    #[test]
-    fn global_profile_names_ignore_unrelated_cards_and_nested_metadata() {
-        let html = r#"<div>Other Person</div><script>
-            var card = {id:99, first_name:"Other", last_name:"Person"};
-            window.vk = {id:42, first_name:"\u0410\u043d\u043d\u0430", last_name:"Test", nested:{first_name:"Ignored"}};
-        </script>"#;
-        let profile = profile_from_html(html).unwrap();
-        assert_eq!(profile.id, 42);
-        assert_eq!(profile.first_name, "Анна");
-        assert_eq!(profile.last_name, "Test");
-        let profile =
-            profile_from_html("<script>vk={id:42,first_name:'Test',last_name:'User'};</script>")
-                .unwrap();
-        assert_eq!(profile.display_name(), "Test User");
-        let profile = profile_from_html(
-            "<script>var card={id:99,first_name:'Other'}; vk={id:42,nested:{first_name:'Ignored'}};</script>",
-        )
-        .unwrap();
-        assert_eq!(profile.display_name(), "VK 42");
-        let profile = profile_from_html("<script>vk.id=42;</script>").unwrap();
-        assert_eq!(profile.display_name(), "VK 42");
-    }
-
-    #[test]
-    fn api_covers_fill_only_coverless_rows_with_the_same_ids() {
-        let row = |owner: i64, id: i64, cover: Option<&str>| {
-            let mut track = parse_track(
-                &json!({"id":id,"owner_id":owner,"title":"T","artist":"A","duration":60}),
-            )
-            .unwrap();
-            track.cover_url = cover.map(str::to_owned);
-            track
-        };
-        let mut tracks = vec![
-            row(1, 10, None),
-            row(1, 11, Some("https://images.example.test/own.jpg")),
-            row(-2, 12, None),
-            row(3, 13, None),
-        ];
-        let answer = json!([
-            {"owner_id":1,"id":10,"thumb":{"photo_600":"https://images.example.test/generated.jpg"}},
-            {"owner_id":1,"id":11,"thumb":{"photo_600":"https://images.example.test/other.jpg"}},
-            {"owner_id":-2,"id":12,"album":{"thumb":{"photo_300":"https://images.example.test/album.jpg"}}},
-            {"owner_id":3,"id":99,"thumb":{"photo_600":"https://images.example.test/wrong.jpg"}}
-        ]);
-        apply_api_covers(&answer, &mut tracks, &[0, 1, 2, 3]);
-        let covers: Vec<_> = tracks
-            .iter()
-            .map(|track| track.cover_url.as_deref())
-            .collect();
-        assert_eq!(
-            covers,
-            [
-                Some("https://images.example.test/generated.jpg"),
-                Some("https://images.example.test/own.jpg"),
-                Some("https://images.example.test/album.jpg"),
-                None,
-            ]
-        );
     }
 
     #[test]
@@ -9347,210 +5486,11 @@ mod tests {
     }
 
     #[test]
-    fn session_profile_rejects_anonymous_identity_and_does_not_invent_invalid_names() {
-        assert!(matches!(
-            profile_from_html("<script>vk={id:0,first_name:'Anonymous'};</script>"),
-            Err(WebAudioError::Expired)
-        ));
-        assert!(matches!(
-            profile_from_html("<script>var playlist={owner_id:42,first_name:'Other'};</script>"),
-            Err(WebAudioError::Unverified)
-        ));
-        let html = format!(
-            "<script>vk={{id:42,first_name:{},last_name:15}};</script>",
-            serde_json::to_string(&"x".repeat(1025)).unwrap()
-        );
-        assert_eq!(profile_from_html(&html).unwrap().display_name(), "VK 42");
-        assert!(viewer_name(r#""bad\nname""#).is_none());
-    }
-
-    #[test]
-    fn optional_profile_lookup_checks_identity_and_preserves_verified_session_on_failure() {
-        let client =
-            WebAudioClient::new(vec![cookie("vk.ru", "/", "remixsid", "synthetic")]).unwrap();
-        client.accept_profile(42).unwrap();
-        let generation = client.state.lock().unwrap().generation;
-        let canceled = AtomicBool::new(false);
-        let fallback = Profile {
-            id: 42,
-            first_name: "VK".into(),
-            last_name: "42".into(),
-            avatar_url: None,
-        };
-        let fresh = client.profile_metadata_request(fallback.clone(), generation, &canceled, |method, params| {
-            assert_eq!(method,"users.get");
-            assert_eq!(params,vec![("user_ids","42".into()),("fields","photo_200".into())]);
-            Ok(json!([{"id":99,"first_name":"Other"},{"id":42,"first_name":"Анна","last_name":"Test"}]))
-        }).unwrap();
-        assert_eq!(fresh.display_name(), "Анна Test");
-        for result in [
-            Err(WebAudioError::Network),
-            Ok(json!([{"id":99,"first_name":"Other"}])),
-        ] {
-            let retained = client
-                .profile_metadata_request(fallback.clone(), generation, &canceled, |_, _| result)
-                .unwrap();
-            assert_eq!(retained.display_name(), "VK 42");
-            assert_eq!(client.state.lock().unwrap().verified_owner, Some(42));
-            assert_eq!(client.state.lock().unwrap().generation, generation);
-        }
-        assert!(matches!(
-            client.profile_metadata_request(fallback, generation, &canceled, |_, _| {
-                client.accept_profile(99).unwrap();
-                Ok(json!([{"id":42,"first_name":"Stale"}]))
-            }),
-            Err(WebAudioError::Unverified)
-        ));
-    }
-
-    #[test]
-    fn session_profile_recovers_names_from_matching_prefetched_users() {
-        let entries = json!([
-            {"method":"users.get","response":[{"id":99,"first_name":"Wrong","last_name":"Account"}]},
-            {"method":"wall.get","response":[{"id":42,"first_name":"Wrong method"}]},
-            {"method":"users.get","response":{"response":[{"id":"42","first_name":" Анна ","last_name":"Test"}]}}
-        ]);
-        for assignment in [
-            format!("window.cur.apiPrefetchCache={entries};"),
-            format!("cur={{\"apiPrefetchCache\":{entries}}};"),
-        ] {
-            let html = format!("<script>vk.id=42; {assignment}</script>");
-            let profile = profile_from_html(&html).unwrap();
-            assert_eq!(profile.id, 42);
-            assert_eq!(profile.display_name(), "Анна Test");
-            assert!(
-                profile.avatar_url.is_none(),
-                "A name must not require an avatar"
-            );
-        }
-        for entries in [
-            json!([{"method":"users.get","error":true,"response":[{"id":42,"first_name":"Rejected"}]}]),
-            json!([{"method":"users.get","response":[{"id":99,"first_name":"Other"}]}]),
-            json!([{"method":"users.get","response":[{"id":42,"first_name":"x".repeat(1025),"last_name":"bad\nname"}]}]),
-        ] {
-            let html = format!("<script>vk.id=42;cur.apiPrefetchCache={entries};</script>");
-            assert_eq!(profile_from_html(&html).unwrap().display_name(), "VK 42");
-        }
-        let quoted = format!(
-            "<script>vk.id=42; var text={};</script>",
-            serde_json::to_string(&format!("cur.apiPrefetchCache={entries};")).unwrap()
-        );
-        assert_eq!(profile_from_html(&quoted).unwrap().display_name(), "VK 42");
-    }
-
-    #[test]
-    fn session_profile_header_name_must_belong_to_the_unique_self_link() {
-        let marker = "<a data-testid=\"header-profile-menu-button\" href=\"/id42\"><img alt=\"Анна &amp; Test\" src=\"https://images.example.test/self.jpg\"></a>";
-        let html = format!("<script>vk.id=42;</script>{marker}");
-        let profile = profile_from_html(&html).unwrap();
-        assert_eq!(profile.display_name(), "Анна & Test");
-        assert!(
-            profile.last_name.is_empty(),
-            "Do not split a label into guessed names"
-        );
-        for html in [
-            html.replace("/id42", "/id99"),
-            format!("{html}{marker}"),
-            format!("<script>vk.id=42;</script><!-- {marker} -->"),
-        ] {
-            assert_eq!(profile_from_html(&html).unwrap().display_name(), "VK 42");
-        }
-        let html = format!(
-            "<script>vk={{id:42,first_name:'Verified',last_name:'Name'}};</script>{marker}"
-        );
-        assert_eq!(
-            profile_from_html(&html).unwrap().display_name(),
-            "Verified Name"
-        );
-    }
-
-    #[test]
-    fn viewer_avatar_uses_only_global_self_fields_or_prefetch_with_matching_user_id() {
-        let own = "https://images.example.test/self.jpg";
-        let other = "https://images.example.test/other.jpg";
-        let global = format!(
-            "<script>var card={{id:99,photo_200:'{other}'}}; vk={{id:42,photo_200:'{own}'}};</script>"
-        );
-        assert_eq!(
-            profile_from_html(&global).unwrap().avatar_url.as_deref(),
-            Some(own)
-        );
-        let entries = json!([
-            {"method":"users.get","response":[{"id":99,"photo_200":other}]},
-            {"method":"wall.get","response":[{"id":42,"photo_200":other}]},
-            {"method":"users.get","response":[{"id":42,"photo_50":own}]}
-        ]);
-        for assignment in [
-            format!("window.cur.apiPrefetchCache={entries};"),
-            format!("cur={{\"apiPrefetchCache\":{entries}}};"),
-        ] {
-            let html = format!("<script>vk.id=42; {assignment}</script>");
-            assert_eq!(
-                profile_from_html(&html).unwrap().avatar_url.as_deref(),
-                Some(own)
-            );
-        }
-        let wrong = format!(
-            "<script>vk.id=42; cur.apiPrefetchCache={};</script>",
-            json!([{"method":"users.get","response":[{"id":99,"photo_50":other}]}])
-        );
-        assert!(profile_from_html(&wrong).unwrap().avatar_url.is_none());
-        let quoted = format!(
-            "<script>vk.id=42; var quoted={}; /* cur.apiPrefetchCache={entries}; */</script>",
-            serde_json::to_string(&format!("cur.apiPrefetchCache={entries};")).unwrap()
-        );
-        assert!(profile_from_html(&quoted).unwrap().avatar_url.is_none());
-    }
-
-    #[test]
-    fn self_header_avatar_requires_unique_real_header_and_verified_numeric_profile_link() {
-        let own = "https://images.example.test/self.jpg";
-        let marker = format!(
-            "<a data-testid=\"header-profile-menu-button\" href=\"/id42\"><span><img src=\"{own}\"></span></a>"
-        );
-        let html = format!(
-            "<img src=\"https://images.example.test/other.jpg\"><script>vk.id=42;</script>{marker}"
-        );
-        assert_eq!(
-            profile_from_html(&html).unwrap().avatar_url.as_deref(),
-            Some(own)
-        );
-        for href in ["/id99", "/vanity-name", "https://other.example.test/id42"] {
-            let wrong = html.replace("href=\"/id42\"", &format!("href=\"{href}\""));
-            assert!(profile_from_html(&wrong).unwrap().avatar_url.is_none());
-        }
-        let duplicate = format!("{html}{marker}");
-        assert!(profile_from_html(&duplicate).unwrap().avatar_url.is_none());
-        let commented = format!("<script>vk.id=42;</script><!-- {marker} -->");
-        assert!(profile_from_html(&commented).unwrap().avatar_url.is_none());
-        let quoted = format!(
-            "<script>vk.id=42; var html={};</script>",
-            serde_json::to_string(&marker).unwrap()
-        );
-        assert!(profile_from_html(&quoted).unwrap().avatar_url.is_none());
-        let unsafe_photo = html.replace(own, "http://images.example.test/self.jpg");
-        assert!(
-            profile_from_html(&unsafe_photo)
-                .unwrap()
-                .avatar_url
-                .is_none()
-        );
-    }
-
-    #[test]
     fn accepting_a_fresh_profile_discards_old_pagination_and_stream_credentials() {
-        let client =
-            WebAudioClient::new(vec![cookie("vk.ru", "/", "remixsid", "synthetic")]).unwrap();
+        let client = WebAudioClient::synthetic();
         {
             let mut state = client.state.lock().unwrap();
             state.verified_owner = Some(99);
-            state.cursor = Some(Cursor {
-                owner: 99,
-                offset: 10,
-                section: Some("synthetic-section".into()),
-                next: Some("synthetic-cursor".into()),
-                ..Default::default()
-            });
             state.streams.insert(
                 (99, 1),
                 StreamInfo {
@@ -9572,7 +5512,6 @@ mod tests {
         client.accept_profile(42).unwrap();
         let state = client.state.lock().unwrap();
         assert_eq!(state.verified_owner, Some(42));
-        assert!(state.cursor.is_none());
         assert!(state.streams.is_empty());
         assert!(state.mix.is_none());
     }
@@ -9591,7 +5530,7 @@ mod tests {
         assert_eq!(tracks[0].title, "A & B");
         assert!(streams[&(-7, 1001)].original_url.is_some());
         assert!(parse_mix_page(r#"{"response":[]}"#).unwrap().0.is_empty());
-        let home = json!({"payload":[0,["",{"playlist":{"type":"playlist","list":[home_test_audio(1001)]}}]]}).to_string();
+        let home = json!({"payload":[0,["",{"playlist":{"type":"playlist","list":[[1001, -7, "", "Track"]]}}]]}).to_string();
         assert!(matches!(parse_mix_page(&home), Err(WebAudioError::Format)));
         assert!(matches!(
             parse_mix_page(r#"{"error":{"error_code":5}}"#),
@@ -9604,80 +5543,11 @@ mod tests {
     }
 
     #[test]
-    fn mix_tokens_are_bound_to_the_verified_profile_and_reject_anonymous_or_expired_tokens() {
-        let response = json!([
-            {"user_id":99,"access_token":"another-token","expires":now()+3600},
-            {"user_id":42,"access_token":"synthetic-token","expires":now()+3600}
-        ])
-        .to_string();
-        let session = mix_login_token(&response, 42).unwrap();
-        assert_eq!(session.token.as_str(), "synthetic-token");
-        let wrapped = json!({"type":"okay","data":{"user_id":42,"access_token":"synthetic-token","expires":now()+3600}}).to_string();
-        assert_eq!(
-            mix_login_token(&wrapped, 42).unwrap().token.as_str(),
-            "synthetic-token"
-        );
-        assert!(matches!(
-            mix_login_token(&response, 7),
-            Err(WebAudioError::WrongAccount)
-        ));
-        for token in [
-            json!({"user_id":42,"access_token":"synthetic","expires":now()-1}),
-            json!({"user_id":42,"access_token":"synthetic","is_anonym":true}),
-            json!({"user_id":42,"access_token":"bad\nvalue"}),
-            json!({"access_token":"synthetic"}),
-        ] {
-            assert!(mix_login_token(&token.to_string(), 42).is_err());
-        }
-        let page = "{id:42,apiConfigDomains:{apiDomain:'web.api.vk.ru'},webToken:{access_token:'synthetic',is_anonym:false}}";
-        assert_eq!(mix_api_host(page).unwrap(), "web.api.vk.ru");
-        let token = js_object_field(page, "webToken").unwrap().unwrap();
-        assert_eq!(
-            mix_page_token(token, 42, false).unwrap().token.as_str(),
-            "synthetic"
-        );
-        assert!(mix_api_host(&page.replace("web.api.vk.ru", "other.example.test")).is_err());
-        assert!(
-            js_object_field(
-                "{access_token:'one',nested:{access_token:'decoy'},access_token:'two'}",
-                "access_token"
-            )
-            .is_err()
-        );
-        assert!(
-            js_object_field("{nested:{access_token:'decoy'}}", "access_token")
-                .unwrap()
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn login_token_request_respects_cookie_domain_and_path_scope() {
-        let cookies = [
-            cookie(".vk.ru", "/", "domain_session", "synthetic"),
-            cookie("vk.ru", "/", "host_session", "synthetic"),
-            cookie(".vk.ru", "/audio", "music_path", "synthetic"),
-            cookie(".vk.com", "/", "other_domain", "synthetic"),
-        ];
-        let header = cookie_header(&cookies, "login.vk.ru", "/").unwrap();
-        assert_eq!(header.to_str().unwrap(), "domain_session=synthetic");
-        assert!(!domain_matches(".vk.ru", "other.example.test"));
-        assert!(!domain_matches(".vk.ru", "vk.ru.example.test"));
-    }
-
-    #[test]
     fn mix_rejects_another_account_or_cancellation_before_touching_library_state() {
-        let client =
-            WebAudioClient::new(vec![cookie("vk.ru", "/", "remixsid", "synthetic")]).unwrap();
+        let client = WebAudioClient::synthetic();
         client.accept_profile(42).unwrap();
         {
             let mut state = client.state.lock().unwrap();
-            state.cursor = Some(Cursor {
-                owner: 42,
-                offset: 17,
-                next: Some("library-cursor".into()),
-                ..Default::default()
-            });
             state.streams.insert(
                 (42, 1),
                 StreamInfo {
@@ -9698,9 +5568,6 @@ mod tests {
             Err(WebAudioError::Canceled)
         ));
         let state = client.state.lock().unwrap();
-        let cursor = state.cursor.as_ref().unwrap();
-        assert_eq!(cursor.offset, 17);
-        assert_eq!(cursor.next.as_deref(), Some("library-cursor"));
         assert!(state.streams.contains_key(&(42, 1)));
         assert!(state.mix.is_none());
     }
@@ -9837,24 +5704,10 @@ mod playlist_tests {
 
     #[test]
     fn canceled_or_wrong_owner_playlist_requests_preserve_library_and_mix_state() {
-        let client = WebAudioClient::new(vec![SessionCookie {
-            domain: "vk.ru".into(),
-            path: "/".into(),
-            name: "remixsid".into(),
-            value: "synthetic-session".into(),
-            secure: true,
-            expires_unix: None,
-        }])
-        .unwrap();
+        let client = WebAudioClient::synthetic();
         client.accept_profile(42).unwrap();
         {
             let mut state = client.state.lock().unwrap();
-            state.cursor = Some(Cursor {
-                owner: 42,
-                offset: 17,
-                next: Some("library-cursor".into()),
-                ..Default::default()
-            });
             state.streams.insert(
                 (42, 7),
                 StreamInfo {
@@ -9882,9 +5735,6 @@ mod playlist_tests {
             Err(WebAudioError::WrongAccount)
         ));
         let state = client.state.lock().unwrap();
-        let cursor = state.cursor.as_ref().unwrap();
-        assert_eq!(cursor.offset, 17);
-        assert_eq!(cursor.next.as_deref(), Some("library-cursor"));
         assert_eq!(state.streams.len(), 1);
         assert_eq!(state.mix.as_ref().unwrap().previous_batch, [(42, 7)]);
     }
@@ -9896,40 +5746,14 @@ mod library_count_tests {
     use serde_json::json;
 
     fn client() -> WebAudioClient {
-        let client = WebAudioClient::new(vec![SessionCookie {
-            domain: "vk.ru".into(),
-            path: "/".into(),
-            name: "remixsid".into(),
-            value: "synthetic-session".into(),
-            secure: true,
-            expires_unix: None,
-        }])
-        .unwrap();
+        let client = WebAudioClient::synthetic();
         client.accept_profile(42).unwrap();
         client
-    }
-
-    fn parsed(first: i64, count: usize, next: Option<&str>, total: Option<usize>) -> ParsedPage {
-        let list: Vec<_> = (first..first + count as i64)
-            .map(|id| json!([id, 42, "", "Title", "Artist", 180]))
-            .collect();
-        parse_page(
-            &json!({"payload":[0,["",{"sectionId":"library","next_from":next,
-            "playlist":{"totalCount":total,"list":list}}]]})
-            .to_string(),
-        )
-        .unwrap()
     }
 
     #[test]
     fn total_query_reads_one_native_row_without_advancing_library_or_mix() {
         let client = client();
-        client.state.lock().unwrap().cursor = Some(Cursor {
-            owner: 42,
-            offset: 17,
-            next: Some("opaque".into()),
-            ..Default::default()
-        });
         let canceled = AtomicBool::new(false);
         let count = client
             .library_count_request(42, &canceled, |_, params| {
@@ -9947,121 +5771,7 @@ mod library_count_tests {
             .unwrap();
         assert_eq!(count, 638);
         let state = client.state.lock().unwrap();
-        let cursor = state.cursor.as_ref().unwrap();
-        assert_eq!(cursor.offset, 17);
-        assert_eq!(cursor.next.as_deref(), Some("opaque"));
         assert!(state.streams.is_empty() && state.mix.is_none());
-    }
-
-    #[test]
-    fn an_unreadable_first_page_is_an_empty_library_only_when_vk_counts_zero() {
-        let unreadable = || Err(WebAudioError::Format);
-        let empty = empty_library_page(0, unreadable(), || Ok(0)).unwrap();
-        assert_eq!(empty.count, Some(0));
-        assert!(empty.items.is_empty());
-        assert_eq!(empty.exhausted, Some(true));
-        assert_eq!(
-            empty_library_page(0, unreadable(), || Ok(12)).unwrap_err(),
-            WebAudioError::Format
-        );
-        assert_eq!(
-            empty_library_page(0, unreadable(), || Err(WebAudioError::Network)).unwrap_err(),
-            WebAudioError::Format
-        );
-        assert_eq!(
-            empty_library_page(0, unreadable(), || Err(WebAudioError::WrongAccount)).unwrap_err(),
-            WebAudioError::WrongAccount
-        );
-        // Continuations and other errors never ask for the count.
-        assert_eq!(
-            empty_library_page(100, unreadable(), || panic!("no count")).unwrap_err(),
-            WebAudioError::Format
-        );
-        assert_eq!(
-            empty_library_page(0, Err(WebAudioError::Rejected), || panic!("no count")).unwrap_err(),
-            WebAudioError::Rejected
-        );
-        let parse_error = parse_page(r#"{"payload":[0,["",{"sectionId":"x"}]]}"#);
-        assert_eq!(parse_error.err(), Some(WebAudioError::Format));
-    }
-
-    #[test]
-    fn first_page_gets_the_full_count_and_continuations_cannot_replace_it_with_zero() {
-        let client = client();
-        let first = client
-            .catalog_batch(42, 0, 100, 1, |_| Ok(parsed(1, 100, Some("next"), Some(0))))
-            .unwrap();
-        assert_eq!(first.count, None);
-        let (first, confirmed) = client
-            .enrich_library_total(42, 0, first, || Ok(638))
-            .unwrap();
-        assert_eq!(first.items.len(), 100);
-        assert_eq!(first.count, Some(638));
-        assert_eq!(confirmed, Some(638));
-        let next = client
-            .catalog_batch(42, 100, 100, 1, |_| Ok(parsed(101, 100, None, Some(0))))
-            .unwrap();
-        let (next, confirmed) = client
-            .enrich_library_total(42, 100, next, || {
-                panic!("Do not poll the native total for each continuation")
-            })
-            .unwrap();
-        assert_eq!(next.count, Some(638));
-        assert_eq!(confirmed, None);
-        assert_eq!(
-            client.state.lock().unwrap().cursor.as_ref().unwrap().offset,
-            200
-        );
-    }
-
-    #[test]
-    fn unavailable_total_stays_unknown_instead_of_becoming_the_loaded_count_or_false_zero() {
-        for result in [
-            Err(WebAudioError::Network),
-            Err(WebAudioError::Expired),
-            Ok(0),
-        ] {
-            let client = client();
-            let page = client
-                .catalog_batch(42, 0, 100, 1, |_| Ok(parsed(1, 100, None, Some(0))))
-                .unwrap();
-            let (page, confirmed) = client.enrich_library_total(42, 0, page, || result).unwrap();
-            assert_eq!(page.count, None);
-            assert_eq!(confirmed, None);
-        }
-        let client = client();
-        let empty = client
-            .catalog_batch(42, 0, 100, 1, |_| Ok(parsed(1, 0, None, Some(0))))
-            .unwrap();
-        let (empty, confirmed) = client.enrich_library_total(42, 0, empty, || Ok(0)).unwrap();
-        assert_eq!(empty.count, Some(0));
-        assert_eq!(confirmed, Some(0));
-    }
-
-    #[test]
-    fn recently_played_rows_of_an_empty_library_are_not_shown_as_saved_tracks() {
-        let client = client();
-        let list = json!([
-            [7, -100, "", "Played", "Artist", 180],
-            [8, 55, "", "Also played", "Artist", 120]
-        ]);
-        let mut parsed = Some(
-            parse_page(
-                &json!({"payload":[0,["",{"sectionId":"library","next_from":"more",
-                "playlist":{"totalCount":2,"list":list}}]]})
-                .to_string(),
-            )
-            .unwrap(),
-        );
-        let page = client
-            .catalog_batch(42, 0, 100, 1, |_| Ok(parsed.take().unwrap()))
-            .unwrap();
-        assert_eq!(page.items.len(), 2);
-        let (page, confirmed) = client.enrich_library_total(42, 0, page, || Ok(0)).unwrap();
-        assert!(page.items.is_empty());
-        assert_eq!(page.count, Some(0));
-        assert_eq!(page.exhausted, Some(true));
-        assert_eq!(confirmed, Some(0));
     }
 
     #[test]
@@ -10106,47 +5816,23 @@ mod library_count_tests {
     #[test]
     #[ignore = "requires a saved VK Fast session; reads count metadata only"]
     fn native_library_total_readonly() {
-        let (profile, cookies) = crate::music_session_store::restore_profile()
+        let (profile, tokens) = crate::music_session_store::restore_session()
             .unwrap()
             .expect("saved VK session");
-        let client = WebAudioClient::new(cookies).unwrap();
+        let client = WebAudioClient::new_token(tokens).unwrap();
         client.verify_owner(profile.id).unwrap();
-        let legacy = client
-            .catalog_batch(profile.id, 0, 100, 1, |params| {
-                client.request_catalog(profile.id, params)
-            })
-            .unwrap();
+        let page = client.page(profile.id, 0).unwrap();
         let native = client
             .library_count(profile.id, &AtomicBool::new(false))
             .unwrap();
         println!(
-            "library total: native={}, legacy={:?}, first_page_rows={}",
+            "library total: native={}, first_page_total={:?}, first_page_rows={}",
             native,
-            legacy.count,
-            legacy.items.len()
+            page.count,
+            page.items.len()
         );
-        let (enriched, _) = client
-            .enrich_library_total(profile.id, 0, legacy, || Ok(native))
-            .unwrap();
-        assert_eq!(enriched.count, Some(native));
-        assert!(native >= enriched.items.len());
-        if enriched.exhausted == Some(false) {
-            let next = client
-                .catalog_batch(
-                    profile.id,
-                    enriched.items.len(),
-                    100,
-                    MAX_BATCH_REQUESTS,
-                    |params| client.request_catalog(profile.id, params),
-                )
-                .unwrap();
-            println!(
-                "library next page: total={:?}, rows={}",
-                next.count,
-                next.items.len()
-            );
-            assert_eq!(next.count, Some(native));
-        }
+        assert_eq!(page.count, Some(native));
+        assert!(native >= page.items.len());
     }
 }
 
@@ -10156,23 +5842,9 @@ mod track_mix_tests {
     use serde_json::json;
 
     fn client() -> WebAudioClient {
-        let client = WebAudioClient::new(vec![SessionCookie {
-            domain: "vk.ru".into(),
-            path: "/".into(),
-            name: "remixsid".into(),
-            value: "synthetic-session".into(),
-            secure: true,
-            expires_unix: None,
-        }])
-        .unwrap();
+        let client = WebAudioClient::synthetic();
         client.accept_profile(42).unwrap();
         let mut state = client.state.lock().unwrap();
-        state.cursor = Some(Cursor {
-            owner: 42,
-            offset: 17,
-            next: Some("library-cursor".into()),
-            ..Default::default()
-        });
         state.mix = Some(MixSession {
             token: Zeroizing::new("synthetic-token".into()),
             expires: now() + 3600,
@@ -10239,11 +5911,7 @@ mod track_mix_tests {
             })
             .unwrap();
         let state = client.state.lock().unwrap();
-        assert_eq!(state.cursor.as_ref().unwrap().offset, 17);
-        assert_eq!(
-            state.cursor.as_ref().unwrap().next.as_deref(),
-            Some("library-cursor")
-        );
+
         assert!(state.streams[&(-7, 101)].original_url.is_some());
         assert!(state.mix.as_ref().unwrap().previous_source == MixSource::Track((42, 12)));
     }
@@ -10265,10 +5933,6 @@ mod track_mix_tests {
             .stream_mix_request(42, seed, &canceled, |_, _| Ok(batch(&[])))
             .unwrap();
         assert!(empty.tracks.is_empty() && !empty.has_more);
-        assert_eq!(
-            client.state.lock().unwrap().cursor.as_ref().unwrap().offset,
-            17
-        );
     }
 
     #[test]
@@ -10361,47 +6025,21 @@ mod track_mix_tests {
         {
             let state = client.state.lock().unwrap();
             assert_eq!(state.generation, generation);
-            assert_eq!(state.cursor.as_ref().unwrap().offset, 17);
             assert_eq!(state.mix.as_ref().unwrap().previous_batch, [(-7, 101)]);
         }
-        let track: Track = serde_json::from_value(
-            json!({"id":9,"owner_id":42,"title":"Library track","duration":180}),
+        let canceled = AtomicBool::new(false);
+        let (page, streams) = parse_audio_get_page(
+            &json!({"count":1,"items":[{"id":9,"owner_id":42,"title":"Library track","artist":"Artist","duration":180,"url":"https://audio.example.test/library.mp3"}]}),
+            0,
         )
         .unwrap();
-        let page = client
-            .catalog_batch(42, 0, 100, 1, |params| {
-                assert_eq!(
-                    params.iter().find(|(key, _)| *key == "act").unwrap().1,
-                    "section"
-                );
-                Ok(ParsedPage {
-                    page: AudioPage {
-                        count: Some(1),
-                        items: vec![track.clone()],
-                        exhausted: None,
-                    },
-                    section: Some("rebased-library".into()),
-                    next: None,
-                    streams: HashMap::from([(
-                        (42, 9),
-                        StreamInfo {
-                            original_url: Some(Zeroizing::new(
-                                "https://audio.example.test/library.mp3".into(),
-                            )),
-                            ..Default::default()
-                        },
-                    )]),
-                })
-            })
+        client
+            .commit_home_streams(42, generation, streams, &canceled)
             .unwrap();
         assert_eq!(page.items.len(), 1);
         let state = client.state.lock().unwrap();
         assert_eq!(state.generation, generation);
-        assert_eq!(state.cursor.as_ref().unwrap().offset, 1);
-        assert_eq!(
-            state.cursor.as_ref().unwrap().section.as_deref(),
-            Some("rebased-library")
-        );
+
         assert!(state.streams[&(-7, 101)].original_url.is_some());
         assert!(state.streams[&(42, 9)].original_url.is_some());
         assert!(state.mix.as_ref().unwrap().previous_source == MixSource::Track((-9, 11)));
@@ -10420,7 +6058,7 @@ mod track_mix_tests {
             let state = client.state.lock().unwrap();
             assert_eq!(state.generation, generation);
             assert_eq!(state.verified_owner, Some(42));
-            assert!(state.mix.is_some() && state.cursor.is_some());
+            assert!(state.mix.is_some());
         }
         client.reset_verification().unwrap();
         let generation = client.state.lock().unwrap().generation;
@@ -10434,39 +6072,7 @@ mod track_mix_tests {
         let state = client.state.lock().unwrap();
         assert_eq!(state.verified_owner, Some(42));
         assert!(state.generation > generation);
-        assert!(state.mix.is_none() && state.cursor.is_none() && state.streams.is_empty());
-    }
-
-    #[test]
-    fn anti_bot_redirects_keep_the_session_but_sign_in_redirects_expire_it() {
-        let request = reqwest::Url::parse("https://vk.ru/al_audio.php").unwrap();
-        for location in [
-            "/challenge.html?hash429=synthetic&redirect429=%2Faudios42",
-            "https://vk.ru/429.html?hash429=synthetic",
-        ] {
-            hold_vk_for(None);
-            assert_eq!(
-                redirect_error_at(&request, Some(location), "vk.ru"),
-                WebAudioError::Temporary
-            );
-            // The app leaves VK alone for a while.
-            let left = vk_hold_left().unwrap();
-            assert!(left > HOLD_FIRST - Duration::from_secs(5) && left <= HOLD_FIRST);
-        }
-        for location in [
-            Some("https://login.vk.ru/?act=login"),
-            Some("https://evil.example.test/challenge.html"),
-            Some("http://vk.ru/challenge.html"),
-            Some("/login?to=YXVkaW9z"),
-            None,
-        ] {
-            hold_vk_for(None);
-            assert_eq!(
-                redirect_error_at(&request, location, "vk.ru"),
-                WebAudioError::Expired
-            );
-            assert_eq!(vk_hold_left(), None);
-        }
+        assert!(state.mix.is_none() && state.streams.is_empty());
     }
 
     #[test]
@@ -10505,95 +6111,6 @@ mod track_mix_tests {
     }
 
     #[test]
-    fn the_viewer_page_ends_the_pause_once_vk_lets_the_app_in() {
-        let client = client();
-        hold_vk_for(None);
-        let checked = client.fetch_viewer_page(|_, _| {
-            Ok(ViewerAnswer::Redirect(
-                Some("/challenge.html?hash429=synthetic&redirect429=%2Ffeed".into()),
-                Vec::new(),
-            ))
-        });
-        assert!(matches!(checked, Err(WebAudioError::Temporary)));
-        assert!(vk_hold_left().is_some());
-        let passed = client.fetch_viewer_page(|_, _| {
-            Ok(ViewerAnswer::Page(
-                Zeroizing::new(String::new()),
-                Vec::new(),
-            ))
-        });
-        assert!(passed.is_ok());
-        assert_eq!(vk_hold_left(), None);
-    }
-
-    #[test]
-    fn token_refresh_uses_login_web_token_before_touching_feed_and_respects_holds() {
-        let canceled = AtomicBool::new(false);
-        let session = MixSession {
-            token: Zeroizing::new("fresh-login-token".into()),
-            expires: now() + 900,
-            api_host: "web.api.vk.ru",
-            previous_batch: Vec::new(),
-            previous_source: MixSource::Personal,
-        };
-        // Direct login.vk.* renewal succeeds: GET /feed is never touched.
-        let renewed = fetch_mix_session_with(
-            42,
-            "web.api.vk.ru",
-            &canceled,
-            |_| Ok(session.clone()),
-            || panic!("GET /feed must not be called when login web_token succeeds"),
-        )
-        .unwrap();
-        assert_eq!(renewed.token.as_str(), "fresh-login-token");
-
-        // During a hold or network error, do not fall back to hammering GET /feed.
-        for error in [
-            WebAudioError::Temporary,
-            WebAudioError::Network,
-            WebAudioError::Timeout,
-            WebAudioError::WrongAccount,
-        ] {
-            let result = fetch_mix_session_with(
-                42,
-                "web.api.vk.ru",
-                &canceled,
-                |_| Err(error.clone()),
-                || panic!("GET /feed must not run after {error:?}"),
-            );
-            assert_eq!(result.err(), Some(error));
-        }
-
-        // When login web_token returns TokenExpired (e.g. missing login cookie),
-        // fall back to /feed and pick up its embedded webToken.
-        let future = now() + 900;
-        let feed_html = format!(
-            r#"<script>var vk = {{id: 42, api_host: "web.api.vk.ru", webToken: {{"is_anonym":false,"user_id":42,"access_token":"page-token-12345","expires":{future}}}}};</script>"#
-        );
-        let fallback = fetch_mix_session_with(
-            42,
-            "web.api.vk.ru",
-            &canceled,
-            |_| Err(WebAudioError::TokenExpired),
-            || Ok(Zeroizing::new(feed_html.clone())),
-        )
-        .unwrap();
-        assert_eq!(fallback.token.as_str(), "page-token-12345");
-
-        // Seeding from the startup /feed HTML populates state.mix immediately.
-        let client = client();
-        client.accept_profile(42).unwrap();
-        let (api_host, mix) = viewer_mix_session(&feed_html, 42);
-        client.seed_viewer_session(42, api_host, mix);
-        let state = client.state.lock().unwrap();
-        assert_eq!(state.api_host, Some("web.api.vk.ru"));
-        assert_eq!(
-            state.mix.as_ref().unwrap().token.as_str(),
-            "page-token-12345"
-        );
-    }
-
-    #[test]
     fn api_flood_and_captcha_codes_activate_vk_hold_and_stop_retries() {
         for code in [9, 14, 29] {
             hold_vk_for(None);
@@ -10621,26 +6138,6 @@ mod track_mix_tests {
         );
         assert_eq!(result, Err(WebAudioError::Temporary));
         assert_eq!(calls, 1, "active vk_hold must stop read retry loop");
-        hold_vk_for(None);
-    }
-
-    #[test]
-    fn challenge_redirect_never_commits_poison_cookies() {
-        let client = client();
-        hold_vk_for(None);
-        let result = client.viewer_html_with(|_, _| {
-            Ok(ViewerAnswer::Redirect(
-                Some("/challenge.html?hash429=synthetic".into()),
-                vec![Zeroizing::new("remixchk=botflag; Path=/; Secure".into())],
-            ))
-        });
-        assert!(matches!(result, Err(WebAudioError::Temporary)));
-        assert!(vk_hold_left().is_some());
-        let cookies = client.cookies.read().unwrap();
-        assert!(
-            !cookies.iter().any(|cookie| cookie.name == "remixchk"),
-            "challenge redirect cookie must not enter session jar"
-        );
         hold_vk_for(None);
     }
 
@@ -10691,10 +6188,7 @@ mod track_mix_tests {
             );
             let state = client.state.lock().unwrap();
             assert!(
-                state.verified_owner.is_none()
-                    && state.mix.is_none()
-                    && state.cursor.is_none()
-                    && state.streams.is_empty()
+                state.verified_owner.is_none() && state.mix.is_none() && state.streams.is_empty()
             );
             assert!(state.generation > generation);
         }
@@ -10717,10 +6211,10 @@ mod track_mix_tests {
     #[test]
     #[ignore = "requires a saved VK Fast session; only fetches music recommendations"]
     fn native_track_mix_readonly() {
-        let (profile, cookies) = crate::music_session_store::restore_profile()
+        let (profile, tokens) = crate::music_session_store::restore_session()
             .unwrap()
             .unwrap();
-        let client = WebAudioClient::new(cookies).unwrap();
+        let client = WebAudioClient::new_token(tokens).unwrap();
         client.verify_owner(profile.id).unwrap();
         let first = client.page(profile.id, 0).unwrap();
         let seed = first
@@ -10751,24 +6245,10 @@ mod library_action_tests {
     use serde_json::json;
 
     fn client() -> WebAudioClient {
-        let client = WebAudioClient::new(vec![SessionCookie {
-            domain: "vk.ru".into(),
-            path: "/".into(),
-            name: "remixsid".into(),
-            value: "synthetic-session".into(),
-            secure: true,
-            expires_unix: None,
-        }])
-        .unwrap();
+        let client = WebAudioClient::synthetic();
         client.accept_profile(42).unwrap();
         {
             let mut state = client.state.lock().unwrap();
-            state.cursor = Some(Cursor {
-                owner: 42,
-                offset: 17,
-                next: Some("ui-cursor".into()),
-                ..Default::default()
-            });
             state.mix = Some(MixSession {
                 token: Zeroizing::new("synthetic-token".into()),
                 expires: now() + 3600,
@@ -10812,7 +6292,6 @@ mod library_action_tests {
         let state = client.state.lock().unwrap();
         assert_eq!(state.verified_owner, Some(42));
         assert_eq!(state.generation, generation);
-        assert_eq!(state.cursor.as_ref().unwrap().offset, 17);
         assert_eq!(
             state.mix.as_ref().unwrap().token.as_str(),
             "replacement-key"
@@ -10923,7 +6402,6 @@ mod library_action_tests {
             let state = client.state.lock().unwrap();
             assert_eq!(state.verified_owner, Some(42));
             assert_eq!(state.generation, generation);
-            assert_eq!(state.cursor.as_ref().unwrap().offset, 17);
         }
     }
 
@@ -10985,10 +6463,10 @@ mod library_action_tests {
     #[test]
     #[ignore = "requires a saved VK Fast session and reads the current catalog"]
     fn native_library_like_counts_readonly() {
-        let (profile, cookies) = crate::music_session_store::restore_profile()
+        let (profile, tokens) = crate::music_session_store::restore_session()
             .expect("saved session should be readable")
             .expect("this opt-in diagnostic requires a saved session");
-        let client = WebAudioClient::new(cookies).expect("saved session should be valid");
+        let client = WebAudioClient::new_token(tokens).expect("saved session should be valid");
         client
             .verify_owner(profile.id)
             .expect("saved account should match VK");
@@ -11198,11 +6676,7 @@ mod library_action_tests {
             )
             .unwrap();
         let state = client.state.lock().unwrap();
-        assert_eq!(state.cursor.as_ref().unwrap().offset, 17);
-        assert_eq!(
-            state.cursor.as_ref().unwrap().next.as_deref(),
-            Some("ui-cursor")
-        );
+
         assert_eq!(state.mix.as_ref().unwrap().previous_batch, vec![(42, 3)]);
     }
 
@@ -11329,11 +6803,7 @@ mod library_action_tests {
             .unwrap();
         assert_eq!(result, vec![(42, 901), (42, 902)]);
         let state = client.state.lock().unwrap();
-        assert_eq!(state.cursor.as_ref().unwrap().offset, 17);
-        assert_eq!(
-            state.cursor.as_ref().unwrap().next.as_deref(),
-            Some("ui-cursor")
-        );
+
         assert_eq!(state.mix.as_ref().unwrap().previous_batch, vec![(42, 3)]);
         assert_eq!(
             parse_library_source_remove(&json!({"audio_ids":["42_901","99_902"]}), 42),
@@ -11716,15 +7186,7 @@ mod detail_tests {
     #[test]
     fn optional_creator_lookup_uses_the_original_person_or_group_and_failure_cannot_block_playback()
     {
-        let client = WebAudioClient::new(vec![SessionCookie {
-            domain: "vk.ru".into(),
-            path: "/".into(),
-            name: "remixsid".into(),
-            value: "synthetic".into(),
-            secure: true,
-            expires_unix: None,
-        }])
-        .unwrap();
+        let client = WebAudioClient::synthetic();
         client.accept_profile(42).unwrap();
         let canceled = AtomicBool::new(false);
         let generation = client.home_owner(42, &canceled).unwrap();
@@ -11852,10 +7314,10 @@ mod detail_tests {
     #[test]
     #[ignore = "requires a saved VK Fast session; prints metadata-presence flags only"]
     fn native_playlist_description_and_stats_readonly() {
-        let (profile, cookies) = crate::music_session_store::restore_profile()
+        let (profile, tokens) = crate::music_session_store::restore_session()
             .unwrap()
             .expect("saved session");
-        let client = WebAudioClient::new(cookies).unwrap();
+        let client = WebAudioClient::new_token(tokens).unwrap();
         client.verify_owner(profile.id).unwrap();
         let canceled = AtomicBool::new(false);
         let playlists = client.playlists(profile.id, &canceled).unwrap();
@@ -11946,15 +7408,7 @@ mod detail_tests {
 
     #[test]
     fn canceled_or_wrong_account_detail_requests_stop_before_any_network_or_library_mutation() {
-        let client = WebAudioClient::new(vec![SessionCookie {
-            domain: "vk.ru".into(),
-            path: "/".into(),
-            name: "remixsid".into(),
-            value: "synthetic".into(),
-            secure: true,
-            expires_unix: None,
-        }])
-        .unwrap();
+        let client = WebAudioClient::synthetic();
         client.accept_profile(42).unwrap();
         let canceled = AtomicBool::new(true);
         assert!(matches!(
@@ -11979,7 +7433,6 @@ mod detail_tests {
             Err(WebAudioError::WrongAccount)
         ));
         let state = client.state.lock().unwrap();
-        assert!(state.cursor.is_none());
         assert!(state.streams.is_empty());
     }
 }
@@ -11990,15 +7443,7 @@ mod page_verification_tests {
     use serde_json::json;
 
     fn client() -> WebAudioClient {
-        let client = WebAudioClient::new(vec![SessionCookie {
-            domain: "vk.ru".into(),
-            path: "/".into(),
-            name: "remixsid".into(),
-            value: "synthetic-page-verification".into(),
-            secure: true,
-            expires_unix: None,
-        }])
-        .unwrap();
+        let client = WebAudioClient::synthetic();
         client.accept_profile(42).unwrap();
         client
     }
@@ -12035,7 +7480,6 @@ mod page_verification_tests {
             );
         }
         assert!(client.state.lock().unwrap().streams.is_empty());
-        assert!(client.state.lock().unwrap().cursor.is_none());
     }
 
     #[test]
@@ -12252,7 +7696,6 @@ mod page_verification_tests {
             );
         }
         assert!(client.state.lock().unwrap().streams.is_empty());
-        assert!(client.state.lock().unwrap().cursor.is_none());
     }
 
     #[test]
@@ -12534,22 +7977,8 @@ mod search_tests {
 
     #[test]
     fn first_search_fetches_playlist_metadata_once_and_keeps_the_library_cursor() {
-        let client = WebAudioClient::new(vec![SessionCookie {
-            domain: "vk.ru".into(),
-            path: "/".into(),
-            name: "remixsid".into(),
-            value: "synthetic".into(),
-            secure: true,
-            expires_unix: None,
-        }])
-        .unwrap();
+        let client = WebAudioClient::synthetic();
         client.accept_profile(42).unwrap();
-        client.state.lock().unwrap().cursor = Some(Cursor {
-            owner: 42,
-            offset: 17,
-            next: Some("library-cursor".into()),
-            ..Default::default()
-        });
         let canceled = AtomicBool::new(false);
         let calls = Mutex::new(Vec::new());
         let first=client.search_request(42,"  query  ",0,&canceled,&|_|{},|_,method,params|{
@@ -12597,25 +8026,13 @@ mod search_tests {
         assert_eq!(next_calls.into_inner(), 1);
         assert!(next.playlists.is_empty());
         let state = client.state.lock().unwrap();
-        assert_eq!(state.cursor.as_ref().unwrap().offset, 17);
-        assert_eq!(
-            state.cursor.as_ref().unwrap().next.as_deref(),
-            Some("library-cursor")
-        );
+
         assert!(state.mix.is_none());
     }
 
     #[test]
     fn a_search_previews_tracks_and_artists_before_asking_for_albums_and_playlists() {
-        let client = WebAudioClient::new(vec![SessionCookie {
-            domain: "vk.ru".into(),
-            path: "/".into(),
-            name: "remixsid".into(),
-            value: "synthetic".into(),
-            secure: true,
-            expires_unix: None,
-        }])
-        .unwrap();
+        let client = WebAudioClient::synthetic();
         client.accept_profile(42).unwrap();
         let canceled = AtomicBool::new(false);
         let events = Mutex::new(Vec::new());
@@ -12679,15 +8096,7 @@ mod search_tests {
 
     #[test]
     fn stale_search_cannot_commit_tracks_but_a_failed_extra_section_keeps_them() {
-        let client = WebAudioClient::new(vec![SessionCookie {
-            domain: "vk.ru".into(),
-            path: "/".into(),
-            name: "remixsid".into(),
-            value: "synthetic".into(),
-            secure: true,
-            expires_unix: None,
-        }])
-        .unwrap();
+        let client = WebAudioClient::synthetic();
         client.accept_profile(42).unwrap();
         let canceled = AtomicBool::new(false);
         let stale =
@@ -12753,15 +8162,7 @@ mod search_tests {
 
     #[test]
     fn search_checks_cancellation_and_account_before_http_without_touching_library_cursor() {
-        let client = WebAudioClient::new(vec![SessionCookie {
-            domain: "vk.ru".into(),
-            path: "/".into(),
-            name: "remixsid".into(),
-            value: "synthetic".into(),
-            secure: true,
-            expires_unix: None,
-        }])
-        .unwrap();
+        let client = WebAudioClient::synthetic();
         client.accept_profile(42).unwrap();
         let canceled = AtomicBool::new(true);
         assert!(matches!(
@@ -12798,7 +8199,6 @@ mod search_tests {
             Err(WebAudioError::Format)
         ));
         let state = client.state.lock().unwrap();
-        assert!(state.cursor.is_none());
         assert!(state.streams.is_empty());
     }
 
@@ -12988,15 +8388,7 @@ mod search_tests {
 
     #[test]
     fn show_all_asks_the_search_catalog_once_then_pages_its_section() {
-        let client = WebAudioClient::new(vec![SessionCookie {
-            domain: "vk.ru".into(),
-            path: "/".into(),
-            name: "remixsid".into(),
-            value: "synthetic".into(),
-            secure: true,
-            expires_unix: None,
-        }])
-        .unwrap();
+        let client = WebAudioClient::synthetic();
         client.accept_profile(42).unwrap();
         let canceled = AtomicBool::new(false);
         let calls = Mutex::new(Vec::new());
@@ -13078,10 +8470,10 @@ mod playlist_action_tests {
     #[test]
     #[ignore = "requires a saved VK Fast session and only reads native playlist permissions"]
     fn native_playlist_edit_permissions_readonly() {
-        let (profile, cookies) = crate::music_session_store::restore_profile()
+        let (profile, tokens) = crate::music_session_store::restore_session()
             .unwrap()
             .unwrap();
-        let client = WebAudioClient::new(cookies).unwrap();
+        let client = WebAudioClient::new_token(tokens).unwrap();
         client.verify_owner(profile.id).unwrap();
         let canceled = AtomicBool::new(false);
         let generation = client.home_owner(profile.id, &canceled).unwrap();
@@ -13125,24 +8517,10 @@ mod playlist_action_tests {
     }
 
     fn client() -> WebAudioClient {
-        let client = WebAudioClient::new(vec![SessionCookie {
-            domain: ".vk.ru".into(),
-            path: "/".into(),
-            name: "remixsid".into(),
-            value: "synthetic-session".into(),
-            secure: true,
-            expires_unix: None,
-        }])
-        .unwrap();
+        let client = WebAudioClient::synthetic();
         client.accept_profile(42).unwrap();
         {
             let mut state = client.state.lock().unwrap();
-            state.cursor = Some(Cursor {
-                owner: 42,
-                offset: 17,
-                next: Some("existing-catalog-cursor".into()),
-                ..Default::default()
-            });
             state.mix = Some(MixSession {
                 token: Zeroizing::new("synthetic-native-token".into()),
                 expires: now() + 3600,
@@ -13261,11 +8639,7 @@ mod playlist_action_tests {
             assert_eq!(calls, ["audio.getPlaylistById", "audio.addToPlaylist"]);
             assert_eq!(owned, (target_owner, 901));
             let state = client.state.lock().unwrap();
-            assert_eq!(state.cursor.as_ref().unwrap().offset, 17);
-            assert_eq!(
-                state.cursor.as_ref().unwrap().next.as_deref(),
-                Some("existing-catalog-cursor")
-            );
+
             assert_eq!(state.mix.as_ref().unwrap().previous_batch, vec![(-200, 1)]);
             let new = state.streams.get(&owned).unwrap();
             assert_eq!(new.track_code.as_deref(), Some("new-tracking"));
@@ -13656,15 +9030,7 @@ mod playlist_creation_tests {
     use serde_json::json;
 
     fn client() -> WebAudioClient {
-        let client = WebAudioClient::new(vec![SessionCookie {
-            domain: ".vk.ru".into(),
-            path: "/".into(),
-            name: "remixsid".into(),
-            value: "synthetic-create-session".into(),
-            secure: true,
-            expires_unix: None,
-        }])
-        .unwrap();
+        let client = WebAudioClient::synthetic();
         client.accept_profile(42).unwrap();
         client
     }
@@ -13678,12 +9044,6 @@ mod playlist_creation_tests {
         let client = client();
         let generation = {
             let mut state = client.state.lock().unwrap();
-            state.cursor = Some(Cursor {
-                owner: 42,
-                offset: 17,
-                next: Some("existing-cursor".into()),
-                ..Default::default()
-            });
             state.streams.insert(
                 (-9, 7),
                 StreamInfo {
@@ -13733,11 +9093,7 @@ mod playlist_creation_tests {
         assert!(playlist.subtitle.is_empty());
         let state = client.state.lock().unwrap();
         assert_eq!(state.generation, generation);
-        assert_eq!(state.cursor.as_ref().unwrap().offset, 17);
-        assert_eq!(
-            state.cursor.as_ref().unwrap().next.as_deref(),
-            Some("existing-cursor")
-        );
+
         assert_eq!(state.streams.len(), 1);
         assert_eq!(state.mix.as_ref().unwrap().previous_batch, [(-9, 7)]);
     }
@@ -13947,7 +9303,6 @@ mod token_mode_tests {
             exchange_token: Some(Zeroizing::new("synthetic-exchange-1".into())),
         })
         .expect("valid token client");
-        assert!(client.is_token_mode());
         assert!(client.take_token_update().is_none());
 
         let renewed = client

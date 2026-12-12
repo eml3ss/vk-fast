@@ -95,7 +95,6 @@ mod vk_pace;
 mod vk_tokens;
 mod volume_keys;
 mod web_audio;
-mod web_session;
 mod window_focus;
 mod window_shell;
 mod window_state;

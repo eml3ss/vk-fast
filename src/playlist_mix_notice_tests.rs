@@ -288,17 +288,7 @@ fn next_on_the_last_queued_track_starts_the_mix_when_the_setting_is_on() {
     let mut app = search_test_app(&ctx);
     app.demo = false;
     // A synthetic client: nothing here asks VK, the check only reads state.
-    app.session.as_mut().unwrap().music = Some(
-        WebAudioClient::new(vec![crate::web_session::SessionCookie {
-            domain: ".vk.ru".into(),
-            path: "/".into(),
-            name: "remixsid".into(),
-            value: "synthetic-next-test".into(),
-            secure: true,
-            expires_unix: None,
-        }])
-        .unwrap(),
-    );
+    app.session.as_mut().unwrap().music = Some(WebAudioClient::synthetic());
     app.library.exhausted = true;
     let queue = page(2, &[91, 92]).items;
     app.playing = Some(queue[1].clone());

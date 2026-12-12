@@ -84,8 +84,6 @@ mod unavailable_playback;
 #[path = "update_app.rs"]
 mod update_app;
 
-#[cfg(test)]
-use crate::web_session::SessionCookie;
 use crate::{
     audio_cache::{AudioCache, CacheKey, CacheStats},
     avatar_cache::AvatarCache,
@@ -18980,17 +18978,7 @@ mod tests {
         let mut app = search_test_app(&ctx);
         app.demo = false;
         // Unverified, so nothing reaches VK: requests wait for verification.
-        app.session.as_mut().unwrap().music = Some(
-            WebAudioClient::new(vec![SessionCookie {
-                domain: ".vk.ru".into(),
-                path: "/".into(),
-                name: "remixsid".into(),
-                value: "synthetic-session".into(),
-                secure: true,
-                expires_unix: None,
-            }])
-            .unwrap(),
-        );
+        app.session.as_mut().unwrap().music = Some(WebAudioClient::synthetic());
         assert!(!app.search_ready(), "My music's first page has not come");
         assert!(app.vk_connected());
         let track = page(1, &[7]).items.remove(0);
@@ -19659,17 +19647,7 @@ mod tests {
         // through to starting the row when clicked in that state.
         assert!(action.is_none());
         assert!(app.playing.is_none());
-        app.session.as_mut().unwrap().music = Some(
-            WebAudioClient::new(vec![SessionCookie {
-                domain: ".vk.ru".into(),
-                path: "/".into(),
-                name: "remixsid".into(),
-                value: "synthetic-session".into(),
-                secure: true,
-                expires_unix: None,
-            }])
-            .unwrap(),
-        );
+        app.session.as_mut().unwrap().music = Some(WebAudioClient::synthetic());
         // A new closure avoids holding the previous frame's action borrow.
         let mut enabled_action = None;
         for (tick, events) in [
@@ -20320,17 +20298,7 @@ mod tests {
     fn playlist_dialog_blocks_player_shortcuts_and_background_history() {
         let ctx = egui::Context::default();
         let mut app = search_test_app(&ctx);
-        app.session.as_mut().unwrap().music = Some(
-            WebAudioClient::new(vec![SessionCookie {
-                domain: "vk.ru".into(),
-                path: "/".into(),
-                name: "remixsid".into(),
-                value: "synthetic-create-session".into(),
-                secure: true,
-                expires_unix: None,
-            }])
-            .unwrap(),
-        );
+        app.session.as_mut().unwrap().music = Some(WebAudioClient::synthetic());
         app.library.exhausted = true;
         app.playlists_requested = true;
         app.back_history.push(NavigationLocation {
@@ -21822,15 +21790,7 @@ mod tests {
         app.search.input = "nor".into();
         app.drive_search(&ctx);
         assert!(app.search.hints_due.is_none());
-        let client = WebAudioClient::new(vec![SessionCookie {
-            domain: "vk.ru".into(),
-            path: "/".into(),
-            name: "remixsid".into(),
-            value: "synthetic-session".into(),
-            secure: true,
-            expires_unix: None,
-        }])
-        .unwrap();
+        let client = WebAudioClient::synthetic();
         app.session.as_mut().unwrap().music = Some(client);
         app.library.offset = 100;
         let before = Instant::now();
@@ -21851,17 +21811,7 @@ mod tests {
     fn playlists_open_their_own_page_without_replacing_the_playing_queue() {
         let ctx = egui::Context::default();
         let mut app = search_test_app(&ctx);
-        app.session.as_mut().unwrap().music = Some(
-            WebAudioClient::new(vec![SessionCookie {
-                domain: "vk.ru".into(),
-                path: "/".into(),
-                name: "remixsid".into(),
-                value: "synthetic-playlist-session".into(),
-                secure: true,
-                expires_unix: None,
-            }])
-            .unwrap(),
-        );
+        app.session.as_mut().unwrap().music = Some(WebAudioClient::synthetic());
         let reference = AlbumRef {
             owner_id: -99,
             id: 7,
@@ -22111,17 +22061,7 @@ mod tests {
     fn playlists_wait_for_the_verified_library_before_starting_a_request() {
         let ctx = egui::Context::default();
         let mut app = search_test_app(&ctx);
-        app.session.as_mut().unwrap().music = Some(
-            WebAudioClient::new(vec![SessionCookie {
-                domain: "vk.ru".into(),
-                path: "/".into(),
-                name: "remixsid".into(),
-                value: "synthetic-playlist-session".into(),
-                secure: true,
-                expires_unix: None,
-            }])
-            .unwrap(),
-        );
+        app.session.as_mut().unwrap().music = Some(WebAudioClient::synthetic());
         app.library.tracks = page(1, &[1]).items;
         assert!(
             !app.playlist_ready(),

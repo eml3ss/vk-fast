@@ -276,15 +276,7 @@ mod tests {
     use serde_json::json;
 
     fn client() -> WebAudioClient {
-        let client = WebAudioClient::new(vec![SessionCookie {
-            domain: ".vk.ru".into(),
-            path: "/".into(),
-            name: "remixsid".into(),
-            value: "synthetic-follow-session".into(),
-            secure: true,
-            expires_unix: None,
-        }])
-        .unwrap();
+        let client = WebAudioClient::synthetic();
         client.accept_profile(42).unwrap();
         seed(&client, &json!({"count":0,"items":[]}));
         client

@@ -68,9 +68,11 @@ fn accept_language() -> &'static str {
 /// Where a page's script sends a request, as `sec-fetch-site` says.
 #[derive(Clone, Copy)]
 pub enum FetchSite {
-    /// To the page's own host (vk.ru's `al_audio.php` from vk.ru).
+    /// To the page's own host.
+    #[cfg(test)]
     SameOrigin,
-    /// To another host of the same site (`web.api.vk.ru`, `login.vk.ru`).
+    /// To another host of the same site.
+    #[cfg(test)]
     SameSite,
     /// To another site (an upload server).
     CrossSite,
@@ -436,7 +438,6 @@ impl RequestBuilder {
                 return Ok(Response {
                     status,
                     headers: answer_headers,
-                    url,
                     body: bytes,
                     read: 0,
                 });
@@ -467,7 +468,9 @@ fn fetch_headers(own: &HeaderMap, site: FetchSite) -> (HeaderMap, wreq::header::
         "\"Linux\""
     };
     let site = match site {
+        #[cfg(test)]
         FetchSite::SameOrigin => "same-origin",
+        #[cfg(test)]
         FetchSite::SameSite => "same-site",
         FetchSite::CrossSite => "cross-site",
     };
@@ -518,7 +521,6 @@ fn fetch_headers(own: &HeaderMap, site: FetchSite) -> (HeaderMap, wreq::header::
 pub struct Response {
     status: StatusCode,
     headers: HeaderMap,
-    url: Url,
     body: Zeroizing<Vec<u8>>,
     read: usize,
 }
@@ -529,10 +531,6 @@ impl Response {
     }
     pub fn headers(&self) -> &HeaderMap {
         &self.headers
-    }
-    /// The address that answered, after any redirects followed.
-    pub fn url(&self) -> &Url {
-        &self.url
     }
 }
 
@@ -639,7 +637,6 @@ mod tests {
         let mut response = Response {
             status: StatusCode::OK,
             headers: HeaderMap::new(),
-            url: Url::parse("https://vk.ru/").unwrap(),
             body: Zeroizing::new(b"hello".to_vec()),
             read: 0,
         };
