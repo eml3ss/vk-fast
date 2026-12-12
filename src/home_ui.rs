@@ -1572,9 +1572,14 @@ fn collection_card(
             .and_then(crate::cover_lookup::cover)
             .map(std::borrow::Cow::into_owned)
     });
+    let top_crop = if collection.id.ends_with("_-21") {
+        0.34
+    } else {
+        0.0
+    };
     let painted = url
         .as_deref()
-        .and_then(|url| covers.paint_fill_colored(ui, url, picture, radius - 1));
+        .and_then(|url| covers.paint_fill_colored_crop(ui, url, picture, radius - 1, top_crop));
     let pictured = painted.is_some();
     let painter = ui.painter();
     if let Some(color) = painted {

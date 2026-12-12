@@ -585,6 +585,20 @@ impl CoverCache {
         rect: egui::Rect,
         radius: u8,
     ) -> Option<Option<Color32>> {
+        self.paint_fill_colored_crop(ui, url, rect, radius, 0.0)
+    }
+
+    /// Like `paint_fill_colored`, trimming `top_crop` from the top of square
+    /// covers (`height <= width`) while keeping full horizontal width so
+    /// vertical-rib patterns stay at their native scale.
+    pub fn paint_fill_colored_crop(
+        &mut self,
+        ui: &egui::Ui,
+        url: &str,
+        rect: egui::Rect,
+        radius: u8,
+        top_crop: f32,
+    ) -> Option<Option<Color32>> {
         if url.is_empty() || !rect.is_positive() || !near_view(ui, rect) {
             return None;
         }
@@ -624,19 +638,8 @@ impl CoverCache {
         if image.x <= 0.0 || image.y <= 0.0 || !ui.is_rect_visible(rect) {
             return None;
         }
-        // The share of the image that keeps the rect's proportions.
-        let scale = (rect.width() / image.x).max(rect.height() / image.y);
-        let span = egui::vec2(
-            (rect.width() / (image.x * scale)).min(1.0),
-            (rect.height() / (image.y * scale)).min(1.0),
-        );
-        let center = egui::vec2(0.5, 0.5);
-        let min = egui::pos2(
-            (center.x - span.x / 2.0).clamp(0.0, 1.0 - span.x),
-            (center.y - span.y / 2.0).clamp(0.0, 1.0 - span.y),
-        );
         egui::Image::from_texture(&texture)
-            .uv(egui::Rect::from_min_size(min, span))
+            .uv(fill_uv(image, rect, top_crop))
             .corner_radius(radius)
             .show_loading_spinner(false)
             .paint_at(ui, rect);
@@ -738,6 +741,28 @@ impl CoverCache {
 /// screens above or below. A section further down (friends' cards on Home)
 /// then shows its pictures as it comes into view, not a moment after, and
 /// they are read from disk at startup like the ones on screen.
+fn fill_uv(image: egui::Vec2, rect: egui::Rect, top_crop: f32) -> egui::Rect {
+    if top_crop > 0.0 && image.y <= image.x {
+        // Trim the baked-in header of VK's square «Для вас» (-21) cover while
+        // keeping the full horizontal width (0..1) so vertical ribs stay the
+        // exact same width as the neighboring tall cards.
+        let top = top_crop.clamp(0.0, 0.5);
+        return egui::Rect::from_min_max(egui::pos2(0.0, top), egui::pos2(1.0, 1.0));
+    }
+    // The share of the image that keeps the rect's proportions.
+    let scale = (rect.width() / image.x).max(rect.height() / image.y);
+    let span = egui::vec2(
+        (rect.width() / (image.x * scale)).min(1.0),
+        (rect.height() / (image.y * scale)).min(1.0),
+    );
+    let center = egui::vec2(0.5, 0.5);
+    let min = egui::pos2(
+        (center.x - span.x / 2.0).clamp(0.0, 1.0 - span.x),
+        (center.y - span.y / 2.0).clamp(0.0, 1.0 - span.y),
+    );
+    egui::Rect::from_min_size(min, span)
+}
+
 fn near_view(ui: &egui::Ui, rect: egui::Rect) -> bool {
     let clip = ui.clip_rect();
     ui.is_visible()
@@ -2279,5 +2304,19 @@ mod tests {
         .unwrap();
         assert_eq!(image.size, [96, 96]);
         assert!(decode_sized(&disk.load(url, 96).unwrap(), 96).is_ok());
+    }
+
+    #[test]
+    fn top_crop_on_square_cover_keeps_full_width_and_leaves_tall_covers_untouched() {
+        let card = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(196.0, 238.0));
+        let square = fill_uv(egui::vec2(594.0, 594.0), card, 0.34);
+        assert_eq!(square.min.x, 0.0);
+        assert_eq!(square.max.x, 1.0);
+        assert!((square.min.y - 0.34).abs() < 1e-6);
+        assert_eq!(square.max.y, 1.0);
+
+        let tall = fill_uv(egui::vec2(792.0, 960.0), card, 0.34);
+        assert_eq!(tall.min.y, 0.0);
+        assert_eq!(tall.max.y, 1.0);
     }
 }
