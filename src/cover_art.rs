@@ -102,42 +102,34 @@ pub struct CoverCache {
     stand_ins: HashMap<Key, Option<std::time::Instant>>,
     /// What the fullscreen cover last showed, logged when it changes.
     fullscreen_status: Option<(u64, String)>,
-    /// The blurred edges that widen a banner narrower than its header.
-    banner_edges: BannerEdges,
+    /// The blurred picture behind an artist's header.
+    blurred: Blurred,
 }
 
-/// One banner's blurred edge strips, made on a worker thread from the file
-/// the banner itself left on disk.
+/// One picture's blurred copy, made on a worker thread from the file the
+/// picture itself left on disk.
 #[derive(Default)]
-struct BannerEdges {
+struct Blurred {
     url: String,
-    state: EdgesState,
+    state: BlurredState,
 }
 
 #[derive(Default)]
-enum EdgesState {
+enum BlurredState {
     #[default]
     Idle,
-    Pending(Receiver<Option<[ColorImage; 2]>>),
-    Ready([TextureHandle; 2]),
-    /// Not on disk yet (the sharp copy may still be being stored): asked
-    /// again a moment later.
+    Pending(Receiver<Option<ColorImage>>),
+    Ready(TextureHandle),
+    /// Not on disk yet (the picture may still be being stored): asked again
+    /// a moment later.
     Missing(f64),
 }
 
-/// The wide shape a banner narrower than its header is brought towards by
-/// cutting its top and bottom.
-const BANNER_ASPECT: f32 = 3.0;
-/// How much such a banner may be enlarged for it.
-const MAX_BANNER_ZOOM: f32 = 1.5;
-/// The share of the banner's width each edge strip is taken from.
-const EDGE_SHARE: f32 = 0.08;
-/// The edge strips' size once shrunk: few rows, so they show patches of
-/// colour (sky, ground) rather than stretched details.
-const EDGE_SIZE: [u32; 2] = [24, 12];
-/// How far out from the picture an edge strip reaches; beyond it, its far
-/// column (each row's average) goes on to the header's side.
-const EDGE_REACH: f32 = 320.0;
+/// The blurred copy's longer side, in pixels, and its blur.
+const BLURRED_EDGE: u32 = 96;
+const BLURRED_SIGMA: f32 = 6.0;
+/// How opaque the blurred picture lies over its header's backing.
+const BLURRED_ALPHA: u8 = 120;
 
 impl CoverCache {
     /// The artwork files on disk, shared with the download workers.
@@ -211,7 +203,7 @@ impl CoverCache {
             kept: None,
             stand_ins: HashMap::new(),
             fullscreen_status: None,
-            banner_edges: BannerEdges::default(),
+            blurred: Blurred::default(),
         }
     }
 
@@ -648,174 +640,64 @@ impl CoverCache {
         Some(color)
     }
 
-    /// A wide banner over `rect`. One at least as wide as `rect` fills it
-    /// like `paint_fill`. A narrower one (VK's app API sends artist pictures
-    /// only 2:1) fills the rect's height in the middle, enlarged at most
-    /// `MAX_BANNER_ZOOM` towards a wider shape, never stretched; its own
-    /// edges, mirrored and blurred, stretch out to the rect's sides, the way
-    /// iOS widens a wallpaper, and the picture's sides melt into them.
-    /// Returns false until any copy is ready.
-    pub fn paint_banner(&mut self, ui: &egui::Ui, url: &str, rect: egui::Rect, radius: u8) -> bool {
-        let Some((texture, _)) = self.fill_texture(ui, url, rect) else {
-            return false;
-        };
-        let image = texture.size_vec2();
-        if image.x <= 0.0 || image.y <= 0.0 || !ui.is_rect_visible(rect) {
+    /// `url`'s picture, heavily blurred and dimmed, filling a header `rect`
+    /// (cut to its proportions), once the blurred copy is made from the file
+    /// the picture left on disk. Returns whether it was painted.
+    pub fn paint_blurred(
+        &mut self,
+        ui: &egui::Ui,
+        url: &str,
+        rect: egui::Rect,
+        radius: u8,
+    ) -> bool {
+        if url.is_empty() || !ui.is_rect_visible(rect) {
             return false;
         }
-        // Enlarged a little and cut at the top and bottom, so the picture
-        // reads as a wide banner rather than a block: towards `BANNER_ASPECT`,
-        // but never by more than `MAX_BANNER_ZOOM` (sharpness).
-        let zoom = (BANNER_ASPECT * image.y / image.x).clamp(1.0, MAX_BANNER_ZOOM);
-        let width = image.x * rect.height() / image.y * zoom;
-        let span = 1.0 / zoom;
-        // A little above the middle: faces sit in the upper half.
-        let top = (1.0 - span) * 0.4;
-        let (v_top, v_bottom) = (top, top + span);
         let now = ui.input(|input| input.time);
-        let edges = (width < rect.width())
-            .then(|| self.edge_textures(ui.ctx(), url, now))
-            .flatten();
-        let Some([left, right]) = edges else {
-            egui::Image::from_texture(&texture)
-                .uv(fill_uv(image, rect, 0.0))
-                .corner_radius(radius)
-                .show_loading_spinner(false)
-                .paint_at(ui, rect);
-            return true;
+        let Some(texture) = self.blurred_texture(ui.ctx(), url, now) else {
+            return false;
         };
-        let picture = egui::Rect::from_center_size(rect.center(), egui::vec2(width, rect.height()));
-        // The strips reach under the picture's melting sides.
-        let melt = (width * 0.22).clamp(32.0, 180.0);
-        let reach = EDGE_REACH.min(width);
-        let side = |ui: &egui::Ui,
-                    texture: &TextureHandle,
-                    area: egui::Rect,
-                    uv: egui::Rect,
-                    rounded: [bool; 2]| {
-            if area.width() <= 0.0 {
-                return;
-            }
-            let [left, right] = rounded.map(|on| if on { radius } else { 0 });
-            egui::Image::from_texture(texture)
-                .uv(uv)
-                .corner_radius(egui::CornerRadius {
-                    nw: left,
-                    sw: left,
-                    ne: right,
-                    se: right,
-                })
-                .show_loading_spinner(false)
-                .paint_at(ui, area);
-        };
-        let full = egui::Rect::from_min_max(egui::pos2(0.0, v_top), egui::pos2(1.0, v_bottom));
-        let column =
-            |u: f32| egui::Rect::from_min_max(egui::pos2(u, v_top), egui::pos2(u, v_bottom));
-        let texel = 0.5 / EDGE_SIZE[0] as f32;
-        let span = |from: f32, to: f32| egui::Rect::from_x_y_ranges(from..=to, rect.y_range());
-        let left_start = (picture.left() - reach).max(rect.left());
-        side(
-            ui,
-            &left,
-            span(rect.left(), left_start),
-            column(texel),
-            [true, false],
-        );
-        side(
-            ui,
-            &left,
-            span(left_start, picture.left() + melt),
-            full,
-            [left_start <= rect.left(), false],
-        );
-        let right_end = (picture.right() + reach).min(rect.right());
-        side(
-            ui,
-            &right,
-            span(picture.right() - melt, right_end),
-            full,
-            [false, right_end >= rect.right()],
-        );
-        side(
-            ui,
-            &right,
-            span(right_end, rect.right()),
-            column(1.0 - texel),
-            [false, true],
-        );
-        // The picture in columns: its sides fade in along an S-curve (a
-        // straight ramp shows where it starts and ends), its middle opaque.
-        let steps = 12;
-        let curve = |t: f32| t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
-        let mut columns: Vec<(f32, u8)> = (0..=steps)
-            .map(|step| {
-                let t = step as f32 / steps as f32;
-                (melt * t, (curve(t) * 255.0).round() as u8)
-            })
-            .collect();
-        columns.extend(
-            columns
-                .clone()
-                .into_iter()
-                .rev()
-                .map(|(x, alpha)| (width - x, alpha)),
-        );
-        let mut mesh = egui::Mesh::with_texture(texture.id());
-        for &(x, alpha) in &columns {
-            for (y, v) in [(picture.top(), v_top), (picture.bottom(), v_bottom)] {
-                mesh.vertices.push(egui::epaint::Vertex {
-                    pos: egui::pos2(picture.left() + x, y),
-                    uv: egui::pos2(x / width, v),
-                    color: Color32::from_white_alpha(alpha),
-                });
-            }
-        }
-        for column in 0..columns.len() as u32 - 1 {
-            let top = column * 2;
-            mesh.add_triangle(top, top + 2, top + 3);
-            mesh.add_triangle(top, top + 3, top + 1);
-        }
-        ui.painter()
-            .with_clip_rect(rect)
-            .add(egui::Shape::mesh(mesh));
+        // Half see-through over the header's own backing: dimmer than the
+        // picture in a dark theme, paler in a light one.
+        egui::Image::from_texture(&texture)
+            .uv(fill_uv(texture.size_vec2(), rect, 0.0))
+            .tint(Color32::from_white_alpha(BLURRED_ALPHA))
+            .corner_radius(radius)
+            .show_loading_spinner(false)
+            .paint_at(ui, rect);
         true
     }
 
-    /// The blurred edge strips of `url`'s banner, once made; starts making
-    /// them.
-    fn edge_textures(
+    /// The blurred copy of `url`'s picture, once made; starts making it.
+    fn blurred_texture(
         &mut self,
         context: &egui::Context,
         url: &str,
         now: f64,
-    ) -> Option<[TextureHandle; 2]> {
-        if self.banner_edges.url != url {
-            self.banner_edges = BannerEdges {
+    ) -> Option<TextureHandle> {
+        if self.blurred.url != url {
+            self.blurred = Blurred {
                 url: url.to_owned(),
-                state: EdgesState::Idle,
+                state: BlurredState::Idle,
             };
         }
-        let start = match &self.banner_edges.state {
-            EdgesState::Ready(textures) => return Some(textures.clone()),
-            EdgesState::Pending(receiver) => match receiver.try_recv() {
-                Ok(Some([left, right])) => {
-                    let load =
-                        |name, image| context.load_texture(name, image, TextureOptions::LINEAR);
-                    let textures = [
-                        load("vk-fast-banner-left", left),
-                        load("vk-fast-banner-right", right),
-                    ];
-                    self.banner_edges.state = EdgesState::Ready(textures.clone());
-                    return Some(textures);
+        let start = match &self.blurred.state {
+            BlurredState::Ready(texture) => return Some(texture.clone()),
+            BlurredState::Pending(receiver) => match receiver.try_recv() {
+                Ok(Some(image)) => {
+                    let texture =
+                        context.load_texture("vk-fast-blurred", image, TextureOptions::LINEAR);
+                    self.blurred.state = BlurredState::Ready(texture.clone());
+                    return Some(texture);
                 }
                 Ok(None) | Err(mpsc::TryRecvError::Disconnected) => {
-                    self.banner_edges.state = EdgesState::Missing(now);
+                    self.blurred.state = BlurredState::Missing(now);
                     false
                 }
                 Err(mpsc::TryRecvError::Empty) => false,
             },
-            EdgesState::Missing(since) => now - since >= 1.0,
-            EdgesState::Idle => true,
+            BlurredState::Missing(since) => now - since >= 1.0,
+            BlurredState::Idle => true,
         };
         if start {
             let (sender, receiver) = mpsc::sync_channel(1);
@@ -823,17 +705,17 @@ impl CoverCache {
             let url = url.to_owned();
             let repaint = context.clone();
             let spawned = thread::Builder::new()
-                .name("vk-banner-edges".into())
+                .name("vk-blurred-picture".into())
                 .spawn(move || {
-                    let _ = sender.send(stored(&disk, &url).and_then(|bytes| banner_edges(&bytes)));
+                    let _ = sender.send(stored(&disk, &url).and_then(|bytes| blurred(&bytes)));
                     repaint.request_repaint();
                 });
-            self.banner_edges.state = match spawned {
-                Ok(_) => EdgesState::Pending(receiver),
-                Err(_) => EdgesState::Missing(now),
+            self.blurred.state = match spawned {
+                Ok(_) => BlurredState::Pending(receiver),
+                Err(_) => BlurredState::Missing(now),
             };
         }
-        if matches!(self.banner_edges.state, EdgesState::Missing(_)) {
+        if matches!(self.blurred.state, BlurredState::Missing(_)) {
             context.request_repaint_after(Duration::from_secs(1));
         }
         None
@@ -1539,10 +1421,9 @@ pub(crate) fn decode_full(bytes: &[u8]) -> Result<ColorImage, ()> {
     decode_sized(bytes, HIGH_RES_TEXTURE_SIZE | KEEP_ASPECT)
 }
 
-/// A banner's left and right edge strips, each mirrored so the side that
-/// meets the picture is the picture's own edge, shrunk to a few columns and
-/// blurred. Call on a worker thread.
-fn banner_edges(bytes: &[u8]) -> Option<[ColorImage; 2]> {
+/// A picture shrunk and heavily blurred, for a header's backdrop. Call on a
+/// worker thread.
+fn blurred(bytes: &[u8]) -> Option<ColorImage> {
     let image = decode_sized(bytes, FILL_TEXTURE_SIZE | KEEP_ASPECT).ok()?;
     let [width, height] = image.size;
     let rgba: Vec<u8> = image
@@ -1551,43 +1432,25 @@ fn banner_edges(bytes: &[u8]) -> Option<[ColorImage; 2]> {
         .flat_map(|pixel| pixel.to_srgba_unmultiplied())
         .collect();
     let source = image::RgbaImage::from_raw(width as u32, height as u32, rgba)?;
-    let strip = ((width as f32 * EDGE_SHARE).round() as u32).clamp(1, width as u32);
-    let [columns, rows] = EDGE_SIZE;
-    let edge = |x: u32, seam_right: bool| {
-        let piece = image::imageops::crop_imm(&source, x, 0, strip, height as u32).to_image();
-        let piece = image::imageops::flip_horizontal(&piece);
-        let small = image::imageops::resize(&piece, columns, rows, FilterType::Triangle);
-        // Blurred with its border pixels repeated around it: blurring the
-        // bare image darkened its rim, as if black lay beyond it.
-        let pad = 4;
-        let padded = image::RgbaImage::from_fn(columns + 2 * pad, rows + 2 * pad, |x, y| {
-            let x = x.saturating_sub(pad).min(columns - 1);
-            let y = y.saturating_sub(pad).min(rows - 1);
-            *small.get_pixel(x, y)
-        });
-        let soft = image::imageops::blur(&padded, 1.6);
-        let soft = image::imageops::crop_imm(&soft, pad, pad, columns, rows).to_image();
-        // Away from the picture each row thins out to its own average, so
-        // far out there are no streaks, only the colours top to bottom.
-        let mut pixels = Vec::with_capacity((columns * rows) as usize);
-        for y in 0..rows {
-            let mean = (0..columns).fold([0.0f32; 3], |sum, x| {
-                let pixel = soft.get_pixel(x, y).0;
-                [0, 1, 2].map(|c| sum[c] + f32::from(pixel[c]) / columns as f32)
-            });
-            for x in 0..columns {
-                let from_seam = if seam_right { columns - 1 - x } else { x };
-                let t = 1.0 - from_seam as f32 / (columns - 1) as f32;
-                let keep = t * t * (3.0 - 2.0 * t);
-                let pixel = soft.get_pixel(x, y).0;
-                let [r, g, b] = [0, 1, 2]
-                    .map(|c| (mean[c] + (f32::from(pixel[c]) - mean[c]) * keep).round() as u8);
-                pixels.push(Color32::from_rgb(r, g, b));
-            }
-        }
-        ColorImage::new([columns as usize, rows as usize], pixels)
-    };
-    Some([edge(0, true), edge(width as u32 - strip, false)])
+    let scale = BLURRED_EDGE as f32 / width.max(height) as f32;
+    let columns = ((width as f32 * scale).round() as u32).max(1);
+    let rows = ((height as f32 * scale).round() as u32).max(1);
+    let small = image::imageops::resize(&source, columns, rows, FilterType::Triangle);
+    // Blurred with its border pixels repeated around it: blurring the bare
+    // image darkened its rim, as if black lay beyond it.
+    let pad = (BLURRED_SIGMA * 3.0).ceil() as u32;
+    let padded = image::RgbaImage::from_fn(columns + 2 * pad, rows + 2 * pad, |x, y| {
+        let x = x.saturating_sub(pad).min(columns - 1);
+        let y = y.saturating_sub(pad).min(rows - 1);
+        *small.get_pixel(x, y)
+    });
+    let soft = image::imageops::blur(&padded, BLURRED_SIGMA);
+    let soft = image::imageops::crop_imm(&soft, pad, pad, columns, rows).to_image();
+    let pixels = soft
+        .pixels()
+        .map(|pixel| Color32::from_rgb(pixel[0], pixel[1], pixel[2]))
+        .collect();
+    Some(ColorImage::new([columns as usize, rows as usize], pixels))
 }
 
 pub(crate) fn decode(bytes: &[u8]) -> Result<ColorImage, ()> {
@@ -2227,37 +2090,20 @@ mod tests {
     }
 
     #[test]
-    fn a_banners_edges_are_mirrored_so_they_continue_its_own_sides() {
-        // Red at the very left of the picture, green at the very right,
-        // blue everywhere else.
-        let mut banner = image::RgbaImage::from_pixel(1440, 720, image::Rgba([20, 40, 220, 255]));
-        for (x, _, pixel) in banner.enumerate_pixels_mut() {
-            if x < 40 {
-                *pixel = image::Rgba([230, 30, 30, 255]);
-            } else if x >= 1400 {
-                *pixel = image::Rgba([30, 230, 30, 255]);
-            }
-        }
+    fn a_blurred_picture_keeps_its_proportions_and_has_no_dark_rim() {
+        let picture = image::RgbaImage::from_pixel(1440, 720, image::Rgba([20, 40, 220, 255]));
         let mut bytes = Cursor::new(Vec::new());
-        image::DynamicImage::ImageRgba8(banner)
+        image::DynamicImage::ImageRgba8(picture)
             .write_to(&mut bytes, ImageFormat::Png)
             .unwrap();
-        let [left, right] = banner_edges(bytes.get_ref()).unwrap();
-        let size = [EDGE_SIZE[0] as usize, EDGE_SIZE[1] as usize];
-        assert_eq!((left.size, right.size), (size, size));
-        let at = |image: &ColorImage, x: usize| image.pixels[size[0] * (size[1] / 2) + x];
-        let last = size[0] - 1;
-        // The left strip meets the picture with its right side.
-        assert!(at(&left, last).r() > at(&left, 0).r());
-        assert!(at(&left, last).r() > at(&left, last).b());
-        // The right strip meets the picture with its left side.
-        assert!(at(&right, 0).g() > at(&right, last).g());
-        assert!(at(&right, 0).g() > at(&right, 0).b());
-        // No dark rim at the top or bottom.
-        let top = right.pixels[size[0] / 2];
-        let bottom = right.pixels[size[0] * (size[1] - 1) + size[0] / 2];
-        let middle = at(&right, size[0] / 2);
-        assert!(top.b().abs_diff(middle.b()) <= 2 && bottom.b().abs_diff(middle.b()) <= 2);
+        let soft = blurred(bytes.get_ref()).unwrap();
+        assert_eq!(
+            soft.size,
+            [BLURRED_EDGE as usize, BLURRED_EDGE as usize / 2]
+        );
+        let corner = soft.pixels[0];
+        let middle = soft.pixels[soft.size[0] * soft.size[1] / 2 + soft.size[0] / 2];
+        assert!(corner.b().abs_diff(middle.b()) <= 2);
     }
 
     struct CacheFixture(std::path::PathBuf);

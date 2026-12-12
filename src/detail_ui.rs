@@ -211,44 +211,104 @@ pub fn artist_header(
     view: ArtistView<'_>,
 ) -> Option<Action> {
     let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 238.0), Sense::hover());
+    // As tall as a wide album page's header.
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 226.0), Sense::hover());
     let portrait_size = 214.0_f32.min((width * 0.43).max(0.0));
     let color = if ui.is_rect_visible(rect) {
         covers.header_color(ui.ctx(), view.image_url, portrait_size)
     } else {
         None
     };
-    // The backing and the banner stay a pixel inside the header, and the
-    // shade covers its full rounded shape, so the banner's antialiased rim is
-    // always under the shade and never shows as a light outline.
     background(ui.painter(), rect.shrink(1.0), color);
-    // The artist's picture across the header (whole in the middle, widened
-    // by its own blurred edges when narrower); a shade from the left keeps
-    // the name and buttons readable. It does not open a preview.
-    if let Some(url) = view.image_url
-        && covers.paint_banner(ui, url, rect.shrink(1.0), 15)
-    {
-        fade(ui.painter(), rect, color);
-    }
     let inner = rect.shrink(22.0);
-    let text_right = inner.right();
+    // As an album page's header: the picture 20 points in and in the middle
+    // of the card's height, the text 24 points past it (so it never moves
+    // while the picture loads) and with the buttons spanning its top to its
+    // bottom; but round, as on community and user pages. Behind
+    // them, the same picture blurred and dimmed fills the header (a pixel
+    // inside it, so its antialiased rim never shows as a light outline). A
+    // click on the picture opens it large.
+    let art_size = if width >= 420.0 { 180.0 } else { 104.0 };
+    let text_left = match view.image_url {
+        Some(url) => {
+            covers.paint_blurred(ui, url, rect.shrink(1.0), 15);
+            let art = egui::Rect::from_center_size(
+                egui::pos2(rect.left() + 20.0 + art_size * 0.5, rect.center().y),
+                egui::Vec2::splat(art_size),
+            );
+            ui.painter().add(
+                egui::Shadow {
+                    offset: [0, 7],
+                    blur: 24,
+                    spread: 0,
+                    color: Color32::from_black_alpha(130),
+                }
+                .as_shape(art, art_size * 0.5),
+            );
+            let mut avatar = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt("artist-avatar")
+                    .max_rect(art),
+            );
+            avatar.set_clip_rect(ui.clip_rect().intersect(art));
+            covers.show_rounded(&mut avatar, Some(url), art_size, (art_size * 0.5) as u8);
+            let title = if view.name.trim().is_empty() {
+                "artist"
+            } else {
+                view.name
+            };
+            cover_viewer(ui, covers, art, url, title, view.language);
+            art.right() + 24.0
+        }
+        None => inner.left(),
+    };
+    // The name, the line below it and the buttons stay within the avatar's
+    // height (at least the room they need), the kicker 2 points under its top.
+    let column = art_size.max(112.0);
+    let inner = egui::Rect::from_min_max(
+        egui::pos2(text_left, rect.center().y - column * 0.5 + 2.0),
+        egui::pos2(inner.right(), rect.center().y + column * 0.5),
+    );
     let mut text = child(
         ui,
         "artist-heading",
-        egui::Rect::from_min_max(inner.min, egui::pos2(text_right, inner.bottom() - 48.0)),
+        egui::Rect::from_min_max(inner.min, egui::pos2(inner.right(), inner.bottom() - 38.0)),
     );
-    kicker(&mut text, view.language.text("ИСПОЛНИТЕЛЬ", "ARTIST"));
-    text.add_space(20.0);
-    text.add(
+    let kicker_text = view.language.text("ИСПОЛНИТЕЛЬ", "ARTIST");
+    kicker(&mut text, kicker_text);
+    // The kicker, the name, the line below and the buttons stand with the
+    // same clear space between their letters (29 points wide).
+    text.add_space(7.0);
+    // A large letter starts its ink further from the edge than small ones:
+    // the name moves left by the difference, in a child of its own, so its
+    // first letter lines up with the kicker's and the line below's.
+    let name_font = FontId::new(if width < 500.0 { 32.0 } else { 42.0 }, theme::semibold());
+    let shift = (ink_left(&text, view.name, name_font.clone())
+        - ink_left(
+            &text,
+            kicker_text,
+            egui::TextStyle::Small.resolve(text.style()),
+        ))
+    .clamp(0.0, 6.0);
+    let mut name_rect = text.available_rect_before_wrap();
+    name_rect.min.x -= shift;
+    let mut name = text.new_child(
+        egui::UiBuilder::new()
+            .id_salt("artist-name")
+            .max_rect(name_rect)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    name.add(
         egui::Label::new(
             RichText::new(view.name)
-                .size(if width < 500.0 { 28.0 } else { 36.0 })
-                .family(theme::semibold()),
+                .size(name_font.size)
+                .family(name_font.family),
         )
         .truncate()
         .selectable(false),
     );
-    text.add_space(4.0);
+    text.allocate_exact_size(egui::vec2(0.0, name.min_rect().height()), Sense::hover());
+    text.add_space(8.0);
     text.add(
         egui::Label::new(
             RichText::new(
@@ -1466,12 +1526,6 @@ fn backdrop(color: Option<Color32>) -> (Color32, Color32) {
 pub(crate) fn background(painter: &egui::Painter, rect: egui::Rect, color: Option<Color32>) {
     let (left, right) = backdrop(color);
     theme::horizontal_gradient(painter, rect, 16.0, left, right);
-}
-
-/// The shade from the left over a header's picture, keeping its text and
-/// buttons readable; Home's VK Mix card shares it.
-pub(crate) fn fade(painter: &egui::Painter, rect: egui::Rect, color: Option<Color32>) {
-    theme::horizontal_gradient(painter, rect, 16.0, fade_color(color), Color32::TRANSPARENT);
 }
 
 /// The shade's color at the left edge; it thins out to nothing at the right.
@@ -2801,6 +2855,84 @@ mod tests {
                 name: fallback.into()
             })
         );
+    }
+
+    #[test]
+    fn the_artist_name_stands_evenly_between_kicker_and_buttons_and_lines_up_with_them() {
+        let context = egui::Context::default();
+        theme::install(&context);
+        let mut covers = CoverCache::new();
+        let mut output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(940.0, 600.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                artist_header(
+                    ui,
+                    &mut covers,
+                    ArtistView {
+                        follow: None,
+                        mix: false,
+                        language: Language::Russian,
+                        // No ascenders or descenders: its ink spans cap
+                        // height to baseline.
+                        name: "NOVA",
+                        image_url: None,
+                        track_count: 10,
+                        loading: false,
+                        playing: false,
+                    },
+                );
+            },
+        );
+        output.textures_delta.clear();
+        // Each text's left and top of ink, and its baseline.
+        let ink = |wanted: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == wanted => {
+                        let (mut left, mut top, mut base) = (f32::MAX, f32::MAX, f32::MIN);
+                        for row in &text.galley.rows {
+                            for glyph in row.row.glyphs.iter().filter(|g| g.uv_rect.size.y > 0.0) {
+                                let y = text.pos.y + row.pos.y + glyph.pos.y;
+                                let x = text.pos.x + row.pos.x + glyph.pos.x;
+                                left = left.min(x + glyph.uv_rect.offset.x);
+                                top = top.min(y + glyph.uv_rect.offset.y);
+                                base = base.max(y);
+                            }
+                        }
+                        Some((left, top, base))
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let kicker = ink("ИСПОЛНИТЕЛЬ");
+        let name = ink("NOVA");
+        let line = ink("Популярные треки и релизы");
+        let buttons = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) if rect.fill == theme::primary() => Some(rect.rect.top()),
+                _ => None,
+            })
+            .unwrap();
+        let gaps = [name.1 - kicker.2, line.1 - name.2, buttons - line.2];
+        for gap in gaps {
+            assert!((gap - gaps[0]).abs() <= 1.5, "{gaps:?}");
+        }
+        // The large name's first letter lines up with the small texts'.
+        let lefts = [kicker.0, name.0, line.0];
+        for left in lefts {
+            assert!((left - lefts[0]).abs() <= 1.0, "{lefts:?}");
+        }
     }
 
     #[test]
