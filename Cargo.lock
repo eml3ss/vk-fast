@@ -1202,6 +1202,7 @@ name = "eframe"
 version = "0.36.2"
 dependencies = [
  "ahash",
+ "block2 0.6.2",
  "bytemuck",
  "document-features",
  "egui",

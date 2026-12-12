@@ -107,7 +107,9 @@ static URLS: std::sync::Mutex<(Option<UrlHandler>, Vec<String>)> =
 const MAX_QUEUED_URLS: usize = 16;
 
 fn emit_url(url: String) {
-    let mut urls = URLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut urls = URLS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     match &urls.0 {
         Some(handler) => handler(url),
         None if urls.1.len() < MAX_QUEUED_URLS => urls.1.push(url),
@@ -118,7 +120,9 @@ fn emit_url(url: String) {
 /// Calls `handler` with every link macOS opens in the app (its URL schemes
 /// in `Info.plist`), including those that came before it was set.
 pub fn set_url_handler(handler: impl Fn(String) + Send + Sync + 'static) {
-    let mut urls = URLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut urls = URLS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     for url in std::mem::take(&mut urls.1) {
         handler(url);
     }
@@ -154,11 +158,9 @@ extern "C-unwind" fn dock_menu(
 ) -> *mut objc2_app_kit::NSMenu {
     // Returned unretained (+0): the thread-local keeps it alive.
     DOCK_MENU.with(|menu| {
-        menu.borrow()
-            .as_ref()
-            .map_or(std::ptr::null_mut(), |menu| {
-                objc2::rc::Retained::as_ptr(menu).cast_mut()
-            })
+        menu.borrow().as_ref().map_or(std::ptr::null_mut(), |menu| {
+            objc2::rc::Retained::as_ptr(menu).cast_mut()
+        })
     })
 }
 
@@ -191,7 +193,11 @@ pub(crate) fn install_app_methods() -> bool {
 
 #[expect(unsafe_code)]
 fn install_methods(mtm: objc2::MainThreadMarker) -> bool {
-    use objc2::{Encode as _, ffi, runtime::{AnyObject, Bool, Imp, Sel}, sel};
+    use objc2::{
+        Encode as _, ffi,
+        runtime::{AnyObject, Bool, Imp, Sel},
+        sel,
+    };
     use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem};
     use objc2_foundation::{NSArray, NSURL};
 

@@ -155,7 +155,6 @@ fn release(text: &str, album: bool) -> Option<Target> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub enum RouterError {
     /// No other browser is known to receive the remaining links.
     NoBrowser,
@@ -207,22 +206,149 @@ fn pick_browser(
 }
 
 /// Whether VK Fast may become the system's link handler. A Flatpak sandbox
-/// cannot change the host's default applications. Mac apps do not take the
-/// default browser's place for their links: macOS opens only VK Fast's own
-/// `vkfast://` scheme in it (Info.plist).
+/// cannot change the host's default applications.
 pub fn available() -> bool {
-    !cfg!(target_os = "macos") && !crate::flatpak::active()
+    !crate::flatpak::active()
 }
 
 #[cfg(target_os = "linux")]
 pub use linux::{disable, enable, forward, refresh_registration, status};
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(target_os = "macos")]
+pub use macos::{disable, enable, forward, refresh_registration, status};
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 pub use other::{disable, enable, forward, refresh_registration, status};
 #[cfg(windows)]
 pub use windows::{disable, enable, forward, refresh_registration, status};
 
+/// macOS: a window-less helper application inside the bundle
+/// (`Contents/Helpers/VK Fast Links.app`, `src/bin/vk-fast-links.rs`) is the
+/// default web browser, as link-routing Mac apps are. It hands each link to
+/// `vk-fast --open-url`, which keeps VK Music links and gives every other
+/// one to the browser saved here (a bundle identifier), so a link from
+/// another app never starts the player itself.
+#[cfg(target_os = "macos")]
+mod macos {
+    use std::{
+        path::{Path, PathBuf},
+        process::{Command, Stdio},
+        time::Duration,
+    };
+
+    use super::*;
+
+    pub const HELPER_ID: &str = "io.github.eml3ss.VkFast.Links";
+    /// The user confirms the change of browser in a system dialog.
+    const CONFIRM_TIMEOUT: Duration = Duration::from_secs(300);
+
+    /// `VK Fast.app`, when this program runs from its bundle.
+    pub fn own_bundle() -> Option<PathBuf> {
+        let executable = std::env::current_exe().ok()?;
+        let bundle = executable.parent()?.parent()?.parent()?;
+        (bundle
+            .extension()
+            .is_some_and(|extension| extension == "app")
+            && executable.parent()?.ends_with("Contents/MacOS"))
+        .then(|| bundle.to_path_buf())
+    }
+
+    fn helper() -> Option<PathBuf> {
+        Some(own_bundle()?.join("Contents/Helpers/VK Fast Links.app")).filter(|path| path.is_dir())
+    }
+
+    fn current_browser() -> Option<String> {
+        eframe::default_web_browser().and_then(|app| eframe::bundle_identifier(&app))
+    }
+
+    fn browser_name(id: &str) -> Option<String> {
+        let path = eframe::application_path(id)?;
+        Some(path.file_stem()?.to_string_lossy().into_owned())
+    }
+
+    fn set_browser(app: &Path) -> Result<(), RouterError> {
+        eframe::set_default_web_browser(app, CONFIRM_TIMEOUT).map_err(|_| RouterError::System)
+    }
+
+    pub fn status() -> Status {
+        let current = current_browser();
+        let enabled = current.as_deref() == Some(HELPER_ID);
+        let browser = if enabled {
+            crate::preferences::load_link_browser()
+        } else {
+            current
+        };
+        Status {
+            enabled,
+            active: enabled,
+            browser: browser.map(|id| browser_name(&id).unwrap_or(id)),
+        }
+    }
+
+    pub fn enable() -> Result<(), RouterError> {
+        let helper = helper().ok_or(RouterError::UnsupportedPath)?;
+        let previous = current_browser()
+            .filter(|id| id != HELPER_ID)
+            .or_else(crate::preferences::load_link_browser)
+            .filter(|id| valid_handler(id) && eframe::application_path(id).is_some())
+            .ok_or(RouterError::NoBrowser)?;
+        crate::preferences::save_link_browser(&previous)?;
+        // Launch Services may not have looked inside the bundle yet.
+        eframe::register_application(&helper);
+        set_browser(&helper)
+    }
+
+    pub fn disable() -> Result<(), RouterError> {
+        let previous = crate::preferences::load_link_browser()
+            .and_then(|id| eframe::application_path(&id))
+            .ok_or(RouterError::NoBrowser)?;
+        set_browser(&previous)
+    }
+
+    /// The helper moves with the bundle; Launch Services follows it.
+    pub fn refresh_registration() {
+        if current_browser().as_deref() == Some(HELPER_ID)
+            && let Some(helper) = helper()
+        {
+            eframe::register_application(&helper);
+        }
+    }
+
+    pub fn forward(url: &str) -> Result<(), RouterError> {
+        let id = crate::preferences::load_link_browser()
+            .filter(|id| id != HELPER_ID && valid_handler(id))
+            .ok_or(RouterError::NoBrowser)?;
+        // `-b` names the browser: the system default would be the helper.
+        Command::new("/usr/bin/open")
+            .args(["-b", &id, url])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        Ok(())
+    }
+
+    /// A VK Music link from the helper: VK Fast receives it as its own
+    /// `vkfast://open?url=…` link, started by Launch Services if it is not
+    /// running yet.
+    pub fn open_in_app(url: &str) -> Result<(), RouterError> {
+        let bundle = own_bundle().ok_or(RouterError::UnsupportedPath)?;
+        let link = Url::parse_with_params(&format!("{SCHEME}://open"), [("url", url)])
+            .map_err(|_| RouterError::System)?;
+        Command::new("/usr/bin/open")
+            .arg("-a")
+            .arg(bundle)
+            .arg(link.as_str())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        Ok(())
+    }
+}
+#[cfg(target_os = "macos")]
+pub use macos::open_in_app;
+
 /// Platforms without a link handler integration yet.
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 mod other {
     use super::*;
 

@@ -184,6 +184,9 @@ version = "1.1"
 [dependencies.web-time]
 version = "1.1"
 
+[target.'cfg(any(target_os = "macos"))'.dependencies.block2]
+version = "0.6.2"
+
 [target.'cfg(any(target_os = "macos"))'.dependencies.objc2]
 version = "0.6.4"
 
@@ -203,6 +206,8 @@ features = [
     "NSResponder",
     "NSView",
     "NSWindow",
+    "NSWorkspace",
+    "block2",
 ]
 default-features = false
 
@@ -212,7 +217,9 @@ features = [
     "std",
     "block2",
     "NSArray",
+    "NSBundle",
     "NSData",
+    "NSError",
     "NSString",
     "NSURL",
 ]

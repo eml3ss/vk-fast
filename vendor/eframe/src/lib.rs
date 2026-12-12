@@ -252,6 +252,12 @@ pub use native::macos::{
     DockEvent, clear_dock_handler, set_dock_handler, set_dock_menu, set_url_handler,
 };
 
+#[cfg(target_os = "macos")]
+pub use native::macos_links::{
+    application_path, bundle_identifier, default_web_browser, register_application,
+    run_url_receiver, set_default_web_browser,
+};
+
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(any(feature = "glow", feature = "wgpu_no_default_features"))]
 pub use native::run::EframeWinitApplication;

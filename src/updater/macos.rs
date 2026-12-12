@@ -7,11 +7,17 @@ use std::{process::Command, thread, time::Instant};
 /// The bundle's executable, relative to the bundle.
 pub(super) const EXECUTABLE: &str = "Contents/MacOS/vk-fast";
 /// Every file of our bundle; anything else makes the package invalid.
-const BUNDLE_FILES: [&str; 4] = [
+/// The link helper (`link_router`), a bundle inside the bundle.
+const HELPER_EXECUTABLE: &str = "Contents/Helpers/VK Fast Links.app/Contents/MacOS/vk-fast-links";
+const BUNDLE_FILES: [&str; 8] = [
     "Contents/Info.plist",
     "Contents/MacOS/vk-fast",
     "Contents/Resources/VkFast.icns",
     "Contents/_CodeSignature/CodeResources",
+    "Contents/Helpers/VK Fast Links.app/Contents/Info.plist",
+    HELPER_EXECUTABLE,
+    "Contents/Helpers/VK Fast Links.app/Contents/Resources/VkFast.icns",
+    "Contents/Helpers/VK Fast Links.app/Contents/_CodeSignature/CodeResources",
 ];
 const MAX_RESOURCE: u64 = 8 * 1024 * 1024;
 const BUNDLE_NAME: &str = "VK Fast.app";
@@ -94,7 +100,7 @@ fn check_bundle(bundle: &Path) -> Result<String, Error> {
         return Err(Error::InvalidPackage);
     }
     for file in BUNDLE_FILES {
-        let limit = if file == EXECUTABLE {
+        let limit = if file == EXECUTABLE || file == HELPER_EXECUTABLE {
             MAX_EXECUTABLE
         } else {
             MAX_RESOURCE
@@ -105,6 +111,7 @@ fn check_bundle(bundle: &Path) -> Result<String, Error> {
         }
     }
     validate_macho(&bundle.join(EXECUTABLE))?;
+    validate_macho(&bundle.join(HELPER_EXECUTABLE))?;
     let verified = Command::new("/usr/bin/codesign")
         .args(["--verify", "--strict"])
         .arg(bundle)
@@ -117,7 +124,8 @@ fn check_bundle(bundle: &Path) -> Result<String, Error> {
 }
 
 fn collect(folder: &Path, prefix: &str, found: &mut Vec<String>, depth: u8) -> Result<(), Error> {
-    if depth > 4 {
+    // Contents/Helpers/VK Fast Links.app/Contents/MacOS is the deepest.
+    if depth > 5 {
         return Err(Error::InvalidPackage);
     }
     for entry in fs::read_dir(folder)? {

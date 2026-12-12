@@ -256,6 +256,14 @@ fn main() -> eframe::Result {
             if link_router::parse(link).is_none() {
                 return forward_link(link);
             }
+            // From the link helper: the app takes it through Launch Services.
+            #[cfg(target_os = "macos")]
+            if !link.starts_with("vkfast:") {
+                if link_router::open_in_app(link).is_err() {
+                    eprintln!("VK Fast could not open the link.");
+                }
+                return Ok(());
+            }
             Some(link.clone())
         }
         None => None,

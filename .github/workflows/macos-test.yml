@@ -41,6 +41,13 @@ jobs:
             target/aarch64-apple-darwin/release/vk-fast \
             target/x86_64-apple-darwin/release/vk-fast
           lipo -info "$app/MacOS/vk-fast"
+          # The link helper: the default browser while VK Music links open
+          # in VK Fast (src/bin/vk-fast-links.rs).
+          helper="$app/Helpers/VK Fast Links.app/Contents"
+          mkdir -p "$helper/MacOS" "$helper/Resources"
+          lipo -create -output "$helper/MacOS/vk-fast-links" \
+            target/aarch64-apple-darwin/release/vk-fast-links \
+            target/x86_64-apple-darwin/release/vk-fast-links
           # macOS-only icon: rounded square with a gradient, shaped and padded
           # like system app icons (Windows and Linux keep the round icon).
           iconset=dist/VkFast.iconset
@@ -52,6 +59,28 @@ jobs:
           done
           iconutil -c icns "$iconset" -o "$app/Resources/VkFast.icns"
           rm -r "$iconset"
+          cp "$app/Resources/VkFast.icns" "$helper/Resources/VkFast.icns"
+          cat > "$helper/Info.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleExecutable</key><string>vk-fast-links</string>
+            <key>CFBundleIconFile</key><string>VkFast</string>
+            <key>CFBundleIdentifier</key><string>io.github.eml3ss.VkFast.Links</string>
+            <key>CFBundleName</key><string>VK Fast</string>
+            <key>CFBundleDisplayName</key><string>VK Fast</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>$version</string>
+            <key>CFBundleVersion</key><string>$version</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>LSUIElement</key><true/>
+            <key>CFBundleURLTypes</key><array><dict>
+              <key>CFBundleURLName</key><string>Web links</string>
+              <key>CFBundleTypeRole</key><string>Viewer</string>
+              <key>CFBundleURLSchemes</key><array><string>http</string><string>https</string></array>
+            </dict></array>
+          </dict></plist>
+          PLIST
           cat > "$app/Info.plist" <<PLIST
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -72,7 +101,8 @@ jobs:
             </dict></array>
           </dict></plist>
           PLIST
-          codesign --force --deep --sign - "dist/VK Fast.app"
+          codesign --force --sign - "dist/VK Fast.app/Contents/Helpers/VK Fast Links.app"
+          codesign --force --sign - "dist/VK Fast.app"
           codesign --verify --strict "dist/VK Fast.app"
           ln -s /Applications dist/Applications
           # hdiutil underestimates the volume for the universal binary.

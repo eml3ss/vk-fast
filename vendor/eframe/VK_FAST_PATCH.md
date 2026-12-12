@@ -44,6 +44,13 @@ Changes:
   added right after the event loop is built, before the run loop starts, so
   the link that launched the application is not lost; links that come before
   a handler is set are kept (up to 16) and handed to it.
+- macOS default browser (`native/macos_links.rs`): safe wrappers over
+  NSWorkspace and NSBundle (`default_web_browser`, `bundle_identifier`,
+  `application_path`, `set_default_web_browser` — macOS 12+, the system asks
+  the user and the call waits for the answer), `register_application`
+  (Launch Services' `LSRegisterURL` with a toll-free bridged NSURL) and
+  `run_url_receiver`, a window-less winit event loop (prohibited activation
+  policy, no menu) for the link helper that exits once links stop coming.
 
 - A safe Windows `windows_small_icon_size()` wrapper reads `SM_CXSMICON`,
   so the application builds its tray image at the notification area's exact
