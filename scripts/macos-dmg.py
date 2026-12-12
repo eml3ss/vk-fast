@@ -14,8 +14,9 @@ files = [application]
 symlinks = {"Applications": "/Applications"}
 icon = defines["icon"]  # noqa: F821
 
-background = defines["background"]  # noqa: F821, 660×400 points
-window_rect = ((200, 160), (660, 400))
+background = defines["background"]  # noqa: F821, 540×330 points
+# The frame, title bar included: about 300 points of content, centred below.
+window_rect = ((200, 160), (540, 332))
 default_view = "icon-view"
 show_status_bar = False
 show_tab_view = False
@@ -30,4 +31,5 @@ icon_size = 128
 text_size = 13
 label_pos = "bottom"
 # Centres of the icons; the arrow between them is on the background.
-icon_locations = {name: (170, 200), "Applications": (490, 200)}
+# Icon and label together sit in the middle of the 540×300 content.
+icon_locations = {name: (150, 138), "Applications": (390, 138)}
