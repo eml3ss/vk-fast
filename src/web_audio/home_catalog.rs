@@ -235,12 +235,15 @@ fn owner_identity(value: &Value, owner: i64) -> (String, Option<String>) {
     } else {
         text(entry, "name", 128).unwrap_or_default()
     };
-    let photo = ["photo_50", "photo_100"].into_iter().find_map(|key| {
-        entry
-            .get(key)
-            .and_then(Value::as_str)
-            .and_then(valid_cover_url)
-    });
+    // The VK app's API sends only `photo_base`, the whole avatar crop.
+    let photo = ["photo_50", "photo_100", "photo_base"]
+        .into_iter()
+        .find_map(|key| {
+            entry
+                .get(key)
+                .and_then(Value::as_str)
+                .and_then(valid_cover_url)
+        });
     (name, photo)
 }
 
