@@ -409,6 +409,30 @@ pub(super) fn parse_home_catalog(value: &Value) -> Result<(HomeCatalog, StreamMa
     Ok((catalog, streams))
 }
 
+pub(super) fn parse_home_collection(playlist: &Value) -> Option<HomeCollection> {
+    let owner_id = playlist
+        .get("owner_id")
+        .and_then(number)
+        .filter(|id| *id != 0)?;
+    let playlist_id = playlist.get("id").and_then(number).filter(|id| *id != 0)?;
+    let title = text(playlist, "title", 128)?;
+    let subtitle = text(playlist, "subtitle", 160)
+        .or_else(|| text(playlist, "description", 160))
+        .unwrap_or_default();
+    let cover_url = playlist_cover(playlist);
+    let access_key = home_access(playlist.get("access_key"));
+    Some(HomeCollection {
+        id: format!("{owner_id}_{playlist_id}"),
+        owner_id,
+        playlist_id,
+        title,
+        subtitle,
+        cover_url,
+        access_key,
+        tracks: Vec::new(),
+    })
+}
+
 pub(super) fn parse_home_collections(value: &Value) -> Result<ParsedHome, WebAudioError> {
     let sections = value
         .pointer("/catalog/sections")
@@ -454,37 +478,11 @@ pub(super) fn parse_home_collections(value: &Value) -> Result<ParsedHome, WebAud
     let mut seen = HashSet::new();
     let mut collections = Vec::new();
     let mut try_push = |collections: &mut Vec<HomeCollection>, playlist: &Value| {
-        let Some(owner_id) = playlist
-            .get("owner_id")
-            .and_then(number)
-            .filter(|id| *id != 0)
-        else {
-            return;
-        };
-        let Some(playlist_id) = playlist.get("id").and_then(number).filter(|id| *id != 0) else {
-            return;
-        };
-        if !seen.insert((owner_id, playlist_id)) {
-            return;
+        if let Some(collection) = parse_home_collection(playlist)
+            && seen.insert((collection.owner_id, collection.playlist_id))
+        {
+            collections.push(collection);
         }
-        let Some(title) = text(playlist, "title", 128) else {
-            return;
-        };
-        let subtitle = text(playlist, "subtitle", 160)
-            .or_else(|| text(playlist, "description", 160))
-            .unwrap_or_default();
-        let cover_url = playlist_cover(playlist);
-        let access_key = home_access(playlist.get("access_key"));
-        collections.push(HomeCollection {
-            id: format!("{owner_id}_{playlist_id}"),
-            owner_id,
-            playlist_id,
-            title,
-            subtitle,
-            cover_url,
-            access_key,
-            tracks: Vec::new(),
-        });
     };
     let blocks: Vec<&Value> = section
         .get("blocks")
@@ -839,5 +837,11 @@ mod tests {
             genre_mix.tracks.len(),
             artist_mix.tracks.len()
         );
+        assert_eq!(collections[0].playlist_id, -21);
+        let for_you_tracks = client
+            .playlist_tracks(profile.id, &collections[0], &canceled)
+            .expect("for-you (-21) playlist tracks should load");
+        assert!(!for_you_tracks.is_empty());
+        println!("for-you (-21) verified: tracks={}", for_you_tracks.len());
     }
 }

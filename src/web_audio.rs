@@ -1221,12 +1221,15 @@ impl WebAudioClient {
         Ok(count)
     }
 
-    /// Fetch Home collections from `catalog.getAudio`.
+    /// Fetch Home collections from `catalog.getAudio`, prepending VK's
+    /// personal «Для вас» playlist (`playlist_id=-21`) when modern Android
+    /// `recomms_slider` omits it.
     pub fn home(
         &self,
         expected_owner: i64,
         canceled: &AtomicBool,
     ) -> Result<Vec<HomeCollection>, WebAudioError> {
+        const FOR_YOU_PLAYLIST_ID: i64 = -21;
         let generation = self.home_owner(expected_owner, canceled)?;
         let value = self.detail_request(
             expected_owner,
@@ -1235,7 +1238,29 @@ impl WebAudioClient {
             vec![("need_blocks", "1".into())],
             canceled,
         )?;
-        let parsed = home_catalog::parse_home_collections(&value)?;
+        let mut parsed = home_catalog::parse_home_collections(&value)?;
+        let has_for_you = parsed
+            .collections
+            .iter()
+            .any(|item| item.owner_id == expected_owner && item.playlist_id == FOR_YOU_PLAYLIST_ID);
+        if !has_for_you
+            && !canceled.load(Ordering::Acquire)
+            && let Ok(playlist) = self.detail_request(
+                expected_owner,
+                generation,
+                "audio.getPlaylistById",
+                vec![
+                    ("owner_id", expected_owner.to_string()),
+                    ("playlist_id", FOR_YOU_PLAYLIST_ID.to_string()),
+                ],
+                canceled,
+            )
+            && let Some(collection) = home_catalog::parse_home_collection(&playlist)
+            && collection.owner_id == expected_owner
+            && collection.playlist_id == FOR_YOU_PLAYLIST_ID
+        {
+            parsed.collections.insert(0, collection);
+        }
         self.commit_home_streams(expected_owner, generation, parsed.streams, canceled)?;
         Ok(parsed.collections)
     }
