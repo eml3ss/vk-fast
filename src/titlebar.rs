@@ -25,7 +25,7 @@ pub fn native_buttons_inset(_ctx: &Context) -> f32 {
 
 /// macOS hides its window buttons in fullscreen and only shows them when the
 /// pointer reaches the top edge. These stand in their place all the time:
-/// close, minimize (after leaving fullscreen) and leave fullscreen.
+/// close and leave fullscreen; minimize is greyed out, as macOS does there.
 pub fn fullscreen_buttons(ctx: &Context, language: Language) {
     if !cfg!(target_os = "macos") || ctx.input(|input| input.viewport().fullscreen != Some(true)) {
         return;
@@ -43,6 +43,9 @@ pub fn fullscreen_buttons(ctx: &Context, language: Language) {
             );
             let hovered = ui.rect_contains_pointer(group);
             let glyph = Color32::from_black_alpha(150);
+            // Like macOS's own: a fullscreen window cannot be minimized, so
+            // the yellow button is grey and does nothing.
+            let disabled = Color32::from_gray(110);
             for (index, fill, label) in [
                 (
                     0,
@@ -51,7 +54,7 @@ pub fn fullscreen_buttons(ctx: &Context, language: Language) {
                 ),
                 (
                     1,
-                    Color32::from_rgb(254, 188, 46),
+                    disabled,
                     language.text("Свернуть окно", "Minimize window"),
                 ),
                 (
@@ -62,13 +65,22 @@ pub fn fullscreen_buttons(ctx: &Context, language: Language) {
             ] {
                 let center = origin + egui::vec2(STEP * index as f32, 0.0);
                 let rect = Rect::from_center_size(center, egui::Vec2::splat(2.0 * RADIUS + 4.0));
-                let response = ui.interact(rect, ui.id().with(("button", index)), Sense::click());
+                let enabled = index != 1;
+                let response = ui.interact(
+                    rect,
+                    ui.id().with(("button", index)),
+                    if enabled {
+                        Sense::click()
+                    } else {
+                        Sense::hover()
+                    },
+                );
                 response.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label)
                 });
                 let painter = ui.painter();
                 painter.circle_filled(center, RADIUS, fill);
-                if hovered {
+                if hovered && enabled {
                     let stroke = Stroke::new(1.2, glyph);
                     let d = 2.6;
                     match index {
@@ -111,15 +123,12 @@ pub fn fullscreen_buttons(ctx: &Context, language: Language) {
                 if response.clicked() {
                     match index {
                         0 => send_once(ctx, egui::ViewportCommand::Close),
-                        1 => {
-                            // A fullscreen window cannot be minimized.
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-                        }
                         _ => send_once(ctx, egui::ViewportCommand::Fullscreen(false)),
                     }
                 }
-                response.on_hover_text(label);
+                if enabled {
+                    response.on_hover_text(label);
+                }
             }
         });
 }

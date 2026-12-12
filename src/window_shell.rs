@@ -163,7 +163,16 @@ impl WindowGeometry {
             }
             if let Some(rect) = viewport.outer_rect.filter(|rect| rect.min.is_finite()) {
                 self.position = Some(rect.min * zoom);
-                if let Some(scale) = viewport.native_pixels_per_point {
+                if zoomed_frames {
+                    // macOS places windows in points on one desktop of
+                    // points, whatever each display's scale: the position is
+                    // kept in those points (`restore`).
+                    let position = rect.min * zoom;
+                    if position.x.abs() <= 1_000_000.0 && position.y.abs() <= 1_000_000.0 {
+                        self.position_pixels =
+                            Some([position.x.round() as i32, position.y.round() as i32]);
+                    }
+                } else if let Some(scale) = viewport.native_pixels_per_point {
                     let position = rect.min * (scale * zoom_factor);
                     if position.is_finite()
                         && scale > 0.0
@@ -184,6 +193,13 @@ impl WindowGeometry {
         // Saved as maximized by an earlier macOS build: see `remember_on`.
         self.maximized = saved.maximized && !cfg!(target_os = "macos");
         self.position_pixels = saved.position_pixels;
+        // macOS keeps the position in desktop points (`remember_on`), the
+        // same unit the window is created at.
+        if cfg!(target_os = "macos") {
+            self.position = saved
+                .position_pixels
+                .map(|[x, y]| egui::pos2(x as f32, y as f32));
+        }
         self.panels = saved.panels;
         self.right_panel = saved.right_panel;
     }
@@ -799,6 +815,22 @@ mod tests {
         );
         assert!(!geometry.maximized);
         assert_eq!(geometry.size, egui::vec2(1280.0, 800.0));
+        // The position is kept in desktop points, without the interface zoom.
+        geometry.remember_on(
+            &egui::ViewportInfo {
+                outer_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(-640.0, 96.0),
+                    egui::vec2(1024.0, 640.0),
+                )),
+                native_pixels_per_point: Some(2.0),
+                maximized: Some(false),
+                fullscreen: Some(false),
+                ..Default::default()
+            },
+            1.25,
+            true,
+        );
+        assert_eq!(geometry.position_pixels, Some([-800, 120]));
         geometry.remember_on(
             &egui::ViewportInfo {
                 inner_rect: Some(egui::Rect::from_min_size(
