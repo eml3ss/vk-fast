@@ -9,14 +9,12 @@ const MAX_OPTION_LEN: usize = 64;
 /// A tile picture this wide stays sharp on a 2× screen; VK sends 608.
 const TILE_IMAGE_WIDTH: i64 = 400;
 
-/// A server-advertised stream mix started by `play_vk_mix` or a Home tile.
+/// A server-advertised stream mix started by `play_vk_mix`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CatalogMix {
     /// `mix_id=common` with the tile's options, e.g. `additionals: pop`.
     Common { options: Vec<(String, String)> },
-    /// `mix_id=playlist_mix` with VK's generated genre/mood playlist id.
-    Playlist { entity_id: String },
-    /// `mix_id=artist_mix` with VK's artist id (numeric id or artist slug).
+    /// `mix_id=artist_mix` with VK's opaque artist-mix entity.
     Artist { entity_id: String },
 }
 
@@ -37,10 +35,6 @@ impl CatalogMix {
                 json.push('}');
                 vec![("mix_id", "common".into()), ("options", json)]
             }
-            Self::Playlist { entity_id } => vec![
-                ("mix_id", "playlist_mix".into()),
-                ("entity_id", entity_id.clone()),
-            ],
             Self::Artist { entity_id } => vec![
                 ("mix_id", "artist_mix".into()),
                 ("entity_id", entity_id.clone()),
@@ -326,8 +320,7 @@ fn friends(
 
 fn photo_cover(object: &Value) -> Option<String> {
     // Prefer `photo_1200`: for `recomms_slider` it is the uncropped 594×720
-    // tall card (exact 3× of COLLECTION_SIZE), and for genre/mood tiles it is
-    // the full 1200×290 wide banner rather than the square-cropped thumbs.
+    // tall card (exact 3× of COLLECTION_SIZE) rather than square-cropped thumbs.
     [
         "photo_1200",
         "photo_600",
@@ -357,153 +350,6 @@ fn playlist_cover(playlist: &Value) -> Option<String> {
                 .and_then(|thumbs| thumbs.first())
                 .and_then(photo_cover)
         })
-}
-
-fn playlist_mix_tiles(value: &Value, block: &Value) -> Vec<MixTile> {
-    let playlists: Vec<&Value> = value
-        .get("playlists")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .collect();
-    let mut seen = HashSet::new();
-    block
-        .get("playlists_ids")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .filter_map(pair)
-        .filter(|key| key.0 != 0 && key.1 != 0 && seen.insert(*key))
-        .filter_map(|key| {
-            let playlist = lookup(&playlists, key)?;
-            let title = text(playlist, "title", 48)?;
-            let entity_id = format!("{}_{}", key.0, key.1);
-            Some(MixTile {
-                id: entity_id.clone(),
-                title,
-                image_url: playlist_cover(playlist),
-                mix: CatalogMix::Playlist { entity_id },
-            })
-        })
-        .take(MAX_TILES)
-        .collect()
-}
-
-fn is_vk_host(host: &str) -> bool {
-    matches!(
-        host.to_ascii_lowercase().as_str(),
-        "vk.com" | "vk.ru" | "m.vk.com" | "m.vk.ru"
-    )
-}
-
-fn artist_slug_from_url(raw: &str) -> Option<String> {
-    let parsed = reqwest::Url::parse(raw).ok()?;
-    if parsed.scheme() != "https" || !parsed.host_str().is_some_and(is_vk_host) {
-        return None;
-    }
-    let mut segments = parsed.path_segments()?;
-    if segments.next()? != "artist" {
-        return None;
-    }
-    let slug = segments.next()?.trim();
-    option_value(slug).then(|| slug.to_owned())
-}
-
-pub(super) fn recoms_section_id(value: &Value) -> Option<String> {
-    value
-        .pointer("/catalog/sections")
-        .and_then(Value::as_array)?
-        .iter()
-        .find(|section| {
-            section
-                .get("url")
-                .and_then(Value::as_str)
-                .is_some_and(|url| url.contains("section=recoms"))
-        })
-        .and_then(|section| text(section, "id", 256))
-}
-
-pub(super) fn recommended_artists_section_id(value: &Value) -> Option<String> {
-    value
-        .pointer("/section/blocks")
-        .and_then(Value::as_array)?
-        .iter()
-        .flat_map(|block| {
-            block
-                .get("actions")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-        })
-        .find(|action| {
-            action.pointer("/action/type").and_then(Value::as_str) == Some("open_section")
-                && action
-                    .pointer("/action/url")
-                    .and_then(Value::as_str)
-                    .is_some_and(|url| url.contains("section=artist_recoms"))
-        })
-        .and_then(|action| text(action, "section_id", 256))
-}
-
-pub(super) fn parse_recommended_artist_mixes(value: &Value) -> Vec<ArtistMix> {
-    let links: Vec<&Value> = value
-        .get("links")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .collect();
-    let ordered_ids: Vec<&str> = value
-        .pointer("/section/blocks")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter(|block| {
-            block.get("data_type").and_then(Value::as_str) == Some("links")
-                && block
-                    .get("url")
-                    .and_then(Value::as_str)
-                    .is_none_or(|url| url.contains("artist_recoms"))
-        })
-        .flat_map(|block| {
-            block
-                .get("links_ids")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-        })
-        .collect();
-    let ordered_links: Vec<&Value> = if ordered_ids.is_empty() {
-        links
-    } else {
-        ordered_ids
-            .into_iter()
-            .filter_map(|id| {
-                links
-                    .iter()
-                    .copied()
-                    .find(|link| link.get("id").and_then(Value::as_str) == Some(id))
-            })
-            .collect()
-    };
-    let mut seen = HashSet::new();
-    ordered_links
-        .into_iter()
-        .filter(|link| link.pointer("/meta/content_type").and_then(Value::as_str) == Some("artist"))
-        .filter_map(|link| {
-            let slug = artist_slug_from_url(link.get("url")?.as_str()?)?;
-            let title = text(link, "title", 96)?;
-            seen.insert(slug.clone()).then(|| ArtistMix {
-                title,
-                description: text(link, "subtitle", 160).unwrap_or_default(),
-                photo_url: image_near(link.get("image"), 240),
-                background_url: None,
-                mix: CatalogMix::Artist { entity_id: slug },
-            })
-        })
-        .take(MAX_TILES)
-        .collect()
 }
 
 pub(super) fn parse_home_catalog(value: &Value) -> Result<(HomeCatalog, StreamMap), WebAudioError> {
@@ -551,14 +397,8 @@ pub(super) fn parse_home_catalog(value: &Value) -> Result<(HomeCatalog, StreamMa
             (Some("action"), Some("genres"), _) if catalog.genres.is_empty() => {
                 catalog.genres = mix_tiles(block);
             }
-            (Some("music_playlists"), Some("genres"), _) if catalog.genres.is_empty() => {
-                catalog.genres = playlist_mix_tiles(value, block);
-            }
             (Some("action"), Some("vibes"), _) if catalog.moods.is_empty() => {
                 catalog.moods = mix_tiles(block);
-            }
-            (Some("music_playlists"), Some("vibes"), _) if catalog.moods.is_empty() => {
-                catalog.moods = playlist_mix_tiles(value, block);
             }
             (Some("music_recommended_playlists"), _, _) if catalog.friends.is_empty() => {
                 catalog.friends = friends(value, block, &tracks);
@@ -897,15 +737,15 @@ mod tests {
     }
 
     #[test]
-    fn mobile_home_picks_only_recomms_slider_and_parses_playlist_backed_genres_and_vibes() {
+    fn home_collections_picks_only_recomms_slider_and_prefers_tall_photo_1200() {
         let data = json!({
             "playlists": [
                 {
-                    "owner_id": 7, "id": -21, "title": "Для вас", "subtitle": "обновлён сегодня",
-                    "type": "generated", "access_key": "k21",
+                    "owner_id": 7, "id": -24, "title": "Открытия", "subtitle": "В вашем вкусе",
+                    "type": "generated", "access_key": "k24",
                     "photo": {
-                        "photo_600": "https://images.example.test/for-you-600.jpg",
-                        "photo_1200": "https://images.example.test/for-you-1200.jpg"
+                        "photo_600": "https://images.example.test/discovery-600.jpg",
+                        "photo_1200": "https://images.example.test/discovery-1200.jpg"
                     }
                 },
                 {
@@ -915,20 +755,6 @@ mod tests {
                 {
                     "owner_id": -2000200, "id": 600, "title": "Editorial", "type": "ugc",
                     "photo": {"photo_1200": "https://images.example.test/editorial.jpg"}
-                },
-                {
-                    "owner_id": 7, "id": -34, "title": "Радостно", "type": "generated",
-                    "photo": {
-                        "photo_600": "https://images.example.test/happy-600.jpg",
-                        "photo_1200": "https://images.example.test/happy-1200.jpg"
-                    }
-                },
-                {
-                    "owner_id": 7, "id": -45, "title": "Поп", "type": "generated",
-                    "photo": {
-                        "photo_600": "https://images.example.test/pop-600.jpg",
-                        "photo_1200": "https://images.example.test/pop-1200.jpg"
-                    }
                 }
             ],
             "catalog": {
@@ -937,9 +763,7 @@ mod tests {
                     "id": "main",
                     "blocks": [
                         {"data_type": "music_playlists", "layout": {"name": "large_slider"}, "playlists_ids": ["-2000100_500"]},
-                        {"data_type": "music_playlists", "layout": {"name": "recomms_slider"}, "playlists_ids": ["7_-21"]},
-                        {"data_type": "music_playlists", "meta": {"anchor": "vibes"}, "layout": {"name": "crop_slider"}, "playlists_ids": ["7_-34"]},
-                        {"data_type": "music_playlists", "meta": {"anchor": "genres"}, "layout": {"name": "crop_slider"}, "playlists_ids": ["7_-45"]},
+                        {"data_type": "music_playlists", "layout": {"name": "recomms_slider"}, "playlists_ids": ["7_-24"]},
                         {"data_type": "music_playlists", "layout": {"name": "large_slider"}, "playlists_ids": ["-2000200_600"]}
                     ]
                 }]
@@ -947,120 +771,11 @@ mod tests {
         });
         let parsed = parse_home_collections(&data).expect("collections");
         assert_eq!(parsed.collections.len(), 1);
-        assert_eq!(parsed.collections[0].title, "Для вас");
+        assert_eq!(parsed.collections[0].title, "Открытия");
         assert_eq!(
             parsed.collections[0].cover_url.as_deref(),
-            Some("https://images.example.test/for-you-1200.jpg"),
+            Some("https://images.example.test/discovery-1200.jpg"),
             "photo_1200 keeps the tall 594x720 card aspect ratio"
-        );
-        let (catalog, _) = parse_home_catalog(&data).expect("catalog");
-        assert_eq!(
-            catalog.genres,
-            [MixTile {
-                id: "7_-45".into(),
-                title: "Поп".into(),
-                image_url: Some("https://images.example.test/pop-1200.jpg".into()),
-                mix: CatalogMix::Playlist {
-                    entity_id: "7_-45".into()
-                },
-            }]
-        );
-        assert_eq!(
-            catalog.moods,
-            [MixTile {
-                id: "7_-34".into(),
-                title: "Радостно".into(),
-                image_url: Some("https://images.example.test/happy-1200.jpg".into()),
-                mix: CatalogMix::Playlist {
-                    entity_id: "7_-34".into()
-                },
-            }]
-        );
-        assert_eq!(
-            catalog.genres[0].mix.params(1),
-            [
-                ("mix_id", "playlist_mix".to_owned()),
-                ("entity_id", "7_-45".to_owned()),
-            ]
-        );
-    }
-
-    #[test]
-    fn recommended_artists_fallback_extracts_validated_vk_artist_mixes() {
-        let root = json!({
-            "catalog": {
-                "sections": [
-                    {"id": "s_all", "url": "https://vk.ru/audios7?section=all"},
-                    {"id": "s_recoms", "url": "https://vk.ru/audios7?section=recoms"}
-                ]
-            }
-        });
-        assert_eq!(recoms_section_id(&root).as_deref(), Some("s_recoms"));
-        let recoms = json!({
-            "section": {
-                "blocks": [
-                    {
-                        "data_type": "none",
-                        "actions": [{
-                            "action": {
-                                "type": "open_section",
-                                "url": "https://vk.ru/audios7?section=artist_recoms"
-                            },
-                            "section_id": "s_artists_all"
-                        }]
-                    },
-                    {
-                        "data_type": "links",
-                        "url": "https://vk.ru/audios7?section=artist_recoms",
-                        "links_ids": ["l1", "l_dup", "l_bad_host", "l_non_artist"]
-                    }
-                ]
-            },
-            "links": [
-                {
-                    "id": "l1",
-                    "title": "Synthetic Artist",
-                    "subtitle": "",
-                    "url": "https://vk.ru/artist/synthetic_artist",
-                    "meta": {"content_type": "artist"},
-                    "image": [{"width": 270, "height": 270, "url": "https://images.example.test/a.jpg"}]
-                },
-                {
-                    "id": "l_dup",
-                    "title": "Duplicate",
-                    "url": "https://vk.ru/artist/synthetic_artist",
-                    "meta": {"content_type": "artist"}
-                },
-                {
-                    "id": "l_bad_host",
-                    "title": "Evil",
-                    "url": "https://evil.example.test/artist/bad",
-                    "meta": {"content_type": "artist"}
-                },
-                {
-                    "id": "l_non_artist",
-                    "title": "Curator",
-                    "url": "https://vk.ru/artist/curator",
-                    "meta": {"content_type": "curator"}
-                }
-            ]
-        });
-        assert_eq!(
-            recommended_artists_section_id(&recoms).as_deref(),
-            Some("s_artists_all")
-        );
-        let mixes = parse_recommended_artist_mixes(&recoms);
-        assert_eq!(
-            mixes,
-            [ArtistMix {
-                title: "Synthetic Artist".into(),
-                description: String::new(),
-                photo_url: Some("https://images.example.test/a.jpg".into()),
-                background_url: None,
-                mix: CatalogMix::Artist {
-                    entity_id: "synthetic_artist".into()
-                },
-            }]
         );
     }
 
@@ -1080,7 +795,7 @@ mod tests {
             .home_catalog(profile.id, &canceled)
             .expect("home_catalog");
         println!(
-            "collections={} (first_has_cover={}), genres={} (first_has_img={}), moods={} (first_has_img={}), friends={}, artist_mixes={} (first_has_photo={})",
+            "collections={} (first_has_cover={}), genres={} (first_has_img={}), moods={} (first_has_img={}), friends={}, artist_mixes={} (first_has_photo={}, first_has_bg={})",
             collections.len(),
             collections
                 .first()
@@ -1101,18 +816,23 @@ mod tests {
                 .artist_mixes
                 .first()
                 .is_some_and(|item| item.photo_url.is_some()),
+            catalog
+                .artist_mixes
+                .first()
+                .is_some_and(|item| item.background_url.is_some()),
         );
         assert!(!collections.is_empty());
         assert!(!catalog.genres.is_empty());
         assert!(!catalog.moods.is_empty());
         assert!(!catalog.artist_mixes.is_empty());
+        assert!(catalog.artist_mixes[0].background_url.is_some());
         let genre_mix = client
             .catalog_mix(profile.id, &catalog.genres[0].mix, 1, &canceled)
             .expect("genre mix should start");
         assert!(!genre_mix.tracks.is_empty());
         let artist_mix = client
             .catalog_mix(profile.id, &catalog.artist_mixes[0].mix, 2, &canceled)
-            .expect("artist mix should resolve slug and start");
+            .expect("artist mix should start");
         assert!(!artist_mix.tracks.is_empty());
         println!(
             "mix playback verified: genre_batch={}, artist_batch={}",

@@ -43,17 +43,15 @@ fn playlist_key(reference: &AlbumRef) -> String {
 }
 
 fn tile(tile: &MixTile) -> Tile {
-    let (options, entity_id, playlist_mix_id) = match &tile.mix {
-        CatalogMix::Common { options } => (options.clone(), None, None),
-        CatalogMix::Playlist { entity_id } => (Vec::new(), None, Some(entity_id.clone())),
-        CatalogMix::Artist { entity_id } => (Vec::new(), Some(entity_id.clone()), None),
+    let (options, entity_id) = match &tile.mix {
+        CatalogMix::Common { options } => (options.clone(), None),
+        CatalogMix::Artist { entity_id } => (Vec::new(), Some(entity_id.clone())),
     };
     Tile {
         id: tile.id.clone(),
         title: tile.title.clone(),
         options,
         entity_id,
-        playlist_mix_id,
         image_url: tile.image_url.clone(),
     }
 }
@@ -65,14 +63,11 @@ fn mix_tile(tile: Tile) -> MixTile {
         image_url: tile
             .image_url
             .and_then(|url| crate::model::valid_cover_url(&url)),
-        mix: if let Some(entity_id) = tile.playlist_mix_id {
-            CatalogMix::Playlist { entity_id }
-        } else if let Some(entity_id) = tile.entity_id {
-            CatalogMix::Artist { entity_id }
-        } else {
-            CatalogMix::Common {
+        mix: match tile.entity_id {
+            Some(entity_id) => CatalogMix::Artist { entity_id },
+            None => CatalogMix::Common {
                 options: tile.options,
-            }
+            },
         },
     }
 }
@@ -363,7 +358,7 @@ impl MusicApp {
                         entity_id: entity_id.clone(),
                         background_url: mix.background_url.clone(),
                     }),
-                    CatalogMix::Common { .. } | CatalogMix::Playlist { .. } => None,
+                    CatalogMix::Common { .. } => None,
                 })
                 .collect(),
             friends: catalog

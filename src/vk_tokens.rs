@@ -16,8 +16,10 @@ pub const OAUTH_CLIENT_ID: &str = "2274003";
 pub const OAUTH_CLIENT_SECRET: &str = "hHbZxrka2uZ6jB1inYsH";
 pub const API_HOST: &str = "api.vk.ru";
 /// Mobile User-Agent required by VK's `audio.*` and `catalog.*` API methods.
+/// Build 8.190-70000 receives VK's current Home catalog with `recomms_slider`,
+/// `genres`, `vibes`, `listenothers`, and `artist_mix` cards in one request.
 pub const MOBILE_USER_AGENT: &str =
-    "VKAndroidApp/8.99-23423 (Android 13; SDK 33; arm64-v8a; VK; ru)";
+    "VKAndroidApp/8.190-70000 (Android 15; SDK 35; arm64-v8a; VK; ru)";
 const API_VERSION: &str = "5.199";
 const MAX_TOKEN: usize = 4096;
 
