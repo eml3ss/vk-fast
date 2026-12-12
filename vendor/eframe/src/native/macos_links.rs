@@ -20,9 +20,20 @@ fn path_of(url: &NSURL) -> Option<PathBuf> {
 
 /// The application macOS opens web links with.
 pub fn default_web_browser() -> Option<PathBuf> {
-    let link = NSURL::URLWithString(&NSString::from_str("https://example.com/"))?;
+    handler_of("https")
+}
+
+fn handler_of(scheme: &str) -> Option<PathBuf> {
+    let link = NSURL::URLWithString(&NSString::from_str(&format!("{scheme}://example.com/")))?;
     let app = NSWorkspace::sharedWorkspace().URLForApplicationToOpenURL(&link)?;
     path_of(&app)
+}
+
+fn same_app(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
 }
 
 /// The bundle identifier of the application at `app`.
@@ -66,6 +77,11 @@ pub fn set_default_web_browser(app: &Path, timeout: Duration) -> Result<(), Stri
     }
     let url = file_url(app);
     for scheme in ["http", "https"] {
+        // macOS has one default browser: confirming it for http usually
+        // sets https too, and asking again then fails.
+        if handler_of(scheme).is_some_and(|current| same_app(&current, app)) {
+            continue;
+        }
         let (sender, receiver) = mpsc::channel();
         let done = block2::RcBlock::new(move |error: *mut NSError| {
             let _ = sender.send(error.is_null());
@@ -75,10 +91,14 @@ pub fn set_default_web_browser(app: &Path, timeout: Duration) -> Result<(), Stri
             &NSString::from_str(scheme),
             Some(&done),
         );
-        match receiver.recv_timeout(timeout) {
-            Ok(true) => {}
-            Ok(false) => return Err("refused".into()),
-            Err(_) => return Err("no answer".into()),
+        let answered = receiver.recv_timeout(timeout);
+        // The answer may report an error although the change was made: the
+        // handler macOS now uses is what counts.
+        if !handler_of(scheme).is_some_and(|current| same_app(&current, app)) {
+            return Err(match answered {
+                Ok(_) => "refused".into(),
+                Err(_) => "no answer".into(),
+            });
         }
     }
     Ok(())
