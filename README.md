@@ -4,11 +4,12 @@
 
 # VK Fast
 
-**Быстрый десктопный клиент VK Музыки для Linux и Windows.**
+**Быстрый десктопный клиент VK Музыки для Linux, Windows и macOS.**
 
 [![релиз](https://img.shields.io/github/v/release/eml3ss/vk-fast?label=%D1%80%D0%B5%D0%BB%D0%B8%D0%B7&color=3670c4&labelColor=171b21)](https://github.com/eml3ss/vk-fast/releases/latest)
 ![Linux Wayland | X11](https://img.shields.io/badge/Linux-Wayland%20%7C%20X11-20262f?labelColor=171b21)
 ![Windows 10 | 11](https://img.shields.io/badge/Windows-10%20%7C%2011-20262f?labelColor=171b21)
+![macOS 11+](https://img.shields.io/badge/macOS-11%2B-20262f?labelColor=171b21)
 ![сделано на Rust + egui](https://img.shields.io/badge/%D1%81%D0%B4%D0%B5%D0%BB%D0%B0%D0%BD%D0%BE%20%D0%BD%D0%B0-Rust%20%2B%20egui-20262f?labelColor=171b21)
 [![поддержать на Boosty](https://img.shields.io/badge/%D0%BF%D0%BE%D0%B4%D0%B4%D0%B5%D1%80%D0%B6%D0%B0%D1%82%D1%8C-Boosty-3670c4?labelColor=171b21)](https://boosty.to/emless/single-payment/donation/845270/target?share=target_link)
 [![лицензия GPL-3.0](https://img.shields.io/badge/%D0%BB%D0%B8%D1%86%D0%B5%D0%BD%D0%B7%D0%B8%D1%8F-GPL--3.0-20262f?labelColor=171b21)](LICENSE)
@@ -51,8 +52,8 @@
   [свои темы из JSON](docs/themes.md) и любой цвет акцента.
 - **Удобства.** Очередь с «Воспроизвести следующим», блокировка исполнителей, горячие клавиши,
   медиаклавиши и управление из системы (MPRIS, SMTC), статус в Discord.
-- **Система.** Открытие ссылок VK Музыки прямо в плеере, работа в трее, обновления на Windows
-  из приложения.
+- **Система.** Открытие ссылок VK Музыки прямо в плеере, работа в трее (на macOS — в Dock),
+  обновления на Windows и macOS из приложения.
 
 ## Установка
 
@@ -68,12 +69,16 @@
 Подробнее: [Linux](docs/linux.md), [Flatpak](docs/flatpak.md), [Windows](docs/windows.md). На Windows приложение само
 предлагает обновиться, когда выходит новая версия.
 
+Сборка для macOS 11+ (одна на Apple silicon и Intel, DMG) пока тестовая и в релизы ещё не входит:
+[macOS](docs/macos.md).
+
 ## Вход
 
 Только по QR-коду: отсканируйте его приложением VK на телефоне и подтвердите вход. Пароль
 и браузер не нужны. Сохранённая сессия восстанавливается при запуске, «Выйти из аккаунта»
 удаляет её с компьютера. Она зашифрована ключом из хранилища паролей системы: на Linux — через
-Secret Service (GNOME Keyring, KWallet, KeePassXC), на Windows — в диспетчере учётных данных. Без
+Secret Service (GNOME Keyring, KWallet, KeePassXC), на Windows — в диспетчере учётных данных, на
+macOS — в связке ключей. Без
 хранилища сессия лежит в файле, доступном только вашей учётной записи.
 
 ## Сборка
@@ -86,7 +91,8 @@ cargo run --release --locked
 ```
 
 Для Linux нужны pkg-config, Clang/libclang, X11/Wayland, OpenGL/EGL и PipeWire; для Windows — MSVC
-(Visual Studio Build Tools с «Разработкой классических приложений на C++»), Git с Git Bash и Python 3.11+.
+(Visual Studio Build Tools с «Разработкой классических приложений на C++»), Git с Git Bash и Python 3.11+;
+для macOS — Xcode Command Line Tools.
 Пакеты для сборки:
 
 | Система | Пакеты |
@@ -96,7 +102,7 @@ cargo run --release --locked
 | Windows (winget) | `Rustlang.Rustup Microsoft.VisualStudio.2022.BuildTools Git.Git Python.Python.3.12` |
 
 Для запуска Linux-пакетов используются библиотеки дистрибутива. Подробнее: [Linux: запуск и упаковка](docs/linux.md),
-[Windows: сборка](docs/windows.md).
+[Windows: сборка](docs/windows.md), [macOS](docs/macos.md).
 Пакеты выпусков собирает GitHub Actions: [выпуск](docs/release.md).
 
 ## Лицензия
