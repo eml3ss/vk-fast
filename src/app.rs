@@ -12276,11 +12276,15 @@ impl MusicApp {
             .map(|error| error.message(self.language));
         let sms_notice = self.password_login.sms_notice.map(|_| {
             let base = self.language.text("Код отправлен по SMS", "SMS code sent");
+            let prompt_shows_mask = matches!(
+                self.password_login.code_method,
+                Some(password_auth::ValidationMethod::Sms | password_auth::ValidationMethod::Call)
+            );
             match self
                 .password_login
                 .code_mask
                 .as_deref()
-                .filter(|mask| !mask.is_empty())
+                .filter(|mask| !mask.is_empty() && !prompt_shows_mask)
             {
                 Some(mask) => format!("{base} ({mask})."),
                 None => format!("{base}."),

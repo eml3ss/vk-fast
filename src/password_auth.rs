@@ -2,8 +2,8 @@
 //!
 //! Uses the same `client_id=2274003` and `vk_tokens::MOBILE_USER_AGENT` as QR
 //! sign-in (`POST https://oauth.vk.ru/token` with `grant_type=password` and
-//! `2fa_supported=1`), handles 2FA code challenges (`need_validation` +
-//! `auth.validatePhone`), fetches the profile (`users.get`) and offline
+//! `2fa_supported=1`), handles 2FA code challenges (`need_validation` and
+//! `force_sms=1`), fetches the profile (`users.get`) and offline
 //! `exchange_token` (`auth.getExchangeToken`), and returns the same
 //! `qr_auth::SignedInTokens` session.
 //!
@@ -29,7 +29,6 @@ use std::{
 use zeroize::Zeroizing;
 
 const OAUTH_TOKEN_URL: &str = "https://oauth.vk.ru/token";
-const API_URL: &str = "https://api.vk.ru/method/";
 const API_VERSION: &str = "5.199";
 const MAX_BODY: u64 = 1024 * 1024;
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -421,6 +420,7 @@ fn post_oauth(
     login: &str,
     password: &str,
     code: Option<&str>,
+    force_sms: bool,
 ) -> Result<OAuthOutcome, Error> {
     let mut form = vec![
         ("grant_type", "password"),
@@ -433,6 +433,9 @@ fn post_oauth(
         ("lang", "ru"),
         ("v", API_VERSION),
     ];
+    if force_sms {
+        form.push(("force_sms", "1"));
+    }
     if let Some(code) = code {
         form.push(("code", code));
     }
@@ -445,29 +448,6 @@ fn post_oauth(
         .map_err(|error| Error::from(qr_auth::network(error)))?;
     let (status, text) = read_body(response)?;
     Ok(parse_oauth_response(status, &text, code.is_some()))
-}
-
-fn trigger_validate_phone(client: &Client, sid: &str) -> Result<(), Error> {
-    crate::vk_pace::wait();
-    let response = client
-        .post(format!("{API_URL}auth.validatePhone"))
-        .header(reqwest::header::USER_AGENT, vk_tokens::MOBILE_USER_AGENT)
-        .form(&[("sid", sid), ("allow_callreset", "0"), ("v", API_VERSION)])
-        .send_logged("password-login", "api auth.validatePhone")
-        .map_err(|error| Error::from(qr_auth::network(error)))?;
-    let (status, text) = read_body(response)?;
-    if status >= 400 {
-        return Err(Error::Http(status));
-    }
-    let value: Value = serde_json::from_str(&text).map_err(|_| Error::InvalidResponse)?;
-    if let Some(code) = value.pointer("/error/error_code").and_then(Value::as_i64) {
-        return Err(match code {
-            14 => Error::CaptchaRequired,
-            9 => Error::TooManyAttempts,
-            other => Error::Api(other),
-        });
-    }
-    Ok(())
 }
 
 /// Runs native HTTP/2 password sign-in and returns a verified `SignedInTokens`
@@ -488,94 +468,121 @@ pub fn start_token(
     emit(&events, &control, Event::Status(Stage::SigningIn))?;
     control.check()?;
 
-    let (user_id, access_token) = match post_oauth(&client, &device_id, &login, &password, None)? {
-        OAuthOutcome::Authorized {
-            user_id,
-            access_token,
-        } => {
-            log("oauth: authorized");
-            (user_id, access_token)
-        }
-        OAuthOutcome::Rejected(error) => {
-            log(&format!("oauth: rejected={error:?}"));
-            return Err(error);
-        }
-        OAuthOutcome::NeedValidation { method, sid, mask } => {
-            log(&format!("oauth: need_validation method={method:?}"));
-            if matches!(
-                method,
-                ValidationMethod::Sms | ValidationMethod::Call | ValidationMethod::Push
-            ) && let Some(validation_sid) = sid.as_deref()
-            {
-                // Ask VK to deliver the SMS/push code; tolerate transient errors
-                // because VK may have already sent it.
-                let _ = trigger_validate_phone(&client, validation_sid);
+    let (user_id, access_token) =
+        match post_oauth(&client, &device_id, &login, &password, None, false)? {
+            OAuthOutcome::Authorized {
+                user_id,
+                access_token,
+            } => {
+                log("oauth: authorized");
+                (user_id, access_token)
             }
-            emit(&events, &control, Event::Status(Stage::AwaitingCode))?;
-            emit(
-                &events,
-                &control,
-                Event::NeedCode {
-                    method,
-                    mask,
-                    can_request_sms: sid.is_some(),
-                },
-            )?;
+            OAuthOutcome::Rejected(error) => {
+                log(&format!("oauth: rejected={error:?}"));
+                return Err(error);
+            }
+            OAuthOutcome::NeedValidation { method, sid, mask } => {
+                log(&format!("oauth: need_validation method={method:?}"));
+                let can_request_sms = sid.is_some()
+                    && !matches!(method, ValidationMethod::Sms | ValidationMethod::Call);
+                emit(&events, &control, Event::Status(Stage::AwaitingCode))?;
+                emit(
+                    &events,
+                    &control,
+                    Event::NeedCode {
+                        method,
+                        mask,
+                        can_request_sms,
+                    },
+                )?;
 
-            let mut attempts = 0usize;
-            loop {
-                match control.wait_action()? {
-                    UserAction::RequestSms => {
-                        let result = match sid.as_deref() {
-                            Some(validation_sid) => trigger_validate_phone(&client, validation_sid),
-                            None => Err(Error::PhoneVerification),
-                        };
-                        emit(&events, &control, Event::SmsResult(result))?;
-                    }
-                    UserAction::Code(code) => {
-                        attempts += 1;
-                        emit(&events, &control, Event::Status(Stage::SigningIn))?;
-                        match post_oauth(&client, &device_id, &login, &password, Some(&code))? {
-                            OAuthOutcome::Authorized {
-                                user_id,
-                                access_token,
-                            } => {
-                                log("oauth 2fa: authorized");
-                                break (user_id, access_token);
+                let mut attempts = 0usize;
+                loop {
+                    match control.wait_action()? {
+                        UserAction::RequestSms => {
+                            log("oauth 2fa: force_sms");
+                            match post_oauth(&client, &device_id, &login, &password, None, true) {
+                                Ok(OAuthOutcome::Authorized {
+                                    user_id,
+                                    access_token,
+                                }) => {
+                                    log("oauth 2fa force_sms: authorized");
+                                    break (user_id, access_token);
+                                }
+                                Ok(OAuthOutcome::NeedValidation { method, mask, .. }) => {
+                                    log(&format!("oauth 2fa force_sms: method={method:?}"));
+                                    emit(
+                                        &events,
+                                        &control,
+                                        Event::NeedCode {
+                                            method,
+                                            mask,
+                                            can_request_sms: false,
+                                        },
+                                    )?;
+                                    emit(&events, &control, Event::SmsResult(Ok(())))?;
+                                }
+                                Ok(OAuthOutcome::Rejected(error)) | Err(error) => {
+                                    log(&format!("oauth 2fa force_sms: rejected={error:?}"));
+                                    emit(&events, &control, Event::SmsResult(Err(error)))?;
+                                }
                             }
-                            OAuthOutcome::Rejected(Error::IncorrectCode)
-                                if attempts < MAX_CODE_ATTEMPTS =>
-                            {
-                                log("oauth 2fa: incorrect code");
-                                emit(&events, &control, Event::Status(Stage::AwaitingCode))?;
-                                emit(
-                                    &events,
-                                    &control,
-                                    Event::CodeResult(Err(Error::IncorrectCode)),
-                                )?;
-                            }
-                            OAuthOutcome::Rejected(error) => {
-                                log(&format!("oauth 2fa: rejected={error:?}"));
-                                return Err(error);
-                            }
-                            OAuthOutcome::NeedValidation { .. } => {
-                                if attempts < MAX_CODE_ATTEMPTS {
+                        }
+                        UserAction::Code(code) => {
+                            attempts += 1;
+                            emit(&events, &control, Event::Status(Stage::SigningIn))?;
+                            match post_oauth(
+                                &client,
+                                &device_id,
+                                &login,
+                                &password,
+                                Some(&code),
+                                false,
+                            )? {
+                                OAuthOutcome::Authorized {
+                                    user_id,
+                                    access_token,
+                                } => {
+                                    log("oauth 2fa: authorized");
+                                    break (user_id, access_token);
+                                }
+                                OAuthOutcome::Rejected(Error::IncorrectCode)
+                                    if attempts < MAX_CODE_ATTEMPTS =>
+                                {
+                                    log("oauth 2fa: incorrect code");
                                     emit(&events, &control, Event::Status(Stage::AwaitingCode))?;
                                     emit(
                                         &events,
                                         &control,
                                         Event::CodeResult(Err(Error::IncorrectCode)),
                                     )?;
-                                } else {
-                                    return Err(Error::TooManyAttempts);
+                                }
+                                OAuthOutcome::Rejected(error) => {
+                                    log(&format!("oauth 2fa: rejected={error:?}"));
+                                    return Err(error);
+                                }
+                                OAuthOutcome::NeedValidation { .. } => {
+                                    if attempts < MAX_CODE_ATTEMPTS {
+                                        emit(
+                                            &events,
+                                            &control,
+                                            Event::Status(Stage::AwaitingCode),
+                                        )?;
+                                        emit(
+                                            &events,
+                                            &control,
+                                            Event::CodeResult(Err(Error::IncorrectCode)),
+                                        )?;
+                                    } else {
+                                        return Err(Error::TooManyAttempts);
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-        }
-    };
+        };
 
     control.check()?;
     emit(&events, &control, Event::Status(Stage::Finishing))?;
@@ -702,6 +709,7 @@ mod tests {
             "nonexistent_vk_fast_h2_check@example.invalid",
             "SomePassword123!",
             None,
+            false,
         )
         .unwrap();
         assert!(
