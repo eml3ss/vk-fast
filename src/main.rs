@@ -52,6 +52,8 @@ mod nav_pill;
 mod owner_ui;
 mod page_flight;
 mod palette;
+mod password_auth;
+mod password_login_ui;
 mod play_order;
 mod playback;
 mod playback_modes;

@@ -28,6 +28,7 @@ pub enum Action {
     Cancel,
     Refresh,
     Submit,
+    UsePassword,
 }
 
 pub type Layout = (Rect, Rect, Option<[Rect; 2]>, [Rect; 2]);
@@ -546,6 +547,28 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Output {
                 }
                 if cancel.clicked() {
                     action = Some(Action::Cancel);
+                }
+                let password_rect = Rect::from_center_size(
+                    egui::pos2(canvas.center().x, canvas.bottom() - 14.0),
+                    egui::vec2(width, 28.0),
+                );
+                if ui
+                    .put(
+                        password_rect,
+                        egui::Button::new(
+                            RichText::new(t(
+                                "Войти по логину и паролю",
+                                "Sign in with login and password",
+                            ))
+                            .size(13.0)
+                            .color(theme::accent_light(SOFT_BLUE)),
+                        )
+                        .frame(false)
+                        .corner_radius(8),
+                    )
+                    .clicked()
+                {
+                    action = Some(Action::UsePassword);
                 }
             }
             canvas

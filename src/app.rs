@@ -93,7 +93,7 @@ use crate::{
     icons::{self, Icon},
     keybinds, library_cache,
     model::{AlbumRef, ArtistRef, AudioPage, Profile, Track, demo_tracks},
-    music_session_store,
+    music_session_store, password_auth,
     play_order::{PlaybackOrder, RepeatMode},
     playback::{PlaybackError, PlaybackState, Player},
     playback_resume, playlist_create_ui, playlist_ui, preferences, qr_auth, recent_cache,
@@ -1012,6 +1012,7 @@ enum UiError {
     Qr(qr_auth::Error),
     QrCode(qr_auth::Error),
     QrImage,
+    Password(password_auth::Error),
     Playback(PlaybackError),
     NoStream,
     WorkerStart,
@@ -1024,6 +1025,7 @@ impl UiError {
             Self::Music(error) => error.localized(language),
             Self::Playback(error) => error.localized(language),
             Self::Qr(error) => error.localized(language),
+            Self::Password(error) => error.localized(language),
             Self::QrCode(qr_auth::Error::IncorrectCode) => {
                 qr_auth::Error::IncorrectCode.localized(language)
             }
@@ -1126,6 +1128,73 @@ struct QrConnected {
     cached: Vec<Track>,
     recent: Vec<Track>,
     resume: Option<playback_resume::Snapshot>,
+}
+
+fn finish_token_connection(signed_in: qr_auth::SignedInTokens) -> Result<QrConnected, UiError> {
+    // The UI thread saves the session with this key, from memory: the keyring
+    // is D-Bus and may ask to be unlocked.
+    music_session_store::prepare_key();
+    let music = WebAudioClient::new_token(signed_in.tokens.clone()).map_err(UiError::Music)?;
+    music
+        .verify_owner(signed_in.profile.id)
+        .map_err(UiError::Music)?;
+    let page = music
+        .page(signed_in.profile.id, 0)
+        .map_err(UiError::Music)?;
+    let cached = library_cache::load(signed_in.profile.id)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let recent = read_recent_snapshot(signed_in.profile.id);
+    let resume = read_playback_resume(signed_in.profile.id);
+    Ok(QrConnected {
+        resume,
+        recent,
+        cached,
+        profile: signed_in.profile,
+        tokens: signed_in.tokens,
+        music,
+        page,
+    })
+}
+
+#[derive(Default)]
+struct PasswordLoginState {
+    open: bool,
+    login: String,
+    password: String,
+    show_password: bool,
+    code: String,
+    control: Option<password_auth::Control>,
+    events: Option<Receiver<password_auth::Event>>,
+    pending: Option<Receiver<Result<QrConnected, UiError>>>,
+    stage: Option<password_auth::Stage>,
+    code_method: Option<password_auth::ValidationMethod>,
+    code_mask: Option<String>,
+    can_request_sms: bool,
+    sms_notice: Option<bool>,
+    error: Option<UiError>,
+}
+
+impl PasswordLoginState {
+    fn cancel(&mut self) {
+        if let Some(control) = self.control.take() {
+            control.cancel();
+        }
+        self.events = None;
+        self.pending = None;
+        self.stage = None;
+        self.code_method = None;
+        self.code_mask = None;
+        self.can_request_sms = false;
+        self.sms_notice = None;
+        self.error = None;
+        self.open = false;
+        self.show_password = false;
+        self.login.zeroize();
+        self.password.zeroize();
+        self.code.zeroize();
+    }
 }
 
 type QrWindowLayout = (
@@ -1813,6 +1882,7 @@ pub struct MusicApp {
     qr_error: Option<UiError>,
     qr_open: bool,
     qr_code_input: String,
+    password_login: PasswordLoginState,
     #[cfg(feature = "screenshot")]
     screenshot_path: Option<std::path::PathBuf>,
     #[cfg(feature = "screenshot")]
@@ -2393,6 +2463,7 @@ impl MusicApp {
             qr_error: None,
             qr_open: false,
             qr_code_input: String::new(),
+            password_login: PasswordLoginState::default(),
             #[cfg(feature = "screenshot")]
             screenshot_path: None,
             #[cfg(feature = "screenshot")]
@@ -2642,6 +2713,7 @@ impl MusicApp {
         self.library_tail_request = None;
         self.audio_upload = audio_upload_app::State::default();
         self.cancel_qr();
+        self.cancel_password_login();
         self.stop_playback();
         self.play_order =
             PlaybackOrder::with_modes(self.play_order.shuffle(), self.play_order.repeat());
@@ -2735,6 +2807,7 @@ impl MusicApp {
 
     pub fn connect_qr(&mut self, ctx: &egui::Context) {
         self.cancel_qr();
+        self.cancel_password_login();
         self.restoring = false;
         self.pending = None;
         self.qr_open = true;
@@ -2752,32 +2825,7 @@ impl MusicApp {
                 let result = (|| {
                     let signed_in =
                         qr_auth::start_token(control, events_sender).map_err(UiError::Qr)?;
-                    // The UI thread saves the session with this key, from
-                    // memory: the keyring is D-Bus and may ask to be unlocked.
-                    music_session_store::prepare_key();
-                    let music = WebAudioClient::new_token(signed_in.tokens.clone())
-                        .map_err(UiError::Music)?;
-                    music
-                        .verify_owner(signed_in.profile.id)
-                        .map_err(UiError::Music)?;
-                    let page = music
-                        .page(signed_in.profile.id, 0)
-                        .map_err(UiError::Music)?;
-                    let cached = library_cache::load(signed_in.profile.id)
-                        .ok()
-                        .flatten()
-                        .unwrap_or_default();
-                    let recent = read_recent_snapshot(signed_in.profile.id);
-                    let resume = read_playback_resume(signed_in.profile.id);
-                    Ok(QrConnected {
-                        resume,
-                        recent,
-                        cached,
-                        profile: signed_in.profile,
-                        tokens: signed_in.tokens,
-                        music,
-                        page,
-                    })
+                    finish_token_connection(signed_in)
                 })();
                 let _ = sender.send(result);
                 ctx.request_repaint();
@@ -2788,6 +2836,158 @@ impl MusicApp {
                 self.qr_pending = Some(pending);
             }
             Err(_) => self.qr_error = Some(UiError::WorkerStart),
+        }
+    }
+
+    pub fn open_password_login(&mut self) {
+        self.cancel_qr();
+        self.cancel_password_login();
+        self.restoring = false;
+        self.pending = None;
+        self.password_login.open = true;
+    }
+
+    fn cancel_password_login(&mut self) {
+        self.password_login.cancel();
+    }
+
+    fn submit_password_login(&mut self, ctx: &egui::Context) {
+        if self.password_login.pending.is_some() {
+            return;
+        }
+        let login = zeroize::Zeroizing::new(self.password_login.login.trim().to_owned());
+        let password = zeroize::Zeroizing::new(self.password_login.password.clone());
+        if login.is_empty() || password.is_empty() {
+            self.password_login.error = Some(UiError::Password(
+                password_auth::Error::IncorrectCredentials,
+            ));
+            return;
+        }
+        if let Some(control) = self.password_login.control.take() {
+            control.cancel();
+        }
+        self.password_login.error = None;
+        self.password_login.sms_notice = None;
+        self.password_login.code.zeroize();
+        self.password_login.code_method = None;
+        self.password_login.code_mask = None;
+        self.password_login.can_request_sms = false;
+        self.password_login.stage = Some(password_auth::Stage::SigningIn);
+
+        let control = password_auth::Control::default();
+        self.password_login.control = Some(control.clone());
+        let (events_sender, events) = mpsc::sync_channel(8);
+        let (sender, pending) = mpsc::sync_channel(1);
+        let ctx = self.repaint_target.with_context(ctx);
+        self.workers.retain(|worker| !worker.is_finished());
+        let credentials = password_auth::Credentials { login, password };
+        match thread::Builder::new()
+            .name("vk-password-login".into())
+            .spawn(move || {
+                let result = (|| {
+                    let signed_in = password_auth::start_token(credentials, control, events_sender)
+                        .map_err(UiError::Password)?;
+                    finish_token_connection(signed_in)
+                })();
+                let _ = sender.send(result);
+                ctx.request_repaint();
+            }) {
+            Ok(worker) => {
+                self.workers.push(worker);
+                self.password_login.events = Some(events);
+                self.password_login.pending = Some(pending);
+            }
+            Err(_) => {
+                self.password_login.stage = None;
+                self.password_login.error = Some(UiError::WorkerStart);
+            }
+        }
+    }
+
+    fn apply_connected_session(
+        &mut self,
+        ctx: &egui::Context,
+        signed_in: QrConnected,
+    ) -> Result<(), UiError> {
+        if music_session_store::save_token_profile(&signed_in.profile, &signed_in.tokens).is_err() {
+            return Err(UiError::MusicStorage);
+        }
+        self.reset();
+        self.session = Some(Session {
+            profile: signed_in.profile,
+            cache_warning: false,
+            music: Some(signed_in.music),
+        });
+        self.avatar_refresh_ready = true;
+        self.avatar_refresh_url = self
+            .session
+            .as_ref()
+            .and_then(|session| session.profile.avatar_url.clone());
+        self.recent =
+            self.restored_recent(self.session.as_ref().unwrap().profile.id, signed_in.recent);
+        self.library =
+            self.restored_library(self.session.as_ref().unwrap().profile.id, signed_in.cached);
+        self.library.refresh(signed_in.page);
+        self.restore_playback_resume(self.session.as_ref().unwrap().profile.id, signed_in.resume);
+        self.save_library(ctx);
+        Ok(())
+    }
+
+    fn poll_password_login(&mut self, ctx: &egui::Context) {
+        if let Some(events) = &self.password_login.events {
+            while let Ok(event) = events.try_recv() {
+                match event {
+                    password_auth::Event::Status(stage) => {
+                        self.password_login.stage = Some(stage);
+                    }
+                    password_auth::Event::NeedCode {
+                        method,
+                        mask,
+                        can_request_sms,
+                    } => {
+                        self.password_login.code_method = Some(method);
+                        self.password_login.code_mask = mask;
+                        self.password_login.can_request_sms = can_request_sms;
+                        self.password_login.error = None;
+                        self.password_login.sms_notice = None;
+                    }
+                    password_auth::Event::CodeResult(result) => {
+                        self.password_login.error = result.err().map(UiError::Password);
+                    }
+                    password_auth::Event::SmsResult(result) => match result {
+                        Ok(()) => {
+                            self.password_login.error = None;
+                            self.password_login.sms_notice = Some(true);
+                        }
+                        Err(error) => {
+                            self.password_login.sms_notice = None;
+                            self.password_login.error = Some(UiError::Password(error));
+                        }
+                    },
+                }
+            }
+        }
+        if let Some(receiver) = &self.password_login.pending {
+            let result = match receiver.try_recv() {
+                Ok(result) => Some(result),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => Some(Err(UiError::Interrupted)),
+            };
+            if let Some(result) = result {
+                self.password_login.pending = None;
+                self.password_login.control = None;
+                self.password_login.events = None;
+                self.password_login.stage = None;
+                self.password_login.code.zeroize();
+                match result {
+                    Ok(signed_in) => {
+                        if let Err(error) = self.apply_connected_session(ctx, signed_in) {
+                            self.password_login.error = Some(error);
+                        }
+                    }
+                    Err(error) => self.password_login.error = Some(error),
+                }
+            }
         }
     }
 
@@ -2821,40 +3021,9 @@ impl MusicApp {
                 self.qr_pending = None;
                 match result {
                     Ok(signed_in) => {
-                        if music_session_store::save_token_profile(
-                            &signed_in.profile,
-                            &signed_in.tokens,
-                        )
-                        .is_err()
-                        {
-                            self.qr_error = Some(UiError::MusicStorage);
-                            return;
+                        if let Err(error) = self.apply_connected_session(ctx, signed_in) {
+                            self.qr_error = Some(error);
                         }
-                        self.reset();
-                        self.session = Some(Session {
-                            profile: signed_in.profile,
-                            cache_warning: false,
-                            music: Some(signed_in.music),
-                        });
-                        self.avatar_refresh_ready = true;
-                        self.avatar_refresh_url = self
-                            .session
-                            .as_ref()
-                            .and_then(|session| session.profile.avatar_url.clone());
-                        self.recent = self.restored_recent(
-                            self.session.as_ref().unwrap().profile.id,
-                            signed_in.recent,
-                        );
-                        self.library = self.restored_library(
-                            self.session.as_ref().unwrap().profile.id,
-                            signed_in.cached,
-                        );
-                        self.library.refresh(signed_in.page);
-                        self.restore_playback_resume(
-                            self.session.as_ref().unwrap().profile.id,
-                            signed_in.resume,
-                        );
-                        self.save_library(ctx);
                     }
                     Err(error) => self.qr_error = Some(error),
                 }
@@ -3440,6 +3609,7 @@ impl MusicApp {
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         if self.qr_open
+            || self.password_login.open
             || self.mix_settings.open
             || self.recommendations.open
             || self.playlist_create_form.is_some()
@@ -4727,6 +4897,17 @@ impl MusicApp {
             .clicked()
         {
             self.connect_qr(&ctx);
+            egui::Popup::close_id(&ctx, egui::Id::new("account-popup"));
+        }
+        if ui
+            .add_enabled(
+                can_login,
+                egui::Button::new(t("Войти по паролю", "Sign in with password"))
+                    .min_size(button_size),
+            )
+            .clicked()
+        {
+            self.open_password_login();
             egui::Popup::close_id(&ctx, egui::Id::new("account-popup"));
         }
         if self.restoring {
@@ -12079,9 +12260,70 @@ impl MusicApp {
                     control.submit_code(std::mem::take(&mut self.qr_code_input));
                 }
             }
+            Some(crate::qr_login_ui::Action::UsePassword) => self.open_password_login(),
             None => {}
         }
         Some(output.layout)
+    }
+
+    fn password_window(&mut self, ctx: &egui::Context) {
+        if !self.password_login.open {
+            return;
+        }
+        let error = self
+            .password_login
+            .error
+            .as_ref()
+            .map(|error| error.message(self.language));
+        let sms_notice = self.password_login.sms_notice.map(|_| {
+            self.language
+                .text("Код отправлен по SMS.", "SMS code sent.")
+        });
+        let action = crate::password_login_ui::show(
+            ctx,
+            crate::password_login_ui::View {
+                language: self.language,
+                login: &mut self.password_login.login,
+                password: &mut self.password_login.password,
+                show_password: &mut self.password_login.show_password,
+                code: &mut self.password_login.code,
+                stage: self.password_login.stage,
+                pending: self.password_login.pending.is_some(),
+                code_method: self.password_login.code_method,
+                code_mask: self.password_login.code_mask.as_deref(),
+                can_request_sms: self.password_login.can_request_sms,
+                sms_notice,
+                error: error.as_deref(),
+            },
+        );
+        match action {
+            Some(crate::password_login_ui::Action::Cancel) => {
+                self.cancel_password_login();
+                if self.session.is_none() && !self.demo && self.pending.is_none() {
+                    self.restore_session(ctx);
+                }
+            }
+            Some(crate::password_login_ui::Action::SubmitCredentials) => {
+                self.submit_password_login(ctx);
+            }
+            Some(crate::password_login_ui::Action::SubmitCode) => {
+                if let Some(control) = &self.password_login.control {
+                    self.password_login.error = None;
+                    self.password_login.sms_notice = None;
+                    control.submit_code(std::mem::take(&mut self.password_login.code));
+                }
+            }
+            Some(crate::password_login_ui::Action::RequestSms) => {
+                if let Some(control) = &self.password_login.control {
+                    self.password_login.error = None;
+                    control.request_sms();
+                }
+            }
+            Some(crate::password_login_ui::Action::UseQr) => {
+                self.connect_qr(ctx);
+            }
+            None => {}
+        }
     }
 
     /// The choice of how long an unplayed track stays in the audio cache.
@@ -14879,6 +15121,7 @@ impl MusicApp {
         self.search_popup(ui.ctx());
         crate::track_drag::end_frame(ui.ctx(), &mut self.covers);
         let _ = self.qr_window(ui.ctx());
+        self.password_window(ui.ctx());
         self.mix_settings_window(ui.ctx());
         self.recommendation_settings_window(ui.ctx());
         self.add_tracks_window(ui.ctx());
@@ -14888,6 +15131,7 @@ impl MusicApp {
         self.audio_upload_window(ui.ctx());
         if !self.system_titlebar
             && !self.qr_open
+            && !self.password_login.open
             && !self.mix_settings.open
             && !self.audio_upload.has_modal()
             && self.playlist_create_form.is_none()
@@ -15067,6 +15311,7 @@ impl MusicApp {
         if ui.ctx().current_pass_index() == 0
             && (!self.settings_open || self.lyrics.fullscreen)
             && !self.qr_open
+            && !self.password_login.open
             && !self.mix_settings.open
             && self.playlist_create_form.is_none()
             && !self.playlist_controls.has_modal()
@@ -15243,6 +15488,7 @@ impl MusicApp {
             self.logged_playback_failure = failure;
         }
         self.poll_qr(ctx);
+        self.poll_password_login(ctx);
         self.poll_mix_settings();
         self.poll_recommendation_settings(ctx);
         self.poll_cache(ctx);
@@ -15250,7 +15496,7 @@ impl MusicApp {
         self.follow_vk_hold(ctx);
         self.publish_system_media();
         self.publish_discord_rpc();
-        if self.qr_open {
+        if self.qr_open || self.password_login.pending.is_some() {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
         self.follow_keyboard_zoom(ctx);
@@ -15411,6 +15657,7 @@ impl Drop for MusicApp {
         // Capture committed media time before Stop resets the engine snapshot.
         let resume = self.playback_resume_snapshot();
         self.cancel_qr();
+        self.cancel_password_login();
         self.pending = None;
         self.home_request = None;
         self.detail_request = None;
@@ -16102,6 +16349,7 @@ mod tests {
             qr_error: None,
             qr_open: false,
             qr_code_input: String::new(),
+            password_login: PasswordLoginState::default(),
             #[cfg(feature = "screenshot")]
             screenshot_path: None,
             #[cfg(feature = "screenshot")]
