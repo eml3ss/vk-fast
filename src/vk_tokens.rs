@@ -3,9 +3,9 @@
 //! offline exchange token for renewal, and `auth.refreshTokens` renews the
 //! access token without a password or website cookies.
 use crate::{
-    chrome_http::Client,
     model::{Profile, profile_avatar_from_object},
     qr_auth::{self, Error},
+    vk_http::Client,
 };
 use serde_json::Value;
 use std::time::Duration;

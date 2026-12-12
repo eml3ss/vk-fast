@@ -19,7 +19,6 @@ mod avatar_cache;
 mod backdrop;
 mod blocked_artists;
 mod carousel;
-mod chrome_http;
 mod client_platform;
 mod cover_art;
 mod cover_cache;
@@ -91,6 +90,7 @@ mod track_menu;
 mod ui_fonts;
 #[cfg(any(windows, test))]
 mod updater;
+mod vk_http;
 mod vk_pace;
 mod vk_tokens;
 mod volume_keys;
@@ -123,11 +123,11 @@ fn main() -> eframe::Result {
     } else {
         None
     };
-    // A service check for CI: the Chrome client's TLS (BoringSSL and its
-    // root certificates) reaches a well-known site. 0.9.2 shipped a Windows
-    // build that could not verify any certificate.
+    // A service check for CI: the VK client's TLS and its root certificates
+    // reach a well-known site. 0.9.2 shipped a Windows build that could not
+    // verify any certificate.
     if args.iter().any(|arg| arg == "--check-tls") {
-        match chrome_http::check_tls() {
+        match vk_http::check_tls() {
             Ok(status) => {
                 println!("tls ok status={status}");
                 return Ok(());

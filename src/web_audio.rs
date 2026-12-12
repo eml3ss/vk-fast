@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use crate::chrome_http::{Client, Response};
+use crate::vk_http::{Client, Response};
 use reqwest::header::CONTENT_TYPE;
 use serde_json::Value;
 use zeroize::Zeroizing;
@@ -58,13 +58,13 @@ trait SendVk {
     fn send_vk(self, what: &str) -> Self::Answer;
 }
 
-impl SendVk for crate::chrome_http::RequestBuilder {
-    type Answer = crate::chrome_http::Result<Response>;
+impl SendVk for crate::vk_http::RequestBuilder {
+    type Answer = crate::vk_http::Result<Response>;
     fn send_vk(self, what: &str) -> Self::Answer {
         // While VK limits the app, nothing goes out: each request would only
         // start VK's wait again.
         if vk_hold_left().is_some() {
-            return Err(crate::chrome_http::Error::held());
+            return Err(crate::vk_http::Error::held());
         }
         crate::vk_pace::wait();
         self.send_logged("vk-http", what)
@@ -673,7 +673,7 @@ fn now() -> i64 {
 
 use crate::diagnostics::SendLogged;
 
-fn network(error: crate::chrome_http::Error) -> WebAudioError {
+fn network(error: crate::vk_http::Error) -> WebAudioError {
     if error.is_held() {
         WebAudioError::Temporary
     } else if error.is_timeout() {
@@ -6134,7 +6134,7 @@ mod track_mix_tests {
     #[test]
     fn requests_held_back_during_a_pause_report_a_temporary_failure() {
         assert_eq!(
-            network(crate::chrome_http::Error::held()),
+            network(crate::vk_http::Error::held()),
             WebAudioError::Temporary
         );
     }

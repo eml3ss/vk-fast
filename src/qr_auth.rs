@@ -3,7 +3,7 @@
 //! `auth.getAuthCode` -> `auth.checkAuthCode` with `web_auth=0`) plus an
 //! optional offline `exchange_token` (`auth.getExchangeToken`).
 
-use crate::chrome_http::{Client, Redirects, Response};
+use crate::vk_http::{Client, Redirects, Response};
 use crate::{i18n::Language, model::Profile, vk_tokens};
 use reqwest::Url;
 use serde_json::Value;
@@ -242,7 +242,7 @@ fn valid_qr_url(value: &str) -> bool {
         })
 }
 
-pub(crate) fn network(error: crate::chrome_http::Error) -> Error {
+pub(crate) fn network(error: crate::vk_http::Error) -> Error {
     if error.is_timeout() {
         Error::Timeout
     } else {
