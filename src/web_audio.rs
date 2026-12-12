@@ -4635,10 +4635,12 @@ fn parse_mix_settings(text: &str) -> Result<MixSettings, WebAudioError> {
                     })
                 })
                 .collect();
+            // VK's app API also sends an untitled group (activities) that
+            // VK's own settings dialog doesn't show; only titled groups count.
             (!options.is_empty()).then(|| {
                 Some(MixCategory {
                     id: text(category, "id", 256)?,
-                    title: text(category, "title", 256).unwrap_or_default(),
+                    title: text(category, "title", 256)?,
                     options,
                 })
             })?
@@ -5471,7 +5473,9 @@ mod tests {
                     {"id":"sad","title":"Грустно","selected":true}]},
                 {"id":"language","title":"Язык","options":[
                     {"id":"ru","title":"Русский"},{"id":"","title":"Broken"}]},
-                {"id":"empty","title":"Empty","options":[]}
+                {"id":"empty","title":"Empty","options":[]},
+                {"id":"activity","title":"","options":[{"id":"workout","title":"Workout"}]},
+                {"id":"other","options":[{"id":"games","title":"Games"}]}
             ]}}})
             .to_string(),
         )
