@@ -1,6 +1,6 @@
 # macOS
 
-Сборка для macOS 11+ — одна универсальная (`VK-Fast-X.Y.Z-macos-universal.dmg`, около 26 МБ): внутри `.app` один бинарник для Apple silicon и Intel (`lipo`). Пока её собирает тестовый workflow `.github/workflows/macos-test.yml` в ветке `macos-test` (артефакт `macos-universal`); в выпуск (`release.yml`) она ещё не добавлена.
+Сборка для macOS 11+ — одна универсальная (`VK-Fast-X.Y.Z-macos-universal.dmg`, около 26 МБ): внутри `.app` один бинарник для Apple silicon и Intel (`lipo`). Её собирает задание `macos` выпуска (`.github/workflows/release.yml`, на `macos-latest`) вместе с остальными пакетами.
 
 ## Установка и первый запуск
 
@@ -53,7 +53,7 @@ VK Fast.app/Contents/
 
 ## Обновления
 
-Как на Windows: приложение проверяет GitHub Releases и предлагает установить `VK-Fast-X.Y.Z-macos-universal.dmg`. DMG монтируется (`hdiutil attach`), бандл копируется `ditto` и проверяется: ровно ожидаемые файлы (`BUNDLE_FILES` в `src/updater/macos.rs`) без ссылок, исполняемые файлы Mach-O, `codesign --verify --strict`. Затем копия текущего приложения заменяет весь бандл рядом с ним (прежний сохраняется до подтверждения, при ошибке возвращается) и перезапускает его. Папка с приложением должна быть доступна для записи. Пока выпусков для macOS нет, обновление на настоящем релизе не проверено.
+Как на Windows: приложение проверяет GitHub Releases и предлагает установить `VK-Fast-X.Y.Z-macos-universal.dmg`. DMG монтируется (`hdiutil attach`), бандл копируется `ditto` и проверяется: ровно ожидаемые файлы (`BUNDLE_FILES` в `src/updater/macos.rs`) без ссылок, исполняемые файлы Mach-O, `codesign --verify --strict`. Затем копия текущего приложения заменяет весь бандл рядом с ним (прежний сохраняется до подтверждения, при ошибке возвращается) и перезапускает его. Папка с приложением должна быть доступна для записи. Первый выпуск с macOS — 0.14.0; обновление на настоящем релизе пока не проверено.
 
 ## Сборка
 
@@ -63,4 +63,4 @@ VK Fast.app/Contents/
 cargo build --release --locked
 ```
 
-Бандл, значок, подпись и DMG собирает workflow (`macos-test.yml`): обе архитектуры, `lipo`, `sips`/`iconutil`, `Info.plist` обоих приложений, сначала подпись помощника, затем всего бандла, проверка запуска (`--help`, `--check-tls`) и dmgbuild. Тесты на macOS пока не запускались, CI проверяет clippy.
+Бандл, значок, подпись и DMG собирает задание `macos` в `release.yml`: обе архитектуры, `lipo`, `sips`/`iconutil`, `Info.plist` обоих приложений, сначала подпись помощника, затем всего бандла, проверка запуска (`--help`, `--check-tls`) и dmgbuild. Тесты на macOS пока не запускались, CI проверяет clippy.

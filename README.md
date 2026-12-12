@@ -65,12 +65,10 @@
 | Linux | `VK-Fast-…-linux-x86_64.flatpak` | Flatpak; ставится командой `flatpak install --user VK-Fast-…-linux-x86_64.flatpak` |
 | Windows 10 / 11 | `VK-Fast-…-windows-x86_64-setup.exe` — установщик | — |
 | Windows 10 / 11 | `VK-Fast-…-windows-x86_64.zip` — без установки | — |
+| macOS 11+ | `VK-Fast-…-macos-universal.dmg` — Apple silicon и Intel | при первом запуске разрешить в «Конфиденциальность и безопасность» |
 
-Подробнее: [Linux](docs/linux.md), [Flatpak](docs/flatpak.md), [Windows](docs/windows.md). На Windows приложение само
-предлагает обновиться, когда выходит новая версия.
-
-Сборка для macOS 11+ (одна на Apple silicon и Intel, DMG) пока тестовая и в релизы ещё не входит:
-[macOS](docs/macos.md).
+Подробнее: [Linux](docs/linux.md), [Flatpak](docs/flatpak.md), [Windows](docs/windows.md), [macOS](docs/macos.md).
+На Windows и macOS приложение само предлагает обновиться, когда выходит новая версия.
 
 ## Вход
 

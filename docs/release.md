@@ -16,7 +16,8 @@
    - на Ubuntu 24.04 (база glibc 2.39) — `scripts/build-linux.sh`: AppImage и tar.gz, затем проверяет, что AppImage запускается (`--help`);
    - на Ubuntu 24.04 — Flatpak-пакет `VK-Fast-X.Y.Z-linux-x86_64.flatpak` из `flatpak/` ([flatpak.md](flatpak.md)), затем ставит его и проверяет запуск (`--help`, `--check-tls`) в песочнице;
    - на Windows Server 2022 нативным MSVC — `scripts/build-windows.sh --installer`: portable ZIP (только `vk-fast.exe` в корне, это проверяется) и установщик NSIS, затем проверяет запуск `vk-fast.exe --print-data-paths`.
-4. Когда все сборки прошли, workflow сверяет тег с версией `Cargo.toml`, проверяет, что файлов ровно пять с ожидаемыми именами, и создаёт **черновик** релиза `VK Fast X.Y.Z` с описанием из раздела `CHANGELOG.md`. Черновик не виден OTA и пользователям.
+   - на `macos-latest` — `VK-Fast-X.Y.Z-macos-universal.dmg`: обе архитектуры, `lipo`, бандл с помощником ссылок, ad-hoc подпись, окно установщика dmgbuild ([macos.md](macos.md)), затем проверяет запуск (`--help`, `--check-tls`).
+4. Когда все сборки прошли, workflow сверяет тег с версией `Cargo.toml`, проверяет, что файлов ровно шесть с ожидаемыми именами, и создаёт **черновик** релиза `VK Fast X.Y.Z` с описанием из раздела `CHANGELOG.md`. Черновик не виден OTA и пользователям.
 5. Опубликуйте черновик:
 
    ```sh
@@ -31,7 +32,7 @@
 gh release edit vX.Y.Z --draft=false --prerelease
 ```
 
-Его получают только пользователи Windows на канале «Бета» (настройки → «Обновления»); на «Стабильном» он не виден. Чтобы сделать бету стабильной, снимите метку (`--prerelease=false --latest`).
+Его получают только пользователи Windows и macOS на канале «Бета» (настройки → «Обновления»); на «Стабильном» он не виден. Чтобы сделать бету стабильной, снимите метку (`--prerelease=false --latest`).
 
 Ручной запуск workflow (**Actions → Release → Run workflow** или `gh workflow run release.yml`) собирает те же пакеты как артефакты запуска (хранятся 14 дней) без релиза — для проверки сборки перед тегом.
 
