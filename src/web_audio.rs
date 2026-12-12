@@ -589,12 +589,22 @@ pub struct WebAudioClient {
     key_gate: Arc<Mutex<()>>,
 }
 
+/// VK Android build 22800 returns Home's complete personalized catalog:
+/// `recomms_slider` (including «Для вас» with 594×720 tall cards), `vibes`
+/// («Настроения и занятия»), `genres` («Жанры») and `listenothers` (friends).
+/// Newer Android builds drop `vibes`, `genres` and «Для вас» from Home.
+const HOME_CATALOG_USER_AGENT: &str =
+    "VKAndroidApp/8.90-22800 (Android 13; SDK 33; arm64-v8a; VK; ru)";
+const MAX_ARTIST_MIX_ID_CACHE: usize = 256;
+
 #[derive(Default)]
 struct State {
     verified_owner: Option<i64>,
     generation: u64,
     streams: HashMap<(i64, i64), StreamInfo>,
     mix: Option<MixSession>,
+    /// Resolved artist slug -> numeric artist id for `mix_id=artist_mix`.
+    artist_mix_ids: HashMap<String, String>,
     /// Set when VK rejects the current token so the next fetch renews it.
     token_needs_refresh: bool,
     followed_playlists: playlist_follow::FollowState,
@@ -933,10 +943,20 @@ impl WebAudioClient {
         method: &str,
         form: &[(&str, &str)],
     ) -> Result<Response, WebAudioError> {
+        self.post_api_method_with_ua(session, method, form, vk_tokens::MOBILE_USER_AGENT)
+    }
+
+    fn post_api_method_with_ua(
+        &self,
+        session: &MixSession,
+        method: &str,
+        form: &[(&str, &str)],
+        user_agent: &str,
+    ) -> Result<Response, WebAudioError> {
         let url = format!("https://{}/method/{method}?v=5.289", session.api_host);
         self.http
             .post(url)
-            .header(reqwest::header::USER_AGENT, vk_tokens::MOBILE_USER_AGENT)
+            .header(reqwest::header::USER_AGENT, user_agent)
             .form(form)
             .send_vk(&format!("api {method}"))
             .map_err(network)
@@ -984,6 +1004,7 @@ impl WebAudioClient {
             state.generation = state.generation.wrapping_add(1);
             state.streams.clear();
             state.mix = None;
+            state.artist_mix_ids.clear();
         };
         let (generation, previous_owner) = {
             let mut state = self.state.lock().map_err(|_| WebAudioError::Unverified)?;
@@ -1055,6 +1076,7 @@ impl WebAudioClient {
                         state.generation = state.generation.wrapping_add(1);
                         state.streams.clear();
                         state.mix = None;
+                        state.artist_mix_ids.clear();
                     }
                     state.verified_owner == Some(owner)
                 });
@@ -1081,6 +1103,7 @@ impl WebAudioClient {
         state.generation = state.generation.wrapping_add(1);
         state.streams.clear();
         state.mix = None;
+        state.artist_mix_ids.clear();
         Ok(())
     }
 
@@ -1093,6 +1116,7 @@ impl WebAudioClient {
         state.generation = state.generation.wrapping_add(1);
         state.streams.clear();
         state.mix = None;
+        state.artist_mix_ids.clear();
         Ok(())
     }
 
@@ -1228,11 +1252,12 @@ impl WebAudioClient {
         canceled: &AtomicBool,
     ) -> Result<Vec<HomeCollection>, WebAudioError> {
         let generation = self.home_owner(expected_owner, canceled)?;
-        let value = self.detail_request(
+        let value = self.detail_request_with_ua(
             expected_owner,
             generation,
             "catalog.getAudio",
             vec![("need_blocks", "1".into())],
+            HOME_CATALOG_USER_AGENT,
             canceled,
         )?;
         let parsed = home_catalog::parse_home_collections(&value)?;
@@ -1400,32 +1425,139 @@ impl WebAudioClient {
         session: u64,
         canceled: &AtomicBool,
     ) -> Result<MixPage, WebAudioError> {
+        let resolved = match mix {
+            CatalogMix::Artist { entity_id }
+                if !entity_id.is_empty() && !entity_id.bytes().all(|b| b.is_ascii_digit()) =>
+            {
+                let numeric = self.resolve_artist_mix_id(expected_owner, entity_id, canceled)?;
+                CatalogMix::Artist { entity_id: numeric }
+            }
+            other => other.clone(),
+        };
         self.stream_mix_request(
             expected_owner,
             MixSource::Catalog(session),
             canceled,
-            |token, _| self.request_stream_mix(token, mix.params(session)),
+            |token, _| self.request_stream_mix(token, resolved.params(session)),
         )
     }
 
-    /// VK's catalog Home (`catalog.getAudio`), read for the blocks the legacy
-    /// Home does not render. Preview tracks become playable like Home rows.
+    fn resolve_artist_mix_id(
+        &self,
+        expected_owner: i64,
+        slug: &str,
+        canceled: &AtomicBool,
+    ) -> Result<String, WebAudioError> {
+        let generation = self.home_owner(expected_owner, canceled)?;
+        if let Ok(state) = self.state.lock()
+            && state.verified_owner == Some(expected_owner)
+            && state.generation == generation
+            && let Some(cached) = state.artist_mix_ids.get(slug)
+        {
+            return Ok(cached.clone());
+        }
+        let value = self.detail_request(
+            expected_owner,
+            generation,
+            "catalog.getAudioArtist",
+            vec![("artist_id", slug.to_owned()), ("need_blocks", "1".into())],
+            canceled,
+        )?;
+        let numeric = value
+            .get("artists")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|artist| artist.get("id").and_then(Value::as_str))
+            .find(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+            .map(str::to_owned)
+            .ok_or(WebAudioError::Format)?;
+        if let Ok(mut state) = self.state.lock()
+            && state.verified_owner == Some(expected_owner)
+            && state.generation == generation
+        {
+            if state.artist_mix_ids.len() >= MAX_ARTIST_MIX_ID_CACHE {
+                state.artist_mix_ids.clear();
+            }
+            state
+                .artist_mix_ids
+                .insert(slug.to_owned(), numeric.clone());
+        }
+        Ok(numeric)
+    }
+
+    /// VK's catalog Home (`catalog.getAudio`), read for genres, moods, friends
+    /// and artist mixes. Preview tracks become playable like Home rows.
     pub fn home_catalog(
         &self,
         expected_owner: i64,
         canceled: &AtomicBool,
     ) -> Result<HomeCatalog, WebAudioError> {
         let generation = self.home_owner(expected_owner, canceled)?;
-        let value = self.detail_request(
+        let value = self.detail_request_with_ua(
             expected_owner,
             generation,
             "catalog.getAudio",
             vec![("need_blocks", "1".into())],
+            HOME_CATALOG_USER_AGENT,
             canceled,
         )?;
-        let (catalog, streams) = home_catalog::parse_home_catalog(&value)?;
+        let (mut catalog, streams) = home_catalog::parse_home_catalog(&value)?;
+        if catalog.artist_mixes.is_empty() && !canceled.load(Ordering::Acquire) {
+            catalog.artist_mixes = self
+                .fetch_recommended_artist_mixes(expected_owner, generation, canceled)
+                .unwrap_or_default();
+        }
         self.commit_home_streams(expected_owner, generation, streams, canceled)?;
         Ok(catalog)
+    }
+
+    /// Android's `catalog.getAudio` omits the web-only `style=artist_mix`
+    /// slider; fall back to VK's personalized `section=recoms` ->
+    /// `artist_recoms` artists and resolve their numeric ids lazily on play.
+    fn fetch_recommended_artist_mixes(
+        &self,
+        expected_owner: i64,
+        generation: u64,
+        canceled: &AtomicBool,
+    ) -> Result<Vec<ArtistMix>, WebAudioError> {
+        let desktop_ua = crate::client_platform::USER_AGENT;
+        let root = self.detail_request_with_ua(
+            expected_owner,
+            generation,
+            "catalog.getAudio",
+            vec![("need_blocks", "1".into())],
+            desktop_ua,
+            canceled,
+        )?;
+        let Some(recoms_id) = home_catalog::recoms_section_id(&root) else {
+            return Ok(Vec::new());
+        };
+        let recoms = self.detail_request_with_ua(
+            expected_owner,
+            generation,
+            "catalog.getSection",
+            vec![("section_id", recoms_id), ("need_blocks", "1".into())],
+            desktop_ua,
+            canceled,
+        )?;
+        if let Some(all_artists_id) = home_catalog::recommended_artists_section_id(&recoms)
+            && !canceled.load(Ordering::Acquire)
+            && let Ok(all_artists) = self.detail_request_with_ua(
+                expected_owner,
+                generation,
+                "catalog.getSection",
+                vec![("section_id", all_artists_id), ("need_blocks", "1".into())],
+                desktop_ua,
+                canceled,
+            )
+        {
+            let mixes = home_catalog::parse_recommended_artist_mixes(&all_artists);
+            if !mixes.is_empty() {
+                return Ok(mixes);
+            }
+        }
+        Ok(home_catalog::parse_recommended_artist_mixes(&recoms))
     }
 
     fn request_stream_mix(
@@ -2995,6 +3127,25 @@ impl WebAudioClient {
         params: Vec<(&'static str, String)>,
         canceled: &AtomicBool,
     ) -> Result<Value, WebAudioError> {
+        self.detail_request_with_ua(
+            owner,
+            generation,
+            method,
+            params,
+            vk_tokens::MOBILE_USER_AGENT,
+            canceled,
+        )
+    }
+
+    fn detail_request_with_ua(
+        &self,
+        owner: i64,
+        generation: u64,
+        method: &'static str,
+        params: Vec<(&'static str, String)>,
+        user_agent: &'static str,
+        canceled: &AtomicBool,
+    ) -> Result<Value, WebAudioError> {
         self.detail_request_with(
             owner,
             generation,
@@ -3007,7 +3158,7 @@ impl WebAudioClient {
                     .map(|(key, value)| (*key, value.as_str()))
                     .collect();
                 form.push(("access_token", session.token.as_str()));
-                let response = self.post_api_method(session, method, &form)?;
+                let response = self.post_api_method_with_ua(session, method, &form, user_agent)?;
                 let value = detail_response(&token_body(response)?)?;
                 clear_challenge();
                 Ok(value)
