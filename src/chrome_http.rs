@@ -13,17 +13,16 @@
 //! `reqwest::blocking` the VK code uses.
 use std::{
     io::{self, Read},
-    sync::{Arc, OnceLock},
+    sync::OnceLock,
     time::Duration,
 };
 
 use futures_util::StreamExt;
 use reqwest::{
     Method, StatusCode, Url,
-    cookie::{CookieStore, Jar},
     header::{
         ACCEPT, ACCEPT_ENCODING, ACCEPT_LANGUAGE, CONTENT_TYPE, COOKIE, HeaderMap, HeaderName,
-        HeaderValue, LOCATION, ORIGIN, REFERER, SET_COOKIE, USER_AGENT,
+        HeaderValue, LOCATION, ORIGIN, REFERER, USER_AGENT,
     },
 };
 use zeroize::Zeroizing;
@@ -157,7 +156,6 @@ pub struct ClientBuilder {
     timeout: Option<Duration>,
     connect_timeout: Option<Duration>,
     redirects: Redirects,
-    jar: Option<Arc<Jar>>,
 }
 
 impl ClientBuilder {
@@ -171,12 +169,6 @@ impl ClientBuilder {
     }
     pub fn redirects(mut self, redirects: Redirects) -> Self {
         self.redirects = redirects;
-        self
-    }
-    /// Cookies kept in `jar`: sent with each request, every hop of a
-    /// redirect included, and stored from each answer.
-    pub fn cookie_jar(mut self, jar: Arc<Jar>) -> Self {
-        self.jar = Some(jar);
         self
     }
     pub fn build(self) -> Result<Client> {
@@ -198,7 +190,6 @@ impl ClientBuilder {
         Ok(Client {
             inner,
             redirects: self.redirects,
-            jar: self.jar,
         })
     }
 }
@@ -207,7 +198,6 @@ impl ClientBuilder {
 pub struct Client {
     inner: wreq::Client,
     redirects: Redirects,
-    jar: Option<Arc<Jar>>,
 }
 
 /// An address given as text or already parsed.
@@ -251,7 +241,6 @@ impl Client {
             timeout: None,
             connect_timeout: None,
             redirects: Redirects::None,
-            jar: None,
         }
     }
     pub fn get(&self, url: impl IntoTarget) -> RequestBuilder {
@@ -385,9 +374,6 @@ impl RequestBuilder {
             loop {
                 let mut request = client.inner.request(method.clone(), url.as_str());
                 let mut sent = headers.clone();
-                if let Some(cookies) = client.jar.as_ref().and_then(|jar| jar.cookies(&url)) {
-                    sent.insert(COOKIE, cookies);
-                }
                 match fetch {
                     Some(site) => {
                         let (headers, order) = fetch_headers(&sent, site);
@@ -415,10 +401,6 @@ impl RequestBuilder {
                     .map_err(|error| Error::from_wreq(&error))?;
                 let status = response.status();
                 let answer_headers = response.headers().clone();
-                if let Some(jar) = &client.jar {
-                    let mut set = answer_headers.get_all(SET_COOKIE).iter();
-                    jar.set_cookies(&mut set, &url);
-                }
                 if let Redirects::Follow(allowed) = client.redirects
                     && status.is_redirection()
                     && hops < MAX_REDIRECTS

@@ -1,0 +1,297 @@
+//! Direct VK API token session for VK Fast: QR sign-in issues an OAuth access
+//! token directly via `auth.checkAuthCode`, `auth.getExchangeToken` fetches an
+//! offline exchange token for renewal, and `auth.refreshTokens` renews the
+//! access token without a password or website cookies.
+use crate::{
+    chrome_http::Client,
+    model::{Profile, profile_avatar_from_object},
+    qr_auth::{self, Error},
+};
+use serde_json::Value;
+use std::time::Duration;
+use zeroize::Zeroizing;
+
+/// Public VK ID OAuth client parameters (`scope=all`).
+pub const OAUTH_CLIENT_ID: &str = "2274003";
+pub const OAUTH_CLIENT_SECRET: &str = "hHbZxrka2uZ6jB1inYsH";
+pub const API_HOST: &str = "api.vk.ru";
+/// Mobile User-Agent required by VK's `audio.*` and `catalog.*` API methods.
+pub const MOBILE_USER_AGENT: &str =
+    "VKAndroidApp/8.99-23423 (Android 13; SDK 33; arm64-v8a; VK; ru)";
+const API_VERSION: &str = "5.199";
+const MAX_TOKEN: usize = 4096;
+
+/// OAuth token credentials for a signed-in account. No `Debug`: both tokens
+/// grant access to the account.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TokenSession {
+    pub access_token: Zeroizing<String>,
+    pub exchange_token: Option<Zeroizing<String>>,
+}
+
+impl TokenSession {
+    pub fn is_valid(&self) -> bool {
+        valid_token(&self.access_token)
+            && self
+                .exchange_token
+                .as_deref()
+                .is_none_or(|token| valid_token(token))
+    }
+}
+
+/// Checks that a token string is non-empty, bounded, and ASCII-graphic.
+pub fn valid_token(token: &str) -> bool {
+    !token.is_empty()
+        && token.len() <= MAX_TOKEN
+        && token.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
+fn client() -> Result<Client, Error> {
+    Client::builder()
+        .timeout(Duration::from_secs(15))
+        .connect_timeout(Duration::from_secs(5))
+        .build()
+        .map_err(|_| Error::Network)
+}
+
+/// Calls a VK API method with the mobile User-Agent and an optional access token.
+fn call_raw(
+    access_token: Option<&str>,
+    method: &str,
+    parameters: &[(&str, &str)],
+) -> Result<Value, Error> {
+    let client = client()?;
+    crate::vk_pace::wait();
+    let mut form = Vec::with_capacity(parameters.len() + 2);
+    if let Some(token) = access_token {
+        form.push(("access_token", token));
+    }
+    form.push(("v", API_VERSION));
+    form.extend_from_slice(parameters);
+    let response = client
+        .post(format!("https://{API_HOST}/method/{method}"))
+        .header(reqwest::header::USER_AGENT, MOBILE_USER_AGENT)
+        .form(&form)
+        .send_logged("vk-tokens", &format!("api {method}"))
+        .map_err(qr_auth::network)?;
+    let text = qr_auth::read(response)?;
+    let value: Value = serde_json::from_str(&text).map_err(|_| Error::InvalidResponse)?;
+    if let Some(code) = value.pointer("/error/error_code").and_then(Value::as_i64) {
+        return Err(Error::Api(code));
+    }
+    value.get("response").cloned().ok_or(Error::InvalidResponse)
+}
+
+/// Calls a VK API method authenticated with `access_token` and the mobile UA.
+pub fn call(access_token: &str, method: &str, parameters: &[(&str, &str)]) -> Result<Value, Error> {
+    call_raw(Some(access_token), method, parameters)
+}
+
+/// Fetches the signed-in account's profile (`users.get`) and checks its ID.
+pub fn fetch_profile(access_token: &str, expected_id: i64) -> Result<Profile, Error> {
+    if expected_id <= 0 {
+        return Err(Error::InvalidResponse);
+    }
+    let id_str = expected_id.to_string();
+    let response = call(
+        access_token,
+        "users.get",
+        &[
+            ("user_ids", id_str.as_str()),
+            ("fields", "photo_200,photo_100"),
+        ],
+    )?;
+    parse_profile(&response, expected_id)
+}
+
+fn parse_profile(response: &Value, expected_id: i64) -> Result<Profile, Error> {
+    let user = response
+        .as_array()
+        .and_then(|items| {
+            items
+                .iter()
+                .find(|item| item.get("id").and_then(Value::as_i64) == Some(expected_id))
+        })
+        .ok_or(Error::InvalidResponse)?;
+    let name = |key: &str| {
+        user.get(key)
+            .and_then(Value::as_str)
+            .filter(|value| value.len() <= 1024)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    Ok(Profile {
+        id: expected_id,
+        first_name: name("first_name"),
+        last_name: name("last_name"),
+        avatar_url: profile_avatar_from_object(user),
+    })
+}
+
+/// Requests an offline exchange token for future renewal (`auth.getExchangeToken`).
+pub fn fetch_exchange_token(
+    access_token: &str,
+    owner_id: i64,
+) -> Result<Option<Zeroizing<String>>, Error> {
+    let response = call(access_token, "auth.getExchangeToken", &[])?;
+    Ok(parse_exchange_token(&response, owner_id))
+}
+
+fn parse_exchange_token(response: &Value, owner_id: i64) -> Option<Zeroizing<String>> {
+    let direct = response.get("exchange_token").and_then(Value::as_str);
+    let by_owner = response
+        .get("users_exchange_tokens")
+        .and_then(Value::as_object)
+        .and_then(|map| {
+            map.get(&owner_id.to_string())
+                .or_else(|| map.values().next())
+                .and_then(Value::as_str)
+        });
+    direct
+        .or(by_owner)
+        .filter(|token| valid_token(token))
+        .map(|token| Zeroizing::new(token.to_owned()))
+}
+
+/// Renews an expired access token using its saved `exchange_token` (`auth.refreshTokens`).
+pub fn refresh_access_token(
+    exchange_token: &str,
+    expected_owner: i64,
+) -> Result<TokenSession, Error> {
+    if expected_owner <= 0 || !valid_token(exchange_token) {
+        return Err(Error::InvalidResponse);
+    }
+    let response = call_raw(
+        None,
+        "auth.refreshTokens",
+        &[
+            ("client_id", OAUTH_CLIENT_ID),
+            ("client_secret", OAUTH_CLIENT_SECRET),
+            ("exchange_tokens", exchange_token),
+            ("scope", "all"),
+            ("initiator", "expired_token"),
+        ],
+    )?;
+    parse_refresh_response(&response, expected_owner, exchange_token)
+}
+
+fn parse_refresh_response(
+    response: &Value,
+    expected_owner: i64,
+    previous_exchange: &str,
+) -> Result<TokenSession, Error> {
+    let entry = response
+        .get("success")
+        .and_then(Value::as_array)
+        .and_then(|items| {
+            items.iter().find(|item| {
+                item.get("user_id")
+                    .and_then(|id| id.as_i64().or_else(|| id.as_str()?.parse().ok()))
+                    == Some(expected_owner)
+            })
+        })
+        .ok_or(Error::InvalidResponse)?;
+    let access_token = entry
+        .pointer("/access_token/token")
+        .or_else(|| entry.get("access_token"))
+        .and_then(Value::as_str)
+        .filter(|token| valid_token(token))
+        .map(|token| Zeroizing::new(token.to_owned()))
+        .ok_or(Error::InvalidResponse)?;
+    let next_exchange = entry
+        .get("exchange_token")
+        .and_then(Value::as_str)
+        .filter(|token| valid_token(token))
+        .map(|token| Zeroizing::new(token.to_owned()))
+        .unwrap_or_else(|| Zeroizing::new(previous_exchange.to_owned()));
+    Ok(TokenSession {
+        access_token,
+        exchange_token: Some(next_exchange),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn token_validation_rejects_empty_spaces_and_oversized_values() {
+        assert!(valid_token("vk1.a.synthetic-token_123"));
+        assert!(!valid_token(""));
+        assert!(!valid_token("bad token"));
+        assert!(!valid_token("line\nbreak"));
+        assert!(!valid_token(&"a".repeat(MAX_TOKEN + 1)));
+    }
+
+    #[test]
+    fn exchange_token_parser_accepts_both_direct_and_owner_map_shapes() {
+        let map_shape = json!({
+            "users_exchange_tokens": { "42": "synthetic-exchange-42" }
+        });
+        assert_eq!(
+            parse_exchange_token(&map_shape, 42)
+                .as_deref()
+                .map(String::as_str),
+            Some("synthetic-exchange-42")
+        );
+        let direct_shape = json!({ "exchange_token": "synthetic-direct" });
+        assert_eq!(
+            parse_exchange_token(&direct_shape, 42)
+                .as_deref()
+                .map(String::as_str),
+            Some("synthetic-direct")
+        );
+        assert!(parse_exchange_token(&json!({ "exchange_token": "bad token" }), 42).is_none());
+    }
+
+    #[test]
+    fn refresh_response_verifies_owner_and_preserves_exchange_token() {
+        let nested = json!({
+            "success": [{
+                "user_id": 42,
+                "access_token": { "token": "synthetic-new-access", "expires_in": 0 }
+            }]
+        });
+        let renewed = parse_refresh_response(&nested, 42, "synthetic-old-exchange")
+            .expect("valid nested refresh response");
+        assert_eq!(renewed.access_token.as_str(), "synthetic-new-access");
+        assert_eq!(
+            renewed.exchange_token.as_deref().map(String::as_str),
+            Some("synthetic-old-exchange")
+        );
+        // Different owner must be rejected.
+        assert!(parse_refresh_response(&nested, 99, "synthetic-old-exchange").is_err());
+
+        let rotated = json!({
+            "success": [{
+                "user_id": "42",
+                "access_token": "synthetic-flat-access",
+                "exchange_token": "synthetic-rotated-exchange"
+            }]
+        });
+        let renewed = parse_refresh_response(&rotated, 42, "synthetic-old-exchange")
+            .expect("valid flat refresh response");
+        assert_eq!(renewed.access_token.as_str(), "synthetic-flat-access");
+        assert_eq!(
+            renewed.exchange_token.as_deref().map(String::as_str),
+            Some("synthetic-rotated-exchange")
+        );
+    }
+
+    #[test]
+    fn profile_parser_checks_owner_id() {
+        let value = json!([{
+            "id": 42,
+            "first_name": "Ada",
+            "last_name": "Lovelace",
+            "photo_200": "https://sun9-1.userapi.com/c1/avatar.jpg"
+        }]);
+        let profile = parse_profile(&value, 42).expect("matching profile");
+        assert_eq!(profile.id, 42);
+        assert_eq!(profile.first_name, "Ada");
+        assert_eq!(profile.last_name, "Lovelace");
+        assert!(profile.avatar_url.is_some());
+        assert!(parse_profile(&value, 99).is_err());
+    }
+}

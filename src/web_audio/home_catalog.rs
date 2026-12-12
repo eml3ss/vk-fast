@@ -375,6 +375,148 @@ pub(super) fn parse_home_catalog(value: &Value) -> Result<(HomeCatalog, StreamMa
     Ok((catalog, streams))
 }
 
+pub(super) fn parse_home_collections(value: &Value) -> Result<ParsedHome, WebAudioError> {
+    let sections = value
+        .pointer("/catalog/sections")
+        .and_then(Value::as_array)
+        .ok_or(WebAudioError::Format)?;
+    let default = value
+        .pointer("/catalog/default_section")
+        .and_then(Value::as_str);
+    let section = sections
+        .iter()
+        .find(|section| default.is_some() && section.get("id").and_then(Value::as_str) == default)
+        .or_else(|| sections.first())
+        .ok_or(WebAudioError::Format)?;
+    let mut streams = StreamMap::new();
+    for raw in value
+        .get("audios")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .take(MAX_QUEUED_TRACKS)
+    {
+        if let Ok(track) = parse_track(raw) {
+            streams.insert(track.key(), stream_info(raw, track.key()));
+        }
+    }
+    let playlists: Vec<&Value> = value
+        .get("playlists")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .collect();
+    let friend_keys: HashSet<(i64, i64)> = value
+        .get("recommended_playlists")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let owner = entry.get("owner_id").and_then(number)?;
+            let id = entry.get("id").and_then(number)?;
+            Some((owner, id))
+        })
+        .collect();
+    let mut seen = HashSet::new();
+    let mut collections = Vec::new();
+    let mut try_push = |collections: &mut Vec<HomeCollection>, playlist: &Value| {
+        let Some(owner_id) = playlist
+            .get("owner_id")
+            .and_then(number)
+            .filter(|id| *id != 0)
+        else {
+            return;
+        };
+        let Some(playlist_id) = playlist.get("id").and_then(number).filter(|id| *id != 0) else {
+            return;
+        };
+        if !seen.insert((owner_id, playlist_id)) {
+            return;
+        }
+        let Some(title) = text(playlist, "title", 128) else {
+            return;
+        };
+        let subtitle = text(playlist, "subtitle", 160)
+            .or_else(|| text(playlist, "description", 160))
+            .unwrap_or_default();
+        let photo_cover = |object: &Value| {
+            [
+                "photo_600",
+                "photo_300",
+                "photo_270",
+                "photo_1200",
+                "photo_135",
+                "photo_68",
+            ]
+            .into_iter()
+            .find_map(|key| {
+                object
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .and_then(valid_cover_url)
+            })
+        };
+        let cover_url = cover_from_object(playlist)
+            .or_else(|| playlist.get("photo").and_then(photo_cover))
+            .or_else(|| {
+                playlist
+                    .get("thumbs")
+                    .and_then(Value::as_array)
+                    .and_then(|thumbs| thumbs.first())
+                    .and_then(photo_cover)
+            });
+        let access_key = home_access(playlist.get("access_key"));
+        collections.push(HomeCollection {
+            id: format!("{owner_id}_{playlist_id}"),
+            owner_id,
+            playlist_id,
+            title,
+            subtitle,
+            cover_url,
+            access_key,
+            tracks: Vec::new(),
+        });
+    };
+    for block in section
+        .get("blocks")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if block.get("data_type").and_then(Value::as_str) == Some("music_recommended_playlists") {
+            continue;
+        }
+        for key in block
+            .get("playlists_ids")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter_map(pair)
+        {
+            if let Some(playlist) = lookup(&playlists, key) {
+                try_push(&mut collections, playlist);
+            }
+        }
+    }
+    if collections.is_empty() {
+        for playlist in &playlists {
+            if let (Some(owner), Some(id)) = (
+                playlist.get("owner_id").and_then(number),
+                playlist.get("id").and_then(number),
+            ) && friend_keys.contains(&(owner, id))
+            {
+                continue;
+            }
+            try_push(&mut collections, playlist);
+        }
+    }
+    Ok(ParsedHome {
+        collections,
+        streams,
+    })
+}
+
 pub(super) type StreamMap = HashMap<(i64, i64), StreamInfo>;
 
 #[cfg(test)]
@@ -528,5 +670,38 @@ mod tests {
             parse_home_catalog(&json!({"catalog": {"sections": [{"id": "x", "blocks": []}]}}))
                 .unwrap();
         assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn home_collections_extract_catalog_playlists_and_skip_friend_duplicates() {
+        let mut data = catalog();
+        data["playlists"].as_array_mut().unwrap().push(json!({
+            "owner_id": -2000123,
+            "id": 99,
+            "title": "Daily Mix",
+            "subtitle": "Updated today",
+            "access_key": "synthetic-key-99",
+            "photo": {"photo_300": "https://images.example.test/daily.jpg"}
+        }));
+        data["catalog"]["sections"][1]["blocks"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "data_type": "music_playlists",
+                "playlists_ids": ["-2000123_99"]
+            }));
+        let parsed = parse_home_collections(&data).expect("home collections");
+        assert_eq!(parsed.collections.len(), 1);
+        let first = &parsed.collections[0];
+        assert_eq!(first.owner_id, -2000123);
+        assert_eq!(first.playlist_id, 99);
+        assert_eq!(first.title, "Daily Mix");
+        assert_eq!(first.subtitle, "Updated today");
+        assert_eq!(
+            first.access_key.as_deref().map(String::as_str),
+            Some("synthetic-key-99")
+        );
+        assert!(first.cover_url.is_some());
+        assert!(parsed.streams.contains_key(&(7, 1)));
     }
 }

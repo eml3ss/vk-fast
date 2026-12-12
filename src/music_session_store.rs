@@ -22,10 +22,11 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
 use serde::{Deserialize, Serialize};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
     model::{Profile, valid_cover_url},
+    vk_tokens::{self, TokenSession},
     web_session::SessionCookie,
 };
 
@@ -37,14 +38,64 @@ const MAX_COOKIES: usize = 256;
 // recreate a deleted session or write over a different account's credentials.
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
-// No Debug implementation: cookie values grant access to the website session.
+// No Debug implementation: tokens grant access to the account.
+#[derive(Deserialize, Serialize)]
+struct StoredTokens {
+    access_token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exchange_token: Option<String>,
+}
+
+impl Drop for StoredTokens {
+    fn drop(&mut self) {
+        self.access_token.zeroize();
+        if let Some(exchange) = &mut self.exchange_token {
+            exchange.zeroize();
+        }
+    }
+}
+
+impl StoredTokens {
+    fn from_session(tokens: &TokenSession) -> Self {
+        Self {
+            access_token: tokens.access_token.as_str().to_owned(),
+            exchange_token: tokens
+                .exchange_token
+                .as_deref()
+                .map(|token| token.as_str().to_owned()),
+        }
+    }
+
+    fn to_session(&self) -> TokenSession {
+        TokenSession {
+            access_token: Zeroizing::new(self.access_token.clone()),
+            exchange_token: self
+                .exchange_token
+                .as_ref()
+                .map(|token| Zeroizing::new(token.clone())),
+        }
+    }
+
+    fn is_valid(&self) -> bool {
+        vk_tokens::valid_token(&self.access_token)
+            && self
+                .exchange_token
+                .as_deref()
+                .is_none_or(vk_tokens::valid_token)
+    }
+}
+
+// No Debug implementation: cookies (legacy) and tokens grant access to the session.
 #[derive(Deserialize, Serialize)]
 struct StoredSession {
     format_version: u8,
     owner_id: i64,
-    cookies: Vec<SessionCookie>,
     #[serde(default)]
+    cookies: Vec<SessionCookie>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     profile: Option<Profile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tokens: Option<StoredTokens>,
 }
 
 fn invalid() -> io::Error {
@@ -343,6 +394,31 @@ fn valid_cookie(cookie: &SessionCookie) -> bool {
         && cookie.expires_unix.is_none_or(|expiry| expiry >= 0)
 }
 
+fn validate_session(
+    owner_id: i64,
+    cookies: &[SessionCookie],
+    tokens: Option<&StoredTokens>,
+) -> io::Result<()> {
+    if owner_id <= 0 {
+        return Err(invalid());
+    }
+    let has_cookies = !cookies.is_empty();
+    let has_tokens = tokens.is_some();
+    if !has_cookies && !has_tokens {
+        return Err(invalid());
+    }
+    if has_cookies && (cookies.len() > MAX_COOKIES || !cookies.iter().all(valid_cookie)) {
+        return Err(invalid());
+    }
+    if let Some(tokens) = tokens
+        && !tokens.is_valid()
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 fn validate(owner_id: i64, cookies: &[SessionCookie]) -> io::Result<()> {
     if owner_id <= 0
         || cookies.is_empty()
@@ -456,9 +532,10 @@ fn sync_parent(parent: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 fn save_at(path: &Path, owner_id: i64, cookies: &[SessionCookie], keys: &Keys) -> io::Result<()> {
-    save_record_at(path, owner_id, cookies, None, keys, KeyUse::Any)
+    save_record_at(path, owner_id, cookies, None, None, keys, KeyUse::Any)
 }
 
+#[cfg(test)]
 fn save_profile_at(
     path: &Path,
     profile: &Profile,
@@ -466,7 +543,26 @@ fn save_profile_at(
     keys: &Keys,
     using: KeyUse,
 ) -> io::Result<()> {
-    save_record_at(path, profile.id, cookies, Some(profile), keys, using)
+    save_record_at(path, profile.id, cookies, Some(profile), None, keys, using)
+}
+
+fn save_token_profile_at(
+    path: &Path,
+    profile: &Profile,
+    tokens: &TokenSession,
+    keys: &Keys,
+    using: KeyUse,
+) -> io::Result<()> {
+    let stored = StoredTokens::from_session(tokens);
+    save_record_at(
+        path,
+        profile.id,
+        &[],
+        Some(profile),
+        Some(&stored),
+        keys,
+        using,
+    )
 }
 
 fn save_record_at(
@@ -474,10 +570,11 @@ fn save_record_at(
     owner_id: i64,
     cookies: &[SessionCookie],
     profile: Option<&Profile>,
+    tokens: Option<&StoredTokens>,
     keys: &Keys,
     using: KeyUse,
 ) -> io::Result<()> {
-    validate(owner_id, cookies)?;
+    validate_session(owner_id, cookies, tokens)?;
     if let Some(profile) = profile {
         validate_profile(owner_id, profile)?;
     }
@@ -488,6 +585,8 @@ fn save_record_at(
         cookies: &'a [SessionCookie],
         #[serde(skip_serializing_if = "Option::is_none")]
         profile: Option<&'a Profile>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tokens: Option<&'a StoredTokens>,
     }
     let bytes = Zeroizing::new(
         serde_json::to_vec(&BorrowedSession {
@@ -495,6 +594,7 @@ fn save_record_at(
             owner_id,
             cookies,
             profile,
+            tokens,
         })
         .map_err(|_| invalid())?,
     );
@@ -540,6 +640,7 @@ fn save_record_at(
     sync_parent(parent)
 }
 
+#[cfg(test)]
 fn load_at(path: &Path, owner_id: i64, keys: &Keys) -> io::Result<Option<Vec<SessionCookie>>> {
     if owner_id <= 0 {
         return Err(invalid());
@@ -553,21 +654,25 @@ fn load_at(path: &Path, owner_id: i64, keys: &Keys) -> io::Result<Option<Vec<Ses
     Ok(Some(session.cookies))
 }
 
-/// The saved session; a file from before the keyring is sealed now, if a
-/// keyring answers (the record stays as it is otherwise).
-fn restore_profile_at(
-    path: &Path,
-    keys: &Keys,
-) -> io::Result<Option<(Profile, Vec<SessionCookie>)>> {
+/// The saved token session; a file from before the keyring is sealed now, if a
+/// keyring answers (the record stays as it is otherwise). Legacy cookie-only
+/// files are removed once opened so the user signs in once via QR.
+fn restore_session_at(path: &Path, keys: &Keys) -> io::Result<Option<(Profile, TokenSession)>> {
     let Some((session, sealed)) = load_record_at(path, keys)? else {
+        return Ok(None);
+    };
+    let Some(tokens) = &session.tokens else {
+        let _ = clear_at(path);
+        crate::diagnostics::event("session", "retired legacy cookie session");
         return Ok(None);
     };
     if !sealed && keys.existing_or_new().is_ok() {
         let resealed = save_record_at(
             path,
             session.owner_id,
-            &session.cookies,
+            &[],
             session.profile.as_ref(),
+            Some(tokens),
             keys,
             KeyUse::Any,
         )
@@ -580,6 +685,33 @@ fn restore_profile_at(
                 "not sealed"
             },
         );
+    }
+    Ok(session
+        .profile
+        .map(|profile| (profile, tokens.to_session())))
+}
+
+#[cfg(test)]
+fn restore_profile_at(
+    path: &Path,
+    keys: &Keys,
+) -> io::Result<Option<(Profile, Vec<SessionCookie>)>> {
+    let Some((session, sealed)) = load_record_at(path, keys)? else {
+        return Ok(None);
+    };
+    if !sealed && keys.existing_or_new().is_ok() {
+        let _ = save_record_at(
+            path,
+            session.owner_id,
+            &session.cookies,
+            session.profile.as_ref(),
+            session.tokens.as_ref(),
+            keys,
+            KeyUse::Any,
+        );
+    }
+    if session.cookies.is_empty() {
+        return Ok(None);
     }
     Ok(session.profile.map(|profile| (profile, session.cookies)))
 }
@@ -629,7 +761,7 @@ fn load_record_at(path: &Path, keys: &Keys) -> io::Result<Option<(StoredSession,
     if session.format_version != 1 {
         return Err(invalid());
     }
-    validate(session.owner_id, &session.cookies)?;
+    validate_session(session.owner_id, &session.cookies, session.tokens.as_ref())?;
     if let Some(profile) = &session.profile {
         validate_profile(session.owner_id, profile)?;
     }
@@ -645,10 +777,6 @@ fn clear_at(path: &Path) -> io::Result<()> {
     sync_parent(parent)
 }
 
-pub fn load(owner_id: i64) -> io::Result<Option<Vec<SessionCookie>>> {
-    load_at(&session_path()?, owner_id, &SYSTEM_KEYS)
-}
-
 /// Get the sealing key from the keyring (or put a new one there) ahead of a
 /// save on the UI thread, which only takes it from memory. Called off the UI
 /// thread; without a keyring the save writes the file as before.
@@ -656,14 +784,14 @@ pub fn prepare_key() -> bool {
     !cfg!(test) && SYSTEM_KEYS.existing_or_new().is_ok()
 }
 
-/// Save a verified website profile alongside its cookies, without an OAuth
-/// token. Called on the UI thread: it seals with the key [`prepare_key`] got.
-pub fn save_profile(profile: &Profile, cookies: &[SessionCookie]) -> io::Result<()> {
+/// Save a verified profile alongside its OAuth tokens. Called on the UI thread:
+/// it seals with the key [`prepare_key`] got.
+pub fn save_token_profile(profile: &Profile, tokens: &TokenSession) -> io::Result<()> {
     let _write = WRITE_LOCK.lock().map_err(|_| invalid())?;
-    save_profile_at(
+    save_token_profile_at(
         &session_path()?,
         profile,
-        cookies,
+        tokens,
         &SYSTEM_KEYS,
         KeyUse::CachedOnly,
     )
@@ -680,14 +808,53 @@ fn update_profile_at(path: &Path, fresh: &Profile, keys: &Keys) -> io::Result<()
     let missing_profile = session.profile.is_none();
     let mut profile = session.profile.unwrap_or_else(|| fresh.clone());
     if profile.merge_metadata(fresh) || missing_profile {
-        save_profile_at(path, &profile, &session.cookies, keys, KeyUse::Any)?;
+        save_record_at(
+            path,
+            session.owner_id,
+            &session.cookies,
+            Some(&profile),
+            session.tokens.as_ref(),
+            keys,
+            KeyUse::Any,
+        )?;
     }
     Ok(())
 }
 
-/// VK renewed the session's cookies: keep them for the same, still signed-in
-/// account. A deleted session is not recreated, another account's is not
-/// touched, and a set without its sign-in cookie is never written.
+/// Renewed OAuth tokens for the same, still signed-in account. A deleted
+/// session is not recreated and another account's session is not touched.
+fn update_tokens_at(
+    path: &Path,
+    owner_id: i64,
+    tokens: &TokenSession,
+    keys: &Keys,
+) -> io::Result<()> {
+    let stored = StoredTokens::from_session(tokens);
+    validate_session(owner_id, &[], Some(&stored))?;
+    let Some((session, _)) = load_record_at(path, keys)? else {
+        return Ok(());
+    };
+    if session.owner_id != owner_id {
+        return Ok(());
+    }
+    save_record_at(
+        path,
+        owner_id,
+        &session.cookies,
+        session.profile.as_ref(),
+        Some(&stored),
+        keys,
+        KeyUse::Any,
+    )
+}
+
+/// Called off the UI thread when `auth.refreshTokens` renews a token session.
+pub fn update_tokens(owner_id: i64, tokens: &TokenSession) -> io::Result<()> {
+    let _write = WRITE_LOCK.lock().map_err(|_| invalid())?;
+    update_tokens_at(&session_path()?, owner_id, tokens, &SYSTEM_KEYS)
+}
+
+#[cfg(test)]
 fn update_cookies_at(
     path: &Path,
     owner_id: i64,
@@ -711,15 +878,10 @@ fn update_cookies_at(
         owner_id,
         cookies,
         session.profile.as_ref(),
+        session.tokens.as_ref(),
         keys,
         KeyUse::Any,
     )
-}
-
-/// Called off the UI thread.
-pub fn update_cookies(owner_id: i64, cookies: &[SessionCookie]) -> io::Result<()> {
-    let _write = WRITE_LOCK.lock().map_err(|_| invalid())?;
-    update_cookies_at(&session_path()?, owner_id, cookies, &SYSTEM_KEYS)
 }
 
 /// Update only a still-existing account. Called off the UI thread.
@@ -728,8 +890,13 @@ pub fn update_profile(fresh: &Profile) -> io::Result<()> {
     update_profile_at(&session_path()?, fresh, &SYSTEM_KEYS)
 }
 
-/// Legacy cookie-only records still load through `load(owner_id)`, but cannot
-/// restore a standalone website login until a verified profile has been saved.
+/// Restores a saved token session; retires legacy cookie-only files on sight.
+pub fn restore_session() -> io::Result<Option<(Profile, TokenSession)>> {
+    let _write = WRITE_LOCK.lock().map_err(|_| invalid())?;
+    restore_session_at(&session_path()?, &SYSTEM_KEYS)
+}
+
+#[cfg(test)]
 pub fn restore_profile() -> io::Result<Option<(Profile, Vec<SessionCookie>)>> {
     let _write = WRITE_LOCK.lock().map_err(|_| invalid())?;
     restore_profile_at(&session_path()?, &SYSTEM_KEYS)
@@ -1307,5 +1474,150 @@ mod tests {
         assert!(load_at(&path, 42, &keys).is_err());
         assert!(save_at(&path, 42, &fixture(), &keys).is_err());
         assert!(clear_at(&path).is_err());
+    }
+
+    #[test]
+    fn token_session_roundtrips_sealed_updates_and_preserves_profile_and_account_bound() {
+        let keys = keyring();
+        let directory = TestDirectory::new();
+        let path = directory.0.join("music-session.json");
+        let profile = Profile {
+            id: 42,
+            first_name: "Ada".into(),
+            last_name: "Lovelace".into(),
+            avatar_url: None,
+        };
+        let initial = TokenSession {
+            access_token: Zeroizing::new("vk1.a.synthetic-access-1".into()),
+            exchange_token: Some(Zeroizing::new("synthetic-exchange-1".into())),
+        };
+        save_token_profile_at(&path, &profile, &initial, &keys, KeyUse::Any).unwrap();
+        // Raw file must be sealed (format 2) and must never contain plaintext tokens.
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("\"format_version\":2"));
+        assert!(!raw.contains("synthetic-access-1"));
+        assert!(!raw.contains("synthetic-exchange-1"));
+
+        match restore_session_at(&path, &keys).unwrap() {
+            Some((restored_profile, restored_tokens)) => {
+                assert_eq!(restored_profile.id, profile.id);
+                assert_eq!(restored_profile.first_name, profile.first_name);
+                assert_eq!(restored_profile.last_name, profile.last_name);
+                assert_eq!(restored_profile.avatar_url, profile.avatar_url);
+                assert_eq!(
+                    restored_tokens.access_token.as_str(),
+                    "vk1.a.synthetic-access-1"
+                );
+                assert_eq!(
+                    restored_tokens
+                        .exchange_token
+                        .as_deref()
+                        .map(String::as_str),
+                    Some("synthetic-exchange-1")
+                );
+            }
+            _ => panic!("expected restored token session"),
+        }
+
+        // Updating profile metadata preserves tokens.
+        let refreshed_profile = Profile {
+            id: 42,
+            first_name: "Ada".into(),
+            last_name: "Byron".into(),
+            avatar_url: None,
+        };
+        update_profile_at(&path, &refreshed_profile, &keys).unwrap();
+        match restore_session_at(&path, &keys).unwrap() {
+            Some((p, t)) => {
+                assert_eq!(p.last_name, "Byron");
+                assert_eq!(t.access_token.as_str(), "vk1.a.synthetic-access-1");
+            }
+            _ => panic!("expected tokens preserved after profile update"),
+        }
+
+        // Updating tokens for the same owner succeeds; another owner is ignored.
+        let renewed = TokenSession {
+            access_token: Zeroizing::new("vk1.a.synthetic-access-2".into()),
+            exchange_token: Some(Zeroizing::new("synthetic-exchange-2".into())),
+        };
+        update_tokens_at(&path, 99, &renewed, &keys).unwrap();
+        match restore_session_at(&path, &keys).unwrap() {
+            Some((_, t)) => {
+                assert_eq!(t.access_token.as_str(), "vk1.a.synthetic-access-1");
+            }
+            _ => panic!("wrong owner update must be ignored"),
+        }
+        update_tokens_at(&path, 42, &renewed, &keys).unwrap();
+        match restore_session_at(&path, &keys).unwrap() {
+            Some((_, t)) => {
+                assert_eq!(t.access_token.as_str(), "vk1.a.synthetic-access-2");
+                assert_eq!(
+                    t.exchange_token.as_deref().map(String::as_str),
+                    Some("synthetic-exchange-2")
+                );
+            }
+            _ => panic!("expected renewed tokens"),
+        }
+
+        // Invalid tokens are rejected; cleared sessions are never recreated by update_tokens.
+        let invalid_tok = TokenSession {
+            access_token: Zeroizing::new("bad token".into()),
+            exchange_token: None,
+        };
+        assert!(update_tokens_at(&path, 42, &invalid_tok, &keys).is_err());
+        clear_at(&path).unwrap();
+        update_tokens_at(&path, 42, &renewed, &keys).unwrap();
+        assert!(restore_session_at(&path, &keys).unwrap().is_none());
+    }
+
+    #[test]
+    fn unsealed_token_session_reseals_and_legacy_cookie_sessions_retire_only_after_unlock() {
+        let directory = TestDirectory::new();
+        let path = directory.0.join("music-session.json");
+        let profile = Profile {
+            id: 42,
+            first_name: "Ada".into(),
+            last_name: "Lovelace".into(),
+            avatar_url: None,
+        };
+        let tokens = TokenSession {
+            access_token: Zeroizing::new("vk1.a.synthetic-unsealed".into()),
+            exchange_token: None,
+        };
+        save_token_profile_at(&path, &profile, &tokens, &no_keyring(), KeyUse::Any).unwrap();
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains("\"format_version\":1")
+        );
+
+        let live_keys = keyring();
+        match restore_session_at(&path, &live_keys).unwrap() {
+            Some((p, t)) => {
+                assert_eq!(p.id, 42);
+                assert_eq!(t.access_token.as_str(), "vk1.a.synthetic-unsealed");
+            }
+            _ => panic!("expected resealed token session"),
+        }
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains("\"format_version\":2")
+        );
+
+        // Sealed legacy cookie session stays intact while keyring is locked,
+        // and is quietly removed once unlocked so the user signs in via QR.
+        let cookie_path = directory.0.join("legacy-session.json");
+        save_profile_at(&cookie_path, &profile, &fixture(), &live_keys, KeyUse::Any).unwrap();
+        let locked = restore_session_at(&cookie_path, &no_keyring());
+        assert!(matches!(locked, Err(error) if is_key_unavailable(&error)));
+        assert!(cookie_path.exists());
+
+        assert!(
+            restore_session_at(&cookie_path, &live_keys)
+                .unwrap()
+                .is_none()
+        );
+        assert!(!cookie_path.exists());
     }
 }

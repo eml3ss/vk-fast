@@ -25,6 +25,7 @@ use crate::{
         library_liked_from_object, parse_release_key, profile_avatar_from_object,
         release_key_from_object, subtitle_from_value, valid_artist_id, valid_cover_url,
     },
+    vk_tokens::{self, TokenSession},
     web_session::SessionCookie,
 };
 
@@ -577,7 +578,7 @@ struct MixSession {
     previous_source: MixSource,
 }
 
-// No Debug: both the client and cookies hold session credentials.
+// No Debug: both the client and credentials hold session secrets.
 #[derive(Clone)]
 pub struct WebAudioClient {
     http: Client,
@@ -587,7 +588,13 @@ pub struct WebAudioClient {
     /// Bumped on every cookie change; `cookie_saved` is the last one handed
     /// out to be saved.
     cookie_revision: Arc<AtomicU64>,
+    #[cfg(test)]
     cookie_saved: Arc<AtomicU64>,
+    /// Direct VK API token session (no website cookies).
+    token_session: Option<Arc<RwLock<TokenSession>>>,
+    /// Bumped when `auth.refreshTokens` renews the token session.
+    token_revision: Arc<AtomicU64>,
+    token_saved: Arc<AtomicU64>,
     state: Arc<Mutex<State>>,
     page_gate: Arc<Mutex<()>>,
     mix_gate: Arc<Mutex<()>>,
@@ -605,6 +612,8 @@ struct State {
     /// API host reported by the viewer page; reused when renewing `web_token`
     /// directly via `login.vk.*` so token refresh does not re-scrape `/feed`.
     api_host: Option<&'static str>,
+    /// Set when VK rejects the current token so the next fetch renews it.
+    token_needs_refresh: bool,
     followed_playlists: playlist_follow::FollowState,
     followed_artists: artist_follow::FollowState,
     /// Tracks VK was already asked for a cover and gave none: not asked
@@ -929,6 +938,20 @@ fn network(error: crate::chrome_http::Error) -> WebAudioError {
     }
 }
 
+fn token_error_to_web(error: crate::qr_auth::Error) -> WebAudioError {
+    match error {
+        crate::qr_auth::Error::Api(5) => WebAudioError::Expired,
+        crate::qr_auth::Error::Api(6 | 9 | 10 | 29) => WebAudioError::Temporary,
+        crate::qr_auth::Error::Timeout => WebAudioError::Timeout,
+        crate::qr_auth::Error::Network => WebAudioError::Network,
+        crate::qr_auth::Error::Http(429 | 500..=599) => WebAudioError::Temporary,
+        crate::qr_auth::Error::Http(401) => WebAudioError::Expired,
+        crate::qr_auth::Error::Http(code) => WebAudioError::Http(code),
+        crate::qr_auth::Error::Canceled => WebAudioError::Canceled,
+        _ => WebAudioError::Format,
+    }
+}
+
 fn body(response: Response) -> Result<Zeroizing<String>, WebAudioError> {
     let status = response.status();
     if status.as_u16() == 401 {
@@ -1096,6 +1119,7 @@ fn redirect_error(response: &Response, host: &str) -> WebAudioError {
 }
 
 impl WebAudioClient {
+    #[cfg(test)]
     pub fn new(cookies: Vec<SessionCookie>) -> Result<Self, WebAudioError> {
         if cookies.len() > 256 || cookies.iter().any(|c| !valid_cookie(c)) {
             return Err(WebAudioError::NoSession);
@@ -1122,12 +1146,138 @@ impl WebAudioClient {
             host,
             cookies: Arc::new(RwLock::new(cookies)),
             cookie_revision: Arc::new(AtomicU64::new(0)),
+            #[cfg(test)]
             cookie_saved: Arc::new(AtomicU64::new(0)),
+            token_session: None,
+            token_revision: Arc::new(AtomicU64::new(0)),
+            token_saved: Arc::new(AtomicU64::new(0)),
             state: Arc::new(Mutex::new(State::default())),
             page_gate: Arc::new(Mutex::new(())),
             mix_gate: Arc::new(Mutex::new(())),
             key_gate: Arc::new(Mutex::new(())),
         })
+    }
+
+    /// Creates a client authenticated with a direct VK API token session (no
+    /// website cookies).
+    pub fn new_token(tokens: TokenSession) -> Result<Self, WebAudioError> {
+        if !tokens.is_valid() {
+            return Err(WebAudioError::NoSession);
+        }
+        let http = Client::builder()
+            .timeout(Duration::from_secs(20))
+            .connect_timeout(Duration::from_secs(8))
+            .build()
+            .map_err(|_| WebAudioError::Network)?;
+        Ok(Self {
+            http,
+            host: "vk.ru",
+            cookies: Arc::new(RwLock::new(Vec::new())),
+            cookie_revision: Arc::new(AtomicU64::new(0)),
+            #[cfg(test)]
+            cookie_saved: Arc::new(AtomicU64::new(0)),
+            token_session: Some(Arc::new(RwLock::new(tokens))),
+            token_revision: Arc::new(AtomicU64::new(0)),
+            token_saved: Arc::new(AtomicU64::new(0)),
+            state: Arc::new(Mutex::new(State::default())),
+            page_gate: Arc::new(Mutex::new(())),
+            mix_gate: Arc::new(Mutex::new(())),
+            key_gate: Arc::new(Mutex::new(())),
+        })
+    }
+
+    pub fn is_token_mode(&self) -> bool {
+        self.token_session.is_some()
+    }
+
+    /// The token session when `auth.refreshTokens` renewed it since last asked.
+    pub fn take_token_update(&self) -> Option<TokenSession> {
+        let store = self.token_session.as_ref()?;
+        let revision = self.token_revision.load(Ordering::Acquire);
+        if self.token_saved.swap(revision, Ordering::AcqRel) == revision {
+            return None;
+        }
+        store.read().ok().map(|tokens| tokens.clone())
+    }
+
+    fn current_token_session(&self) -> Result<TokenSession, WebAudioError> {
+        self.token_session
+            .as_ref()
+            .ok_or(WebAudioError::NoSession)?
+            .read()
+            .map(|tokens| tokens.clone())
+            .map_err(|_| WebAudioError::NoSession)
+    }
+
+    fn apply_renewed_tokens(&self, renewed: TokenSession) -> Result<MixSession, WebAudioError> {
+        let store = self
+            .token_session
+            .as_ref()
+            .ok_or(WebAudioError::NoSession)?;
+        let token = renewed.access_token.clone();
+        if let Ok(mut guard) = store.write() {
+            *guard = renewed;
+        }
+        self.token_revision.fetch_add(1, Ordering::AcqRel);
+        if let Ok(mut state) = self.state.lock() {
+            state.token_needs_refresh = false;
+        }
+        crate::diagnostics::event("session", "token_renewed");
+        Ok(MixSession {
+            token,
+            expires: now() + 3600,
+            api_host: vk_tokens::API_HOST,
+            previous_batch: Vec::new(),
+            previous_source: MixSource::Personal,
+        })
+    }
+
+    fn refresh_token_session(&self, owner: i64) -> Result<MixSession, WebAudioError> {
+        let current = self.current_token_session()?;
+        let Some(exchange) = current.exchange_token.as_deref() else {
+            return Err(WebAudioError::Expired);
+        };
+        let renewed =
+            vk_tokens::refresh_access_token(exchange, owner).map_err(token_error_to_web)?;
+        self.apply_renewed_tokens(renewed)
+    }
+
+    fn fetch_token_profile(&self, expected_id: i64) -> Result<Profile, WebAudioError> {
+        if expected_id <= 0 {
+            return Err(WebAudioError::WrongAccount);
+        }
+        let current = self.current_token_session()?;
+        match vk_tokens::fetch_profile(&current.access_token, expected_id) {
+            Ok(profile) => Ok(profile),
+            Err(crate::qr_auth::Error::Api(5)) if current.exchange_token.is_some() => {
+                let renewed = self.refresh_token_session(expected_id)?;
+                vk_tokens::fetch_profile(&renewed.token, expected_id).map_err(token_error_to_web)
+            }
+            Err(error) => Err(token_error_to_web(error)),
+        }
+    }
+
+    fn post_api_method(
+        &self,
+        session: &MixSession,
+        method: &str,
+        form: &[(&str, &str)],
+    ) -> Result<Response, WebAudioError> {
+        let url = format!("https://{}/method/{method}?v=5.289", session.api_host);
+        let request = if self.is_token_mode() {
+            self.http
+                .post(url)
+                .header(reqwest::header::USER_AGENT, vk_tokens::MOBILE_USER_AGENT)
+                .form(form)
+        } else {
+            self.http
+                .post(url)
+                .header(ORIGIN, format!("https://{}", self.host))
+                .header(REFERER, format!("https://{}/", self.host))
+                .form(form)
+                .fetch(crate::chrome_http::FetchSite::SameSite)
+        };
+        request.send_vk(&format!("api {method}")).map_err(network)
     }
 
     fn cookie_header(&self, host: &str, path: &str) -> Result<HeaderValue, WebAudioError> {
@@ -1173,6 +1323,7 @@ impl WebAudioClient {
     }
 
     /// The session's cookies when they changed since last asked, to be saved.
+    #[cfg(test)]
     pub fn take_cookie_update(&self) -> Option<Vec<SessionCookie>> {
         let revision = self.cookie_revision.load(Ordering::Acquire);
         if self.cookie_saved.swap(revision, Ordering::AcqRel) == revision {
@@ -1181,11 +1332,31 @@ impl WebAudioClient {
         self.cookies.read().ok().map(|cookies| cookies.clone())
     }
 
-    /// Verify the website's current viewer, not the owner of a requested playlist.
+    /// Verify the current viewer, not the owner of a requested playlist.
     pub fn verify_owner(&self, expected_id: i64) -> Result<(), WebAudioError> {
         self.reset_verification()?;
         if expected_id <= 0 {
             return Err(WebAudioError::WrongAccount);
+        }
+        if self.is_token_mode() {
+            let profile = self.fetch_token_profile(expected_id)?;
+            if profile.id != expected_id {
+                return Err(WebAudioError::WrongAccount);
+            }
+            let tokens = self.current_token_session()?;
+            self.accept_profile(profile.id)?;
+            self.seed_viewer_session(
+                profile.id,
+                Some(vk_tokens::API_HOST),
+                Some(MixSession {
+                    token: tokens.access_token,
+                    expires: now() + 3600,
+                    api_host: vk_tokens::API_HOST,
+                    previous_batch: Vec::new(),
+                    previous_source: MixSource::Personal,
+                }),
+            );
+            return Ok(());
         }
         let html = self.fetch_viewer_html()?;
         let profile = profile_from_html(&html)?;
@@ -1201,6 +1372,11 @@ impl WebAudioClient {
     /// Recheck the viewer during a library refresh without discarding the
     /// current radio, prefetched audio, or another view's stream credentials.
     pub fn refresh_profile(&self, expected_owner: i64) -> Result<Profile, WebAudioError> {
+        if self.is_token_mode() {
+            return self.refresh_profile_request(expected_owner, || {
+                self.fetch_token_profile(expected_owner)
+            });
+        }
         // When already verified for this account, refresh profile metadata via
         // the web API (`users.get`) instead of re-fetching `/feed` on every
         // manual refresh click. Fall back to `/feed` only if the token/session
@@ -1402,6 +1578,9 @@ impl WebAudioClient {
         if error != WebAudioError::Expired {
             return error;
         }
+        if self.is_token_mode() {
+            return self.confirm_expired_request(owner, || self.fetch_token_profile(owner));
+        }
         self.confirm_expired_request(owner, || self.fetch_viewer())
     }
 
@@ -1598,13 +1777,40 @@ impl WebAudioClient {
         Err(WebAudioError::Expired)
     }
 
-    /// Read one website response (the initial library normally contains 100).
+    /// Read one library page (the initial library normally contains 100).
     pub fn page(&self, owner_id: i64, offset: usize) -> Result<AudioPage, WebAudioError> {
+        if self.is_token_mode() {
+            return self.page_via_api(owner_id, offset, LOGICAL_PAGE_SIZE);
+        }
         let page = self.catalog_batch(owner_id, offset, LOGICAL_PAGE_SIZE, 1, |params| {
             self.request_catalog(owner_id, params)
         });
         let page = self.empty_library_on_format(owner_id, offset, page)?;
         self.page_with_library_total(owner_id, offset, page)
+    }
+
+    fn page_via_api(
+        &self,
+        owner_id: i64,
+        offset: usize,
+        limit: usize,
+    ) -> Result<AudioPage, WebAudioError> {
+        let canceled = AtomicBool::new(false);
+        let generation = self.home_owner(owner_id, &canceled)?;
+        let value = self.detail_request(
+            owner_id,
+            generation,
+            "audio.get",
+            vec![
+                ("owner_id", owner_id.to_string()),
+                ("offset", offset.to_string()),
+                ("count", limit.to_string()),
+            ],
+            &canceled,
+        )?;
+        let (page, streams) = parse_audio_get_page(&value, offset)?;
+        self.commit_home_streams(owner_id, generation, streams, &canceled)?;
+        Ok(page)
     }
 
     /// An account without saved tracks gets a music page without a track
@@ -1631,6 +1837,9 @@ impl WebAudioClient {
     ) -> Result<AudioPage, WebAudioError> {
         if !(1..=LOGICAL_PAGE_SIZE).contains(&limit) {
             return Err(WebAudioError::Pagination);
+        }
+        if self.is_token_mode() {
+            return self.page_via_api(owner_id, offset, limit);
         }
         let page = self.catalog_batch(owner_id, offset, limit, MAX_BATCH_REQUESTS, |params| {
             self.request_catalog(owner_id, params)
@@ -1672,7 +1881,8 @@ impl WebAudioClient {
             .get("items")
             .and_then(Value::as_array)
             .ok_or(WebAudioError::Format)?;
-        let (mut tracks, _) = home_tracks(rows)?;
+        let (mut tracks, streams) = home_tracks(rows)?;
+        self.commit_home_streams(owner_id, generation, streams, canceled)?;
         for track in &mut tracks {
             track.url = None;
         }
@@ -2070,13 +2280,25 @@ impl WebAudioClient {
         }
     }
 
-    /// Fetch the actual website Home section without touching library pagination.
+    /// Fetch Home collections without touching library pagination.
     pub fn home(
         &self,
         expected_owner: i64,
         canceled: &AtomicBool,
     ) -> Result<Vec<HomeCollection>, WebAudioError> {
         let generation = self.home_owner(expected_owner, canceled)?;
+        if self.is_token_mode() {
+            let value = self.detail_request(
+                expected_owner,
+                generation,
+                "catalog.getAudio",
+                vec![("need_blocks", "1".into())],
+                canceled,
+            )?;
+            let parsed = home_catalog::parse_home_collections(&value)?;
+            self.commit_home_streams(expected_owner, generation, parsed.streams, canceled)?;
+            return Ok(parsed.collections);
+        }
         let text = self.home_request(
             expected_owner,
             vec![
@@ -2190,18 +2412,11 @@ impl WebAudioClient {
         if canceled.load(Ordering::Acquire) {
             return Err(WebAudioError::Canceled);
         }
-        let response = self
-            .http
-            .post(format!(
-                "https://{}/method/audio.getStreamMixSettings?v=5.289",
-                session.api_host
-            ))
-            .header(ORIGIN, format!("https://{}", self.host))
-            .header(REFERER, format!("https://{}/", self.host))
-            .form(&[("mix_id", mix_id), ("access_token", session.token.as_str())])
-            .fetch(crate::chrome_http::FetchSite::SameSite)
-            .send_vk("audio.getStreamMixSettings")
-            .map_err(network)?;
+        let response = self.post_api_method(
+            &session,
+            "audio.getStreamMixSettings",
+            &[("mix_id", mix_id), ("access_token", session.token.as_str())],
+        )?;
         if response.status().is_redirection() {
             self.forget_mix_session(expected_owner, generation, &session);
             return Err(WebAudioError::TokenExpired);
@@ -2302,18 +2517,7 @@ impl WebAudioClient {
             .map(|(key, value)| (*key, value.as_str()))
             .collect();
         form.push(("access_token", session.token.as_str()));
-        let response = self
-            .http
-            .post(format!(
-                "https://{}/method/audio.getStreamMixAudios?v=5.289",
-                session.api_host
-            ))
-            .header(ORIGIN, format!("https://{}", self.host))
-            .header(REFERER, format!("https://{}/", self.host))
-            .form(&form)
-            .fetch(crate::chrome_http::FetchSite::SameSite)
-            .send_vk("audio.getStreamMixAudios")
-            .map_err(network)?;
+        let response = self.post_api_method(session, "audio.getStreamMixAudios", &form)?;
         if response.status().is_redirection() {
             return Err(WebAudioError::TokenExpired);
         }
@@ -3882,18 +4086,7 @@ impl WebAudioClient {
                     .map(|(key, value)| (*key, value.as_str()))
                     .collect();
                 form.push(("access_token", session.token.as_str()));
-                let response = self
-                    .http
-                    .post(format!(
-                        "https://{}/method/{method}?v=5.289",
-                        session.api_host
-                    ))
-                    .header(ORIGIN, format!("https://{}", self.host))
-                    .header(REFERER, format!("https://{}/", self.host))
-                    .form(&form)
-                    .fetch(crate::chrome_http::FetchSite::SameSite)
-                    .send_vk(&format!("api {method}"))
-                    .map_err(network)?;
+                let response = self.post_api_method(session, method, &form)?;
                 let value = detail_response(&token_body(response)?)?;
                 clear_challenge();
                 Ok(value)
@@ -4000,6 +4193,9 @@ impl WebAudioClient {
             })
         {
             state.mix = None;
+            if self.is_token_mode() {
+                state.token_needs_refresh = true;
+            }
         }
     }
 
@@ -4008,6 +4204,27 @@ impl WebAudioClient {
         owner: i64,
         canceled: &AtomicBool,
     ) -> Result<MixSession, WebAudioError> {
+        if self.is_token_mode() {
+            if canceled.load(Ordering::Acquire) {
+                return Err(WebAudioError::Canceled);
+            }
+            let needs_refresh = self
+                .state
+                .lock()
+                .ok()
+                .is_some_and(|state| state.token_needs_refresh);
+            if needs_refresh {
+                return self.refresh_token_session(owner);
+            }
+            let tokens = self.current_token_session()?;
+            return Ok(MixSession {
+                token: tokens.access_token,
+                expires: now() + 3600,
+                api_host: vk_tokens::API_HOST,
+                previous_batch: Vec::new(),
+                previous_source: MixSource::Personal,
+            });
+        }
         let known_api_host = self
             .state
             .lock()
@@ -4083,6 +4300,29 @@ impl WebAudioClient {
         let generation = self.home_owner(expected_owner, canceled)?;
         if collection.owner_id == 0 || collection.playlist_id == 0 {
             return Err(WebAudioError::Format);
+        }
+        if self.is_token_mode() {
+            let mut params = vec![
+                ("owner_id", collection.owner_id.to_string()),
+                ("album_id", collection.playlist_id.to_string()),
+                ("offset", "0".into()),
+                ("count", "1000".into()),
+            ];
+            if let Some(key) = &collection.access_key {
+                params.push(("access_key", key.to_string()));
+            }
+            let value =
+                self.detail_request(expected_owner, generation, "audio.get", params, canceled)?;
+            let rows = value
+                .get("items")
+                .and_then(Value::as_array)
+                .ok_or(WebAudioError::Format)?;
+            let (mut tracks, streams) = home_tracks(rows)?;
+            for track in &mut tracks {
+                track.url = None;
+            }
+            self.commit_home_streams(expected_owner, generation, streams, canceled)?;
+            return Ok(tracks);
         }
         let context = if collection.owner_id < 0 {
             "group_list"
@@ -4307,7 +4547,7 @@ impl WebAudioClient {
                     | WebAudioError::Format
                     | WebAudioError::Rejected
                     | WebAudioError::Http(400 | 403 | 404 | 405 | 501),
-                ) => {
+                ) if !self.is_token_mode() => {
                     // Private tracks may need an access key that only the user's
                     // catalog provides. Preserve every fetched row for the UI.
                     self.catalog_fetch(
@@ -4336,6 +4576,27 @@ impl WebAudioClient {
         lookup: &CatalogLookup<'_>,
     ) -> Result<(), WebAudioError> {
         lookup.check()?;
+        if self.is_token_mode() {
+            let access_key = self
+                .state
+                .lock()
+                .ok()
+                .and_then(|state| state.streams.get(&key)?.access_key.clone());
+            let audio_id = match access_key {
+                Some(access_key) => format!("{}_{}_{}", key.0, key.1, access_key.as_str()),
+                None => format!("{}_{}", key.0, key.1),
+            };
+            let value = self.detail_request(
+                owner,
+                generation,
+                "audio.getById",
+                vec![("audios", audio_id)],
+                lookup.canceled,
+            )?;
+            let row = parse_audio_get_by_id_row(&value, key)?;
+            lookup.check()?;
+            return self.commit_reload_metadata(owner, generation, key, row);
+        }
         // VK's PlaylistQueue normalizes a missing access key to the empty
         // string, producing owner_id_audio_id_. This is not a guessed hashless
         // call to the distinct singular `reload_audio` endpoint.
@@ -4372,7 +4633,7 @@ impl WebAudioClient {
         row: &Value,
     ) -> Result<(), WebAudioError> {
         let info = stream_info(row, key);
-        if info.reload_id.is_none() && info.original_url.is_none() {
+        if info.reload_id.is_none() && info.original_url.is_none() && info.servers.is_none() {
             return Err(WebAudioError::NoStream);
         }
         let mut state = self.state.lock().map_err(|_| WebAudioError::Unverified)?;
@@ -6017,6 +6278,49 @@ fn home_tracks(list: &[Value]) -> Result<HomeTracks, WebAudioError> {
         }
     }
     Ok((tracks, streams))
+}
+
+fn parse_audio_get_page(
+    value: &Value,
+    offset: usize,
+) -> Result<(AudioPage, home_catalog::StreamMap), WebAudioError> {
+    let total = value
+        .get("count")
+        .and_then(Value::as_u64)
+        .and_then(|count| usize::try_from(count).ok())
+        .ok_or(WebAudioError::Format)?;
+    let rows = value
+        .get("items")
+        .and_then(Value::as_array)
+        .ok_or(WebAudioError::Format)?;
+    let raw_count = rows.len();
+    let (mut tracks, streams) = home_tracks(rows)?;
+    for track in &mut tracks {
+        track.url = None;
+    }
+    let exhausted = raw_count == 0 || offset.saturating_add(raw_count) >= total;
+    Ok((
+        AudioPage {
+            count: Some(total),
+            items: tracks,
+            exhausted: Some(exhausted),
+        },
+        streams,
+    ))
+}
+
+fn parse_audio_get_by_id_row(value: &Value, key: (i64, i64)) -> Result<&Value, WebAudioError> {
+    let items = value
+        .as_array()
+        .or_else(|| value.get("items").and_then(Value::as_array))
+        .ok_or(WebAudioError::Format)?;
+    items
+        .iter()
+        .find(|item| {
+            item.get("owner_id").and_then(number) == Some(key.0)
+                && item.get("id").and_then(number) == Some(key.1)
+        })
+        .ok_or(WebAudioError::NoStream)
 }
 
 fn home_collection(value: &Value) -> Option<HomeCollection> {
@@ -13613,5 +13917,155 @@ mod reported_track_count_tests {
                 assert_eq!(page.total_tracks, Some(7));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod token_mode_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn new_token_rejects_invalid_tokens_and_tracks_renewals() {
+        assert!(
+            WebAudioClient::new_token(TokenSession {
+                access_token: Zeroizing::new(String::new()),
+                exchange_token: None,
+            })
+            .is_err()
+        );
+        assert!(
+            WebAudioClient::new_token(TokenSession {
+                access_token: Zeroizing::new("vk1.a.good".into()),
+                exchange_token: Some(Zeroizing::new("bad exchange".into())),
+            })
+            .is_err()
+        );
+
+        let client = WebAudioClient::new_token(TokenSession {
+            access_token: Zeroizing::new("vk1.a.synthetic-1".into()),
+            exchange_token: Some(Zeroizing::new("synthetic-exchange-1".into())),
+        })
+        .expect("valid token client");
+        assert!(client.is_token_mode());
+        assert!(client.take_token_update().is_none());
+
+        let renewed = client
+            .apply_renewed_tokens(TokenSession {
+                access_token: Zeroizing::new("vk1.a.synthetic-2".into()),
+                exchange_token: Some(Zeroizing::new("synthetic-exchange-2".into())),
+            })
+            .expect("apply renewal");
+        assert_eq!(renewed.token.as_str(), "vk1.a.synthetic-2");
+        assert_eq!(renewed.api_host, vk_tokens::API_HOST);
+
+        let update = client.take_token_update().expect("pending token update");
+        assert_eq!(update.access_token.as_str(), "vk1.a.synthetic-2");
+        assert_eq!(
+            update.exchange_token.as_deref().map(String::as_str),
+            Some("synthetic-exchange-2")
+        );
+        assert!(client.take_token_update().is_none());
+    }
+
+    #[test]
+    fn token_mode_marks_refresh_needed_on_token_expired_and_retries_read() {
+        let client = WebAudioClient::new_token(TokenSession {
+            access_token: Zeroizing::new("vk1.a.old".into()),
+            exchange_token: Some(Zeroizing::new("synthetic-ex".into())),
+        })
+        .unwrap();
+        client.accept_profile(42).unwrap();
+        let canceled = AtomicBool::new(false);
+        let generation = client.home_owner(42, &canceled).unwrap();
+        let mut fetches = 0usize;
+        let mut requests = 0usize;
+        let result = client.detail_request_with(
+            42,
+            generation,
+            "audio.get",
+            &canceled,
+            || {
+                fetches += 1;
+                let tok = if fetches == 1 {
+                    "vk1.a.old"
+                } else {
+                    "vk1.a.refreshed"
+                };
+                Ok(MixSession {
+                    token: Zeroizing::new(tok.into()),
+                    expires: now() + 3600,
+                    api_host: vk_tokens::API_HOST,
+                    previous_batch: Vec::new(),
+                    previous_source: MixSource::Personal,
+                })
+            },
+            |session| {
+                requests += 1;
+                if session.token.as_str() == "vk1.a.old" {
+                    Err(WebAudioError::TokenExpired)
+                } else {
+                    Ok(json!({"count": 1, "items": []}))
+                }
+            },
+        );
+        assert!(result.is_ok());
+        assert_eq!(fetches, 2);
+        assert_eq!(requests, 2);
+        assert!(client.state.lock().unwrap().token_needs_refresh);
+    }
+
+    #[test]
+    fn api_library_page_and_audio_get_by_id_populate_playable_streams_without_cookies() {
+        let page_value = json!({
+            "count": 2,
+            "items": [{
+                "owner_id": 42,
+                "id": 101,
+                "artist": "Synthetic Artist",
+                "title": "Synthetic Track",
+                "duration": 180,
+                "url": "https://cs1-88v4.vkuseraudio.net/p1/synthetic.mp3",
+                "access_key": "synthetic-key"
+            }]
+        });
+        let (page, streams) = parse_audio_get_page(&page_value, 0).expect("parsed api page");
+        assert_eq!(page.count, Some(2));
+        assert_eq!(page.exhausted, Some(false));
+        assert_eq!(page.items.len(), 1);
+        assert!(page.items[0].url.is_none());
+        assert!(streams.contains_key(&(42, 101)));
+
+        let client = WebAudioClient::new_token(TokenSession {
+            access_token: Zeroizing::new("vk1.a.synthetic".into()),
+            exchange_token: None,
+        })
+        .unwrap();
+        client.accept_profile(42).unwrap();
+        let canceled = AtomicBool::new(false);
+        let generation = client.home_owner(42, &canceled).unwrap();
+        client
+            .commit_home_streams(42, generation, streams, &canceled)
+            .unwrap();
+        let url = client.resolve((42, 101)).expect("direct url resolve");
+        assert_eq!(url, "https://cs1-88v4.vkuseraudio.net/p1/synthetic.mp3");
+
+        let by_id = json!([{
+            "owner_id": 42,
+            "id": 202,
+            "artist": "Synthetic Artist",
+            "title": "Reloaded",
+            "duration": 200,
+            "url": "https://cs1-88v4.vkuseraudio.net/p2/reloaded.mp3"
+        }]);
+        let row = parse_audio_get_by_id_row(&by_id, (42, 202)).expect("matching row");
+        client
+            .commit_reload_metadata(42, generation, (42, 202), row)
+            .unwrap();
+        assert_eq!(
+            client.resolve((42, 202)).unwrap(),
+            "https://cs1-88v4.vkuseraudio.net/p2/reloaded.mp3"
+        );
+        assert!(parse_audio_get_by_id_row(&by_id, (42, 999)).is_err());
     }
 }

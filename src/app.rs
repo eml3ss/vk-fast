@@ -84,6 +84,8 @@ mod unavailable_playback;
 #[path = "update_app.rs"]
 mod update_app;
 
+#[cfg(test)]
+use crate::web_session::SessionCookie;
 use crate::{
     audio_cache::{AudioCache, CacheKey, CacheStats},
     avatar_cache::AvatarCache,
@@ -104,7 +106,6 @@ use crate::{
     settings_search::{self, Query as SettingsQuery, Setting},
     theme, titlebar, track_menu,
     web_audio::{WebAudioClient, WebAudioError},
-    web_session::SessionCookie,
 };
 
 const PLAYER_PADDING_Y: i8 = 8;
@@ -1121,7 +1122,7 @@ struct CrossfadePreload {
 
 struct QrConnected {
     profile: Profile,
-    cookies: Vec<SessionCookie>,
+    tokens: crate::vk_tokens::TokenSession,
     music: WebAudioClient,
     page: AudioPage,
     cached: Vec<Track>,
@@ -2751,12 +2752,13 @@ impl MusicApp {
             .name("vk-qr-login".into())
             .spawn(move || {
                 let result = (|| {
-                    let signed_in = qr_auth::start(control, events_sender).map_err(UiError::Qr)?;
+                    let signed_in =
+                        qr_auth::start_token(control, events_sender).map_err(UiError::Qr)?;
                     // The UI thread saves the session with this key, from
                     // memory: the keyring is D-Bus and may ask to be unlocked.
                     music_session_store::prepare_key();
-                    let music =
-                        WebAudioClient::new(signed_in.cookies.clone()).map_err(UiError::Music)?;
+                    let music = WebAudioClient::new_token(signed_in.tokens.clone())
+                        .map_err(UiError::Music)?;
                     music
                         .verify_owner(signed_in.profile.id)
                         .map_err(UiError::Music)?;
@@ -2774,7 +2776,7 @@ impl MusicApp {
                         recent,
                         cached,
                         profile: signed_in.profile,
-                        cookies: signed_in.cookies,
+                        tokens: signed_in.tokens,
                         music,
                         page,
                     })
@@ -2821,8 +2823,11 @@ impl MusicApp {
                 self.qr_pending = None;
                 match result {
                     Ok(signed_in) => {
-                        if music_session_store::save_profile(&signed_in.profile, &signed_in.cookies)
-                            .is_err()
+                        if music_session_store::save_token_profile(
+                            &signed_in.profile,
+                            &signed_in.tokens,
+                        )
+                        .is_err()
                         {
                             self.qr_error = Some(UiError::MusicStorage);
                             return;
@@ -4294,14 +4299,15 @@ impl MusicApp {
         self.restoring = true;
         self.start_job(ctx, move || {
             music_session_store::remove_retired_logins();
-            match music_session_store::restore_profile().map_err(|error| {
+            match music_session_store::restore_session().map_err(|error| {
                 if music_session_store::is_key_unavailable(&error) {
                     UiError::SessionLocked
                 } else {
                     UiError::MusicStorage
                 }
             })? {
-                Some((profile, cookies)) => {
+                Some((profile, tokens)) => {
+                    let music = WebAudioClient::new_token(tokens).map_err(UiError::Music)?;
                     let cached = library_cache::load(profile.id)
                         .ok()
                         .flatten()
@@ -4312,7 +4318,7 @@ impl MusicApp {
                         Box::new(Session {
                             profile,
                             cache_warning: false,
-                            music: Some(WebAudioClient::new(cookies).map_err(UiError::Music)?),
+                            music: Some(music),
                         }),
                         None,
                         false,
@@ -4347,27 +4353,26 @@ impl MusicApp {
         }
     }
 
-    /// VK renews its website session cookies as the app talks to it; the
-    /// saved session keeps the new ones, or it would stop working later.
+    /// Persists renewed OAuth tokens off the UI thread.
     fn save_session_cookies(&mut self) {
         if cfg!(test) || self.demo {
             return;
         }
         let Some(session) = &self.session else { return };
-        let Some(cookies) = session
+        let Some(tokens) = session
             .music
             .as_ref()
-            .and_then(WebAudioClient::take_cookie_update)
+            .and_then(WebAudioClient::take_token_update)
         else {
             return;
         };
         let owner = session.profile.id;
         self.workers.retain(|worker| !worker.is_finished());
         if let Ok(worker) = thread::Builder::new()
-            .name("vk-session-save".into())
+            .name("vk-token-save".into())
             .spawn(move || {
-                let saved = music_session_store::update_cookies(owner, &cookies).is_ok();
-                crate::diagnostics::event("session", &format!("cookies_saved ok={saved}"));
+                let saved = music_session_store::update_tokens(owner, &tokens).is_ok();
+                crate::diagnostics::event("session", &format!("tokens_saved ok={saved}"));
             })
         {
             self.workers.push(worker);
@@ -23431,15 +23436,11 @@ mod tests {
         app.qr_pending = Some(receiver);
         app.qr_control = Some(qr_auth::Control::default());
         app.qr_open = true;
-        let cookies = vec![SessionCookie {
-            domain: ".vk.ru".into(),
-            path: "/".into(),
-            name: "remixsid6".into(),
-            value: "synthetic".into(),
-            secure: true,
-            expires_unix: None,
-        }];
-        let music = WebAudioClient::new(cookies.clone()).unwrap();
+        let tokens = crate::vk_tokens::TokenSession {
+            access_token: zeroize::Zeroizing::new("vk1.a.synthetic".into()),
+            exchange_token: None,
+        };
+        let music = WebAudioClient::new_token(tokens.clone()).unwrap();
         app.cancel_qr();
         assert!(
             sender
@@ -23453,7 +23454,7 @@ mod tests {
                         last_name: String::new(),
                         avatar_url: None,
                     },
-                    cookies,
+                    tokens,
                     music,
                     page: page(0, &[]),
                 }))
