@@ -86,6 +86,10 @@ Changes:
   also be covered. Rendering is still requested, but its eventual UI pass does
   not double-run logic already consumed by the wake. Close inputs always run
   fresh logic so tray cancellation and UI `CancelClose` keep working.
+- Input a logic wake keeps for the next UI pass went through
+  `App::raw_input_hook` in that wake; the pass hooks only the input that came
+  after it, so each event reaches the hook once (iOS list scrolling took a
+  touch's press and release twice while music played).
 - A repaint callback is also a logic wake, not only a paint-generation hint.
   Multi-pass UI layout cannot discard queued worker/media/timer work merely
   because the paint counter has advanced. Egui's own finite settling requests

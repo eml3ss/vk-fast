@@ -412,12 +412,18 @@ impl EpiIntegration {
         new_input: egui::RawInput,
     ) -> egui::RawInput {
         let mut raw_input = core::mem::take(&mut self.pending_raw_input);
+        // VK Fast patch: the pending events went through the hook already, in
+        // the logic wake that kept them; the hook sees only new ones. Run
+        // again, it took a touch's press and release twice (iOS scrolling).
+        let hooked = core::mem::take(&mut raw_input.events);
         raw_input.append(new_input); // The new input wins where they overlap
 
         raw_input.time = Some(self.beginning.elapsed().as_secs_f64());
 
         app.raw_input_hook(&self.egui_ctx, &mut raw_input);
 
+        let fresh = core::mem::replace(&mut raw_input.events, hooked);
+        raw_input.events.extend(fresh);
         raw_input
     }
 
@@ -671,6 +677,48 @@ mod background_event_tests {
                 "idle playback timers must not become the first wheel timestep"
             );
         }
+    }
+
+    #[test]
+    fn each_event_goes_through_the_input_hook_once() {
+        #[derive(Default)]
+        struct Hooked {
+            hooked: usize,
+            seen: usize,
+        }
+        impl epi::App for Hooked {
+            fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+                self.hooked += input
+                    .events
+                    .iter()
+                    .filter(|event| matches!(event, egui::Event::PointerButton { .. }))
+                    .count();
+            }
+            fn ui(&mut self, ui: &mut egui::Ui, _: &mut epi::Frame) {
+                self.seen += ui.input(|input| {
+                    input
+                        .events
+                        .iter()
+                        .filter(|event| matches!(event, egui::Event::PointerButton { .. }))
+                        .count()
+                });
+            }
+        }
+        let mut integration = integration();
+        let mut app = Hooked::default();
+        let mut press = input(false);
+        press.events.push(egui::Event::PointerButton {
+            pos: egui::pos2(10.0, 10.0),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        integration.update_logic_only(&mut app, press);
+        integration.update_logic_only(&mut app, input(false));
+        let mut output = integration.update(&mut app, None, input(false));
+        output.textures_delta.clear();
+        // The logic wakes kept the press for the pass, which still gets it.
+        assert_eq!((app.hooked, app.seen), (1, 1));
     }
 
     fn input(close: bool) -> egui::RawInput {
