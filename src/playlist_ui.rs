@@ -336,18 +336,21 @@ pub fn show_sidebar(
         ui.spacing_mut().item_spacing.y = 4.0;
         // Keep the whole row width. Reveal the overlay handle only when the
         // pointer reaches it, rather than reserving an empty scrollbar gutter.
-        ui.spacing_mut().scroll = egui::style::ScrollStyle {
-            floating: true,
-            floating_width: 8.0,
-            floating_allocated_width: 0.0,
-            dormant_handle_opacity: 0.0,
-            active_handle_opacity: 0.0,
-            interact_handle_opacity: 1.0,
-            dormant_background_opacity: 0.0,
-            active_background_opacity: 0.0,
-            interact_background_opacity: 0.0,
-            ..ui.spacing().scroll
-        };
+        // iOS keeps its own indicators: there is no pointer to reveal these.
+        if !cfg!(target_os = "ios") {
+            ui.spacing_mut().scroll = egui::style::ScrollStyle {
+                floating: true,
+                floating_width: 8.0,
+                floating_allocated_width: 0.0,
+                dormant_handle_opacity: 0.0,
+                active_handle_opacity: 0.0,
+                interact_handle_opacity: 1.0,
+                dormant_background_opacity: 0.0,
+                active_background_opacity: 0.0,
+                interact_background_opacity: 0.0,
+                ..ui.spacing().scroll
+            };
+        }
         theme::scroll_rows(
             ui,
             egui::ScrollArea::vertical()

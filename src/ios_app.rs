@@ -28,6 +28,8 @@ impl MusicApp {
     pub(super) fn sync_ios_tabs(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         use crate::ios_tabs::Tab;
         let selected = match self.page {
+            // Settings are no tab; a tab closes them.
+            _ if self.settings_open => None,
             MusicPage::Search(_) => Some(Tab::Search),
             MusicPage::Library | MusicPage::Collections => Some(Tab::Library),
             MusicPage::Playlist(_)
@@ -36,7 +38,7 @@ impl MusicApp {
             | MusicPage::LocalFiles => None,
             _ => Some(Tab::Home),
         };
-        let hidden = self.settings_open || self.lyrics.fullscreen;
+        let hidden = self.lyrics.fullscreen;
         match crate::ios_tabs::sync(ctx, frame, self.language, selected, hidden) {
             Some(Tab::Home) => self.open_home(ctx),
             Some(Tab::Search) => self.open_search(ctx, None),

@@ -436,6 +436,21 @@ enum CacheAction {
     Sweep(u16),
 }
 
+/// Where a track list page's collapsing top is drawn (`collapsed_header`).
+#[derive(Clone, Copy)]
+struct CollapsedHeader {
+    /// Where the list starts.
+    top: f32,
+    /// The list's scroll this frame.
+    offset: f32,
+    /// Where the list's view ends.
+    bottom: f32,
+    height_id: egui::Id,
+    pagination_id: egui::Id,
+    show_date: track_sort::Extra,
+    index_width: f32,
+}
+
 #[derive(Clone, Default, PartialEq, Eq)]
 enum MusicPage {
     Home,
@@ -10295,17 +10310,82 @@ impl MusicApp {
             .show(ui, |ui| self.library_list(ui));
     }
 
-    fn content(&mut self, ui: &mut egui::Ui) {
+    /// iOS: whether the top of a track list page scrolls away with the
+    /// tracks: a plain list of them is shown, with no error or empty note
+    /// between the top and the rows.
+    fn collapsing_header(&mut self, is_library: bool) -> bool {
+        let errors = self.home_error.is_some()
+            || self.artist_popular_error.is_some()
+            || (is_library && self.audio_error.is_some());
+        !errors
+            && !self.view_tracks().is_empty()
+            && !self
+                .track_view_cache
+                .visible(self.view_tracks(), &self.filter)
+                .is_empty()
+    }
+
+    /// Draws the collapsing top (title, Playlists tile, filter, column
+    /// header) over the list's empty lead, moved up by this frame's scroll
+    /// and cut off where the list starts; drawn after the rows, so its
+    /// buttons are above them, while a swipe over it still scrolls the list.
+    /// Keeps its height for the lead. `false` when the page changed.
+    fn collapsed_header(
+        &mut self,
+        ui: &mut egui::Ui,
+        place: CollapsedHeader,
+        rendered_page: &MusicPage,
+    ) -> bool {
+        let x = ui.max_rect().x_range();
+        let top = place.top - place.offset;
+        let mut header = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(egui::Rect::from_x_y_ranges(x, top..=top + 100_000.0))
+                .layout(Layout::top_down(Align::Min)),
+        );
+        header.set_clip_rect(
+            ui.clip_rect()
+                .intersect(egui::Rect::from_x_y_ranges(x, place.top..=place.bottom)),
+        );
+        if !self.content_header(&mut header, place.pagination_id, rendered_page) {
+            return false;
+        }
+        let sort = self.current_sort();
+        if let Some(column) = track_sort::header(
+            &mut header,
+            self.language,
+            sort,
+            place.show_date,
+            place.index_width,
+            true,
+            download_app::controls_width(self.track_buttons_lists),
+        ) {
+            self.set_sort(column);
+            ui.ctx().request_repaint();
+        }
+        let height = header.min_rect().height() + header.spacing().item_spacing.y;
+        let known = ui.ctx().data(|data| data.get_temp::<f32>(place.height_id));
+        if known.is_none_or(|known| (known - height).abs() > 0.5) {
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(place.height_id, height));
+            ui.ctx().request_repaint();
+        }
+        true
+    }
+
+    /// The top of a track list page: its title and buttons, My music's
+    /// Playlists tile (iOS), sign-in and demo notes and the track filter.
+    /// `false` when the page changed meanwhile.
+    fn content_header(
+        &mut self,
+        ui: &mut egui::Ui,
+        pagination_id: egui::Id,
+        rendered_page: &MusicPage,
+    ) -> bool {
         let language = self.language;
         let t = |ru, en| language.text(ru, en);
         let ctx = ui.ctx().clone();
-        let pagination_id = ui.make_persistent_id("track-autopage");
         let is_library = self.page == MusicPage::Library;
-        let rendered_page = self.page.clone();
-        self.refresh_library_view();
-        if let MusicPage::ArtistLibrary(artist) = &rendered_page {
-            self.library_tracks_by(artist);
-        }
         let heading = match &self.page {
             MusicPage::Recent => t("Недавнее", "Recent").to_owned(),
             MusicPage::ArtistLibrary(artist) => {
@@ -10440,8 +10520,8 @@ impl MusicApp {
                 }
             });
         });
-        if self.page != rendered_page || self.settings_open {
-            return;
+        if self.page != *rendered_page || self.settings_open {
+            return false;
         }
         #[cfg(target_os = "ios")]
         if is_library {
@@ -10522,6 +10602,10 @@ impl MusicApp {
                         icons::show(ui, Icon::Search, theme::muted(), 16.0);
                         ui.add(
                             egui::TextEdit::singleline(&mut self.filter)
+                                // One id wherever the page's top is drawn
+                                // (the collapsing top on iOS), so typing
+                                // keeps the focus and the keyboard.
+                                .id(egui::Id::new("track-list-filter"))
                                 .frame(Frame::NONE)
                                 .desired_width(ui.available_width())
                                 .hint_text(t("Поиск по трекам", "Search tracks")),
@@ -10529,6 +10613,26 @@ impl MusicApp {
                     });
                 });
             ui.add_space(8.0);
+        }
+        true
+    }
+    fn content(&mut self, ui: &mut egui::Ui) {
+        let language = self.language;
+        let t = |ru, en| language.text(ru, en);
+        let ctx = ui.ctx().clone();
+        let pagination_id = ui.make_persistent_id("track-autopage");
+        let is_library = self.page == MusicPage::Library;
+        let rendered_page = self.page.clone();
+        self.refresh_library_view();
+        if let MusicPage::ArtistLibrary(artist) = &rendered_page {
+            self.library_tracks_by(artist);
+        }
+        // iOS: the top of the page scrolls away with the tracks; it is drawn
+        // after the list, where this frame's scroll puts it.
+        let collapse = cfg!(target_os = "ios") && self.collapsing_header(is_library);
+        let header_top = ui.cursor().min.y;
+        if !collapse && !self.content_header(ui, pagination_id, &rendered_page) {
+            return;
         }
         let library_error = self
             .audio_error
@@ -10719,7 +10823,7 @@ impl MusicApp {
         };
         let mut shuffle = false;
         let index_width = track_index_width(ui, self.view_tracks().len());
-        if !visible.is_empty() {
+        if !visible.is_empty() && !collapse {
             let sort = self.current_sort();
             if let Some(column) = track_sort::header(
                 ui,
@@ -10744,6 +10848,15 @@ impl MusicApp {
                 + track_sort::SHUFFLE_ROW_HEIGHT
                 + track_sort::SHUFFLE_GAP_BELOW
         };
+        // The collapsing top's room, as tall as it was last drawn.
+        let header_height_id = pagination_id.with("collapsing-header");
+        let lead = lead
+            + if collapse {
+                ctx.data(|data| data.get_temp::<f32>(header_height_id))
+                    .unwrap_or(0.0)
+            } else {
+                0.0
+            };
         let language = self.language;
         let visible = self.sorted_rows(visible);
         let tail_mode = self.library_tail_mode();
@@ -10858,6 +10971,23 @@ impl MusicApp {
                 )
             })
             .inner;
+        if collapse
+            && !self.collapsed_header(
+                ui,
+                CollapsedHeader {
+                    top: header_top,
+                    offset: scroll.state.offset.y,
+                    bottom: scroll.inner_rect.bottom(),
+                    height_id: header_height_id,
+                    pagination_id,
+                    show_date,
+                    index_width,
+                },
+                &rendered_page,
+            )
+        {
+            return;
+        }
         self.hydrate_metadata(&ctx, metadata_keys, true);
         if shuffle {
             track_action = Some(TrackAction::Shuffle);
@@ -13109,6 +13239,19 @@ impl MusicApp {
             egui::vec2(ui.available_width(), 36.0),
             Layout::left_to_right(Align::Center),
             |ui| {
+                // iOS: the left panel's "Back to music" is here.
+                if cfg!(target_os = "ios")
+                    && icons::compact_button(
+                        ui,
+                        Icon::ArrowLeft,
+                        language.text("К музыке", "Back to music"),
+                        true,
+                        false,
+                    )
+                    .clicked()
+                {
+                    self.go_back(ui.ctx());
+                }
                 theme::inset_heading(ui, |ui| {
                     let title = language.text("Настройки", "Settings");
                     let width = ui
@@ -13149,7 +13292,9 @@ impl MusicApp {
                 ui.set_max_width(ui.available_width().min(640.0));
                 let mut found = false;
                 for section in SettingsSection::ALL {
-                    if (!searching && section != self.settings_section)
+                    // iOS has no section list: every section, one after
+                    // another, on one page.
+                    if (!searching && !cfg!(target_os = "ios") && section != self.settings_section)
                         || (searching && !Self::settings_section_matches(section, &query))
                     {
                         continue;
@@ -15212,9 +15357,9 @@ impl MusicApp {
         self.lyrics.reset_player_reveal();
         let left_max = (ui.available_width() * 0.4).clamp(LEFT_PANEL_WIDTHS.0, LEFT_PANEL_WIDTHS.1);
         self.seed_panel_width(ui.ctx(), 0, LEFT_PANEL_ID);
-        // iOS has no left panel: its pages are in the tab bar and the
-        // library on My music's Playlists page. Settings keep theirs.
-        if !cfg!(target_os = "ios") || self.settings_open {
+        // iOS has no left panel: its pages are in the tab bar, the library
+        // on My music's Playlists page and every setting on one page.
+        if !cfg!(target_os = "ios") {
             let left = egui::Panel::left(LEFT_PANEL_ID)
                 .resizable(true)
                 .default_size(self.panel_widths[0])

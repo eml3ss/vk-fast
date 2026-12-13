@@ -1111,16 +1111,42 @@ fn install_style(ctx: &egui::Context) {
         style.spacing.item_spacing = egui::vec2(10.0, 8.0);
         style.spacing.button_padding = egui::vec2(14.0, 8.0);
         style.spacing.interact_size.y = 34.0;
-        style.spacing.scroll = egui::style::ScrollStyle {
-            bar_width: 8.0,
-            bar_inner_margin: 6.0,
-            // The page's own 8-point padding is the bar's gap to the window
-            // edge, the same as the content's gap on the left.
-            bar_outer_margin: 0.0,
-            handle_min_length: 28.0,
-            ..egui::style::ScrollStyle::solid()
+        style.spacing.scroll = if cfg!(target_os = "ios") {
+            ios_scroll_style()
+        } else {
+            egui::style::ScrollStyle {
+                bar_width: 8.0,
+                bar_inner_margin: 6.0,
+                // The page's own 8-point padding is the bar's gap to the
+                // window edge, the same as the content's gap on the left.
+                bar_outer_margin: 0.0,
+                handle_min_length: 28.0,
+                ..egui::style::ScrollStyle::solid()
+            }
         };
     });
+}
+
+/// iOS-like scroll indicators: a thin rounded handle over the content, no
+/// track and no room taken, shown only while the list is touched or moves.
+fn ios_scroll_style() -> egui::style::ScrollStyle {
+    egui::style::ScrollStyle {
+        floating: true,
+        bar_width: 3.0,
+        floating_width: 3.0,
+        floating_allocated_width: 0.0,
+        handle_min_length: 36.0,
+        bar_inner_margin: 3.0,
+        bar_outer_margin: 0.0,
+        foreground_color: false,
+        dormant_background_opacity: 0.0,
+        active_background_opacity: 0.0,
+        interact_background_opacity: 0.0,
+        dormant_handle_opacity: 0.0,
+        active_handle_opacity: 0.6,
+        interact_handle_opacity: 0.6,
+        ..egui::style::ScrollStyle::floating()
+    }
 }
 
 /// egui's widget colours in `palette`: its dark look with the app's own
