@@ -1,0 +1,104 @@
+name: iOS
+
+# Experimental iOS build (docs/ios.md). It runs only for the ios branch or by
+# hand and never touches releases: the IPA is a workflow artifact, signed
+# ad hoc, for SideStore or LiveContainer, which sign it themselves.
+on:
+  push:
+    branches: [ios]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ipa:
+    name: iOS IPA
+    runs-on: macos-latest
+    env:
+      IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ios
+      - name: Build
+        run: cargo build --locked --release --target aarch64-apple-ios --bin vk-fast
+      - name: Package IPA
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          build=${{ github.run_number }}
+          app="dist/Payload/VK Fast.app"
+          mkdir -p "$app"
+          cp target/aarch64-apple-ios/release/vk-fast "$app/vk-fast"
+          # The icon: the macOS artwork filling the whole square, which iOS
+          # shapes itself (assets/vk-fast-icon-ios.png), compiled by actool
+          # into Assets.car from one 1024 px image.
+          icons=dist/Assets.xcassets/AppIcon.appiconset
+          mkdir -p "$icons"
+          cp assets/vk-fast-icon-ios.png "$icons/icon-1024.png"
+          cat > "$icons/Contents.json" <<'JSON'
+          {
+            "images": [
+              { "filename": "icon-1024.png", "idiom": "universal", "platform": "ios", "size": "1024x1024" }
+            ],
+            "info": { "author": "xcode", "version": 1 }
+          }
+          JSON
+          printf '{ "info": { "author": "xcode", "version": 1 } }\n' > dist/Assets.xcassets/Contents.json
+          xcrun actool dist/Assets.xcassets --compile "$app" --platform iphoneos \
+            --minimum-deployment-target "$IPHONEOS_DEPLOYMENT_TARGET" \
+            --target-device iphone --target-device ipad --app-icon AppIcon \
+            --output-partial-info-plist dist/icon-info.plist >/dev/null
+          cat > "$app/Info.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleExecutable</key><string>vk-fast</string>
+            <key>CFBundleIdentifier</key><string>io.github.eml3ss.VkFast</string>
+            <key>CFBundleName</key><string>VK Fast</string>
+            <key>CFBundleDisplayName</key><string>VK Fast</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>$version</string>
+            <key>CFBundleVersion</key><string>$build</string>
+            <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
+            <key>MinimumOSVersion</key><string>$IPHONEOS_DEPLOYMENT_TARGET</string>
+            <key>LSRequiresIPhoneOS</key><true/>
+            <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
+            <key>UIRequiredDeviceCapabilities</key><array><string>arm64</string></array>
+            <key>UILaunchScreen</key><dict/>
+            <key>UIApplicationSupportsIndirectInputEvents</key><true/>
+            <key>UISupportedInterfaceOrientations</key><array>
+              <string>UIInterfaceOrientationPortrait</string>
+              <string>UIInterfaceOrientationLandscapeLeft</string>
+              <string>UIInterfaceOrientationLandscapeRight</string>
+            </array>
+            <key>UISupportedInterfaceOrientations~ipad</key><array>
+              <string>UIInterfaceOrientationPortrait</string>
+              <string>UIInterfaceOrientationPortraitUpsideDown</string>
+              <string>UIInterfaceOrientationLandscapeLeft</string>
+              <string>UIInterfaceOrientationLandscapeRight</string>
+            </array>
+            <key>UIFileSharingEnabled</key><true/>
+            <key>LSSupportsOpeningDocumentsInPlace</key><true/>
+          </dict></plist>
+          PLIST
+          /usr/libexec/PlistBuddy -c "Merge dist/icon-info.plist" "$app/Info.plist"
+          plutil -lint "$app/Info.plist"
+          codesign --force --sign - --timestamp=none "$app"
+          codesign --verify --strict "$app"
+          (cd dist && zip -qry "../VK-Fast-$version-ios.ipa" Payload)
+          ls -l "VK-Fast-$version-ios.ipa"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios
+          path: VK-Fast-*-ios.ipa
+          if-no-files-found: error
+          retention-days: 14
