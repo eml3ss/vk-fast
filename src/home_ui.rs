@@ -1,7 +1,6 @@
 //! The home page renders data supplied by the application and returns intents.
 //! It never invents VK collections or starts authentication or playback itself.
 use eframe::egui::{self, Align, Color32, Layout, Response, RichText, Sense, Stroke};
-use std::collections::{HashMap, HashSet};
 
 use crate::{
     carousel::carousel,
@@ -52,7 +51,6 @@ pub enum Action {
     OpenLibrary,
     OpenRecent,
     PlayMix,
-    PlayRecent,
     PlayTrack((i64, i64)),
     OpenCollection(String),
     PlayCollection(String),
@@ -113,41 +111,6 @@ pub fn show(
                             .selectable(false),
                     );
                 });
-        }
-
-        if !view.recent.is_empty() {
-            ui.add_space(SECTION_GAP);
-            if section_heading(
-                ui,
-                view.language.text("Недавно слушали", "Recently played"),
-                Some((Icon::Play, view.language.text("Слушать", "Play"))),
-                true,
-            ) {
-                action = Some(Action::PlayRecent);
-            }
-            ui.add_space(SECTION_GAP);
-            // Two full rows of at most four: RECENT_CARDS in all.
-            let columns = ((ui.available_width() + 16.0) / 216.0)
-                .floor()
-                .clamp(1.0, (RECENT_CARDS / 2) as f32) as usize;
-            let width = cell_width(ui.available_width(), columns);
-            let recent = recent_preview(view.recent, columns * 2);
-            for (row, tracks) in recent.chunks(columns).enumerate() {
-                if row > 0 {
-                    ui.add_space(4.0);
-                }
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 16.0;
-                    for (column, track) in tracks.iter().enumerate() {
-                        ui.push_id(("home-recent", row, column, track.key()), |ui| {
-                            let state = track_state(&view, track.key(), "recent");
-                            if recent_card(ui, covers, track, width, state).clicked() {
-                                action = Some(Action::PlayTrack(track.key()));
-                            }
-                        });
-                    }
-                });
-            }
         }
 
         ui.add_space(SECTION_GAP);
@@ -1484,65 +1447,6 @@ pub(crate) fn track_cover_state(
     }
 }
 
-fn recent_card(
-    ui: &mut egui::Ui,
-    covers: &mut CoverCache,
-    track: &Track,
-    width: f32,
-    state: PlayState,
-) -> Response {
-    let (rect, response) = card(ui, egui::vec2(width, 72.0), &track.title);
-    if state != PlayState::Idle {
-        ui.painter().rect_stroke(
-            rect,
-            12.0,
-            Stroke::new(1.0, theme::accent()),
-            egui::StrokeKind::Inside,
-        );
-    }
-    let art = egui::Rect::from_min_size(rect.min + egui::vec2(12.0, 12.0), egui::vec2(48.0, 48.0));
-    image(
-        ui,
-        covers,
-        art,
-        crate::cover_lookup::cover(track).as_deref(),
-        0,
-    );
-    track_cover_state(
-        ui.painter(),
-        response.id.with("play-pause"),
-        art,
-        state,
-        response.hovered(),
-    );
-    let badge = theme::explicit_badge(
-        ui.ctx(),
-        Some(track),
-        egui::TextStyle::Small.resolve(ui.style()).size,
-    );
-    let title_font = egui::FontId::new(16.0, theme::semibold());
-    let top = centred_text_top(ui, art.height(), &title_font, 3.0);
-    card_text_badged(
-        ui,
-        egui::Rect::from_min_max(
-            egui::pos2(rect.left() + 72.0, art.top() + top),
-            rect.max - egui::vec2(12.0, 0.0),
-        ),
-        theme::track_title(
-            track,
-            if state == PlayState::Idle {
-                ui.visuals().text_color()
-            } else {
-                theme::accent()
-            },
-            title_font,
-        ),
-        &track.artist,
-        badge,
-    );
-    response
-}
-
 /// A playlist VK made for the account, the way VK shows it: its picture
 /// over the whole card, the name and the subtitle at the bottom on VK Mix's
 /// shade, and, as on an artist's releases, the play button in the corner
@@ -1715,38 +1619,6 @@ fn section_heading(
     });
     clicked
 }
-
-/// Presentation-only: keep the full history intact. Only exact IDs and an
-/// acknowledged library-copy relation identify the same recording.
-fn recent_preview(recent: &[Track], limit: usize) -> Vec<&Track> {
-    type Key = (i64, i64);
-    fn root(parents: &HashMap<Key, Key>, mut key: Key) -> Key {
-        while let Some(parent) = parents.get(&key).filter(|parent| **parent != key) {
-            key = *parent;
-        }
-        key
-    }
-    let mut parents = HashMap::new();
-    for track in recent {
-        if let Some(source) = track.library_source_key {
-            let a = root(&parents, track.key());
-            let b = root(&parents, source);
-            if a != b {
-                parents.insert(a.max(b), a.min(b));
-            }
-        }
-    }
-    let mut seen = HashSet::new();
-    recent
-        .iter()
-        .filter(|track| seen.insert(root(&parents, track.key())))
-        .take(limit.min(RECENT_CARDS))
-        .collect()
-}
-
-/// At most this many recently played tracks on Home; the history itself
-/// keeps more.
-const RECENT_CARDS: usize = 8;
 
 fn empty_collections(ui: &mut egui::Ui, view: &HomeView<'_>) {
     egui::Frame::new()
@@ -2297,99 +2169,88 @@ mod tests {
             color: None,
             tracks: vec![track.clone()],
         };
-        for (friend_row, cover) in [(false, 48.0), (true, 32.0)] {
-            let context = egui::Context::default();
-            theme::install(&context);
-            let mut covers = CoverCache::new();
-            let mut output = egui::FullOutput::default();
-            for tick in 0..3 {
-                output = context.run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(600.0, 400.0),
-                        )),
-                        time: Some(f64::from(tick) * 0.1),
-                        ..Default::default()
-                    },
-                    |ui| {
-                        if friend_row {
-                            let catalog = HomeCatalog::default();
-                            let view = HomeView {
-                                language: Language::English,
-                                library: &[],
-                                library_total: None,
-                                recent: &[],
-                                playing: None,
-                                queue_origin: None,
-                                connected: true,
-                                loading: false,
-                                mix_loading: false,
-                                mix_playing: false,
-                                collections: &[],
-                                active_collection: None,
-                                pending_collection: None,
-                                catalog: &catalog,
-                                active_mix: None,
-                                active_mix_playing: false,
-                                pending_mix: None,
-                                error: None,
-                            };
-                            let mut rows = Vec::new();
-                            friend_card(ui, &mut covers, &friend, 300.0, &view, &mut rows);
-                            // Its track row goes to the app for the track menu.
-                            assert_eq!(rows.len(), 1);
-                            assert_eq!(rows[0].1.key(), track.key());
-                            assert!(rows[0].0.sense.senses_click());
-                        } else {
-                            recent_card(
-                                ui,
-                                &mut covers,
-                                &track,
-                                300.0,
-                                cover_play::PlayState::Idle,
-                            );
-                        }
-                    },
-                );
-                output.textures_delta.clear();
-            }
-            let text = |label: &str| {
-                output
-                    .shapes
-                    .iter()
-                    .find_map(|shape| match &shape.shape {
-                        egui::Shape::Text(text) if text.galley.text() == label => {
-                            Some(text.visual_bounding_rect())
-                        }
-                        _ => None,
-                    })
-                    .unwrap_or_else(|| panic!("missing {label}"))
-            };
-            let (title, artist) = (text("Centred title"), text("Centred artist"));
-            let art = output
+        let cover = 32.0;
+        let context = egui::Context::default();
+        theme::install(&context);
+        let mut covers = CoverCache::new();
+        let mut output = egui::FullOutput::default();
+        for tick in 0..3 {
+            output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600.0, 400.0),
+                    )),
+                    time: Some(f64::from(tick) * 0.1),
+                    ..Default::default()
+                },
+                |ui| {
+                    let catalog = HomeCatalog::default();
+                    let view = HomeView {
+                        language: Language::English,
+                        library: &[],
+                        library_total: None,
+                        recent: &[],
+                        playing: None,
+                        queue_origin: None,
+                        connected: true,
+                        loading: false,
+                        mix_loading: false,
+                        mix_playing: false,
+                        collections: &[],
+                        active_collection: None,
+                        pending_collection: None,
+                        catalog: &catalog,
+                        active_mix: None,
+                        active_mix_playing: false,
+                        pending_mix: None,
+                        error: None,
+                    };
+                    let mut rows = Vec::new();
+                    friend_card(ui, &mut covers, &friend, 300.0, &view, &mut rows);
+                    // Its track row goes to the app for the track menu.
+                    assert_eq!(rows.len(), 1);
+                    assert_eq!(rows[0].1.key(), track.key());
+                    assert!(rows[0].0.sense.senses_click());
+                },
+            );
+            output.textures_delta.clear();
+        }
+        let text = |label: &str| {
+            output
                 .shapes
                 .iter()
-                .filter_map(|shape| match &shape.shape {
-                    egui::Shape::Rect(rect) => Some(rect.rect),
-                    egui::Shape::Mesh(mesh) => Some(mesh.calc_bounds()),
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        Some(text.visual_bounding_rect())
+                    }
                     _ => None,
                 })
-                .find(|rect| {
-                    (rect.width() - cover).abs() < 0.6
-                        && (rect.height() - cover).abs() < 0.6
-                        && rect.right() < title.left()
-                })
-                .expect("the cover");
-            // From the title's capitals to the artists' baseline, the same
-            // space above and below inside the cover.
-            let above = title.top() - art.top();
-            let below = art.bottom() - artist.bottom();
-            assert!(
-                (above - below).abs() <= 1.0,
-                "friend row {friend_row}: above {above}, below {below}"
-            );
-        }
+                .unwrap_or_else(|| panic!("missing {label}"))
+        };
+        let (title, artist) = (text("Centred title"), text("Centred artist"));
+        let art = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) => Some(rect.rect),
+                egui::Shape::Mesh(mesh) => Some(mesh.calc_bounds()),
+                _ => None,
+            })
+            .find(|rect| {
+                (rect.width() - cover).abs() < 0.6
+                    && (rect.height() - cover).abs() < 0.6
+                    && rect.right() < title.left()
+            })
+            .expect("the cover");
+        // From the title's capitals to the artists' baseline, the same
+        // space above and below inside the cover.
+        let above = title.top() - art.top();
+        let below = art.bottom() - artist.bottom();
+        assert!(
+            (above - below).abs() <= 1.0,
+            "friend row: above {above}, below {below}"
+        );
     }
 
     #[test]
@@ -3121,161 +2982,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn recent_cards_fill_two_responsive_rows_and_keep_each_tracks_play_action() {
-        let context = egui::Context::default();
-        theme::install(&context);
-        let mut covers = CoverCache::new();
-        let template = crate::model::demo_tracks().remove(0);
-        let recent: Vec<_> = (1..=32)
-            .map(|id| Track {
-                id,
-                owner_id: 42,
-                title: format!("R{id:02}"),
-                artist: "Artist".into(),
-                ..template.clone()
-            })
-            .collect();
-        let mut tick = 0;
-        let mut frame = |width: f32, tracks: &[Track], events: Vec<egui::Event>| {
-            tick += 1;
-            let mut action = None;
-            let mut output = context.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(width, 2000.0),
-                    )),
-                    time: Some(f64::from(tick) * 0.1),
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    action = show(
-                        ui,
-                        &mut covers,
-                        HomeView {
-                            language: Language::English,
-                            library: &[],
-                            library_total: None,
-                            recent: tracks,
-                            playing: None,
-                            queue_origin: None,
-                            connected: true,
-                            loading: false,
-                            mix_loading: false,
-                            mix_playing: false,
-                            collections: &[],
-                            active_collection: None,
-                            pending_collection: None,
-                            catalog: &HomeCatalog::default(),
-                            active_mix: None,
-                            active_mix_playing: false,
-                            pending_mix: None,
-                            error: None,
-                        },
-                        &mut Vec::new(),
-                    );
-                },
-            );
-            output.textures_delta.clear();
-            (output, action)
-        };
-
-        for (width, columns) in [
-            (330.0, 1),
-            (700.0, 3),
-            (1040.0, 4),
-            (1480.0, 4),
-            (2200.0, 4),
-        ] {
-            frame(width, &recent, Vec::new());
-            frame(width, &recent, Vec::new());
-            let output = frame(width, &recent, Vec::new()).0;
-            let mut cards: Vec<_> = output
-                .shapes
-                .iter()
-                .filter_map(|shape| match &shape.shape {
-                    egui::Shape::Rect(rect) if (rect.rect.height() - 72.0).abs() < 0.1 => {
-                        Some(rect.rect)
-                    }
-                    _ => None,
-                })
-                .collect();
-            cards.sort_by(|a, b| {
-                a.top()
-                    .total_cmp(&b.top())
-                    .then(a.left().total_cmp(&b.left()))
-            });
-            assert_eq!(
-                cards.len(),
-                columns * 2,
-                "Wrong card count at width {width}"
-            );
-            let (first, second) = cards.split_at(columns);
-            assert!(
-                first
-                    .iter()
-                    .all(|card| (card.top() - first[0].top()).abs() < 0.1)
-            );
-            assert!(
-                second
-                    .iter()
-                    .all(|card| (card.top() - second[0].top()).abs() < 0.1)
-            );
-            assert!(second[0].top() > first[0].bottom());
-            for (left, right) in first.iter().zip(second) {
-                assert!((left.left() - right.left()).abs() < 0.1);
-                assert!((left.right() - right.right()).abs() < 0.1);
-                assert!(
-                    left.right() <= width + 0.1,
-                    "Card overflows width {width}: {left:?}"
-                );
-            }
-        }
-
-        frame(1040.0, &recent, Vec::new());
-        let output = frame(1040.0, &recent, Vec::new()).0;
-        let eighth = output
-            .shapes
-            .iter()
-            .find_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) if text.galley.text() == "R08" => {
-                    Some(text.visual_bounding_rect().center())
-                }
-                _ => None,
-            })
-            .expect("The eighth recent listen must fill the second row");
-        frame(1040.0, &recent, pointer(eighth, true));
-        assert_eq!(
-            frame(1040.0, &recent, pointer(eighth, false)).1,
-            Some(Action::PlayTrack((42, 8)))
-        );
-
-        // Hovering a card dims its cover under a play sign, as in the queue.
-        let dimmed = |output: &egui::FullOutput| {
-            output
-                .shapes
-                .iter()
-                .filter(|shape| {
-                    matches!(&shape.shape, egui::Shape::Rect(rect)
-                        if rect.fill == Color32::from_black_alpha(165)
-                            && (rect.rect.width() - 48.0).abs() < 0.1)
-                })
-                .count()
-        };
-        frame(1040.0, &recent, vec![egui::Event::PointerGone]);
-        let still = frame(1040.0, &recent, Vec::new()).0;
-        assert_eq!(dimmed(&still), 0);
-        frame(1040.0, &recent, vec![egui::Event::PointerMoved(eighth)]);
-        let hovered = frame(1040.0, &recent, vec![egui::Event::PointerMoved(eighth)]).0;
-        assert_eq!(dimmed(&hovered), 1, "only the hovered card dims");
-
-        let output = frame(1040.0, &recent[..3], Vec::new()).0;
-        let count = output.shapes.iter().filter(|shape| matches!(&shape.shape, egui::Shape::Rect(rect) if (rect.rect.height() - 72.0).abs() < 0.1)).count();
-        assert_eq!(count, 3, "A short history must not invent extra cards");
-    }
-
     fn enter(pressed: bool) -> Vec<egui::Event> {
         vec![egui::Event::Key {
             key: egui::Key::Enter,
@@ -3504,59 +3210,6 @@ mod tests {
 #[cfg(test)]
 mod recent_preview_tests {
     use super::*;
-
-    #[test]
-    fn preview_limits_only_home_and_retains_distinct_versions_with_matching_titles() {
-        let template = crate::model::demo_tracks().remove(0);
-        let recent: Vec<_> = (1..=32)
-            .map(|id| Track {
-                id,
-                owner_id: 42,
-                title: "Same title".into(),
-                release_key: Some((-9, 999)),
-                library_source_key: None,
-                ..template.clone()
-            })
-            .collect();
-        let preview = recent_preview(&recent, 100);
-        assert_eq!(preview.len(), 8);
-        assert_eq!(
-            preview.iter().map(|track| track.id).collect::<Vec<_>>(),
-            (1..=8).collect::<Vec<_>>()
-        );
-        assert_eq!(recent.len(), 32);
-    }
-
-    #[test]
-    fn repeated_ids_and_confirmed_library_copies_share_one_preview_card() {
-        let original = Track {
-            id: 7,
-            owner_id: -9,
-            library_source_key: None,
-            ..crate::model::demo_tracks().remove(0)
-        };
-        let owned = Track {
-            id: 8,
-            owner_id: 42,
-            library_source_key: Some(original.key()),
-            ..original.clone()
-        };
-        let older = Track {
-            library_source_key: None,
-            ..owned.clone()
-        };
-        let other = Track {
-            id: 9,
-            ..original.clone()
-        };
-        let recent = vec![older, original.clone(), original, owned, other];
-        let preview = recent_preview(&recent, 10);
-        assert_eq!(
-            preview.iter().map(|track| track.key()).collect::<Vec<_>>(),
-            vec![(42, 8), (-9, 9)]
-        );
-        assert_eq!(recent.len(), 5);
-    }
 
     #[test]
     fn playlist_card_title_and_subtitle_sit_at_the_top_in_vk_style() {

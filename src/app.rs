@@ -9996,12 +9996,6 @@ impl MusicApp {
             Some(home_ui::Action::ConfigureRecommendations) => {
                 self.open_recommendation_settings(&ctx);
             }
-            Some(home_ui::Action::PlayRecent) => {
-                self.leave_mix();
-                if !self.recent.is_empty() {
-                    self.start_queue_from(&ctx, self.recent.clone(), "recent".into());
-                }
-            }
             Some(home_ui::Action::PlayTrack(key)) => {
                 if self
                     .playing
