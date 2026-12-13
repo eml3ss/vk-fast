@@ -807,7 +807,7 @@ fn scrollbar_scope<T>(
         visuals.widgets.active.bg_fill = palette.scroll_active;
         let output = render(ui, content_style);
         // iOS: the system draws the list's indicators.
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios", test))]
         crate::ios_scroll::note(ui, &output);
         output
     })

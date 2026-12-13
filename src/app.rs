@@ -24156,6 +24156,75 @@ mod tests {
     }
 
     #[test]
+    fn a_touch_swipe_scrolls_my_music_as_on_ios() {
+        let ctx = egui::Context::default();
+        let mut app = account_ui_app(&ctx, Language::English);
+        app.session = Some(Session {
+            profile: Profile {
+                id: 42,
+                first_name: "Test".into(),
+                last_name: "User".into(),
+                avatar_url: None,
+            },
+            music: None,
+            cache_warning: false,
+        });
+        let ids: Vec<i64> = (1..=200).collect();
+        app.library.tracks = page(200, &ids).items;
+        app.library.exhausted = true;
+        let mut frame = 0;
+        let mut render = |app: &mut MusicApp, events: Vec<egui::Event>| {
+            frame += 1;
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1040.0, 720.0),
+                )),
+                time: Some(f64::from(frame) / 120.0),
+                events,
+                ..Default::default()
+            };
+            crate::ios_scroll::input(&ctx, &mut raw);
+            let mut output = ctx.run_ui(raw, |ui| app.render(ui));
+            crate::ios_scroll::sync(&ctx, false);
+            output.textures_delta.clear();
+        };
+        for _ in 0..4 {
+            render(&mut app, Vec::new());
+        }
+        let x = 600.0;
+        let start = crate::ios_scroll::offset_at(&ctx, egui::pos2(x, 500.0));
+        assert_eq!(start, Some(0.0));
+        let press = |y: f32, pressed: bool| {
+            vec![
+                egui::Event::PointerMoved(egui::pos2(x, y)),
+                egui::Event::PointerButton {
+                    pos: egui::pos2(x, y),
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ]
+        };
+        render(&mut app, press(600.0, true));
+        for step in 1..=21 {
+            let y = 600.0 - step as f32 * 15.0;
+            render(&mut app, vec![egui::Event::PointerMoved(egui::pos2(x, y))]);
+        }
+        let dragged = crate::ios_scroll::offset_at(&ctx, egui::pos2(x, 500.0)).unwrap();
+        assert!((dragged - 300.0).abs() < 2.0, "{dragged}");
+        render(&mut app, press(285.0, false));
+        for _ in 0..120 {
+            render(&mut app, Vec::new());
+        }
+        let glided = crate::ios_scroll::offset_at(&ctx, egui::pos2(x, 500.0)).unwrap();
+        assert!(glided > dragged + 300.0, "{dragged} {glided}");
+        // The swipe began on a row: no tap reached it.
+        assert!(app.playing.is_none());
+        assert!(app.selected.is_none());
+    }
+
+    #[test]
     fn clicking_track_title_or_number_starts_playback_without_text_selection() {
         for label in ["T", "1"] {
             let ctx = egui::Context::default();

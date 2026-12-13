@@ -38,7 +38,7 @@ mod home_ui;
 mod i18n;
 mod icons;
 mod image_menu;
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", test))]
 mod ios_scroll;
 #[cfg(target_os = "ios")]
 mod ios_tabs;

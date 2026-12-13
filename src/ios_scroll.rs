@@ -36,6 +36,7 @@ struct List {
     max: f32,
 }
 
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 struct Noted {
     list: List,
     inner: egui::Rect,
@@ -144,7 +145,7 @@ pub fn input(ctx: &egui::Context, raw: &mut egui::RawInput) {
         }
         let events = std::mem::take(&mut raw.events);
         for event in events {
-            if let Some(event) = scroll.touch_event(ctx, event, now) {
+            if let Some(event) = scroll.touch_event(ctx, event, now, &mut raw.events) {
                 raw.events.push(event);
             }
         }
@@ -215,12 +216,14 @@ impl Scroll {
         self.motions.last_mut()
     }
 
-    /// Handles one input event; returns it if egui should still see it.
+    /// Handles one input event; returns it if egui should still see it
+    /// (events egui gets in its place go to `out`).
     fn touch_event(
         &mut self,
         ctx: &egui::Context,
         event: egui::Event,
         now: f64,
+        out: &mut Vec<egui::Event>,
     ) -> Option<egui::Event> {
         match event {
             egui::Event::PointerButton {
@@ -245,7 +248,7 @@ impl Scroll {
                 };
                 (!caught).then_some(event)
             }
-            egui::Event::PointerMoved(pos) => self.moved(ctx, pos, now, event),
+            egui::Event::PointerMoved(pos) => self.moved(ctx, pos, now, event, out),
             egui::Event::PointerButton {
                 button: egui::PointerButton::Primary,
                 pressed: false,
@@ -277,6 +280,7 @@ impl Scroll {
         pos: egui::Pos2,
         now: f64,
         event: egui::Event,
+        out: &mut Vec<egui::Event>,
     ) -> Option<egui::Event> {
         match self.touch {
             Touch::Down { list, origin, egui } => {
@@ -300,11 +304,12 @@ impl Scroll {
                     y: pos.y,
                     samples: vec![(now, pos.y)],
                 };
-                // egui lets go of the press here, far from where it began,
-                // so it is no tap and nothing stays pressed or dragged.
+                // egui sees the finger move this far and lets go of the press
+                // there, so it is no tap and nothing stays pressed or dragged.
                 if egui {
                     ctx.request_repaint();
-                    return Some(egui::Event::PointerButton {
+                    out.push(event);
+                    out.push(egui::Event::PointerButton {
                         pos,
                         button: egui::PointerButton::Primary,
                         pressed: false,
@@ -382,6 +387,25 @@ pub fn sync(ctx: &egui::Context, page_covered: bool) {
             .map(|motion| (motion.id, motion.at.offset))
             .collect::<Vec<_>>()
     });
+    // A list still moving draws the next frame too (asked here as well:
+    // a repaint asked before the frame began may not count).
+    if !motions.is_empty() {
+        ctx.request_repaint();
+    }
+    #[cfg(target_os = "ios")]
+    indicators(ctx, noted, &motions, page_covered);
+    #[cfg(not(target_os = "ios"))]
+    let _ = (noted, motions);
+}
+
+/// The system's indicators over this frame's lists.
+#[cfg(target_os = "ios")]
+fn indicators(
+    ctx: &egui::Context,
+    noted: Vec<Noted>,
+    motions: &[(egui::Id, f32)],
+    page_covered: bool,
+) {
     let Some(window) = crate::ios_tabs::window() else {
         return;
     };
@@ -416,4 +440,176 @@ pub fn sync(ctx: &egui::Context, page_covered: bool) {
         });
     }
     eframe::scroll_indicators(&window, &lists, !crate::theme::is_light());
+}
+
+/// The scroll of the list under `pos` in the last frame, for tests.
+#[cfg(test)]
+pub fn offset_at(ctx: &egui::Context, pos: egui::Pos2) -> Option<f32> {
+    let list = SCROLL.with_borrow(|scroll| scroll.list_at(pos))?;
+    egui::scroll_area::State::load(ctx, list.id).map(|state| state.offset.y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Harness {
+        ctx: egui::Context,
+        time: f64,
+        offset: f32,
+        clicks: usize,
+    }
+
+    impl Harness {
+        fn new() -> Self {
+            let ctx = egui::Context::default();
+            Self {
+                ctx,
+                time: 0.0,
+                offset: 0.0,
+                clicks: 0,
+            }
+        }
+
+        /// One frame as on iOS: the touches go through `input` first.
+        fn frame(&mut self, events: Vec<egui::Event>) {
+            self.time += 1.0 / 120.0;
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400.0, 800.0),
+                )),
+                time: Some(self.time),
+                events,
+                ..Default::default()
+            };
+            input(&self.ctx, &mut raw);
+            let mut offset = 0.0;
+            let mut clicks = 0;
+            let mut output = self.ctx.run_ui(raw, |ui| {
+                let area = egui::ScrollArea::vertical()
+                    .id_salt("list")
+                    .auto_shrink([false, false])
+                    .scroll_source(egui::scroll_area::ScrollSource {
+                        drag: egui::scroll_area::DragScroll::Never,
+                        ..Default::default()
+                    });
+                let output = area.show(ui, |ui| {
+                    for row in 0..200 {
+                        let response =
+                            ui.add_sized([300.0, 50.0], egui::Button::new(format!("row {row}")));
+                        clicks += usize::from(response.clicked());
+                    }
+                });
+                offset = output.state.offset.y;
+                note(ui, &output);
+            });
+            output.textures_delta.clear();
+            sync(&self.ctx, false);
+            self.offset = offset;
+            self.clicks += clicks;
+        }
+
+        fn press(&mut self, y: f32) {
+            let pos = egui::pos2(150.0, y);
+            self.frame(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ]);
+        }
+
+        fn move_to(&mut self, y: f32) {
+            self.frame(vec![egui::Event::PointerMoved(egui::pos2(150.0, y))]);
+        }
+
+        fn release(&mut self, y: f32) {
+            let pos = egui::pos2(150.0, y);
+            self.frame(vec![
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::default(),
+                },
+                egui::Event::PointerGone,
+            ]);
+        }
+    }
+
+    #[test]
+    fn a_swipe_scrolls_the_list_with_the_finger_and_glides_on() {
+        let mut harness = Harness::new();
+        harness.frame(Vec::new());
+        harness.frame(Vec::new());
+        harness.press(600.0);
+        // Past the slop the list follows the finger from where it is.
+        harness.move_to(585.0);
+        let start = harness.offset;
+        for step in 1..=20 {
+            harness.move_to(585.0 - step as f32 * 15.0);
+        }
+        assert!(
+            (harness.offset - start - 300.0).abs() < 1.0,
+            "{start} {}",
+            harness.offset
+        );
+        harness.release(285.0);
+        let let_go = harness.offset;
+        for _ in 0..240 {
+            harness.frame(Vec::new());
+        }
+        assert!(
+            harness.offset > let_go + 300.0,
+            "{let_go} {}",
+            harness.offset
+        );
+        assert_eq!(harness.clicks, 0);
+    }
+
+    #[test]
+    fn a_tap_still_clicks_and_one_on_a_gliding_list_only_stops_it() {
+        let mut harness = Harness::new();
+        harness.frame(Vec::new());
+        harness.press(400.0);
+        harness.release(400.0);
+        assert_eq!(harness.clicks, 1);
+
+        harness.press(600.0);
+        for step in 0..=10 {
+            harness.move_to(585.0 - step as f32 * 30.0);
+        }
+        harness.release(285.0);
+        harness.frame(Vec::new());
+        harness.press(400.0);
+        let caught = harness.offset;
+        harness.release(400.0);
+        for _ in 0..30 {
+            harness.frame(Vec::new());
+        }
+        assert_eq!(harness.clicks, 1);
+        assert!((harness.offset - caught).abs() < 1.0);
+    }
+
+    #[test]
+    fn pulled_past_the_top_it_stretches_and_springs_back() {
+        let mut harness = Harness::new();
+        harness.frame(Vec::new());
+        harness.press(200.0);
+        for step in 1..=20 {
+            harness.move_to(200.0 + step as f32 * 15.0);
+        }
+        assert!(harness.offset == 0.0);
+        let pulled = SCROLL.with_borrow(|scroll| scroll.motions[0].at.offset);
+        assert!(pulled < -20.0 && pulled > -300.0, "{pulled}");
+        harness.release(500.0);
+        for _ in 0..120 {
+            harness.frame(Vec::new());
+        }
+        assert!(SCROLL.with_borrow(|scroll| scroll.motions.is_empty()));
+    }
 }
