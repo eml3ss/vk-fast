@@ -119,7 +119,6 @@ pub fn show(
             ui.add_space(SECTION_GAP);
             if section_heading(
                 ui,
-                Icon::Clock,
                 view.language.text("Недавно слушали", "Recently played"),
                 Some((Icon::Play, view.language.text("Слушать", "Play"))),
                 true,
@@ -154,7 +153,6 @@ pub fn show(
         ui.add_space(SECTION_GAP);
         if section_heading(
             ui,
-            Icon::Sparkles,
             view.language.text("Подборки для вас", "Made for you"),
             view.connected
                 .then(|| (Icon::Sliders, view.language.text("Настроить", "Configure"))),
@@ -246,16 +244,14 @@ fn catalog_sections(
 ) -> Option<Action> {
     let mut action = None;
     let language = view.language;
-    for (key, icon, title, tiles) in [
+    for (key, title, tiles) in [
         (
             "home-genres",
-            Icon::Genres,
             language.text("Жанры", "Genres"),
             &view.catalog.genres,
         ),
         (
             "home-moods",
-            Icon::Mood,
             language.text("Настроения и занятия", "Moods and activities"),
             &view.catalog.moods,
         ),
@@ -264,7 +260,7 @@ fn catalog_sections(
             continue;
         }
         ui.add_space(SECTION_GAP);
-        section_heading(ui, icon, title, None, true);
+        section_heading(ui, title, None, true);
         ui.add_space(SECTION_GAP);
         // Two rows filled column by column, like VK: the first tile on top,
         // the second under it, the third on top of the next column.
@@ -291,7 +287,6 @@ fn catalog_sections(
         ui.add_space(SECTION_GAP);
         section_heading(
             ui,
-            Icon::Friends,
             language.text("Слушайте друг друга", "Listen with friends"),
             None,
             true,
@@ -325,7 +320,6 @@ fn catalog_sections(
         ui.add_space(SECTION_GAP);
         section_heading(
             ui,
-            Icon::Radio,
             language.text("Микс по исполнителям", "Artist mixes"),
             None,
             true,
@@ -1691,7 +1685,6 @@ const HEADING_ACTIONS: [&str; 4] = ["Слушать", "Play", "Настроит�
 
 fn section_heading(
     ui: &mut egui::Ui,
-    icon: Icon,
     title: &str,
     action: Option<(Icon, &str)>,
     enabled: bool,
@@ -1699,7 +1692,6 @@ fn section_heading(
     let mut clicked = false;
     theme::inset_heading(ui, |ui| {
         ui.horizontal(|ui| {
-            icons::show(ui, icon, theme::muted(), 20.0);
             ui.add(
                 egui::Label::new(RichText::new(title).size(20.0).family(theme::semibold()))
                     .selectable(false),
@@ -2438,14 +2430,12 @@ mod tests {
                     |ui| {
                         section_heading(
                             ui,
-                            Icon::Clock,
                             "Recent",
                             Some((Icon::Play, language.text("Слушать", "Play"))),
                             true,
                         );
                         section_heading(
                             ui,
-                            Icon::Sparkles,
                             "Made",
                             Some((Icon::Sliders, language.text("Настроить", "Configure"))),
                             true,
