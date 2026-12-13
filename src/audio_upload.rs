@@ -60,7 +60,7 @@ pub fn valid_text(text: &str) -> bool {
 }
 
 pub fn choose(language: Language) -> Result<Option<Arc<Source>>, Error> {
-    let Some(path) = rfd::FileDialog::new()
+    let Some(path) = crate::file_dialog::FileDialog::new()
         .set_title(language.text("Выбрать трек", "Choose a track"))
         .add_filter("MP3", &["mp3"])
         .pick_file()

@@ -311,10 +311,7 @@ fn root_path() -> Option<PathBuf> {
     }
     #[cfg(not(windows))]
     {
-        let base = std::env::var_os("XDG_CACHE_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))?;
+        let base = crate::app_paths::base(crate::app_paths::Base::Cache).ok()?;
         Some(base.join("vk-fast").join("covers"))
     }
 }

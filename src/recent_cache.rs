@@ -27,17 +27,7 @@ pub(crate) fn account_state_path(folder: &str, account_id: i64) -> io::Result<Pa
     #[cfg(windows)]
     let base = crate::app_paths::state_dir()?;
     #[cfg(not(windows))]
-    let base = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-                .map(|path| path.join(".local/state"))
-        })
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "User state directory unavailable"))?
-        .join("vk-fast");
+    let base = crate::app_paths::base(crate::app_paths::Base::State)?.join("vk-fast");
     Ok(base.join(folder).join(format!("{account_id}.json")))
 }
 

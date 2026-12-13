@@ -22,7 +22,7 @@ pub enum UserDir {
 }
 
 impl UserDir {
-    #[cfg(any(not(windows), test))]
+    #[cfg(any(all(not(windows), not(target_os = "ios")), test))]
     fn xdg_key(self) -> &'static str {
         match self {
             Self::Downloads => "XDG_DOWNLOAD_DIR=",
@@ -30,6 +30,7 @@ impl UserDir {
         }
     }
 
+    #[cfg_attr(target_os = "ios", allow(dead_code))]
     fn fallback(self) -> &'static str {
         match self {
             Self::Downloads => "Downloads",
@@ -51,7 +52,17 @@ pub fn user_dir(which: UserDir) -> PathBuf {
             })
             .unwrap_or_else(|| PathBuf::from(which.fallback()))
     }
-    #[cfg(not(windows))]
+    // An iOS application may write only inside its container; its
+    // `Documents` is the folder the Files app can show.
+    #[cfg(target_os = "ios")]
+    {
+        let _ = which;
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .map_or_else(|| PathBuf::from("Documents"), |home| home.join("Documents"))
+    }
+    #[cfg(all(not(windows), not(target_os = "ios")))]
     {
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
@@ -71,7 +82,7 @@ pub fn user_dir(which: UserDir) -> PathBuf {
 
 /// `which` from a `user-dirs.dirs` file: `"$HOME/…"` or an absolute path; a
 /// bare `$HOME` means no folder of its own.
-#[cfg(any(not(windows), test))]
+#[cfg(any(all(not(windows), not(target_os = "ios")), test))]
 fn xdg_user_dir(text: &str, which: UserDir, home: &Path) -> Option<PathBuf> {
     let value = text
         .lines()

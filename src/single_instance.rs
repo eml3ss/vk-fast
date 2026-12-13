@@ -1,5 +1,7 @@
 //! A user-local activation channel, acquired before any application state opens.
 //! The guard survives native-window recreation; activation survives UI startup.
+// iOS has no second launch, so the transport and message parsing are unused.
+#![cfg_attr(target_os = "ios", allow(dead_code, unused_imports))]
 use std::{
     collections::VecDeque,
     io,
@@ -261,7 +263,31 @@ fn primary(
     }))
 }
 
-#[cfg(unix)]
+/// iOS runs one copy of an application and starts it itself: there is no
+/// second launch to hand over to, and the sandbox has no shared folder for a
+/// socket. The guard only keeps the activation channel the app reads.
+#[cfg(target_os = "ios")]
+mod platform {
+    use super::*;
+
+    pub type Address = ();
+
+    pub struct Control;
+
+    impl Control {
+        pub fn wake(&self) {}
+    }
+
+    pub fn default_address() -> io::Result<Address> {
+        Ok(())
+    }
+
+    pub fn acquire(_: &Address, _: &impl Fn(u32), _: &[u8]) -> io::Result<Acquisition> {
+        primary(Control, |_, _| {})
+    }
+}
+
+#[cfg(all(unix, not(target_os = "ios")))]
 mod platform {
     use super::*;
     use std::{

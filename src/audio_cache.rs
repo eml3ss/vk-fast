@@ -299,18 +299,7 @@ pub(crate) fn root_path() -> io::Result<PathBuf> {
     }
     #[cfg(not(windows))]
     {
-        let base = std::env::var_os("XDG_CACHE_HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .map(PathBuf::from)
-                    .filter(|p| p.is_absolute())
-                    .map(|p| p.join(".cache"))
-            })
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::NotFound, "User cache directory unavailable")
-            })?;
+        let base = crate::app_paths::base(crate::app_paths::Base::Cache)?;
         fs::create_dir_all(&base)?;
         private_dir(&base.join("vk-fast"), true)?;
         Ok(base.join("vk-fast/audio"))

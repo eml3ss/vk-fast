@@ -24,7 +24,6 @@ html-escape = "0.2"
 encoding_rs = "0.8"
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
-rfd = "0.17.2"
 souvlaki = { version = "0.9.3", default-features = false, features = ["use_zbus"] }
 raw-window-handle = "0.6.2"
 symphonia = { version = "0.6.1", default-features = false, features = ["mpa", "aac", "isomp4", "pcm", "wav", "ogg", "vorbis", "flac", "alac", "all-meta", "opt-simd"] }
@@ -58,9 +57,15 @@ embed-resource = "3.0.12"
 # through glutin, so it draws with wgpu (Metal) instead.
 [target.'cfg(not(target_os = "ios"))'.dependencies]
 eframe = { version = "0.36.2", default-features = false, features = ["glow", "wayland", "x11"] }
+# System file dialogs (src/file_dialog.rs); rfd has no iOS backend.
+rfd = "0.17.2"
 
 [target.'cfg(target_os = "ios")'.dependencies]
 eframe = { version = "0.36.2", default-features = false, features = ["wgpu"] }
+# Core Audio output, the same stream code as on macOS and Windows.
+cpal = { version = "0.18.2", default-features = false }
+# iOS has only the data protection keychain.
+apple-native-keyring-store = { version = "1.0.3", default-features = false, features = ["protected"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = { version = "0.3.7", default-features = false, features = ["async-io", "blocking"] }

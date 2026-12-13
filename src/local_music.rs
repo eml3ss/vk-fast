@@ -178,15 +178,8 @@ fn cache_base() -> Option<PathBuf> {
     #[cfg(windows)]
     let base = crate::app_paths::cache_dir().ok();
     #[cfg(not(windows))]
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-                .map(|path| path.join(".cache"))
-        })
+    let base = crate::app_paths::base(crate::app_paths::Base::Cache)
+        .ok()
         .map(|path| path.join("vk-fast"));
     base
 }

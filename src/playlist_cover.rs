@@ -43,7 +43,7 @@ impl CoverError {
 /// This blocking picker is called only by an explicit Change cover action, on
 /// the application's worker. Choosing a file performs no upload or network I/O.
 pub fn choose(language: Language) -> Result<Option<ChosenCover>, CoverError> {
-    let Some(path) = rfd::FileDialog::new()
+    let Some(path) = crate::file_dialog::FileDialog::new()
         .set_title(language.text("Выбрать обложку плейлиста", "Choose playlist cover"))
         .add_filter(
             language.text("Изображения", "Images"),

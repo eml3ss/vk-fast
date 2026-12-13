@@ -157,12 +157,17 @@ impl SystemSecrets {
         #[cfg(target_os = "macos")]
         let store: std::sync::Arc<keyring_core::CredentialStore> =
             apple_native_keyring_store::keychain::Store::new().map_err(io::Error::other)?;
-        #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+        // iOS has only the data protection keychain, which needs no
+        // provisioning profile there.
+        #[cfg(target_os = "ios")]
+        let store: std::sync::Arc<keyring_core::CredentialStore> =
+            apple_native_keyring_store::protected::Store::new().map_err(io::Error::other)?;
+        #[cfg(any(target_os = "linux", windows, target_os = "macos", target_os = "ios"))]
         {
             keyring_core::Entry::new_in_store(&store, self.service, KEY_USER)
                 .map_err(io::Error::other)
         }
-        #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+        #[cfg(not(any(target_os = "linux", windows, target_os = "macos", target_os = "ios")))]
         {
             let _ = self.service;
             Err(io::Error::new(
@@ -384,21 +389,7 @@ fn session_path() -> io::Result<PathBuf> {
     }
     #[cfg(not(windows))]
     {
-        let state = std::env::var_os("XDG_STATE_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .map(PathBuf::from)
-                    .filter(|path| path.is_absolute())
-                    .map(|home| home.join(".local/state"))
-            })
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "User state directory is unavailable",
-                )
-            })?;
+        let state = crate::app_paths::base(crate::app_paths::Base::State)?;
         Ok(state.join("vk-fast/music-session.json"))
     }
 }

@@ -508,7 +508,10 @@ fn run_background<A: ResidentApp>(mut app: A) -> Option<A> {
         wake.wait();
         let _ = ctx.run_logic(&input, |ctx| app.background_logic(ctx));
         if app.background_quit_requested() {
+            #[cfg(not(target_os = "ios"))]
             app.on_exit(None);
+            #[cfg(target_os = "ios")]
+            app.on_exit();
             return None;
         }
         if !app.background_window_hidden() {

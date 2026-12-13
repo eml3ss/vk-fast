@@ -652,22 +652,7 @@ fn path() -> std::io::Result<PathBuf> {
     #[cfg(windows)]
     let base = crate::app_paths::cache_dir()?;
     #[cfg(not(windows))]
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-                .map(|path| path.join(".cache"))
-        })
-        .ok_or_else(|| {
-            std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                "User cache directory unavailable",
-            )
-        })?
-        .join("vk-fast");
+    let base = crate::app_paths::base(crate::app_paths::Base::Cache)?.join("vk-fast");
     Ok(base.join("cover-lookup").join("covers.json"))
 }
 

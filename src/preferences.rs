@@ -634,21 +634,7 @@ fn legacy_preferences_path() -> io::Result<PathBuf> {
     }
     #[cfg(not(windows))]
     {
-        let state = std::env::var_os("XDG_STATE_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .map(PathBuf::from)
-                    .filter(|path| path.is_absolute())
-                    .map(|home| home.join(".local/state"))
-            })
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "User state directory is unavailable",
-                )
-            })?;
+        let state = crate::app_paths::base(crate::app_paths::Base::State)?;
         Ok(state.join("vk-fast/preferences.json"))
     }
 }
@@ -800,6 +786,7 @@ fn load_json_at(path: &Path) -> io::Result<Option<serde_json::Value>> {
     Ok(Some(preferences))
 }
 
+#[cfg_attr(target_os = "ios", allow(dead_code))]
 fn load_preferences_at(path: &Path) -> io::Result<Option<Preferences>> {
     load_json_at(path)?
         .map(|json| serde_json::from_value(json).map_err(|_| invalid()))
@@ -1693,6 +1680,8 @@ pub fn save_update_channel(channel: UpdateChannel) -> io::Result<()> {
     })
 }
 
+/// iOS cannot hand links to another browser.
+#[cfg_attr(target_os = "ios", allow(dead_code))]
 pub fn load_link_browser() -> Option<String> {
     if cfg!(test) {
         return None;
@@ -1704,6 +1693,7 @@ pub fn load_link_browser() -> Option<String> {
         .filter(|id| crate::link_router::valid_handler(id))
 }
 
+#[cfg_attr(target_os = "ios", allow(dead_code))]
 pub fn save_link_browser(id: &str) -> io::Result<()> {
     if !crate::link_router::valid_handler(id) {
         return Err(invalid());

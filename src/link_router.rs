@@ -159,6 +159,8 @@ pub enum RouterError {
     /// No other browser is known to receive the remaining links.
     NoBrowser,
     /// The executable's path cannot be written into a link handler entry.
+    /// iOS does not register link handlers this way.
+    #[cfg_attr(target_os = "ios", allow(dead_code))]
     UnsupportedPath,
     System,
 }

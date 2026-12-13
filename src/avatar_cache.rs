@@ -361,16 +361,7 @@ fn root_path() -> io::Result<PathBuf> {
     }
     #[cfg(not(windows))]
     {
-        let base = std::env::var_os("XDG_CACHE_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .map(PathBuf::from)
-                    .filter(|path| path.is_absolute())
-                    .map(|path| path.join(".cache"))
-            })
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Avatar cache unavailable"))?;
+        let base = crate::app_paths::base(crate::app_paths::Base::Cache)?;
         fs::create_dir_all(&base)?;
         Ok(base.join("vk-fast/avatars"))
     }

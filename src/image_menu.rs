@@ -183,7 +183,7 @@ fn png(picture: &ColorImage) -> Option<Vec<u8>> {
 
 fn save_as(bytes: &[u8], title: &str, language: Language) -> Reply {
     let extension = crate::cover_art::image_extension(bytes).unwrap_or("jpg");
-    let Some(path) = rfd::FileDialog::new()
+    let Some(path) = crate::file_dialog::FileDialog::new()
         .set_title(language.text("Сохранить изображение", "Save image"))
         .set_file_name(file_name(title, extension))
         .add_filter(language.text("Изображение", "Image"), &[extension])

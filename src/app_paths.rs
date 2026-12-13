@@ -192,19 +192,22 @@ pub fn config_dir() -> io::Result<PathBuf> {
 
 #[cfg(not(windows))]
 pub fn config_dir() -> io::Result<PathBuf> {
-    xdg_config_dir(
-        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
-        std::env::var_os("HOME").map(PathBuf::from),
-    )
+    #[cfg(target_os = "ios")]
+    {
+        Ok(base(Base::Config)?.join("vk-fast"))
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        xdg_config_dir(
+            std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
+            std::env::var_os("HOME").map(PathBuf::from),
+        )
+    }
 }
 
-#[cfg(any(not(windows), test))]
+#[cfg(any(all(not(windows), not(target_os = "ios")), test))]
 fn xdg_config_dir(xdg: Option<PathBuf>, home: Option<PathBuf>) -> io::Result<PathBuf> {
-    xdg.filter(|path| path.is_absolute())
-        .or_else(|| {
-            home.filter(|path| path.is_absolute())
-                .map(|path| path.join(".config"))
-        })
+    xdg_base(xdg, home, ".config")
         .map(|path| path.join("vk-fast"))
         .ok_or_else(|| {
             io::Error::new(
@@ -212,6 +215,53 @@ fn xdg_config_dir(xdg: Option<PathBuf>, home: Option<PathBuf>) -> io::Result<Pat
                 "User config directory is unavailable",
             )
         })
+}
+
+/// An absolute XDG folder, else the same folder under an absolute home.
+#[cfg(any(all(not(windows), not(target_os = "ios")), test))]
+fn xdg_base(xdg: Option<PathBuf>, home: Option<PathBuf>, folder: &str) -> Option<PathBuf> {
+    xdg.filter(|path| path.is_absolute()).or_else(|| {
+        home.filter(|path| path.is_absolute())
+            .map(|path| path.join(folder))
+    })
+}
+
+/// Which of the user's data folders holds the application's `vk-fast`
+/// folder.
+#[cfg(not(windows))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Base {
+    Config,
+    State,
+    Cache,
+}
+
+/// The folder the application's own `vk-fast` folder sits in. On Linux and
+/// macOS an absolute `XDG_CONFIG_HOME`, `XDG_STATE_HOME` or `XDG_CACHE_HOME`,
+/// else `~/.config`, `~/.local/state` or `~/.cache`. iOS lets an application
+/// write only inside its container (`HOME`): settings and state go to
+/// `Library/Application Support` (one folder, as on Windows), caches to
+/// `Library/Caches`, which the system may clear.
+#[cfg(not(windows))]
+pub fn base(kind: Base) -> io::Result<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    #[cfg(target_os = "ios")]
+    let path = home.filter(|path| path.is_absolute()).map(|home| {
+        home.join(match kind {
+            Base::Config | Base::State => "Library/Application Support",
+            Base::Cache => "Library/Caches",
+        })
+    });
+    #[cfg(not(target_os = "ios"))]
+    let path = {
+        let (variable, folder) = match kind {
+            Base::Config => ("XDG_CONFIG_HOME", ".config"),
+            Base::State => ("XDG_STATE_HOME", ".local/state"),
+            Base::Cache => ("XDG_CACHE_HOME", ".cache"),
+        };
+        xdg_base(std::env::var_os(variable).map(PathBuf::from), home, folder)
+    };
+    path.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "User data directory unavailable"))
 }
 
 #[cfg(windows)]

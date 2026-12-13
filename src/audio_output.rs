@@ -38,24 +38,30 @@ pub fn open(
     {
         linux::open(render, on_error)
     }
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "ios"))]
     {
         windows::open(render, on_error)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "ios"
+    )))]
     {
         let _ = (render, on_error);
         Err(())
     }
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos", test))]
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "ios", test))]
 mod windows_channels;
-#[cfg(any(target_os = "windows", target_os = "macos", test))]
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "ios", test))]
 mod windows_status;
 
-/// CPAL output: WASAPI on Windows, Core Audio on macOS (same stream code).
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+/// CPAL output: WASAPI on Windows, Core Audio on macOS and iOS (same stream
+/// code).
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "ios"))]
 mod windows {
     use std::{
         sync::mpsc::{self, SyncSender},
@@ -78,11 +84,11 @@ mod windows {
     const ROUTE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
     #[cfg(target_os = "windows")]
     const LOG: &str = "wasapi";
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     const LOG: &str = "coreaudio";
     #[cfg(target_os = "windows")]
     const HOST: cpal::HostId = cpal::HostId::Wasapi;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     const HOST: cpal::HostId = cpal::HostId::CoreAudio;
 
     fn failure(stage: &str, error: cpal::Error) {

@@ -27,7 +27,7 @@ mod platform;
 
 // The Dock sends neither a window toggle nor a quit (its "Quit" is AppKit's).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg_attr(any(target_os = "macos", target_os = "ios"), allow(dead_code))]
 pub enum Command {
     Show,
     ToggleWindow,
@@ -52,7 +52,9 @@ const URGENT_QUIT: u8 = 2;
 const URGENT_UNAVAILABLE: u8 = 4;
 const URGENT_TOGGLE_WINDOW: u8 = 8;
 
+// iOS has no tray: nothing relays tray commands there.
 #[derive(Clone)]
+#[cfg_attr(target_os = "ios", allow(dead_code))]
 struct Relay {
     sender: SyncSender<Command>,
     urgent: Arc<AtomicU8>,
@@ -60,6 +62,7 @@ struct Relay {
 }
 
 impl Relay {
+    #[cfg_attr(target_os = "ios", allow(dead_code))]
     fn emit(&self, command: Command) {
         match command {
             // Exit and restoring access must never be lost behind a burst of
@@ -85,7 +88,7 @@ impl Relay {
     }
 }
 
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg_attr(any(target_os = "macos", target_os = "ios"), allow(dead_code))]
 struct Labels {
     show: &'static str,
     playback: &'static str,
@@ -94,6 +97,7 @@ struct Labels {
     quit: &'static str,
 }
 
+#[cfg_attr(target_os = "ios", allow(dead_code))]
 fn labels(language: Language, playing: bool) -> Labels {
     Labels {
         show: language.text("Открыть VK Fast", "Open VK Fast"),

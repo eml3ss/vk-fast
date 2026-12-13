@@ -798,7 +798,7 @@ impl MusicApp {
         if let Ok(worker) = thread::Builder::new()
             .name("vk-local-folder".into())
             .spawn(move || {
-                let picked = rfd::FileDialog::new()
+                let picked = crate::file_dialog::FileDialog::new()
                     .set_title(title)
                     .set_directory(start)
                     .pick_folder();

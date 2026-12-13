@@ -276,16 +276,8 @@ fn path() -> Result<PathBuf, Error> {
     }
     #[cfg(not(windows))]
     {
-        let base = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .map(PathBuf::from)
-                    .filter(|p| p.is_absolute())
-                    .map(|p| p.join(".config"))
-            })
-            .ok_or(Error::Storage)?;
+        let base =
+            crate::app_paths::base(crate::app_paths::Base::Config).map_err(|_| Error::Storage)?;
         Ok(base.join("vk-fast/musixmatch.json"))
     }
 }

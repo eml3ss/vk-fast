@@ -102,18 +102,7 @@ fn state_path(account_id: i64) -> io::Result<PathBuf> {
         if account_id <= 0 {
             return Err(invalid());
         }
-        let base = std::env::var_os("XDG_STATE_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .map(PathBuf::from)
-                    .filter(|path| path.is_absolute())
-                    .map(|path| path.join(".local/state"))
-            })
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::NotFound, "User state directory unavailable")
-            })?;
+        let base = crate::app_paths::base(crate::app_paths::Base::State)?;
         Ok(base
             .join("vk-fast/resume")
             .join(format!("{account_id}.json")))

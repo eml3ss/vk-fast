@@ -32,6 +32,7 @@ mod discord_rpc;
 mod downloads;
 mod equalizer;
 mod equalizer_ui;
+mod file_dialog;
 mod flatpak;
 mod home_ui;
 mod i18n;

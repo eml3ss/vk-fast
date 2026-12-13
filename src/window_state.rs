@@ -76,21 +76,7 @@ fn file_path() -> io::Result<PathBuf> {
     }
     #[cfg(not(windows))]
     {
-        let base = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .map(PathBuf::from)
-                    .filter(|path| path.is_absolute())
-                    .map(|path| path.join(".config"))
-            })
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "Configuration directory unavailable",
-                )
-            })?;
+        let base = crate::app_paths::base(crate::app_paths::Base::Config)?;
         Ok(base.join("vk-fast/window.json"))
     }
 }
