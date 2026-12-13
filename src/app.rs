@@ -34,6 +34,9 @@ mod download_app;
 #[cfg(target_os = "ios")]
 #[path = "ios_app.rs"]
 mod ios_app;
+#[cfg(target_os = "ios")]
+#[path = "ios_player.rs"]
+mod ios_player;
 #[path = "library_app.rs"]
 mod library_app;
 #[cfg(test)]
@@ -15313,17 +15316,9 @@ impl MusicApp {
                 .response
                 .rect
         };
-        // iOS: room under the player for the native tab bar, which the
-        // system draws over the window.
-        #[cfg(target_os = "ios")]
-        if !lyrics_fullscreen && crate::ios_tabs::covered() > 0.0 {
-            egui::Panel::bottom("ios-tab-bar")
-                .resizable(false)
-                .exact_size(crate::ios_tabs::covered())
-                .show_separator_line(false)
-                .frame(Frame::new().fill(theme::panel()))
-                .show(ui, |_| {});
-        }
+        // iOS: the native mini player and tab bar float over the page, which
+        // runs on under them; this player shows only under fullscreen lyrics.
+        let show_player = show_player && (!cfg!(target_os = "ios") || lyrics_fullscreen);
         let player = match (show_player, dark_bar) {
             (false, _) => None,
             (true, true) => Some(crate::palette::dark_scene(|| player(ui))),
@@ -15668,6 +15663,7 @@ impl eframe::App for MusicApp {
         #[cfg(target_os = "ios")]
         {
             self.sync_ios_tabs(ui.ctx(), frame);
+            self.sync_ios_player(ui.ctx(), frame);
             self.render_in_safe_area(ui);
         }
         #[cfg(not(target_os = "ios"))]

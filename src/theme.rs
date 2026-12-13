@@ -957,14 +957,40 @@ pub fn scroll_area<R>(
     contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> egui::scroll_area::ScrollAreaOutput<R> {
     scrollbar_scope(ui, |ui, content_style| {
+        let room = end_room(ui);
         area.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
             .show(ui, |ui| {
                 ui.set_style(content_style);
                 let inner = contents(ui);
+                leave_end_room(ui, room);
                 after_contents(ui, None);
                 inner
             })
     })
+}
+
+/// iOS: the room a list reaching the window's bottom leaves after its end,
+/// so its last rows scroll up from under the mini player and the tab bar
+/// floating there. 0 elsewhere and for lists ending higher (or inside
+/// another list, as the carousels).
+fn end_room(ui: &egui::Ui) -> f32 {
+    #[cfg(target_os = "ios")]
+    {
+        let bottom = ui.available_rect_before_wrap().bottom();
+        let window = ui.ctx().content_rect().bottom();
+        if (bottom - window).abs() <= 1.0 {
+            return crate::ios_tabs::covered();
+        }
+    }
+    let _ = ui;
+    0.0
+}
+
+fn leave_end_room(ui: &mut egui::Ui, room: f32) {
+    if room > 0.0 {
+        let height = ui.min_rect().height();
+        ui.set_min_height(height + room);
+    }
 }
 
 pub fn scroll_rows<R>(
@@ -974,6 +1000,12 @@ pub fn scroll_rows<R>(
     rows: usize,
     contents: impl FnOnce(&mut egui::Ui, std::ops::Range<usize>) -> R,
 ) -> egui::scroll_area::ScrollAreaOutput<R> {
+    // The rows' own layout, which leaves room after the end.
+    if end_room(ui) > 0.0 {
+        return scroll_rows_led(ui, area, 0.0, row_height, rows, |ui, range, _| {
+            contents(ui, range)
+        });
+    }
     scrollbar_scope(ui, |ui, content_style| {
         area.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
             .show_rows(ui, row_height, rows, |ui, range| {
@@ -1002,6 +1034,7 @@ pub fn scroll_rows_led<R>(
     contents: impl FnOnce(&mut egui::Ui, std::ops::Range<usize>, Option<egui::Rect>) -> R,
 ) -> egui::scroll_area::ScrollAreaOutput<R> {
     scrollbar_scope(ui, |ui, content_style| {
+        let room = end_room(ui);
         area.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
             .show_viewport(ui, |ui, viewport| {
                 ui.set_style(content_style);
@@ -1010,7 +1043,7 @@ pub fn scroll_rows_led<R>(
                 let spacing = ui.spacing().item_spacing.y;
                 let stride = row_height + spacing;
                 let start = if lead > 0.0 { lead + spacing } else { 0.0 };
-                ui.set_height((start + stride * rows as f32 - spacing).max(0.0));
+                ui.set_height((start + stride * rows as f32 - spacing).max(0.0) + room);
                 let top = ui.max_rect().top();
                 let x = ui.max_rect().x_range();
                 let lead_rect = (lead > 0.0 && viewport.min.y < lead)
@@ -1048,10 +1081,12 @@ pub fn scroll_viewport<R>(
     contents: impl FnOnce(&mut egui::Ui, egui::Rect) -> R,
 ) -> egui::scroll_area::ScrollAreaOutput<R> {
     scrollbar_scope(ui, |ui, content_style| {
+        let room = end_room(ui);
         area.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
             .show_viewport(ui, |ui, viewport| {
                 ui.set_style(content_style);
                 let inner = contents(ui, viewport);
+                leave_end_room(ui, room);
                 after_contents(ui, None);
                 inner
             })

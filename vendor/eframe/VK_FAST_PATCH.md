@@ -188,3 +188,13 @@ cargo test --manifest-path vendor/eframe/Cargo.toml --target-dir target \
 - macOS: an app started from its `.app` bundle keeps the bundle's icon in the
   Dock (`set_title_and_icon_mac`); the window icon is not applied over it, so
   macOS shapes the icon like every other app icon.
+
+## iOS mini player
+
+`native/ios.rs` adds `show_mini_player`: a capsule of glass (`UIGlassEffect`
+on iOS 26, a system blur before) above the tab bar with the cover, title,
+artists, Play/Pause and Next, all UIKit views, so the app's content shows
+through it. Taps reach the app through a callback; the views change only
+when what they show differs. Unsafe code is limited to the window's
+`UIView` pointer, the action target class and setters `objc2-ui-kit`
+marks unsafe, each with a `SAFETY` comment.

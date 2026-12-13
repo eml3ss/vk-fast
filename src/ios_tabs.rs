@@ -82,9 +82,15 @@ pub fn sync(
     TAPPED.take().and_then(|index| TABS.get(index).copied())
 }
 
-/// The height the bar takes from the bottom of the window, in egui points.
+/// The height the bar (and the mini player over it) takes from the bottom
+/// of the window, in egui points: the room lists leave at their end.
 pub fn covered() -> f32 {
     COVERED.get()
+}
+
+/// The mini player's own, taller cover over the bar's (`ios_player`).
+pub fn set_covered(points: f32) {
+    COVERED.set(points);
 }
 
 /// The window's safe area insets in egui points (status bar, Dynamic Island,
