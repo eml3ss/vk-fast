@@ -244,6 +244,9 @@ pub use web::{WebLogger, WebRunner};
 #[cfg(any(feature = "glow", feature = "wgpu_no_default_features"))]
 mod native;
 
+#[cfg(target_os = "ios")]
+pub use native::ios::use_playback_audio_session;
+
 #[cfg(target_os = "macos")]
 pub use native::macos::WindowChromeMetrics;
 

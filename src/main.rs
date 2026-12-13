@@ -346,6 +346,16 @@ fn main() -> eframe::Result {
         eprintln!("Could not enable VK Fast diagnostic logging.");
     }
     themes::initialize();
+    // iOS: keep playing with the silent switch on and in the background.
+    #[cfg(target_os = "ios")]
+    diagnostics::event(
+        "audio",
+        if eframe::use_playback_audio_session().is_ok() {
+            "ios session: playback"
+        } else {
+            "ios session: playback refused"
+        },
+    );
     let language = language_override.unwrap_or_else(|| prefs.language());
     let demo = args.iter().any(|arg| arg == "--demo");
     let qr_sign_in = args

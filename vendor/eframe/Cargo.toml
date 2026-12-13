@@ -225,6 +225,24 @@ features = [
 ]
 default-features = false
 
+[target.'cfg(target_os = "ios")'.dependencies.objc2-avf-audio]
+version = "0.3.2"
+features = [
+    "std",
+    "AVAudioSession",
+    "AVAudioSessionTypes",
+]
+default-features = false
+
+[target.'cfg(target_os = "ios")'.dependencies.objc2-foundation]
+version = "0.3.2"
+features = [
+    "std",
+    "NSError",
+    "NSString",
+]
+default-features = false
+
 [target.'cfg(any(target_os = "windows"))'.dependencies.windows-sys]
 version = "0.61.2"
 features = [

@@ -15,6 +15,8 @@ pub(crate) mod windows_metrics;
 #[cfg(any(target_os = "windows", test))]
 mod windows_startup;
 
+#[cfg(target_os = "ios")]
+pub(crate) mod ios;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
 #[cfg(target_os = "macos")]
