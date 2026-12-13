@@ -172,7 +172,7 @@ impl Query {
                 "эквалайзер эквалайзера эквалайзер полосы частоты басы бас низкие высокие средние пресет пресеты звук тембр усиление дб гц equalizer eq bands frequencies bass treble mid preset presets sound tone boost gain db hz"
             }
             Setting::Animations => {
-                "анимации анимация плавность плавно скорость длительность отключить выключить перелёт обложка тема кнопка воспроизведения пауза выделение строки текста плеер полноэкранный микс animations animation motion smooth speed length duration disable turn off flight cover theme play pause button selection lyrics lines player fullscreen mix"
+                "анимации анимация плавность плавно скорость длительность отключить выключить перелёт обложка тема кнопка воспроизведения пауза выделение строки текста плеер скрытие полноэкранный микс animations animation motion smooth speed length duration disable turn off flight cover theme play pause button selection lyrics lines player hiding fullscreen mix"
             }
             Setting::MinimizeToTray => {
                 "общие системный трей сворачивать свернуть при закрытии закрытие фон значок general minimize minimise to system tray when close closing background icon"

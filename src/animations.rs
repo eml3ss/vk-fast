@@ -112,9 +112,10 @@ impl Kind {
             Self::Like => language.text("Добавление в «Мою музыку»", "Adding to My music"),
             Self::QueueAdd => language.text("Добавление в очередь", "Adding to the queue"),
             Self::FullscreenLyrics => language.text("Полноэкранный текст", "Fullscreen lyrics"),
-            Self::FullscreenPlayer => {
-                language.text("Плеер в полноэкранном режиме", "Fullscreen player bar")
-            }
+            Self::FullscreenPlayer => language.text(
+                "Скрытие плеера в полноэкранном режиме",
+                "Hiding the player in fullscreen",
+            ),
             Self::AlbumCover => language.text("Переход к альбому", "Opening an album"),
             Self::Selection => language.text("Переключение пунктов меню", "Switching menu items"),
             Self::MixCard => language.text("Карточка VK Микса", "VK Mix card"),
