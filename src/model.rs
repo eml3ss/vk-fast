@@ -664,7 +664,8 @@ impl Track {
 
     /// Fills what this copy lacks from `known`, an earlier copy of the same
     /// recording: a bare row (a link, a resolve started before metadata
-    /// came) must not drop the album, cover or artists already fetched.
+    /// came) must not drop the album, its fetched cover or artists already
+    /// known.
     pub fn keep_known_metadata(&mut self, known: &Track) {
         if known.key() != self.key() {
             return;
@@ -674,7 +675,7 @@ impl Track {
         }
         match (&mut self.album, &known.album) {
             (None, Some(album)) => self.album = Some(album.clone()),
-            (Some(album), Some(old)) if album.cover_url.is_none() && album.id == old.id => {
+            (Some(album), Some(old)) if old.cover_url.is_some() && album.id == old.id => {
                 album.cover_url.clone_from(&old.cover_url);
             }
             _ => {}
@@ -841,7 +842,8 @@ mod tests {
         assert_eq!(copy.album, known.album);
         assert_eq!(copy.artists, known.artists);
         assert_eq!(copy.subtitle, known.subtitle);
-        // The album without its cover gets the known one; a fresh value stays.
+        // The album without its cover, or with a smaller row cover from before
+        // metadata arrived, keeps the known album cover; a fresh subtitle stays.
         let mut fresh = bare.clone();
         fresh.album = known.album.clone().map(|album| AlbumRef {
             cover_url: None,
@@ -851,6 +853,13 @@ mod tests {
         fresh.keep_known_metadata(&known);
         assert_eq!(fresh.album, known.album);
         assert_eq!(fresh.subtitle.as_deref(), Some("Live"));
+        let mut stale_cover = bare.clone();
+        stale_cover.album = known.album.clone().map(|album| AlbumRef {
+            cover_url: Some("https://sun9-1.vkuserphoto.ru/impg/AAAA/small.jpg".into()),
+            ..album
+        });
+        stale_cover.keep_known_metadata(&known);
+        assert_eq!(stale_cover.album, known.album);
         // Another recording lends nothing.
         let mut other = bare;
         other.id = 8;

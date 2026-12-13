@@ -4152,6 +4152,11 @@ impl MusicApp {
                             "resolve: success; decoder_requested",
                         );
                         self.unavailable_playback.clear();
+                        // The resolve took the track as it was when it
+                        // started; metadata fetched meanwhile stays.
+                        if let Some(known) = &self.playing {
+                            resolved.track.keep_known_metadata(known);
+                        }
                         if self.session.is_some() {
                             resolved.track.library_liked =
                                 Some(self.track_is_liked(&resolved.track));
@@ -4190,13 +4195,7 @@ impl MusicApp {
                             }
                         }
                         self.crossfade_until = None;
-                        // The resolve took the track as it was when it
-                        // started; metadata fetched meanwhile stays.
-                        let mut track = resolved.track;
-                        if let Some(known) = &self.playing {
-                            track.keep_known_metadata(known);
-                        }
-                        self.playing = Some(track);
+                        self.playing = Some(resolved.track);
                     }
                     Err(UiError::NoStream | UiError::Music(WebAudioError::NoStream)) => {
                         self.pause_after_resolve = false;
