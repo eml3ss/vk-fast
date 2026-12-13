@@ -43,23 +43,24 @@ pub fn note<R>(ui: &egui::Ui, output: &egui::scroll_area::ScrollAreaOutput<R>) {
 
 /// Hands this frame's lists to the system, once the whole frame is drawn,
 /// and takes back the scroll of those the user moved.
-pub fn sync(ctx: &egui::Context) {
+pub fn sync(ctx: &egui::Context, page_covered: bool) {
     let noted = NOTED.take();
     let Some(window) = crate::ios_tabs::window() else {
         return;
     };
-    eframe::set_scroll_gestures(ctx.dragged_id().is_none());
+    // Only a row lifted by holding (or a track carried to a playlist) keeps
+    // swipes: egui marks a widget that senses drags alone as dragged the
+    // moment it is pressed, which would block every swipe.
+    eframe::set_scroll_gestures(
+        !crate::touch_drag::row_lifted(ctx) && crate::track_drag::carried(ctx).is_none(),
+    );
     let zoom = f64::from(ctx.zoom_factor());
     let points = |value: f32| f64::from(value) * zoom;
     let mut ids = Vec::new();
     let mut lists = Vec::new();
     for list in noted {
-        // Under the full player or a popup: not scrolled from here. Pages
-        // and panels are no areas: nothing found there is the background.
-        let top = ctx
-            .layer_id_at(list.visible.center())
-            .unwrap_or_else(egui::LayerId::background);
-        if top != list.layer {
+        // The page's lists under the full player are not scrolled from here.
+        if page_covered && list.layer == egui::LayerId::background() {
             continue;
         }
         // A list cut by its parent keeps the part in view; its contents

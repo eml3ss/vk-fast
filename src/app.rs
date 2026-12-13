@@ -442,17 +442,17 @@ enum CacheAction {
     Sweep(u16),
 }
 
-/// A track row in a list, its cover and its title: half as large again on
-/// iOS, for a finger.
-const TRACK_ROW: f32 = if cfg!(target_os = "ios") { 81.0 } else { 54.0 };
-const TRACK_COVER: f32 = if cfg!(target_os = "ios") { 60.0 } else { 40.0 };
-const TRACK_TITLE: f32 = if cfg!(target_os = "ios") { 17.5 } else { 14.0 };
+/// A track row in a list, its cover and its title: a fifth larger on iOS,
+/// for a finger.
+const TRACK_ROW: f32 = if cfg!(target_os = "ios") { 65.0 } else { 54.0 };
+const TRACK_COVER: f32 = if cfg!(target_os = "ios") { 48.0 } else { 40.0 };
+const TRACK_TITLE: f32 = if cfg!(target_os = "ios") { 16.8 } else { 14.0 };
 
 /// The artists' line of a track row: the small style, larger on iOS.
 fn track_small(ui: &egui::Ui) -> egui::FontId {
     let mut font = egui::TextStyle::Small.resolve(ui.style());
     if cfg!(target_os = "ios") {
-        font.size *= 1.25;
+        font.size *= 1.2;
     }
     font
 }
@@ -15762,7 +15762,7 @@ impl eframe::App for MusicApp {
             self.ios_sheets(ui.ctx());
             self.render_in_safe_area(ui);
             self.ios_now_playing(ui.ctx());
-            crate::ios_scroll::sync(ui.ctx());
+            crate::ios_scroll::sync(ui.ctx(), ios_now_playing::shown(ui.ctx()));
         }
         #[cfg(not(target_os = "ios"))]
         {

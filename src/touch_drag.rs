@@ -14,6 +14,18 @@ const HOLD: f64 = 0.4;
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 const STILL: f32 = 6.0;
 
+/// Where the last row lifted by holding is kept.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+const LIFTED: &str = "touch-drag-lifted";
+
+/// Whether a row lifted by holding is being dragged now: swipes then move
+/// it rather than scroll the list under it.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub fn row_lifted(ctx: &egui::Context) -> bool {
+    let lifted = ctx.data(|data| data.get_temp::<egui::Id>(egui::Id::new(LIFTED)));
+    lifted.is_some_and(|id| ctx.is_being_dragged(id))
+}
+
 /// The sense for a row `id` at `rect`; `drag` says whether it may move.
 pub fn row_sense(ui: &egui::Ui, id: egui::Id, rect: egui::Rect, drag: bool) -> Sense {
     if !drag {
@@ -47,6 +59,7 @@ fn held_sense(ui: &egui::Ui, id: egui::Id, rect: egui::Rect) -> Sense {
     match held {
         Some(time) if time >= HOLD => {
             ctx.set_dragged_id(id);
+            ctx.data_mut(|data| data.insert_temp(egui::Id::new(LIFTED), id));
             Sense::click_and_drag()
         }
         Some(time) => {
