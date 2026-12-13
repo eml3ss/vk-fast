@@ -52,6 +52,12 @@ Changes:
   `run_url_receiver`, a window-less winit event loop (prohibited activation
   policy, no menu) for the link helper that exits once links stop coming.
 
+- iOS audio session (`native/ios.rs`): safe `use_playback_audio_session`
+  sets the shared AVAudioSession's category to playback and activates it,
+  returning the system's error text on refusal (objc2-avf-audio, iOS only).
+  The default "solo ambient" category is muted by the ring/silent switch and
+  stops in the background.
+
 - A safe Windows `windows_small_icon_size()` wrapper reads `SM_CXSMICON`,
   so the application builds its tray image at the notification area's exact
   size instead of letting the shell rescale a larger one.
