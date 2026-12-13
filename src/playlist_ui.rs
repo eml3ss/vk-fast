@@ -579,14 +579,11 @@ fn playlist_rows(
             egui::pos2(left, origin_y + y),
             egui::vec2(width, ROW_HEIGHT),
         );
+        let id = view.drag_id.with(("playlist-row", key));
         let response = ui.interact(
             rect,
-            view.drag_id.with(("playlist-row", key)),
-            if view.allow_reorder {
-                Sense::click_and_drag()
-            } else {
-                Sense::click()
-            },
+            id,
+            crate::touch_drag::row_sense(ui, id, rect, view.allow_reorder),
         );
         if response.drag_started_by(egui::PointerButton::Primary)
             && !escape

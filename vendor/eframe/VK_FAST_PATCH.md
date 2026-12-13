@@ -65,6 +65,8 @@ Changes:
   returns the height it covers in native points. Taps arrive through a small
   `define_class!` delegate (`tabBar:didSelectItem:`, item tag = index) kept
   with the bar in a main-thread thread-local.
+- iOS safe area (`native/ios.rs`): safe `safe_area_insets` reads the
+  window's UIView `safeAreaInsets` on the main thread each call.
 
 - A safe Windows `windows_small_icon_size()` wrapper reads `SM_CXSMICON`,
   so the application builds its tray image at the notification area's exact

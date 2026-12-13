@@ -666,14 +666,15 @@ impl MusicApp {
         queued_id: Option<u64>,
         current: bool,
     ) -> Option<Action> {
-        let (rect, response) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), 50.0),
-            if self.row_drag_enabled {
-                Sense::click_and_drag()
-            } else {
-                Sense::click()
-            },
+        let size = egui::vec2(ui.available_width(), 50.0);
+        // The id and place `allocate_exact_size` gives the row.
+        let sense = crate::touch_drag::row_sense(
+            ui,
+            ui.next_auto_id(),
+            egui::Rect::from_min_size(ui.cursor().min, size),
+            self.row_drag_enabled,
         );
+        let (rect, response) = ui.allocate_exact_size(size, sense);
         if self.row_drag_enabled && response.drag_started_by(egui::PointerButton::Primary) {
             self.row_drag_started = Some(rect);
         }

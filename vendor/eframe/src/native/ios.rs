@@ -253,3 +253,22 @@ fn update(mtm: MainThreadMarker, shown: &mut Shown, tab_bar: TabBar<'_>) {
     }
     shown.bar.layoutIfNeeded();
 }
+
+/// The window's safe area insets in native points: the status bar and the
+/// Dynamic Island (top), the home indicator (bottom), the notch turned
+/// sideways (left, right), as `[top, left, bottom, right]`. Read from the
+/// window's own view every call, unlike egui-winit, which asks the key window
+/// of the foreground scene only on some events and can get zeros (no scene,
+/// an app hosted inside another).
+#[allow(unsafe_code)]
+pub fn safe_area_insets(window: &RawWindowHandle) -> Option<[f32; 4]> {
+    MainThreadMarker::new()?;
+    let RawWindowHandle::UiKit(handle) = window else {
+        return None;
+    };
+    // SAFETY: the handle is winit's live UIView of this window, which outlives
+    // this call; it is only touched on the main thread (checked above).
+    let view: &UIView = unsafe { handle.ui_view.cast::<UIView>().as_ref() };
+    let insets = view.safeAreaInsets();
+    Some([insets.top, insets.left, insets.bottom, insets.right].map(|inset| inset as f32))
+}

@@ -2,7 +2,8 @@
 //! of the screen (Liquid Glass on iOS 26) instead of the left panel. The bar
 //! is drawn by the system over the egui view (`eframe::show_tab_bar`); this
 //! module feeds it each frame and keeps, on the UI thread, the tab the user
-//! tapped and how much of the window's bottom the bar covers.
+//! tapped, how much of the window's bottom the bar covers and the window's
+//! safe area.
 
 use std::cell::Cell;
 
@@ -24,6 +25,7 @@ const TABS: [Tab; 3] = [Tab::Home, Tab::Search, Tab::Library];
 thread_local! {
     static TAPPED: Cell<Option<usize>> = const { Cell::new(None) };
     static COVERED: Cell<f32> = const { Cell::new(0.0) };
+    static SAFE_AREA: Cell<egui::Margin> = const { Cell::new(egui::Margin::ZERO) };
 }
 
 /// Updates the native bar and returns the tab tapped since the last frame.
@@ -68,10 +70,25 @@ pub fn sync(
         },
     );
     COVERED.set(covered / ctx.zoom_factor());
+    if let Some([top, left, bottom, right]) = eframe::safe_area_insets(&handle.as_raw()) {
+        let points = |inset: f32| (inset / ctx.zoom_factor()).ceil().clamp(0.0, 127.0) as i8;
+        SAFE_AREA.set(egui::Margin {
+            left: points(left),
+            right: points(right),
+            top: points(top),
+            bottom: points(bottom),
+        });
+    }
     TAPPED.take().and_then(|index| TABS.get(index).copied())
 }
 
 /// The height the bar takes from the bottom of the window, in egui points.
 pub fn covered() -> f32 {
     COVERED.get()
+}
+
+/// The window's safe area insets in egui points (status bar, Dynamic Island,
+/// home indicator, a sideways notch), from the window's own view.
+pub fn safe_area() -> egui::Margin {
+    SAFE_AREA.get()
 }

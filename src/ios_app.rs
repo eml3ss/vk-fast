@@ -14,11 +14,11 @@ impl MusicApp {
     /// stays full: the tab bar there is the system's own.
     pub(super) fn render_in_safe_area(&mut self, ui: &mut egui::Ui) {
         let full = ui.max_rect();
-        let safe = ui.ctx().content_rect();
+        let safe = crate::ios_tabs::safe_area();
         ui.painter().rect_filled(full, 0.0, theme::background());
         let rect = egui::Rect::from_min_max(
-            egui::pos2(safe.left().max(full.left()), safe.top().max(full.top())),
-            egui::pos2(safe.right().min(full.right()), full.bottom()),
+            full.min + egui::vec2(f32::from(safe.left), f32::from(safe.top)),
+            egui::pos2(full.right() - f32::from(safe.right), full.bottom()),
         );
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| self.render(ui));
     }

@@ -89,6 +89,7 @@ mod theme_editor;
 mod theme_reveal;
 mod themes;
 mod titlebar;
+mod touch_drag;
 mod track_buttons;
 mod track_drag;
 mod track_menu;

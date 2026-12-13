@@ -11290,11 +11290,8 @@ impl MusicApp {
             ui.allocate_exact_size(egui::vec2(ui.available_width(), 54.0), Sense::hover());
         // Every row can be carried to a playlist or the queue; rows of a
         // reorderable list also move within it.
-        let response = ui.interact(
-            rect,
-            ui.id().with(("track-row", track.key(), index)),
-            Sense::click_and_drag(),
-        );
+        let id = ui.id().with(("track-row", track.key(), index));
+        let response = ui.interact(rect, id, crate::touch_drag::row_sense(ui, id, rect, true));
         if response.drag_started_by(egui::PointerButton::Primary) {
             if self.row_drag_enabled {
                 self.row_drag_started = Some(rect);
