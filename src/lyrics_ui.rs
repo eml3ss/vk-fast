@@ -45,6 +45,10 @@ pub struct View<'a> {
     /// Seconds since fullscreen lyrics began to open: the lines rise into
     /// place one after another. `None` once they stand.
     pub entrance: Option<f32>,
+    /// Height in logical points occupied at the bottom of the screen by the
+    /// sliding hover player bar (0 when hidden). Clips the lower edge of the
+    /// lyrics symmetrically above the rising bar without shifting their layout.
+    pub bottom_inset: f32,
 }
 struct Row {
     galley: Arc<egui::Galley>,
@@ -723,6 +727,11 @@ pub fn show(
             if view.fullscreen {
                 area.max.y = area.max.y.min(rect.bottom() - (area.top() - rect.top()));
             }
+            let old_clip = ui.clip_rect();
+            if view.fullscreen && view.bottom_inset > 0.0 {
+                let clip_bottom = (area.max.y - view.bottom_inset).max(area.top());
+                ui.set_clip_rect(old_clip.intersect(area.with_max_y(clip_bottom)));
+            }
             if let Some(at) = lines(
                 ui,
                 state,
@@ -735,13 +744,14 @@ pub fn show(
             ) {
                 action = Some(Action::Seek(at));
             }
+            ui.set_clip_rect(old_clip);
             // Selecting text holds the view still only for a moment: while
             // the selection is held and fades, the view will follow again by
             // itself, so it offers no button to.
             let returning = state.selection.anchor.is_some() && state.selection.follow;
             if !state.follow && !returning && lyrics.synced {
                 let follow = Rect::from_center_size(
-                    content.center_bottom() - egui::vec2(0.0, 20.0),
+                    content.center_bottom() - egui::vec2(0.0, 20.0 + view.bottom_inset),
                     egui::vec2(content.width().min(220.0), 32.0),
                 );
                 let response = ui.put(
@@ -1940,6 +1950,7 @@ mod tests {
                             window_buttons: None,
                             hide_cover: false,
                             entrance: None,
+                            bottom_inset: 0.0,
                         },
                     );
                 },
@@ -2001,6 +2012,7 @@ mod tests {
                             window_buttons: None,
                             hide_cover: false,
                             entrance: None,
+                            bottom_inset: 0.0,
                         },
                     );
                 },
@@ -2126,6 +2138,7 @@ mod tests {
                                 window_buttons: None,
                                 hide_cover: false,
                                 entrance: None,
+                                bottom_inset: 0.0,
                             },
                         );
                     },
@@ -2496,6 +2509,7 @@ mod tests {
                                 window_buttons: None,
                                 hide_cover: false,
                                 entrance: None,
+                                bottom_inset: 0.0,
                             },
                         );
                     },
@@ -2611,6 +2625,7 @@ mod tests {
                             window_buttons: None,
                             hide_cover: false,
                             entrance: None,
+                            bottom_inset: 0.0,
                         },
                     );
                 },

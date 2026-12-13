@@ -264,6 +264,71 @@ fn the_player_hides_under_fullscreen_lyrics_only_once_its_setting_is_on() {
 }
 
 #[test]
+fn the_hidden_fullscreen_player_slides_up_on_bottom_hover_and_hides_again() {
+    let ctx = egui::Context::default();
+    let mut app = prepared(&ctx, Language::English);
+    let size = egui::vec2(1200.0, 760.0);
+    let mut frame = 0;
+    let capsules = |output: &egui::FullOutput| {
+        account_ui_shapes(output)
+            .iter()
+            .filter(|shape| crate::seek_bar::painted_capsule(shape).is_some())
+            .count()
+    };
+    let step = |app: &mut MusicApp, frame: &mut u32, pos: egui::Pos2| {
+        account_ui_frame(&ctx, app, size, frame, vec![egui::Event::PointerMoved(pos)])
+    };
+    app.hide_player_in_fullscreen = true;
+    app.set_lyrics_fullscreen(&ctx, true);
+    let middle = egui::pos2(size.x * 0.5, size.y * 0.4);
+    let output = step(&mut app, &mut frame, middle);
+    assert_eq!(capsules(&output), 0, "hidden while pointer is away");
+
+    // Slowly entering the player bar's height after a long idle gap (time
+    // jumps by >1 s in a single frame) must start smoothly from 0 rather than
+    // snapping straight to 1.
+    frame += 10;
+    let upper_bar = egui::pos2(size.x * 0.5, size.y - 80.0);
+    let _ = step(&mut app, &mut frame, upper_bar);
+    let start_pos = app.lyrics.player_reveal.as_ref().unwrap().position;
+    assert_eq!(
+        start_pos, 0.0,
+        "idle gap before hover must not snap the player open"
+    );
+    // Next frame advances by 0.1 s out of the default 0.20 s animation.
+    let mid_output = step(&mut app, &mut frame, upper_bar);
+    let mid_pos = app.lyrics.player_reveal.as_ref().unwrap().position;
+    assert!(
+        mid_pos > 0.0 && mid_pos < 1.0,
+        "player should animate smoothly (position={mid_pos})"
+    );
+    let full_output = step(&mut app, &mut frame, upper_bar);
+    assert_eq!(app.lyrics.player_reveal.as_ref().unwrap().position, 1.0);
+    assert!(capsules(&full_output) > 0);
+    let _ = mid_output;
+
+    // Leaving the bar slides it back out of view.
+    let hidden_output = (0..4)
+        .map(|_| step(&mut app, &mut frame, middle))
+        .last()
+        .unwrap();
+    assert_eq!(app.lyrics.player_reveal.as_ref().unwrap().position, 0.0);
+    assert_eq!(capsules(&hidden_output), 0);
+
+    // Turning off the `FullscreenPlayer` animation snaps it open immediately.
+    let mut settings = crate::animations::Settings::default();
+    settings.set(
+        crate::animations::Kind::FullscreenPlayer,
+        crate::animations::Setting { on: false, ms: 200 },
+    );
+    crate::animations::apply(settings);
+    let snapped = step(&mut app, &mut frame, upper_bar);
+    assert_eq!(app.lyrics.player_reveal.as_ref().unwrap().position, 1.0);
+    assert!(capsules(&snapped) > 0);
+    crate::animations::apply(crate::animations::Settings::default());
+}
+
+#[test]
 fn late_lyrics_replies_never_replace_the_current_track_or_restart_after_close() {
     let ctx = egui::Context::default();
     let mut app = prepared(&ctx, Language::English);

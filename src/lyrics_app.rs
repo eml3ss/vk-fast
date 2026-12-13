@@ -35,7 +35,22 @@ pub(super) struct State {
     /// When fullscreen lyrics began to open, while their lines still rise
     /// into place.
     entrance: Option<f64>,
+    /// Slide progress for the hover-revealed player bar under fullscreen
+    /// lyrics when `hide_player_in_fullscreen` is on.
+    player_reveal: Option<PlayerReveal>,
 }
+
+struct PlayerReveal {
+    position: f32,
+    tick: f64,
+    frame: u64,
+    /// True while sliding toward the target; a fresh wake from rest starts
+    /// with `dt = 0` so an idle gap between pointer moves never snaps open.
+    moving: bool,
+}
+
+/// Full height of `player_bar` (`80.0` body plus top and bottom padding).
+pub(super) const PLAYER_BAR_HEIGHT: f32 = 80.0 + 2.0 * super::PLAYER_PADDING_Y as f32;
 
 impl State {
     /// For the diagnostic log: what the lyrics panel holds, by kind only.
@@ -80,6 +95,11 @@ impl State {
             service.rebind(ctx);
         }
         self.reset_views();
+        self.player_reveal = None;
+    }
+
+    pub(super) fn reset_player_reveal(&mut self) {
+        self.player_reveal = None;
     }
 }
 
@@ -296,6 +316,7 @@ impl MusicApp {
         self.fullscreen_metadata = None;
         // Opening, fullscreen lyrics start at the current line; closing,
         // the panel's do, while fullscreen ones fade out as they stand.
+        self.lyrics.player_reveal = None;
         if fullscreen {
             self.lyrics.full_view.reset();
         } else {
@@ -333,7 +354,7 @@ impl MusicApp {
             .right_side_panel(ui)
             .show_collapsible(ui, &mut open, |ui| {
                 ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
-                action = self.lyrics_contents(ui, false, true, None);
+                action = self.lyrics_contents(ui, false, true, None, 0.0);
             });
         if let Some(artwork) = self.lyrics.view.artwork {
             self.cover_flight.saw_panel(ui.ctx(), artwork);
@@ -419,7 +440,7 @@ impl MusicApp {
                             .max_rect(bottom),
                         |ui| {
                             ui.set_clip_rect(clip.intersect(bottom));
-                            self.lyrics_contents(ui, false, false, None)
+                            self.lyrics_contents(ui, false, false, None, 0.0)
                         },
                     )
                     .inner;
@@ -445,6 +466,7 @@ impl MusicApp {
         fullscreen: bool,
         show_track: bool,
         window_buttons: Option<egui::Rect>,
+        bottom_inset: f32,
     ) -> Option<lyrics_ui::Action> {
         let snapshot = self.playback_snapshot();
         let retry_allowed = self
@@ -495,6 +517,7 @@ impl MusicApp {
                         .hides_home_cover(crate::cover_flight::Home::Panel)
                 },
                 entrance,
+                bottom_inset,
             },
         )
     }
@@ -531,15 +554,123 @@ impl MusicApp {
                     ui.set_clip_rect(clip);
                     // The window under the scene takes no clicks through it.
                     let _ = ui.interact(clip, ui.id().with("cover"), egui::Sense::click());
-                    theme::dark_scene(ui, |ui| self.lyrics_fullscreen(ui));
+                    theme::dark_scene(ui, |ui| self.lyrics_fullscreen(ui, 0.0));
                     ui.expand_to_include_rect(full);
+                });
+            });
+    }
+
+    /// Advances the hover-revealed fullscreen player animation and returns
+    /// its eased slide progress (`0.0` hidden, `1.0` fully shown).
+    pub(super) fn advance_fullscreen_hover_player(&mut self, ctx: &egui::Context) -> f32 {
+        let window = ctx.viewport_rect();
+        let height = PLAYER_BAR_HEIGHT;
+        let was_visible = self
+            .lyrics
+            .player_reveal
+            .as_ref()
+            .is_some_and(|reveal| reveal.position > 0.0);
+        let in_zone = ctx.pointer_hover_pos().is_some_and(|pos| {
+            window.contains(pos) && pos.y >= (window.bottom() - height).max(window.top())
+        });
+        let held_open = was_visible
+            && (self.seek_position.is_some()
+                || ctx.dragged_id().is_some()
+                || egui::Popup::is_any_open(ctx));
+        let target = if in_zone || held_open { 1.0 } else { 0.0 };
+        let now = ctx.input(|input| input.time);
+        let frame = ctx.cumulative_frame_nr();
+        let reveal = self.lyrics.player_reveal.get_or_insert(PlayerReveal {
+            position: 0.0,
+            tick: now,
+            frame,
+            moving: false,
+        });
+        let dt = if reveal.moving && frame == reveal.frame + 1 {
+            (now - reveal.tick).max(0.0) as f32
+        } else {
+            0.0
+        };
+        if frame != reveal.frame || !reveal.moving {
+            let step = crate::animations::progress(crate::animations::Kind::FullscreenPlayer, dt);
+            reveal.position = if target > reveal.position {
+                (reveal.position + step).min(target)
+            } else {
+                (reveal.position - step).max(target)
+            };
+            reveal.tick = now;
+            reveal.frame = frame;
+        }
+        reveal.moving = reveal.position != target;
+        if reveal.moving {
+            ctx.request_repaint();
+        }
+        egui::emath::easing::cubic_in_out(reveal.position)
+    }
+
+    /// Paints the hover-revealed player bar over fullscreen lyrics at `eased`
+    /// (`0.0` hidden below the window, `1.0` resting at the bottom edge).
+    pub(super) fn paint_fullscreen_hover_player(
+        &mut self,
+        ui: &mut egui::Ui,
+        dark_bar: bool,
+        eased: f32,
+    ) {
+        if eased <= 0.0 {
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        let window = ctx.viewport_rect();
+        let height = PLAYER_BAR_HEIGHT;
+        let y = (window.bottom() - height * eased).max(window.top());
+        let panel = egui::Rect::from_min_size(
+            egui::pos2(window.left(), y),
+            egui::vec2(window.width(), height),
+        );
+        egui::Area::new(egui::Id::new("fullscreen-hover-player"))
+            .order(egui::Order::Middle)
+            .fade_in(false)
+            .fixed_pos(panel.min)
+            .constrain(false)
+            .show(&ctx, |ui| {
+                ui.set_clip_rect(window);
+                ui.scope_builder(egui::UiBuilder::new().max_rect(panel), |ui| {
+                    let mut draw = |ui: &mut egui::Ui| {
+                        if dark_bar {
+                            *ui.visuals_mut() = theme::visuals(&crate::palette::current());
+                        }
+                        // Block clicks on empty bar space from reaching the lyrics below.
+                        let _ = ui.interact(panel, ui.id().with("backdrop"), egui::Sense::click());
+                        Frame::new()
+                            .fill(theme::panel())
+                            .inner_margin(egui::Margin::symmetric(16, PLAYER_PADDING_Y))
+                            .show(ui, |ui| {
+                                ui.set_width((window.width() - 32.0).max(0.0));
+                                self.player_bar(ui);
+                            });
+                        if !dark_bar {
+                            ui.painter().hline(
+                                panel.x_range(),
+                                panel.top(),
+                                egui::Stroke::new(
+                                    1.0,
+                                    ui.visuals().widgets.noninteractive.bg_stroke.color,
+                                ),
+                            );
+                        }
+                    };
+                    if dark_bar {
+                        crate::palette::dark_scene(|| draw(ui));
+                    } else {
+                        draw(ui);
+                    }
                 });
             });
     }
 
     /// The lyrics over the whole window. A window that is not fullscreen
     /// keeps VK Fast's own buttons at the top right.
-    pub(super) fn lyrics_fullscreen(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn lyrics_fullscreen(&mut self, ui: &mut egui::Ui, bottom_inset: f32) {
         let page = ui.available_rect_before_wrap();
         // One identity whether drawn over the window while the cover flies
         // or in place of it: the lines keep their scroll from one to the
@@ -548,11 +679,11 @@ impl MusicApp {
             egui::UiBuilder::new()
                 .id(egui::Id::new("fullscreen-lyrics"))
                 .max_rect(page),
-            |ui| self.lyrics_fullscreen_contents(ui),
+            |ui| self.lyrics_fullscreen_contents(ui, bottom_inset),
         );
     }
 
-    fn lyrics_fullscreen_contents(&mut self, ui: &mut egui::Ui) {
+    fn lyrics_fullscreen_contents(&mut self, ui: &mut egui::Ui, bottom_inset: f32) {
         let page = ui.available_rect_before_wrap();
         let buttons = if self.system_titlebar {
             0.0
@@ -570,7 +701,7 @@ impl MusicApp {
         );
         // The lyrics' own buttons join them in one row, on their left.
         let window_buttons = (buttons > 0.0).then_some(rect);
-        let action = self.lyrics_contents(ui, true, true, window_buttons);
+        let action = self.lyrics_contents(ui, true, true, window_buttons, bottom_inset);
         if let Some(artwork) = self.lyrics.full_view.artwork {
             self.cover_flight.saw_fullscreen(ui.ctx(), artwork);
         }

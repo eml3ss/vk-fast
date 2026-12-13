@@ -30,6 +30,9 @@ pub enum Kind {
     /// and the cover moving to the middle when there are none (`lyrics_ui`);
     /// one length for all three, kept in their proportions (`scaled`).
     FullscreenLyrics,
+    /// The hidden player bar sliding up from the bottom edge of fullscreen
+    /// lyrics on hover (`lyrics_app`).
+    FullscreenPlayer,
     /// An album cover flying from the artist page to the album's (`page_flight`).
     AlbumCover,
     /// The selection sliding to the item chosen (`nav_pill`).
@@ -39,11 +42,12 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Theme,
         Self::PlayPause,
         Self::QueueAdd,
         Self::FullscreenLyrics,
+        Self::FullscreenPlayer,
         Self::AlbumCover,
         Self::Selection,
         Self::Like,
@@ -62,6 +66,7 @@ impl Kind {
             Self::Like => "like",
             Self::QueueAdd => "queue_add",
             Self::FullscreenLyrics => "fullscreen_lyrics",
+            Self::FullscreenPlayer => "fullscreen_player",
             Self::AlbumCover => "album_cover",
             Self::Selection => "selection",
             Self::MixCard => "mix_card",
@@ -76,6 +81,7 @@ impl Kind {
             Self::Like => 550,
             Self::QueueAdd => 600,
             Self::FullscreenLyrics => 400,
+            Self::FullscreenPlayer => 200,
             Self::AlbumCover => 450,
             Self::Selection => 250,
             // Untimed: it runs as long as the mix plays.
@@ -106,6 +112,9 @@ impl Kind {
             Self::Like => language.text("Добавление в «Мою музыку»", "Adding to My music"),
             Self::QueueAdd => language.text("Добавление в очередь", "Adding to the queue"),
             Self::FullscreenLyrics => language.text("Полноэкранный текст", "Fullscreen lyrics"),
+            Self::FullscreenPlayer => {
+                language.text("Плеер в полноэкранном режиме", "Fullscreen player bar")
+            }
             Self::AlbumCover => language.text("Переход к альбому", "Opening an album"),
             Self::Selection => language.text("Переключение пунктов меню", "Switching menu items"),
             Self::MixCard => language.text("Карточка VK Микса", "VK Mix card"),
@@ -133,6 +142,10 @@ impl Kind {
             Self::FullscreenLyrics => language.text(
                 "Обложка перелетает на своё место, текст вырастает из неё, а строки выплывают одна за другой. Без текста обложка плавно переезжает в центр.",
                 "The cover flies to its place, the lyrics grow out of it and the lines rise one after another. Without lyrics the cover smoothly moves to the middle.",
+            ),
+            Self::FullscreenPlayer => language.text(
+                "Когда включена настройка «Скрывать плеер в полноэкранном режиме», панель плеера плавно выезжает снизу при наведении на нижний край полноэкранного текста.",
+                "When \"Hide the player in fullscreen lyrics\" is on, the player bar slides up smoothly when you hover the bottom edge of fullscreen lyrics.",
             ),
             Self::AlbumCover => language.text(
                 "Обложка перелетает со страницы исполнителя на страницу альбома и обратно.",

@@ -14543,8 +14543,8 @@ impl MusicApp {
                     }
                     ui.label(
                         RichText::new(t(
-                            "Под полноэкранным текстом не будет панели плеера. Управлять воспроизведением можно клавишами и медиакнопками.",
-                            "Fullscreen lyrics show no player bar below them. Playback still follows the keyboard and the media keys.",
+                            "Панель плеера скрыта под полноэкранным текстом и появляется при наведении на нижний край экрана. Управлять воспроизведением также можно клавишами и медиакнопками.",
+                            "The player bar stays hidden under fullscreen lyrics and slides up when you hover the bottom edge. Playback still follows the keyboard and the media keys.",
                         ))
                         .small()
                         .color(theme::muted()),
@@ -15040,12 +15040,22 @@ impl MusicApp {
             (true, false) => Some(player(ui)),
         };
         if lyrics_fullscreen {
+            let player_reveal = if self.hide_player_in_fullscreen {
+                self.advance_fullscreen_hover_player(ui.ctx())
+            } else {
+                self.lyrics.reset_player_reveal();
+                0.0
+            };
+            let bottom_inset = lyrics_app::PLAYER_BAR_HEIGHT * player_reveal;
             egui::CentralPanel::default()
                 .frame(Frame::NONE)
                 // Over the cover: a dark scene in a light theme too.
                 .show(ui, |ui| {
-                    theme::dark_scene(ui, |ui| self.lyrics_fullscreen(ui))
+                    theme::dark_scene(ui, |ui| self.lyrics_fullscreen(ui, bottom_inset))
                 });
+            if self.hide_player_in_fullscreen {
+                self.paint_fullscreen_hover_player(ui, dark_bar, player_reveal);
+            }
             // The window keeps its size under the lyrics, so its edges
             // still resize it.
             if !self.system_titlebar && !egui::Popup::is_any_open(ui.ctx()) {
@@ -15054,6 +15064,7 @@ impl MusicApp {
             self.render_overlays_and_shortcuts(ui);
             return;
         }
+        self.lyrics.reset_player_reveal();
         let left_max = (ui.available_width() * 0.4).clamp(LEFT_PANEL_WIDTHS.0, LEFT_PANEL_WIDTHS.1);
         self.seed_panel_width(ui.ctx(), 0, LEFT_PANEL_ID);
         let left = egui::Panel::left(LEFT_PANEL_ID)
