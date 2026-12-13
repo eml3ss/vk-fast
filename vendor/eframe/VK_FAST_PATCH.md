@@ -207,13 +207,12 @@ with a header (picture, title, subtitle) and rows of an SF Symbol and a
 title. The tapped row reaches the app through a callback after the sheet has
 closed, from the dismissal's completion block (`block2`).
 
-## iOS scrolling
+## iOS scroll indicators
 
-`native/ios.rs` adds `scroll_lists`: for each vertical list the app draws, a
-`UIScrollView` subclass (`VkFastScrollView`) that takes no touches mirrors the
-list's frame and content size, and its pan gesture is moved onto the
-window's view, so taps still reach the app while a vertical swipe over the
-list drags, glides and bounces natively. Its `gestureRecognizerShouldBegin:`
-lets the pan begin only over its own list, mostly vertically, and not while
-`set_scroll_gestures(false)` (the app drags a row). The user's scroll goes
-back to the app; the app's own scroll is applied while the list is idle.
+`native/ios.rs` adds `scroll_indicators`: for each vertical list the app
+draws (and scrolls itself), an empty `UIScrollView` that takes no touches
+mirrors the list's frame, content size and scroll, and flashes its
+indicators while the list moves, so the indicator is the system's own. The
+views never take touches: a scroll view tracking a finger runs the main run
+loop in `UITrackingRunLoopMode`, where winit's observers (default mode only)
+neither handle events nor draw frames.

@@ -34,8 +34,11 @@ struct State {
     drag: f32,
     backdrop: crate::backdrop::Backdrop,
     /// The queue's length, kept until the queue changes.
-    queued: Option<((u64, Option<(i64, i64)>, bool), usize)>,
+    queued: Option<(QueueKey, usize)>,
 }
+
+/// What the queue's length was counted for.
+type QueueKey = (u64, Option<(i64, i64)>, bool);
 
 /// What the rows of the action sheet that is up stand for.
 enum SheetRows {

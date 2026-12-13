@@ -1,26 +1,101 @@
-//! iOS: the app's vertical lists (`theme::scroll_*`) scroll as iOS lists
-//! do. Each is noted as it is drawn; at the end of the frame the lists on
-//! top in their place go to `eframe::scroll_lists`, which keeps a
-//! `UIScrollView` under each with its pan on the window: a swipe drags,
-//! glides and bounces natively, and the scroll comes back here into the
-//! list's egui state for the next frame. egui's own drag and bars are off
-//! there (`theme`), and the system draws the indicators.
+//! iOS: the app's vertical lists (`theme::scroll_*`) scroll the way iOS
+//! lists do, with UIKit's own numbers (as Flutter's iOS scrolling): the list
+//! follows the finger once it has moved `SLOP` mostly up or down, past an end
+//! it stretches like a rubber band, released it glides on and slows down as
+//! `UIScrollView` does, and past an end a spring brings it back. A tap on a
+//! gliding list only stops it. The touches are read before egui sees them
+//! (`input`, from `raw_input_hook`), and the scroll is written into each
+//! list's `ScrollArea` state before it is drawn; egui's own drag and bars are
+//! off there (`theme`). The indicator is the system's (`sync`,
+//! `eframe::scroll_indicators`).
+//!
+//! A real `UIScrollView` scrolling the lists is not used: while one tracks a
+//! finger, UIKit runs the main run loop in a mode in which winit handles no
+//! events and draws no frames, so the lists froze and jumped.
 
 use std::cell::RefCell;
 
 use eframe::egui;
 
-struct Noted {
+use crate::scroll_physics::{Moving, SPEED_WINDOW, finger_speed, glide, stretch, unstretch};
+
+/// How far the finger moves before the list follows it, as UIKit's pan.
+const SLOP: f32 = 10.0;
+/// A list moving faster than this when touched only stops.
+const CATCH: f32 = 50.0;
+/// The fastest glide, in points per second.
+const MAX_SPEED: f32 = 8000.0;
+
+/// A list as drawn in the last frame.
+#[derive(Clone, Copy)]
+struct List {
     id: egui::Id,
     layer: egui::LayerId,
     visible: egui::Rect,
+    /// How far it scrolls.
+    max: f32,
+}
+
+struct Noted {
+    list: List,
     inner: egui::Rect,
     content: egui::Vec2,
-    offset: egui::Vec2,
+    offset: f32,
+}
+
+/// A list moved by the finger or still moving.
+struct Motion {
+    id: egui::Id,
+    at: Moving,
+}
+
+enum Touch {
+    Up,
+    /// Pressed, not yet moved far enough to scroll. `egui` says whether egui
+    /// saw the press (a press that stopped a glide is kept from it).
+    Down {
+        list: Option<egui::Id>,
+        origin: egui::Pos2,
+        egui: bool,
+    },
+    /// The finger went sideways first: it is egui's (carousels).
+    Sideways {
+        egui: bool,
+    },
+    /// The finger drags `list`: `anchor` is where it started scrolling and
+    /// `pulled` the scroll then, before the rubber band.
+    Drag {
+        list: egui::Id,
+        anchor: f32,
+        pulled: f32,
+        y: f32,
+        samples: Vec<(f64, f32)>,
+    },
+}
+
+struct Scroll {
+    lists: Vec<List>,
+    motions: Vec<Motion>,
+    touch: Touch,
+    time: Option<f64>,
+    /// The page's lists are under the full player.
+    page_covered: bool,
+    /// The app is dragging a row (lifted by holding) or carrying a track.
+    gestures: bool,
 }
 
 thread_local! {
     static NOTED: RefCell<Vec<Noted>> = const { RefCell::new(Vec::new()) };
+    static SCROLL: RefCell<Scroll> = const {
+        RefCell::new(Scroll {
+            lists: Vec::new(),
+            motions: Vec::new(),
+            touch: Touch::Up,
+            time: None,
+            page_covered: false,
+            gestures: true,
+        })
+    };
 }
 
 /// Notes a list drawn this frame.
@@ -31,42 +106,299 @@ pub fn note<R>(ui: &egui::Ui, output: &egui::scroll_area::ScrollAreaOutput<R>) {
     }
     NOTED.with_borrow_mut(|noted| {
         noted.push(Noted {
-            id: output.id,
-            layer: ui.layer_id(),
-            visible,
+            list: List {
+                id: output.id,
+                layer: ui.layer_id(),
+                visible,
+                max: (output.content_size.y - output.inner_rect.height()).max(0.0),
+            },
             inner: output.inner_rect,
             content: output.content_size,
-            offset: output.state.offset,
+            offset: output.state.offset.y,
         });
     });
 }
 
-/// Hands this frame's lists to the system, once the whole frame is drawn,
-/// and takes back the scroll of those the user moved.
+/// Reads this frame's touches before egui does: scrolls the list under the
+/// finger, glides the lists let go and writes their scroll for this frame.
+/// The touch that drags a list is taken from egui once it starts scrolling
+/// (a release there, so nothing stays pressed), and a tap that stops a
+/// gliding list never reaches it.
+pub fn input(ctx: &egui::Context, raw: &mut egui::RawInput) {
+    SCROLL.with_borrow_mut(|scroll| {
+        let now = raw.time.or(scroll.time).unwrap_or(0.0);
+        let dt = scroll.time.map_or(0.0, |then| (now - then).clamp(0.0, 0.1)) as f32;
+        scroll.time = Some(now);
+        scroll.follow_app(ctx);
+        let dragged = match scroll.touch {
+            Touch::Drag { list, .. } => Some(list),
+            _ => None,
+        };
+        let lists = scroll.lists.clone();
+        for motion in &mut scroll.motions {
+            if Some(motion.id) != dragged
+                && let Some(list) = lists.iter().find(|list| list.id == motion.id)
+            {
+                glide(&mut motion.at, list.max, dt);
+            }
+        }
+        let events = std::mem::take(&mut raw.events);
+        for event in events {
+            if let Some(event) = scroll.touch_event(ctx, event, now) {
+                raw.events.push(event);
+            }
+        }
+        if let Touch::Drag { samples, y, .. } = &mut scroll.touch {
+            samples.push((now, *y));
+            samples.retain(|(time, _)| now - time <= SPEED_WINDOW * 2.0);
+        }
+        scroll.apply(ctx);
+    });
+}
+
+impl Scroll {
+    /// Adopts a scroll the app set itself (to a row, after its contents
+    /// shrank) for a list that is not being dragged.
+    fn follow_app(&mut self, ctx: &egui::Context) {
+        let dragged = match self.touch {
+            Touch::Drag { list, .. } => Some(list),
+            _ => None,
+        };
+        let lists = &self.lists;
+        self.motions.retain_mut(|motion| {
+            let Some(list) = lists.iter().find(|list| list.id == motion.id) else {
+                return false;
+            };
+            let Some(state) = egui::scroll_area::State::load(ctx, motion.id) else {
+                return false;
+            };
+            if Some(motion.id) == dragged {
+                return true;
+            }
+            // egui keeps the scroll within the ends; anything else is the
+            // app's own.
+            let drawn = motion.at.offset.clamp(0.0, list.max);
+            (state.offset.y - drawn).abs() <= 0.5
+        });
+    }
+
+    /// The list under `pos`: one in an area over the page before the page's
+    /// own, then the smallest (a list inside another). A list whose contents
+    /// fit does not bounce, as in UIKit, and so is never one (nor is a
+    /// carousel, which scrolls only sideways).
+    fn list_at(&self, pos: egui::Pos2) -> Option<List> {
+        let page = egui::LayerId::background();
+        self.lists
+            .iter()
+            .filter(|list| list.max > 0.0 && list.visible.contains(pos))
+            .filter(|list| !(self.page_covered && list.layer == page))
+            .min_by(|a, b| {
+                let over = |list: &List| list.layer == page;
+                let area = |list: &List| list.visible.area();
+                over(a).cmp(&over(b)).then(area(a).total_cmp(&area(b)))
+            })
+            .copied()
+    }
+
+    fn motion(&mut self, ctx: &egui::Context, id: egui::Id) -> Option<&mut Motion> {
+        if let Some(index) = self.motions.iter().position(|motion| motion.id == id) {
+            return self.motions.get_mut(index);
+        }
+        let state = egui::scroll_area::State::load(ctx, id)?;
+        self.motions.push(Motion {
+            id,
+            at: Moving {
+                offset: state.offset.y,
+                speed: 0.0,
+            },
+        });
+        self.motions.last_mut()
+    }
+
+    /// Handles one input event; returns it if egui should still see it.
+    fn touch_event(
+        &mut self,
+        ctx: &egui::Context,
+        event: egui::Event,
+        now: f64,
+    ) -> Option<egui::Event> {
+        match event {
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                ..
+            } => {
+                let list = self.list_at(pos);
+                let mut caught = false;
+                if let Some(list) = list
+                    && let Some(motion) = self.motion(ctx, list.id)
+                {
+                    let past = motion.at.offset < 0.0 || motion.at.offset > list.max;
+                    caught = motion.at.speed.abs() > CATCH || past;
+                    motion.at.speed = 0.0;
+                }
+                self.touch = Touch::Down {
+                    list: list.map(|list| list.id),
+                    origin: pos,
+                    egui: !caught,
+                };
+                (!caught).then_some(event)
+            }
+            egui::Event::PointerMoved(pos) => self.moved(ctx, pos, now, event),
+            egui::Event::PointerButton {
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                ..
+            }
+            | egui::Event::PointerGone => {
+                let seen = match std::mem::replace(&mut self.touch, Touch::Up) {
+                    Touch::Up => true,
+                    Touch::Down { egui, .. } | Touch::Sideways { egui } => egui,
+                    Touch::Drag {
+                        list, samples, y, ..
+                    } => {
+                        let speed = finger_speed(&samples, now, y);
+                        if let Some(motion) = self.motion(ctx, list) {
+                            motion.at.speed = (-speed).clamp(-MAX_SPEED, MAX_SPEED);
+                        }
+                        false
+                    }
+                };
+                (seen || matches!(event, egui::Event::PointerGone)).then_some(event)
+            }
+            other => Some(other),
+        }
+    }
+
+    fn moved(
+        &mut self,
+        ctx: &egui::Context,
+        pos: egui::Pos2,
+        now: f64,
+        event: egui::Event,
+    ) -> Option<egui::Event> {
+        match self.touch {
+            Touch::Down { list, origin, egui } => {
+                let moved = pos - origin;
+                if moved.length() <= SLOP {
+                    return egui.then_some(event);
+                }
+                let Some(id) = list.filter(|_| self.gestures && moved.y.abs() >= moved.x.abs())
+                else {
+                    self.touch = Touch::Sideways { egui };
+                    return egui.then_some(event);
+                };
+                let Some(list) = self.lists.iter().find(|each| each.id == id).copied() else {
+                    return egui.then_some(event);
+                };
+                let offset = self.motion(ctx, id).map_or(0.0, |motion| motion.at.offset);
+                self.touch = Touch::Drag {
+                    list: id,
+                    anchor: pos.y,
+                    pulled: unstretch(offset, list.max, list.visible.height()),
+                    y: pos.y,
+                    samples: vec![(now, pos.y)],
+                };
+                // egui lets go of the press here, far from where it began,
+                // so it is no tap and nothing stays pressed or dragged.
+                if egui {
+                    ctx.request_repaint();
+                    return Some(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::default(),
+                    });
+                }
+                None
+            }
+            Touch::Drag {
+                list: id,
+                anchor,
+                pulled,
+                ref mut y,
+                ..
+            } => {
+                *y = pos.y;
+                let list = self.lists.iter().find(|each| each.id == id).copied();
+                if let Some(list) = list
+                    && let Some(motion) = self.motion(ctx, id)
+                {
+                    let raw = pulled + anchor - pos.y;
+                    motion.at.offset = stretch(raw, list.max, list.visible.height());
+                    motion.at.speed = 0.0;
+                }
+                None
+            }
+            Touch::Sideways { egui } => egui.then_some(event),
+            Touch::Up => Some(event),
+        }
+    }
+
+    /// Writes the lists' scroll into their egui state for this frame and
+    /// forgets the lists that came to rest.
+    fn apply(&mut self, ctx: &egui::Context) {
+        let dragged = match self.touch {
+            Touch::Drag { list, .. } => Some(list),
+            _ => None,
+        };
+        let lists = &self.lists;
+        let mut moving = false;
+        self.motions.retain(|motion| {
+            let Some(mut state) = egui::scroll_area::State::load(ctx, motion.id) else {
+                return false;
+            };
+            state.offset.y = motion.at.offset;
+            state.store(ctx, motion.id);
+            let max = lists
+                .iter()
+                .find(|list| list.id == motion.id)
+                .map_or(0.0, |list| list.max);
+            let rest = motion.at.speed == 0.0
+                && Some(motion.id) != dragged
+                && (0.0..=max).contains(&motion.at.offset);
+            moving |= !rest;
+            !rest
+        });
+        if moving {
+            ctx.request_repaint();
+        }
+    }
+}
+
+/// Once the whole frame is drawn: keeps its lists for the next frame's
+/// touches and shows the system's indicators over them.
 pub fn sync(ctx: &egui::Context, page_covered: bool) {
     let noted = NOTED.take();
+    let gestures = !crate::touch_drag::row_lifted(ctx) && crate::track_drag::carried(ctx).is_none();
+    let motions = SCROLL.with_borrow_mut(|scroll| {
+        scroll.page_covered = page_covered;
+        scroll.gestures = gestures;
+        scroll.lists = noted.iter().map(|noted| noted.list).collect();
+        scroll
+            .motions
+            .iter()
+            .map(|motion| (motion.id, motion.at.offset))
+            .collect::<Vec<_>>()
+    });
     let Some(window) = crate::ios_tabs::window() else {
         return;
     };
-    // Only a row lifted by holding (or a track carried to a playlist) keeps
-    // swipes: egui marks a widget that senses drags alone as dragged the
-    // moment it is pressed, which would block every swipe.
-    eframe::set_scroll_gestures(
-        !crate::touch_drag::row_lifted(ctx) && crate::track_drag::carried(ctx).is_none(),
-    );
     let zoom = f64::from(ctx.zoom_factor());
     let points = |value: f32| f64::from(value) * zoom;
-    let mut ids = Vec::new();
     let mut lists = Vec::new();
-    for list in noted {
-        // The page's lists under the full player are not scrolled from here.
+    for noted in noted {
+        let list = noted.list;
+        // The page's lists under the full player keep no indicator.
         if page_covered && list.layer == egui::LayerId::background() {
             continue;
         }
+        let motion = motions.iter().find(|(id, _)| *id == list.id);
+        let offset = motion.map_or(noted.offset, |(_, offset)| *offset);
         // A list cut by its parent keeps the part in view; its contents
-        // shrink by as much, so it still scrolls to both ends.
-        let cut = list.inner.size() - list.visible.size();
-        ids.push(list.id);
+        // shrink by as much, so the indicator reaches both ends.
+        let cut = noted.inner.size() - list.visible.size();
         lists.push(eframe::ScrollList {
             id: list.id.value(),
             frame: [
@@ -76,24 +408,12 @@ pub fn sync(ctx: &egui::Context, page_covered: bool) {
                 points(list.visible.height()),
             ],
             content: [
-                points((list.content.x - cut.x).max(list.visible.width())),
-                points((list.content.y - cut.y).max(list.visible.height())),
+                points((noted.content.x - cut.x).max(list.visible.width())),
+                points((noted.content.y - cut.y).max(list.visible.height())),
             ],
-            offset: [points(list.offset.x), points(list.offset.y)],
+            offset: [0.0, points(offset)],
+            moving: motion.is_some(),
         });
     }
-    let update = eframe::scroll_lists(&window, &lists, !crate::theme::is_light());
-    for (id, offset) in update.moved {
-        let Some(id) = ids.iter().copied().find(|each| each.value() == id) else {
-            continue;
-        };
-        if let Some(mut state) = egui::scroll_area::State::load(ctx, id) {
-            state.offset.y = (offset[1] / zoom) as f32;
-            state.store(ctx, id);
-        }
-        ctx.request_repaint();
-    }
-    if update.moving {
-        ctx.request_repaint();
-    }
+    eframe::scroll_indicators(&window, &lists, !crate::theme::is_light());
 }

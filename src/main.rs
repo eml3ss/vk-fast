@@ -77,6 +77,8 @@ mod recommendations_ui;
 mod release_info;
 mod repaint_target;
 mod screen_cache;
+#[cfg(any(target_os = "ios", test))]
+mod scroll_physics;
 mod scrolling;
 mod search_history;
 mod search_swipe;

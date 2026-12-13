@@ -777,7 +777,8 @@ pub fn track_title(
     title
 }
 
-/// iOS: the list's swipes are the system's (`ios_scroll`), not egui's.
+/// iOS: the list's swipes are `ios_scroll`'s, with UIKit's physics, not
+/// egui's.
 fn native_scrolling(area: egui::ScrollArea) -> egui::ScrollArea {
     if cfg!(target_os = "ios") {
         area.scroll_source(egui::scroll_area::ScrollSource {
