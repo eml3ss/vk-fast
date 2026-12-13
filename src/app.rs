@@ -442,6 +442,12 @@ enum CacheAction {
     Sweep(u16),
 }
 
+/// iOS: the room a track row keeps on its right for "⋯".
+#[cfg(target_os = "ios")]
+const IOS_ROW_MORE: f32 = 40.0;
+#[cfg(not(target_os = "ios"))]
+const IOS_ROW_MORE: f32 = 0.0;
+
 /// Where a track list page's collapsing top is drawn (`collapsed_header`).
 #[derive(Clone, Copy)]
 struct CollapsedHeader {
@@ -1314,6 +1320,10 @@ fn time_slot_width(ui: &egui::Ui, duration: u32) -> f32 {
 }
 
 fn track_index_width(ui: &egui::Ui, count: usize) -> f32 {
+    // iOS rows have no numbers.
+    if cfg!(target_os = "ios") {
+        return 0.0;
+    }
     let id = egui::Id::new("track-index-width");
     if let Some((cached_count, width)) = ui.ctx().data(|data| data.get_temp::<(usize, f32)>(id))
         && cached_count == count
@@ -11488,8 +11498,13 @@ impl MusicApp {
                     ui.set_opacity(ui.opacity() * 0.65);
                     ui.visuals_mut().override_text_color = Some(theme::muted());
                 }
-                let (index_rect, index_response) =
-                    ui.allocate_exact_size(egui::vec2(index_width, 40.0), Sense::click());
+                let (index_rect, index_response) = if index_width > 0.0 {
+                    ui.allocate_exact_size(egui::vec2(index_width, 40.0), Sense::click())
+                } else {
+                    // iOS: no numbers; the row itself plays.
+                    let (rect, response) = ui.allocate_exact_size(egui::Vec2::ZERO, Sense::hover());
+                    (rect, response)
+                };
                 index_contains_pointer = index_response.contains_pointer();
                 if index_response
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -11497,7 +11512,8 @@ impl MusicApp {
                 {
                     action = Some(TrackAction::Play(track.key()));
                 }
-                if playing || row_hovered {
+                if index_width <= 0.0 {
+                } else if playing || row_hovered {
                     icons::play_pause(
                         ui.painter(),
                         ui.id().with("row-play-pause"),
@@ -11533,8 +11549,12 @@ impl MusicApp {
                     cover.rect,
                     cover_url.as_deref(),
                 );
-                let columns =
-                    show_date.fit(ui.available_width() - download_app::controls_width(buttons));
+                let columns = if cfg!(target_os = "ios") {
+                    // A title, its artists and "⋯": no album, date or time.
+                    track_sort::Extra::default().fit(ui.available_width() - IOS_ROW_MORE)
+                } else {
+                    show_date.fit(ui.available_width() - download_app::controls_width(buttons))
+                };
                 let width = columns.title;
                 ui.allocate_ui_with_layout(
                     egui::vec2(width, 40.0),
@@ -11651,6 +11671,34 @@ impl MusicApp {
                         },
                     );
                 }
+                #[cfg(target_os = "ios")]
+                {
+                    let (more, response) = ui
+                        .allocate_exact_size(egui::vec2(IOS_ROW_MORE - 6.0, 40.0), Sense::click());
+                    controls_contain_pointer |= response.contains_pointer();
+                    let color = if response.is_pointer_button_down_on() {
+                        theme::strong()
+                    } else {
+                        theme::muted()
+                    };
+                    for dx in [-5.5, 0.0, 5.5] {
+                        ui.painter()
+                            .circle_filled(more.center() + egui::vec2(dx, 0.0), 1.9, color);
+                    }
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::WidgetType::Button,
+                            true,
+                            self.language.text("Ещё", "More"),
+                        )
+                    });
+                    release_pointer_focus(&response);
+                    if response.clicked() {
+                        self.open_track_sheet(ui.ctx(), track);
+                    }
+                    return;
+                }
+                #[allow(unreachable_code)]
                 let row_buttons = if local {
                     local_music_app::local_buttons(buttons)
                 } else {
@@ -15687,6 +15735,7 @@ impl eframe::App for MusicApp {
         {
             self.sync_ios_tabs(ui.ctx(), frame);
             self.sync_ios_player(ui.ctx(), frame);
+            self.ios_sheets(ui.ctx());
             self.render_in_safe_area(ui);
             self.ios_now_playing(ui.ctx());
             crate::ios_scroll::sync(ui.ctx());

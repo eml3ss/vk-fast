@@ -777,6 +777,18 @@ pub fn track_title(
     title
 }
 
+/// iOS: the list's swipes are the system's (`ios_scroll`), not egui's.
+fn native_scrolling(area: egui::ScrollArea) -> egui::ScrollArea {
+    if cfg!(target_os = "ios") {
+        area.scroll_source(egui::scroll_area::ScrollSource {
+            drag: egui::scroll_area::DragScroll::Never,
+            ..Default::default()
+        })
+    } else {
+        area
+    }
+}
+
 fn scrollbar_scope<T>(
     ui: &mut egui::Ui,
     render: impl FnOnce(
@@ -965,7 +977,8 @@ pub fn scroll_area<R>(
 ) -> egui::scroll_area::ScrollAreaOutput<R> {
     scrollbar_scope(ui, |ui, content_style| {
         let room = end_room(ui);
-        area.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+        native_scrolling(area)
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
             .show(ui, |ui| {
                 ui.set_style(content_style);
                 let inner = contents(ui);
@@ -1014,7 +1027,8 @@ pub fn scroll_rows<R>(
         });
     }
     scrollbar_scope(ui, |ui, content_style| {
-        area.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+        native_scrolling(area)
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
             .show_rows(ui, row_height, rows, |ui, range| {
                 ui.set_style(content_style);
                 let first_row = range.start;
@@ -1042,7 +1056,8 @@ pub fn scroll_rows_led<R>(
 ) -> egui::scroll_area::ScrollAreaOutput<R> {
     scrollbar_scope(ui, |ui, content_style| {
         let room = end_room(ui);
-        area.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+        native_scrolling(area)
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
             .show_viewport(ui, |ui, viewport| {
                 ui.set_style(content_style);
                 // The same arithmetic as `ScrollArea::show_rows`, shifted
@@ -1089,7 +1104,8 @@ pub fn scroll_viewport<R>(
 ) -> egui::scroll_area::ScrollAreaOutput<R> {
     scrollbar_scope(ui, |ui, content_style| {
         let room = end_room(ui);
-        area.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+        native_scrolling(area)
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
             .show_viewport(ui, |ui, viewport| {
                 ui.set_style(content_style);
                 let inner = contents(ui, viewport);

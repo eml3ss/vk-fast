@@ -1,11 +1,12 @@
-//! iOS: scroll indicators are the system's own. Each list the app scrolls
-//! (`theme::scroll_*`) is noted here as it is drawn; at the end of the frame
-//! the lists on top in their place go to `eframe::scroll_indicators`, which
-//! mirrors each in a `UIScrollView` that only shows its indicators, while
-//! egui's own bars stay hidden (`theme::ios_scroll_style`).
+//! iOS: the app's vertical lists (`theme::scroll_*`) scroll as iOS lists
+//! do. Each is noted as it is drawn; at the end of the frame the lists on
+//! top in their place go to `eframe::scroll_lists`, which keeps a
+//! `UIScrollView` under each with its pan on the window: a swipe drags,
+//! glides and bounces natively, and the scroll comes back here into the
+//! list's egui state for the next frame. egui's own drag and bars are off
+//! there (`theme`), and the system draws the indicators.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 
 use eframe::egui;
 
@@ -20,8 +21,6 @@ struct Noted {
 
 thread_local! {
     static NOTED: RefCell<Vec<Noted>> = const { RefCell::new(Vec::new()) };
-    /// Each list's scroll in the last frame, to tell when it moves.
-    static LAST: RefCell<HashMap<egui::Id, egui::Vec2>> = RefCell::default();
 }
 
 /// Notes a list drawn this frame.
@@ -42,46 +41,54 @@ pub fn note<R>(ui: &egui::Ui, output: &egui::scroll_area::ScrollAreaOutput<R>) {
     });
 }
 
-/// Hands this frame's lists to the system, once the whole frame is drawn.
+/// Hands this frame's lists to the system, once the whole frame is drawn,
+/// and takes back the scroll of those the user moved.
 pub fn sync(ctx: &egui::Context) {
     let noted = NOTED.take();
     let Some(window) = crate::ios_tabs::window() else {
         return;
     };
+    eframe::set_scroll_gestures(ctx.dragged_id().is_none());
     let zoom = f64::from(ctx.zoom_factor());
+    let points = |value: f32| f64::from(value) * zoom;
+    let mut ids = Vec::new();
     let mut lists = Vec::new();
-    LAST.with_borrow_mut(|last| {
-        let mut seen = HashMap::new();
-        for list in noted {
-            // Under the full player or a popup: no indicators of its own.
-            if ctx.layer_id_at(list.visible.center()) != Some(list.layer) {
-                continue;
-            }
-            let moved = last
-                .get(&list.id)
-                .is_some_and(|before| (*before - list.offset).length() > 0.5);
-            seen.insert(list.id, list.offset);
-            // A list cut by its parent keeps the part in view; its contents
-            // shrink by as much, so the indicator still reaches its ends.
-            let cut = list.inner.size() - list.visible.size();
-            let points = |value: f32| f64::from(value) * zoom;
-            lists.push(eframe::ScrollIndicator {
-                id: list.id.value(),
-                frame: [
-                    points(list.visible.left()),
-                    points(list.visible.top()),
-                    points(list.visible.width()),
-                    points(list.visible.height()),
-                ],
-                content: [
-                    points((list.content.x - cut.x).max(list.visible.width())),
-                    points((list.content.y - cut.y).max(list.visible.height())),
-                ],
-                offset: [points(list.offset.x), points(list.offset.y)],
-                moved,
-            });
+    for list in noted {
+        // Under the full player or a popup: not scrolled from here.
+        if ctx.layer_id_at(list.visible.center()) != Some(list.layer) {
+            continue;
         }
-        *last = seen;
-    });
-    eframe::scroll_indicators(&window, &lists, !crate::theme::is_light());
+        // A list cut by its parent keeps the part in view; its contents
+        // shrink by as much, so it still scrolls to both ends.
+        let cut = list.inner.size() - list.visible.size();
+        ids.push(list.id);
+        lists.push(eframe::ScrollList {
+            id: list.id.value(),
+            frame: [
+                points(list.visible.left()),
+                points(list.visible.top()),
+                points(list.visible.width()),
+                points(list.visible.height()),
+            ],
+            content: [
+                points((list.content.x - cut.x).max(list.visible.width())),
+                points((list.content.y - cut.y).max(list.visible.height())),
+            ],
+            offset: [points(list.offset.x), points(list.offset.y)],
+        });
+    }
+    let update = eframe::scroll_lists(&window, &lists, !crate::theme::is_light());
+    for (id, offset) in update.moved {
+        let Some(id) = ids.iter().copied().find(|each| each.value() == id) else {
+            continue;
+        };
+        if let Some(mut state) = egui::scroll_area::State::load(ctx, id) {
+            state.offset.y = (offset[1] / zoom) as f32;
+            state.store(ctx, id);
+        }
+        ctx.request_repaint();
+    }
+    if update.moving {
+        ctx.request_repaint();
+    }
 }

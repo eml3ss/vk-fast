@@ -941,13 +941,18 @@ fn symbol_weighted(name: &str, size: f64, weight: UIImageSymbolWeight) -> Option
 }
 
 // ----------------------------------------------------------------------------
-// Native scroll indicators.
+// Native scrolling.
 
-use objc2_ui_kit::{UIScrollViewContentInsetAdjustmentBehavior, UIScrollViewIndicatorStyle};
+use std::cell::Cell;
 
-/// A list the app scrolls itself, whose scroll indicators iOS draws.
+use objc2_ui_kit::{
+    UIGestureRecognizer, UIResponder, UIScrollViewContentInsetAdjustmentBehavior,
+    UIScrollViewIndicatorStyle,
+};
+
+/// A vertical list the app draws, scrolled by iOS.
 #[derive(Clone, Copy, Debug)]
-pub struct ScrollIndicator {
+pub struct ScrollList {
     /// Stays the same for the same list from frame to frame.
     pub id: u64,
     /// The list's visible part in the window, in native points:
@@ -955,57 +960,149 @@ pub struct ScrollIndicator {
     pub frame: [f64; 4],
     /// The size of all of its contents, in native points.
     pub content: [f64; 2],
-    /// How far it is scrolled, in native points.
+    /// Its scroll as the app drew it this frame, in native points.
     pub offset: [f64; 2],
-    /// It moved since the last frame: the indicators show, and fade out
-    /// by themselves once it stops, as UIKit does.
-    pub moved: bool,
+}
+
+/// What [`scroll_lists`] tells the app.
+#[derive(Clone, Debug, Default)]
+pub struct ScrollUpdate {
+    /// Lists the user scrolled since the last call, with their new scroll
+    /// in native points: the app draws them there.
+    pub moved: Vec<(u64, [f64; 2])>,
+    /// A list is being dragged or still gliding: draw the next frame too.
+    pub moving: bool,
+}
+
+struct Scroller {
+    id: u64,
+    view: Retained<NativeScrollView>,
+    /// The scroll last set or reported, to tell the user's own scrolling.
+    known: CGPoint,
 }
 
 thread_local! {
-    static INDICATORS: RefCell<Vec<(u64, Retained<UIScrollView>)>> = const { RefCell::new(Vec::new()) };
+    static SCROLLERS: RefCell<Vec<Scroller>> = const { RefCell::new(Vec::new()) };
+    /// Swipes scroll only while the app drags nothing (a lifted row).
+    static SCROLL_GESTURES: Cell<bool> = const { Cell::new(true) };
 }
 
-/// Shows iOS's own scroll indicators over lists drawn by the app: under
-/// each, a `UIScrollView` that takes no touches and only mirrors the list's
-/// size and scroll, flashing its indicators while the list moves. Call once
-/// a frame from the main thread with every list in view; views of lists no
-/// longer given are removed. They sit under the tab bar and other views.
-pub fn scroll_indicators(window: &RawWindowHandle, lists: &[ScrollIndicator], dark: bool) {
+define_class!(
+    // SAFETY: UIScrollView may be subclassed; the class adds no ivars and no
+    // `Drop`, and it is only used on the main thread.
+    #[unsafe(super(UIScrollView, UIView, UIResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "VkFastScrollView"]
+    struct NativeScrollView;
+
+    // SAFETY: `gestureRecognizerShouldBegin:` has UIKit's signature: a
+    // gesture recognizer in, a BOOL out.
+    impl NativeScrollView {
+        /// The pan lives on the window's view (so taps still reach the app):
+        /// it begins only over this list, mostly up or down, and not while
+        /// the app drags something.
+        #[unsafe(method(gestureRecognizerShouldBegin:))]
+        #[allow(unsafe_code)]
+        fn should_begin(&self, recognizer: &UIGestureRecognizer) -> objc2::runtime::Bool {
+            // SAFETY: the superclass answers the same message with a BOOL.
+            let usual: objc2::runtime::Bool =
+                unsafe { msg_send![super(self), gestureRecognizerShouldBegin: recognizer] };
+            objc2::runtime::Bool::new(usual.as_bool() && self.pan_may_begin(recognizer))
+        }
+    }
+);
+
+impl NativeScrollView {
+    fn pan_may_begin(&self, recognizer: &UIGestureRecognizer) -> bool {
+        let pan = self.panGestureRecognizer();
+        if !std::ptr::eq::<UIGestureRecognizer>(&**pan, recognizer) {
+            return true;
+        }
+        if !SCROLL_GESTURES.get() {
+            return false;
+        }
+        let Some(superview) = self.superview() else {
+            return false;
+        };
+        let point = recognizer.locationInView(Some(&superview));
+        let frame = self.frame();
+        let inside = point.x >= frame.origin.x
+            && point.y >= frame.origin.y
+            && point.x < frame.origin.x + frame.size.width
+            && point.y < frame.origin.y + frame.size.height;
+        let velocity = pan.velocityInView(Some(&superview));
+        inside && velocity.y.abs() >= velocity.x.abs()
+    }
+
+    #[allow(unsafe_code)]
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let frame = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(0.0, 0.0));
+        // SAFETY: `initWithFrame:` is UIView's designated initializer and the
+        // class adds no ivars to initialize.
+        unsafe { msg_send![Self::alloc(mtm), initWithFrame: frame] }
+    }
+}
+
+/// Lets swipes scroll the lists, or not (while the app drags a row).
+pub fn set_scroll_gestures(enabled: bool) {
+    SCROLL_GESTURES.set(enabled);
+}
+
+/// Scrolls the app's vertical lists the way iOS does (its drag, glide, edge
+/// bounce and indicators): under each list a `UIScrollView` the size of it,
+/// whose pan is moved onto the window's view, so taps still reach the app
+/// and a swipe over the list is the system's. Call once a frame from the
+/// main thread with every list on top in its place; views of lists no
+/// longer given are removed.
+///
+/// A list the app scrolled itself (to a row, after its contents shrank) is
+/// set to the app's scroll while the user is not touching it; one the user
+/// scrolled comes back in [`ScrollUpdate::moved`].
+pub fn scroll_lists(window: &RawWindowHandle, lists: &[ScrollList], dark: bool) -> ScrollUpdate {
+    let mut update = ScrollUpdate::default();
     let Some(mtm) = MainThreadMarker::new() else {
-        return;
+        return update;
     };
     let RawWindowHandle::UiKit(handle) = window else {
-        return;
+        return update;
     };
     #[allow(unsafe_code)]
     // SAFETY: the handle is winit's live UIView of this window, which outlives
     // this call; it is only touched on the main thread.
     let view: &UIView = unsafe { handle.ui_view.cast::<UIView>().as_ref() };
-    INDICATORS.with_borrow_mut(|shown| {
-        shown.retain(|(id, scroll)| {
-            let keep = lists.iter().any(|list| list.id == *id);
+    SCROLLERS.with_borrow_mut(|scrollers| {
+        scrollers.retain(|scroller| {
+            let keep = lists.iter().any(|list| list.id == scroller.id);
             if !keep {
-                scroll.removeFromSuperview();
+                view.removeGestureRecognizer(&scroller.view.panGestureRecognizer());
+                scroller.view.removeFromSuperview();
             }
             keep
         });
         for list in lists {
-            let scroll = match shown.iter().find(|(id, _)| *id == list.id) {
-                Some((_, scroll)) => scroll.clone(),
+            let index = match scrollers.iter().position(|scroller| scroller.id == list.id) {
+                Some(index) => index,
                 None => {
-                    let scroll = UIScrollView::new(mtm);
+                    let scroll = NativeScrollView::new(mtm);
                     scroll.setUserInteractionEnabled(false);
                     scroll.setScrollsToTop(false);
+                    scroll.setShowsHorizontalScrollIndicator(false);
                     scroll.setContentInsetAdjustmentBehavior(
                         UIScrollViewContentInsetAdjustmentBehavior::Never,
                     );
                     // Under the tab bar and the mini player.
                     view.insertSubview_atIndex(&scroll, 0);
-                    shown.push((list.id, scroll.clone()));
-                    scroll
+                    view.addGestureRecognizer(&scroll.panGestureRecognizer());
+                    scrollers.push(Scroller {
+                        id: list.id,
+                        view: scroll,
+                        known: CGPoint::new(f64::NAN, f64::NAN),
+                    });
+                    scrollers.len() - 1
                 }
             };
+            let scroller = &mut scrollers[index];
+            let scroll = &scroller.view;
             scroll.setIndicatorStyle(if dark {
                 UIScrollViewIndicatorStyle::White
             } else {
@@ -1016,17 +1113,27 @@ pub fn scroll_indicators(window: &RawWindowHandle, lists: &[ScrollIndicator], da
             if scroll.frame() != frame {
                 scroll.setFrame(frame);
             }
-            let content = CGSize::new(list.content[0], list.content[1]);
+            let content = CGSize::new(width, list.content[1].max(height));
             if scroll.contentSize() != content {
                 scroll.setContentSize(content);
             }
-            let offset = CGPoint::new(list.offset[0], list.offset[1]);
-            if scroll.contentOffset() != offset {
+            let busy = scroll.isTracking() || scroll.isDragging() || scroll.isDecelerating();
+            update.moving |= busy;
+            let native = scroll.contentOffset();
+            let near = |a: f64, b: f64| (a - b).abs() <= 0.5;
+            if !near(native.y, scroller.known.y) && scroller.known.y.is_finite() {
+                // The user moved it.
+                update.moved.push((list.id, [native.x, native.y]));
+                scroller.known = native;
+            } else if !busy && !near(native.y, list.offset[1]) {
+                // The app moved it (or it is new): follow the app.
+                let offset = CGPoint::new(0.0, list.offset[1]);
                 scroll.setContentOffset(offset);
-            }
-            if list.moved {
-                scroll.flashScrollIndicators();
+                scroller.known = offset;
+            } else {
+                scroller.known = native;
             }
         }
     });
+    update
 }

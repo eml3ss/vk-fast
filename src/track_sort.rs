@@ -247,6 +247,10 @@ pub(super) fn header(
     // What the rows keep on the right for their buttons and duration.
     controls: f32,
 ) -> Option<Column> {
+    // iOS lists have no columns: a title, its artists and "⋯".
+    if cfg!(target_os = "ios") {
+        return None;
+    }
     columns_header(
         ui,
         language,
@@ -261,6 +265,9 @@ pub(super) fn header(
 /// The same header over a list that keeps its order (a release in an
 /// artist's discography): the columns are labels, not sort buttons.
 pub(super) fn plain_header(ui: &mut egui::Ui, language: Language, index_width: f32, controls: f32) {
+    if cfg!(target_os = "ios") {
+        return;
+    }
     columns_header(
         ui,
         language,

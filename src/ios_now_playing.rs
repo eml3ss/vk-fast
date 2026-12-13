@@ -52,9 +52,56 @@ enum SheetRow {
     Artists,
 }
 
+/// A row as the sheet shows it: title, SF Symbol, red, enabled.
+type OwnedItem = (String, &'static str, bool, bool);
+
+/// How long a sheet waits for its track's cover.
+const COVER_WAIT: Duration = Duration::from_millis(200);
+
+/// A sheet waiting for its cover.
+struct Pending {
+    track: Track,
+    items: Vec<OwnedItem>,
+    rows: SheetRows,
+    cover: std::sync::mpsc::Receiver<Option<Vec<u8>>>,
+    until: Instant,
+}
+
+/// Presents a sheet now; `false` when it could not be shown.
+fn present(ctx: &egui::Context, track: &Track, cover: Option<&[u8]>, items: &[OwnedItem]) -> bool {
+    let Some(window) = crate::ios_tabs::window() else {
+        return false;
+    };
+    let items: Vec<_> = items
+        .iter()
+        .map(|(title, symbol, destructive, enabled)| eframe::SheetItem {
+            title,
+            symbol,
+            destructive: *destructive,
+            enabled: *enabled,
+        })
+        .collect();
+    let waker = ctx.clone();
+    eframe::show_sheet(
+        &window,
+        eframe::Sheet {
+            title: &track.title,
+            subtitle: &track.artist,
+            cover,
+            items: &items,
+            dark: !theme::is_light(),
+        },
+        move |index| {
+            PICKED.set(Some(index));
+            waker.request_repaint();
+        },
+    )
+}
+
 thread_local! {
     static STATE: RefCell<State> = RefCell::default();
     static SHEET: RefCell<Option<SheetRows>> = const { RefCell::new(None) };
+    static PENDING: RefCell<Option<Pending>> = const { RefCell::new(None) };
     static PICKED: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
@@ -204,7 +251,6 @@ impl MusicApp {
 
     fn now_playing_contents(&mut self, ui: &mut egui::Ui, full: egui::Rect, track: &Track) {
         let ctx = ui.ctx().clone();
-        self.take_sheet_pick(&ctx);
         let language = self.language;
         let t = |ru, en| language.text(ru, en);
         let safe = crate::ios_tabs::safe_area();
@@ -965,35 +1011,74 @@ impl MusicApp {
 
 impl MusicApp {
     /// Shows a native sheet; its pick comes back through `take_sheet_pick`.
-    fn present_sheet(
-        &self,
+    /// Shows a native sheet for `track`: at once with the playing track's
+    /// cover, or once another track's cover is read from the disk cache on
+    /// a worker thread (at most `COVER_WAIT`, then without it). Its pick
+    /// comes back through `ios_sheets`.
+    fn request_sheet(
+        &mut self,
         ctx: &egui::Context,
         track: &Track,
-        rows: &[eframe::SheetItem<'_>],
-    ) -> bool {
-        let Some(window) = crate::ios_tabs::window() else {
-            return false;
-        };
-        let cover = super::ios_player::playing_cover();
-        let waker = ctx.clone();
-        eframe::show_sheet(
-            &window,
-            eframe::Sheet {
-                title: &track.title,
-                subtitle: &track.artist,
-                cover: cover.as_deref().map(Vec::as_slice),
-                items: rows,
-                dark: !theme::is_light(),
-            },
-            move |index| {
-                PICKED.set(Some(index));
-                waker.request_repaint();
-            },
-        )
+        items: Vec<OwnedItem>,
+        rows: SheetRows,
+    ) {
+        let playing = self
+            .playing
+            .as_ref()
+            .is_some_and(|playing| playing.key() == track.key());
+        if playing {
+            let cover = super::ios_player::playing_cover();
+            if present(ctx, track, cover.as_deref().map(Vec::as_slice), &items) {
+                SHEET.set(Some(rows));
+            }
+            return;
+        }
+        let url = crate::cover_lookup::cover(track).map(std::borrow::Cow::into_owned);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        if let Some(url) = url {
+            let disk = self.covers.disk();
+            let waker = ctx.clone();
+            let _ = std::thread::Builder::new()
+                .name("sheet-cover".into())
+                .spawn(move || {
+                    let _ = sender.send(crate::cover_art::stored(&disk, &url));
+                    waker.request_repaint();
+                });
+        }
+        ctx.request_repaint_after(COVER_WAIT);
+        PENDING.set(Some(Pending {
+            track: track.clone(),
+            items,
+            rows,
+            cover: receiver,
+            until: Instant::now() + COVER_WAIT,
+        }));
     }
 
-    /// The track's actions as a sheet from the bottom ("…" in the player).
-    fn open_track_sheet(&mut self, ctx: &egui::Context, track: &Track) {
+    /// Every frame: runs the row picked in a sheet that just closed, and
+    /// shows a sheet whose cover has been read.
+    pub(super) fn ios_sheets(&mut self, ctx: &egui::Context) {
+        self.take_sheet_pick(ctx);
+        let Some(pending) = PENDING.take() else {
+            return;
+        };
+        let cover = match pending.cover.try_recv() {
+            Ok(cover) => cover,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+            Err(std::sync::mpsc::TryRecvError::Empty) if Instant::now() < pending.until => {
+                PENDING.set(Some(pending));
+                return;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+        };
+        if present(ctx, &pending.track, cover.as_deref(), &pending.items) {
+            SHEET.set(Some(pending.rows));
+        }
+    }
+
+    /// The track's actions as a sheet from the bottom ("…" in the player
+    /// and in a track's row).
+    pub(super) fn open_track_sheet(&mut self, ctx: &egui::Context, track: &Track) {
         let language = self.language;
         let t = |ru, en| language.text(ru, en);
         let local = crate::local_music::is_local(track);
@@ -1090,24 +1175,18 @@ impl MusicApp {
                 true,
             ));
         }
-        let items: Vec<_> = rows
+        let items = rows
             .iter()
-            .map(
-                |(_, title, symbol, destructive, enabled)| eframe::SheetItem {
-                    title,
-                    symbol,
-                    destructive: *destructive,
-                    enabled: *enabled,
-                },
-            )
+            .map(|(_, title, symbol, destructive, enabled)| {
+                ((*title).to_owned(), *symbol, *destructive, *enabled)
+            })
             .collect();
-        if self.present_sheet(ctx, track, &items) {
-            crate::diagnostics::event("ui", "now playing: track sheet");
-            SHEET.set(Some(SheetRows::Track(
-                track.clone(),
-                rows.into_iter().map(|(row, ..)| row).collect(),
-            )));
-        }
+        crate::diagnostics::event("ui", "track sheet");
+        let rows = SheetRows::Track(
+            track.clone(),
+            rows.into_iter().map(|(row, ..)| row).collect(),
+        );
+        self.request_sheet(ctx, track, items, rows);
     }
 
     /// The account's own playlists, to add the track to one.
@@ -1121,46 +1200,51 @@ impl MusicApp {
         }
         let playlists = self.editable_playlists.clone();
         let loading = self.playlist_request.is_some() || !self.playlists_requested;
-        let empty = [eframe::SheetItem {
-            title: if loading {
-                language.text("Загружаем плейлисты…", "Loading playlists…")
-            } else {
-                language.text("Нет своих плейлистов", "No playlists of your own")
-            },
-            symbol: "music.note.list",
-            destructive: false,
-            enabled: false,
-        }];
-        let items: Vec<_> = playlists
+        let mut items: Vec<OwnedItem> = playlists
             .iter()
-            .map(|playlist| eframe::SheetItem {
-                title: &playlist.title,
-                symbol: "music.note.list",
-                destructive: false,
-                enabled: self.playlist_add_request.is_none(),
+            .map(|playlist| {
+                (
+                    playlist.title.clone(),
+                    "music.note.list",
+                    false,
+                    self.playlist_add_request.is_none(),
+                )
             })
             .collect();
-        let shown = self.present_sheet(ctx, track, if items.is_empty() { &empty } else { &items });
-        if shown {
-            crate::diagnostics::event("ui", "now playing: playlists sheet");
-            SHEET.set(Some(SheetRows::Playlists(track.clone(), playlists)));
+        if items.is_empty() {
+            items.push((
+                if loading {
+                    language.text("Загружаем плейлисты…", "Loading playlists…")
+                } else {
+                    language.text("Нет своих плейлистов", "No playlists of your own")
+                }
+                .to_owned(),
+                "music.note.list",
+                false,
+                false,
+            ));
         }
+        crate::diagnostics::event("ui", "playlists sheet");
+        self.request_sheet(
+            ctx,
+            track,
+            items,
+            SheetRows::Playlists(track.clone(), playlists),
+        );
     }
 
     fn open_artists_sheet(&mut self, ctx: &egui::Context, track: &Track) {
         let artists = track_menu::artists(track);
-        let items: Vec<_> = artists
+        let items = artists
             .iter()
-            .map(|artist| eframe::SheetItem {
-                title: &artist.name,
-                symbol: "music.mic",
-                destructive: false,
-                enabled: true,
-            })
+            .map(|artist| (artist.name.clone(), "music.mic", false, true))
             .collect();
-        if self.present_sheet(ctx, track, &items) {
-            SHEET.set(Some(SheetRows::Artists(track.clone(), artists)));
-        }
+        self.request_sheet(
+            ctx,
+            track,
+            items,
+            SheetRows::Artists(track.clone(), artists),
+        );
     }
 
     /// Runs the row picked in the sheet that just closed.

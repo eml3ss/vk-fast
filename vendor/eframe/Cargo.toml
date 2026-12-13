@@ -269,6 +269,7 @@ features = [
     "UIGeometry",
     "UIGestureRecognizer",
     "UIGlassEffect",
+    "UIPanGestureRecognizer",
     "UIImage",
     "UIImageConfiguration",
     "UIImageSymbolConfiguration",

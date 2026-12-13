@@ -207,9 +207,13 @@ with a header (picture, title, subtitle) and rows of an SF Symbol and a
 title. The tapped row reaches the app through a callback after the sheet has
 closed, from the dismissal's completion block (`block2`).
 
-## iOS scroll indicators
+## iOS scrolling
 
-`native/ios.rs` adds `scroll_indicators`: for each list the app scrolls
-itself, a `UIScrollView` that takes no touches, placed under the other
-native views, mirrors the list's frame, content size and offset, and
-flashes its indicators while the list moves, so iOS draws them.
+`native/ios.rs` adds `scroll_lists`: for each vertical list the app draws, a
+`UIScrollView` subclass (`VkFastScrollView`) that takes no touches mirrors the
+list's frame and content size, and its pan gesture is moved onto the
+window's view, so taps still reach the app while a vertical swipe over the
+list drags, glides and bounces natively. Its `gestureRecognizerShouldBegin:`
+lets the pan begin only over its own list, mostly vertically, and not while
+`set_scroll_gestures(false)` (the app drags a row). The user's scroll goes
+back to the app; the app's own scroll is applied while the list is idle.
