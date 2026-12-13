@@ -318,11 +318,11 @@ pub enum MiniPlayerAction {
     Open,
 }
 
-const MINI_HEIGHT: f64 = 56.0;
+const MINI_HEIGHT: f64 = 48.0;
 const MINI_MARGIN: f64 = 20.0;
 const MINI_GAP: f64 = 4.0;
-const MINI_COVER: f64 = 40.0;
-const MINI_BUTTON: f64 = 44.0;
+const MINI_COVER: f64 = 30.0;
+const MINI_BUTTON: f64 = 36.0;
 
 struct Mini {
     shell: Retained<UIVisualEffectView>,
@@ -450,7 +450,7 @@ fn create_mini(mtm: MainThreadMarker, view: &UIView) -> Mini {
     let content = shell.contentView();
 
     let cover = UIImageView::initWithImage(UIImageView::alloc(mtm), None);
-    cover.layer().setCornerRadius(8.0);
+    cover.layer().setCornerRadius(6.0);
     cover.setClipsToBounds(true);
     content.addSubview(&cover);
 
@@ -458,8 +458,8 @@ fn create_mini(mtm: MainThreadMarker, view: &UIView) -> Mini {
     let subtitle = UILabel::new(mtm);
     // SAFETY: system fonts set on fresh labels on the main thread.
     unsafe {
-        title.setFont(Some(&UIFont::systemFontOfSize_weight(15.0, 0.3)));
-        subtitle.setFont(Some(&UIFont::systemFontOfSize_weight(13.0, 0.0)));
+        title.setFont(Some(&UIFont::systemFontOfSize_weight(14.0, 0.3)));
+        subtitle.setFont(Some(&UIFont::systemFontOfSize_weight(12.0, 0.0)));
     }
     content.addSubview(&title);
     content.addSubview(&subtitle);
@@ -546,7 +546,7 @@ fn update_mini(mtm: MainThreadMarker, mini: &mut Mini, player: MiniPlayer<'_>) {
         mini.playing = Some(player.playing);
         let image = symbol(
             if player.playing { "pause.fill" } else { "play.fill" },
-            22.0,
+            16.5,
             mtm,
         );
         mini.play
@@ -554,7 +554,7 @@ fn update_mini(mtm: MainThreadMarker, mini: &mut Mini, player: MiniPlayer<'_>) {
     }
     if mini.can_next != Some(player.can_next) {
         mini.can_next = Some(player.can_next);
-        let image = symbol("forward.fill", 20.0, mtm);
+        let image = symbol("forward.fill", 15.0, mtm);
         mini.next
             .setImage_forState(image.as_deref(), UIControlState::Normal);
         mini.next.setEnabled(player.can_next);
@@ -572,7 +572,7 @@ fn update_mini(mtm: MainThreadMarker, mini: &mut Mini, player: MiniPlayer<'_>) {
             }
             None => {
                 mini.cover.setContentMode(UIViewContentMode::Center);
-                mini.cover.setImage(symbol("music.note", 18.0, mtm).as_deref());
+                mini.cover.setImage(symbol("music.note", 13.5, mtm).as_deref());
                 mini.cover
                     .setBackgroundColor(Some(&UIColor::tertiarySystemFillColor()));
                 // SAFETY: a plain colour on the main thread.
@@ -618,14 +618,14 @@ fn layout_mini(view: &UIView, mini: &Mini) {
             CGSize::new(MINI_BUTTON, MINI_BUTTON),
         ));
     }
-    let text_x = inset + MINI_COVER + 12.0;
+    let text_x = inset + MINI_COVER + 10.0;
     let text_width = (play_x - 4.0 - text_x).max(0.0);
     mini.title.setFrame(CGRect::new(
-        CGPoint::new(text_x, middle - 19.0),
-        CGSize::new(text_width, 20.0),
+        CGPoint::new(text_x, middle - 17.0),
+        CGSize::new(text_width, 18.0),
     ));
     mini.subtitle.setFrame(CGRect::new(
         CGPoint::new(text_x, middle + 1.0),
-        CGSize::new(text_width, 18.0),
+        CGSize::new(text_width, 16.0),
     ));
 }

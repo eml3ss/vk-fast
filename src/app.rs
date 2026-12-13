@@ -35,6 +35,9 @@ mod download_app;
 #[path = "ios_app.rs"]
 mod ios_app;
 #[cfg(target_os = "ios")]
+#[path = "ios_now_playing.rs"]
+mod ios_now_playing;
+#[cfg(target_os = "ios")]
 #[path = "ios_player.rs"]
 mod ios_player;
 #[path = "library_app.rs"]
@@ -11730,6 +11733,116 @@ impl MusicApp {
         }
     }
 
+    /// The seek bar in `control_rect`: drags, loading glow and the seek
+    /// it commits. Returns the position to show and the bar's response.
+    fn seek_control(
+        &mut self,
+        ui: &mut egui::Ui,
+        control_rect: egui::Rect,
+        duration: u32,
+        snapshot: &crate::playback::Snapshot,
+        resolving: bool,
+    ) -> (f64, egui::Response) {
+        let language = self.language;
+        let t = |ru, en| language.text(ru, en);
+        let mut position = bounded_track_position(
+            if duration == 0 {
+                snapshot.position
+            } else {
+                self.seek_position.unwrap_or(snapshot.position)
+            },
+            duration,
+        );
+        // An unknown total has no meaningful progress fraction. Keep
+        // its committed time visible without filling the disabled bar.
+        let mut progress = if duration == 0 { 0.0 } else { position };
+        let can_seek = self.playing.is_some()
+            && !resolving
+            && duration > 0
+            && matches!(
+                &snapshot.state,
+                PlaybackState::Playing
+                    | PlaybackState::Paused
+                    | PlaybackState::Loading
+                    | PlaybackState::Ended
+            );
+        // Fetching the link, or buffering from VK before the first
+        // sound; a track the cache keeps whole loads from disk.
+        let paused_buffering = snapshot.state == PlaybackState::Paused
+            && !self.playing_offline
+            && self.resume_position.is_none()
+            && snapshot.buffered_until <= snapshot.position + 0.05;
+        let waiting = waits_on_network(
+            self.playing.is_some(),
+            resolving,
+            &snapshot.state,
+            self.playing_offline,
+        ) || (self.playing.is_some() && paused_buffering);
+        let now = ui.input(|input| input.time);
+        let since = if waiting {
+            *self.loading_since.get_or_insert(now)
+        } else {
+            self.loading_since = None;
+            now
+        };
+        let loading = waiting && now - since >= LOADING_GLOW_DELAY;
+        if waiting && !loading {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(
+                    (LOADING_GLOW_DELAY - (now - since)).max(0.0),
+                ));
+        }
+        self.seek_pixels = control_rect.width() * ui.ctx().pixels_per_point();
+        let response = ui
+            .scope_builder(
+                egui::UiBuilder::new()
+                    .id_salt(("seek-control", self.playing.as_ref().map(Track::key)))
+                    .max_rect(control_rect)
+                    .layout(Layout::left_to_right(Align::Center)),
+                |ui| {
+                    ui.add_enabled_ui(can_seek, |ui| {
+                        seek_bar::show(
+                            ui,
+                            &mut progress,
+                            seek_bar::Progress {
+                                duration: f64::from(duration.max(1)),
+                                width: control_rect.width(),
+                                label: t("Позиция воспроизведения", "Playback position"),
+                                loading,
+                            },
+                        )
+                    })
+                    .inner
+                },
+            )
+            .inner;
+        if duration > 0 {
+            position = progress;
+        }
+        if let Some(target) = seek_commit(
+            &mut self.seek_position,
+            position,
+            f64::from(duration.max(1)),
+            &response,
+        ) {
+            position = target;
+            crate::diagnostics::event(
+                "playback",
+                &format!(
+                    "seek to {:.0}% of the track",
+                    target / f64::from(duration.max(1)) * 100.0
+                ),
+            );
+            self.cancel_mix_start();
+            self.mix_advance = false;
+            self.home_autoplay = None;
+            self.advance_on_load = false;
+            self.finished_handled = false;
+            self.commit_playback_seek(target);
+        }
+        (position, response)
+    }
+
     fn player_bar(&mut self, ui: &mut egui::Ui) {
         let language = self.language;
         let t = |ru, en| language.text(ru, en);
@@ -12311,53 +12424,6 @@ impl MusicApp {
                 .max_rect(seek_row)
                 .layout(Layout::left_to_right(Align::Center)),
             |ui| {
-                let mut position = bounded_track_position(
-                    if duration == 0 {
-                        snapshot.position
-                    } else {
-                        self.seek_position.unwrap_or(snapshot.position)
-                    },
-                    duration,
-                );
-                // An unknown total has no meaningful progress fraction. Keep
-                // its committed time visible without filling the disabled bar.
-                let mut progress = if duration == 0 { 0.0 } else { position };
-                let can_seek = self.playing.is_some()
-                    && !resolving
-                    && duration > 0
-                    && matches!(
-                        &snapshot.state,
-                        PlaybackState::Playing
-                            | PlaybackState::Paused
-                            | PlaybackState::Loading
-                            | PlaybackState::Ended
-                    );
-                // Fetching the link, or buffering from VK before the first
-                // sound; a track the cache keeps whole loads from disk.
-                let paused_buffering = snapshot.state == PlaybackState::Paused
-                    && !self.playing_offline
-                    && self.resume_position.is_none()
-                    && snapshot.buffered_until <= snapshot.position + 0.05;
-                let waiting = waits_on_network(
-                    self.playing.is_some(),
-                    resolving,
-                    &snapshot.state,
-                    self.playing_offline,
-                ) || (self.playing.is_some() && paused_buffering);
-                let now = ui.input(|input| input.time);
-                let since = if waiting {
-                    *self.loading_since.get_or_insert(now)
-                } else {
-                    self.loading_since = None;
-                    now
-                };
-                let loading = waiting && now - since >= LOADING_GLOW_DELAY;
-                if waiting && !loading {
-                    ui.ctx()
-                        .request_repaint_after(std::time::Duration::from_secs_f64(
-                            (LOADING_GLOW_DELAY - (now - since)).max(0.0),
-                        ));
-                }
                 let gap = PLAYER_TIME_GAP;
                 let elapsed_rect = egui::Rect::from_min_size(
                     seek_row.min,
@@ -12371,54 +12437,8 @@ impl MusicApp {
                     egui::pos2(elapsed_rect.right() + gap, seek_row.top()),
                     egui::pos2(duration_rect.left() - gap, seek_row.bottom()),
                 );
-                self.seek_pixels = control_rect.width() * ui.ctx().pixels_per_point();
-                let response = ui
-                    .scope_builder(
-                        egui::UiBuilder::new()
-                            .id_salt(("seek-control", self.playing.as_ref().map(Track::key)))
-                            .max_rect(control_rect)
-                            .layout(Layout::left_to_right(Align::Center)),
-                        |ui| {
-                            ui.add_enabled_ui(can_seek, |ui| {
-                                seek_bar::show(
-                                    ui,
-                                    &mut progress,
-                                    seek_bar::Progress {
-                                        duration: f64::from(duration.max(1)),
-                                        width: control_rect.width(),
-                                        label: t("Позиция воспроизведения", "Playback position"),
-                                        loading,
-                                    },
-                                )
-                            })
-                            .inner
-                        },
-                    )
-                    .inner;
-                if duration > 0 {
-                    position = progress;
-                }
-                if let Some(target) = seek_commit(
-                    &mut self.seek_position,
-                    position,
-                    f64::from(duration.max(1)),
-                    &response,
-                ) {
-                    position = target;
-                    crate::diagnostics::event(
-                        "playback",
-                        &format!(
-                            "seek to {:.0}% of the track",
-                            target / f64::from(duration.max(1)) * 100.0
-                        ),
-                    );
-                    self.cancel_mix_start();
-                    self.mix_advance = false;
-                    self.home_autoplay = None;
-                    self.advance_on_load = false;
-                    self.finished_handled = false;
-                    self.commit_playback_seek(target);
-                }
+                let (position, response) =
+                    self.seek_control(ui, control_rect, duration, &snapshot, resolving);
                 release_pointer_focus(&response);
                 paint_time(
                     ui,
@@ -15394,7 +15414,10 @@ impl MusicApp {
                     .inner_margin(HEADER_MARGIN),
             )
             .show(ui, |ui| self.toolbar(ui));
-        self.right_panel(ui);
+        // iOS: the queue and the lyrics are in the full player instead.
+        if !cfg!(target_os = "ios") {
+            self.right_panel(ui);
+        }
         let page = egui::CentralPanel::default()
             .frame(
                 Frame::new()
@@ -15665,6 +15688,7 @@ impl eframe::App for MusicApp {
             self.sync_ios_tabs(ui.ctx(), frame);
             self.sync_ios_player(ui.ctx(), frame);
             self.render_in_safe_area(ui);
+            self.ios_now_playing(ui.ctx());
         }
         #[cfg(not(target_os = "ios"))]
         {

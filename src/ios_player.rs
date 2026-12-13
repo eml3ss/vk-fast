@@ -2,7 +2,8 @@
 //! tab bar drawn by UIKit (`eframe::show_mini_player`), so the page shows
 //! through it and under it. This module feeds it the playing track, loads
 //! its cover's bytes off the UI thread and turns its taps into the player's
-//! own actions. The full player is fullscreen lyrics, which hide both.
+//! own actions. A tap on it raises the full player (`ios_now_playing`).
+use super::ios_now_playing;
 use super::*;
 
 use std::{cell::RefCell, sync::mpsc};
@@ -33,7 +34,7 @@ impl MusicApp {
     /// last frame. Call after the tab bar is synced.
     pub(super) fn sync_ios_player(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         use raw_window_handle::HasWindowHandle as _;
-        let hidden = self.lyrics.fullscreen;
+        let hidden = self.lyrics.fullscreen || ios_now_playing::shown(ctx);
         let track = self.playing.clone();
         let url = track.as_ref().and_then(crate::lyrics_ui::fullscreen_cover);
         if !hidden && let Some(url) = &url {
@@ -93,7 +94,8 @@ impl MusicApp {
                 eframe::MiniPlayerAction::PlayPause => self.toggle_playback(ctx),
                 eframe::MiniPlayerAction::Next => self.next_track(ctx),
                 eframe::MiniPlayerAction::Open if self.playing.is_some() => {
-                    self.set_lyrics_fullscreen(ctx, true);
+                    ios_now_playing::open();
+                    ctx.request_repaint();
                 }
                 eframe::MiniPlayerAction::Open => {}
             }

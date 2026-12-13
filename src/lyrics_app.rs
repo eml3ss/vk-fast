@@ -86,7 +86,7 @@ impl State {
         self.reset_views();
     }
 
-    fn reset_views(&mut self) {
+    pub(super) fn reset_views(&mut self) {
         self.view.reset();
         self.full_view.reset();
     }
@@ -460,7 +460,7 @@ impl MusicApp {
         }
     }
 
-    fn lyrics_contents(
+    pub(super) fn lyrics_contents(
         &mut self,
         ui: &mut egui::Ui,
         fullscreen: bool,
@@ -720,7 +720,7 @@ impl MusicApp {
         }
     }
 
-    fn handle_lyrics_action(&mut self, ctx: &egui::Context, action: lyrics_ui::Action) {
+    pub(super) fn handle_lyrics_action(&mut self, ctx: &egui::Context, action: lyrics_ui::Action) {
         match action {
             lyrics_ui::Action::Close => {
                 self.lyrics.open = false;

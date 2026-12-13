@@ -38,7 +38,7 @@ impl MusicApp {
             | MusicPage::LocalFiles => None,
             _ => Some(Tab::Home),
         };
-        let hidden = self.lyrics.fullscreen;
+        let hidden = self.lyrics.fullscreen || super::ios_now_playing::shown(ctx);
         match crate::ios_tabs::sync(ctx, frame, self.language, selected, hidden) {
             Some(Tab::Home) => self.open_home(ctx),
             Some(Tab::Search) => self.open_search(ctx, None),
