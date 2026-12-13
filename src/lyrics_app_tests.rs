@@ -738,6 +738,55 @@ fn every_track_playing_in_fullscreen_fetches_its_large_cover_once_even_if_fetche
 }
 
 #[test]
+fn late_playback_resolve_keeps_the_large_album_cover_fetched_meanwhile() {
+    let ctx = egui::Context::default();
+    let mut app = prepared(&ctx, Language::English);
+    let mut stale = app.playing.clone().unwrap();
+    stale.album = Some(crate::model::AlbumRef {
+        id: 11,
+        owner_id: -5,
+        title: "Album".into(),
+        access_key: None,
+        cover_url: Some("https://sun9-1.vkuserphoto.ru/impg/AAAA/small.jpg".into()),
+    });
+    let large_url = "https://sun9-1.vkuserphoto.ru/impg/BBBB/large.jpg";
+    let mut enriched = stale.clone();
+    enriched.album.as_mut().unwrap().cover_url = Some(large_url.into());
+    app.playing = Some(enriched);
+
+    let (sender, receiver) = mpsc::sync_channel(1);
+    sender
+        .send(Ok(ResolvedTrack {
+            cache_key: CacheKey {
+                account_id: 42,
+                owner_id: stale.owner_id,
+                track_id: stale.id,
+                duration: stale.duration,
+            },
+            track: stale,
+            url: None,
+        }))
+        .unwrap();
+    app.playback_pending = Some(receiver);
+    app.poll_playback(&ctx);
+
+    assert_eq!(
+        app.playing
+            .as_ref()
+            .and_then(|t| t.album.as_ref())
+            .and_then(|a| a.cover_url.as_deref()),
+        Some(large_url),
+    );
+    assert_eq!(
+        app.recent
+            .first()
+            .and_then(|t| t.album.as_ref())
+            .and_then(|a| a.cover_url.as_deref()),
+        Some(large_url),
+    );
+}
+
+#[test]
 fn the_panels_track_title_and_artists_are_centred_on_its_cover() {
     for explicit in [false, true] {
         let ctx = egui::Context::default();

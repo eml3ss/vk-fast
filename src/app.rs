@@ -4153,9 +4153,13 @@ impl MusicApp {
                         );
                         self.unavailable_playback.clear();
                         // The resolve took the track as it was when it
-                        // started; metadata fetched meanwhile stays.
-                        if let Some(known) = &self.playing {
-                            resolved.track.keep_known_metadata(known);
+                        // started; keep the live playing copy so metadata
+                        // fetched meanwhile (including a larger album cover)
+                        // is never reverted.
+                        if let Some(known) = &self.playing
+                            && known.key() == resolved.track.key()
+                        {
+                            resolved.track = known.clone();
                         }
                         if self.session.is_some() {
                             resolved.track.library_liked =
