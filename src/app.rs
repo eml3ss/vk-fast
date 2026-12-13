@@ -442,6 +442,21 @@ enum CacheAction {
     Sweep(u16),
 }
 
+/// A track row in a list, its cover and its title: half as large again on
+/// iOS, for a finger.
+const TRACK_ROW: f32 = if cfg!(target_os = "ios") { 81.0 } else { 54.0 };
+const TRACK_COVER: f32 = if cfg!(target_os = "ios") { 60.0 } else { 40.0 };
+const TRACK_TITLE: f32 = if cfg!(target_os = "ios") { 17.5 } else { 14.0 };
+
+/// The artists' line of a track row: the small style, larger on iOS.
+fn track_small(ui: &egui::Ui) -> egui::FontId {
+    let mut font = egui::TextStyle::Small.resolve(ui.style());
+    if cfg!(target_os = "ios") {
+        font.size *= 1.25;
+    }
+    font
+}
+
 /// iOS: the room a track row keeps on its right for "⋯".
 #[cfg(target_os = "ios")]
 const IOS_ROW_MORE: f32 = 40.0;
@@ -7042,14 +7057,22 @@ impl MusicApp {
         let lane_id = egui::Id::new(("track-row-drag", id));
         // The open page is the list: a track on two pages starts in place.
         let scope = row_drag::scope_key(&self.view_queue_origin());
-        let mut lane = row_drag::Lane::begin(ui, lane_id, origin_y, 58.0, 54.0, scope, |key| {
-            let tracks = self.view_tracks();
-            (0..count).position(|row| {
-                tracks
-                    .get(source(row))
-                    .is_some_and(|track| row_drag::track_key(track.key()) == key)
-            })
-        });
+        let mut lane = row_drag::Lane::begin(
+            ui,
+            lane_id,
+            origin_y,
+            TRACK_ROW + 4.0,
+            TRACK_ROW,
+            scope,
+            |key| {
+                let tracks = self.view_tracks();
+                (0..count).position(|row| {
+                    tracks
+                        .get(source(row))
+                        .is_some_and(|track| row_drag::track_key(track.key()) == key)
+                })
+            },
+        );
         let lifted = lane.dragging() || lane.suppressing();
         let mut action = None;
         // One extra row at each edge covers rows sliding into view.
@@ -7153,7 +7176,7 @@ impl MusicApp {
         if tracks.is_empty() {
             return None;
         }
-        let stride = 58.0;
+        let stride = TRACK_ROW + 4.0;
         let rows = tracks.len().div_ceil(columns);
         let (rect, _) = ui.allocate_exact_size(
             egui::vec2(ui.available_width(), rows as f32 * stride - 4.0),
@@ -10908,7 +10931,7 @@ impl MusicApp {
                 }
             });
         }
-        let row_height = 54.0;
+        let row_height = TRACK_ROW;
         let active = self.shows_pause();
         let mut track_action = None;
         let mut metadata_keys = Vec::new();
@@ -11433,7 +11456,7 @@ impl MusicApp {
             .as_ref()
             .is_some_and(|current| current.key() == track.key());
         let (rect, _) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), 54.0), Sense::hover());
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), TRACK_ROW), Sense::hover());
         // Every row can be carried to a playlist or the queue; rows of a
         // reorderable list also move within it.
         let id = ui.id().with(("track-row", track.key(), index));
@@ -11541,7 +11564,7 @@ impl MusicApp {
                     );
                 }
                 let cover_url = crate::cover_lookup::cover(track);
-                let cover = self.covers.show(ui, cover_url.as_deref(), 40.0);
+                let cover = self.covers.show(ui, cover_url.as_deref(), TRACK_COVER);
                 // "Add to queue" flies this cover to the queue button.
                 crate::queue_flight::note_cover(
                     ui.ctx(),
@@ -11557,22 +11580,24 @@ impl MusicApp {
                 };
                 let width = columns.title;
                 ui.allocate_ui_with_layout(
-                    egui::vec2(width, 40.0),
+                    egui::vec2(width, TRACK_COVER),
                     Layout::top_down(Align::Min),
                     |ui| {
                         ui.set_min_width(width);
                         ui.spacing_mut().item_spacing.y = 3.0;
                         // Title and artists centred on the 40 px cover, not
                         // pinned to its top.
-                        let title_font = egui::FontId::new(14.0, theme::semibold());
-                        let small = egui::TextStyle::Small.resolve(ui.style());
+                        let title_font = egui::FontId::new(TRACK_TITLE, theme::semibold());
+                        let small = track_small(ui);
                         let (title_height, artist_height) = ui.fonts_mut(|fonts| {
                             (
                                 fonts.row_height(&title_font),
                                 fonts.row_height(&small).max(16.0),
                             )
                         });
-                        ui.add_space(((40.0 - title_height - 3.0 - artist_height) * 0.5).max(0.0));
+                        ui.add_space(
+                            ((TRACK_COVER - title_height - 3.0 - artist_height) * 0.5).max(0.0),
+                        );
                         ui.add(
                             egui::Label::new(theme::track_title(
                                 track,
@@ -11583,22 +11608,19 @@ impl MusicApp {
                                 } else {
                                     ui.visuals().text_color()
                                 },
-                                egui::FontId::new(14.0, theme::semibold()),
+                                egui::FontId::new(TRACK_TITLE, theme::semibold()),
                             ))
                             .truncate()
                             .selectable(false),
                         );
-                        let badge = theme::explicit_badge(
-                            ui.ctx(),
-                            Some(track),
-                            egui::TextStyle::Small.resolve(ui.style()).size,
-                        );
+                        let badge =
+                            theme::explicit_badge(ui.ctx(), Some(track), track_small(ui).size);
                         let (clicked, secondary) = theme::badged_line(ui, badge, |ui| {
                             detail_ui::artist_links_clicks(
                                 ui,
                                 &track.artists,
                                 &track.artist,
-                                egui::TextStyle::Small.resolve(ui.style()),
+                                track_small(ui),
                             )
                         });
                         if let Some(artist) = clicked {
@@ -11611,7 +11633,7 @@ impl MusicApp {
                 );
                 if let Some(album_width) = columns.album {
                     ui.allocate_ui_with_layout(
-                        egui::vec2(album_width, 40.0),
+                        egui::vec2(album_width, TRACK_COVER),
                         Layout::left_to_right(Align::Center),
                         |ui| {
                             ui.set_min_width(album_width);
@@ -11659,7 +11681,7 @@ impl MusicApp {
                         .map(|added| track_sort::date_label(added, self.language))
                         .unwrap_or_default();
                     ui.allocate_ui_with_layout(
-                        egui::vec2(date_width, 40.0),
+                        egui::vec2(date_width, TRACK_COVER),
                         Layout::left_to_right(Align::Center),
                         |ui| {
                             ui.set_min_width(date_width);
@@ -11673,8 +11695,10 @@ impl MusicApp {
                 }
                 #[cfg(target_os = "ios")]
                 {
-                    let (more, response) = ui
-                        .allocate_exact_size(egui::vec2(IOS_ROW_MORE - 6.0, 40.0), Sense::click());
+                    let (more, response) = ui.allocate_exact_size(
+                        egui::vec2(IOS_ROW_MORE - 6.0, TRACK_COVER),
+                        Sense::click(),
+                    );
                     controls_contain_pointer |= response.contains_pointer();
                     let color = if response.is_pointer_button_down_on() {
                         theme::strong()

@@ -945,6 +945,7 @@ fn symbol_weighted(name: &str, size: f64, weight: UIImageSymbolWeight) -> Option
 
 use std::cell::Cell;
 
+use objc2::runtime::AnyObject;
 use objc2_ui_kit::{
     UIGestureRecognizer, UIResponder, UIScrollViewContentInsetAdjustmentBehavior,
     UIScrollViewIndicatorStyle,
@@ -1001,6 +1002,13 @@ define_class!(
         /// The pan lives on the window's view (so taps still reach the app):
         /// it begins only over this list, mostly up or down, and not while
         /// the app drags something.
+        /// Touches pass through to the window's view under it: the app
+        /// gets its taps, and the pan (on that view) still scrolls this.
+        #[unsafe(method(hitTest:withEvent:))]
+        fn hit_test(&self, _point: CGPoint, _event: *mut AnyObject) -> *mut UIView {
+            std::ptr::null_mut()
+        }
+
         #[unsafe(method(gestureRecognizerShouldBegin:))]
         #[allow(unsafe_code)]
         fn should_begin(&self, recognizer: &UIGestureRecognizer) -> objc2::runtime::Bool {
@@ -1084,7 +1092,6 @@ pub fn scroll_lists(window: &RawWindowHandle, lists: &[ScrollList], dark: bool) 
                 Some(index) => index,
                 None => {
                     let scroll = NativeScrollView::new(mtm);
-                    scroll.setUserInteractionEnabled(false);
                     scroll.setScrollsToTop(false);
                     scroll.setShowsHorizontalScrollIndicator(false);
                     scroll.setContentInsetAdjustmentBehavior(

@@ -54,8 +54,12 @@ pub fn sync(ctx: &egui::Context) {
     let mut ids = Vec::new();
     let mut lists = Vec::new();
     for list in noted {
-        // Under the full player or a popup: not scrolled from here.
-        if ctx.layer_id_at(list.visible.center()) != Some(list.layer) {
+        // Under the full player or a popup: not scrolled from here. Pages
+        // and panels are no areas: nothing found there is the background.
+        let top = ctx
+            .layer_id_at(list.visible.center())
+            .unwrap_or_else(egui::LayerId::background);
+        if top != list.layer {
             continue;
         }
         // A list cut by its parent keeps the part in view; its contents

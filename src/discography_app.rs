@@ -24,10 +24,10 @@ const HEADER_GAP: f32 = 20.0;
 /// The column header above a release's tracks, with its space below.
 const COLUMNS: f32 = 34.0;
 /// A track row and the space after it.
-const ROW: f32 = 58.0;
+const ROW: f32 = super::TRACK_ROW + 4.0;
 /// A release whose tracks are not here yet holds one row: a spinner or the
 /// error with its retry.
-const WAITING: f32 = 54.0;
+const WAITING: f32 = super::TRACK_ROW;
 
 #[derive(Default)]
 pub(super) struct State {
@@ -355,7 +355,7 @@ impl MusicApp {
                         for (index, track) in tracks.iter().enumerate() {
                             let row = egui::Rect::from_min_size(
                                 block.cursor().min,
-                                egui::vec2(block.available_width(), 54.0),
+                                egui::vec2(block.available_width(), super::TRACK_ROW),
                             );
                             if !block.is_rect_visible(row) {
                                 block.allocate_exact_size(row.size(), Sense::hover());
