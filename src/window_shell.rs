@@ -254,6 +254,29 @@ struct WindowApp<A> {
     handoff: Rc<RefCell<Handoff<A>>>,
 }
 
+impl<A: ResidentApp> WindowApp<A> {
+    /// Saves the geometry, then hands a reopening or hidden application over
+    /// to the next window; otherwise lets it run its own exit hook.
+    fn exit(&mut self, app_exit: impl FnOnce(&mut A)) {
+        if let Some(app) = &self.app {
+            self.geometry.panels = app.panel_widths().or(self.geometry.panels);
+            self.geometry.right_panel = app.right_panel_state().or(self.geometry.right_panel);
+        }
+        save_geometry(self.geometry);
+        if self
+            .app
+            .as_ref()
+            .is_some_and(|app| app.window_reopen_requested() || app.background_window_hidden())
+        {
+            let mut handoff = self.handoff.borrow_mut();
+            handoff.geometry = self.geometry;
+            handoff.app = self.app.take();
+        } else if let Some(app) = &mut self.app {
+            app_exit(app);
+        }
+    }
+}
+
 impl<A: ResidentApp> eframe::App for WindowApp<A> {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let zoom = ctx.zoom_factor();
@@ -273,23 +296,15 @@ impl<A: ResidentApp> eframe::App for WindowApp<A> {
         ui.input(|input| self.geometry.remember(input.viewport(), zoom));
     }
 
+    #[cfg(not(target_os = "ios"))]
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
-        if let Some(app) = &self.app {
-            self.geometry.panels = app.panel_widths().or(self.geometry.panels);
-            self.geometry.right_panel = app.right_panel_state().or(self.geometry.right_panel);
-        }
-        save_geometry(self.geometry);
-        if self
-            .app
-            .as_ref()
-            .is_some_and(|app| app.window_reopen_requested() || app.background_window_hidden())
-        {
-            let mut handoff = self.handoff.borrow_mut();
-            handoff.geometry = self.geometry;
-            handoff.app = self.app.take();
-        } else if let Some(app) = &mut self.app {
-            app.on_exit(gl);
-        }
+        self.exit(|app| app.on_exit(gl));
+    }
+
+    /// iOS draws with wgpu, whose exit hook has no OpenGL context.
+    #[cfg(target_os = "ios")]
+    fn on_exit(&mut self) {
+        self.exit(|app| app.on_exit());
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

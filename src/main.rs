@@ -364,7 +364,10 @@ fn main() -> eframe::Result {
                 .with_min_inner_size([800.0, 540.0]),
             system_titlebar,
         ),
+        #[cfg(not(target_os = "ios"))]
         renderer: eframe::Renderer::Glow,
+        #[cfg(target_os = "ios")]
+        renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
     let result = window_shell::run_native(
