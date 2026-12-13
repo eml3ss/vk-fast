@@ -191,8 +191,25 @@ fn parse_refresh_response(
                     .and_then(|id| id.as_i64().or_else(|| id.as_str()?.parse().ok()))
                     == Some(expected_owner)
             })
-        })
-        .ok_or(Error::InvalidResponse)?;
+        });
+    let Some(entry) = entry else {
+        // VK reports revoked/invalid exchange tokens inside `response.errors`
+        // with HTTP 200 and an empty `success` list (e.g. `code: 5`).
+        if let Some(errors) = response.get("errors").and_then(Value::as_array)
+            && !errors.is_empty()
+        {
+            let code = errors
+                .iter()
+                .find_map(|item| {
+                    item.get("code")
+                        .or_else(|| item.get("error_code"))
+                        .and_then(Value::as_i64)
+                })
+                .unwrap_or(5);
+            return Err(Error::Api(code));
+        }
+        return Err(Error::InvalidResponse);
+    };
     let access_token = entry
         .pointer("/access_token/token")
         .or_else(|| entry.get("access_token"))
@@ -278,6 +295,31 @@ mod tests {
         assert_eq!(
             renewed.exchange_token.as_deref().map(String::as_str),
             Some("synthetic-rotated-exchange")
+        );
+    }
+
+    #[test]
+    fn refresh_response_reports_revoked_exchange_token_as_api_error() {
+        let revoked = json!({
+            "errors": [{
+                "index": 0,
+                "code": 5,
+                "description": "Exchange token is invalid"
+            }],
+            "success": []
+        });
+        assert_eq!(
+            parse_refresh_response(&revoked, 42, "synthetic-old-exchange").err(),
+            Some(Error::Api(5))
+        );
+
+        let throttled = json!({
+            "errors": [{ "index": 0, "code": 9 }],
+            "success": []
+        });
+        assert_eq!(
+            parse_refresh_response(&throttled, 42, "synthetic-old-exchange").err(),
+            Some(Error::Api(9))
         );
     }
 

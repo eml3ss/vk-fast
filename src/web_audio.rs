@@ -108,12 +108,12 @@ impl WebAudioError {
         let text = match self {
             Self::Canceled => language.text("Загрузка трека отменена.", "Track loading was canceled."),
             Self::NoSession => language.text(
-                "Сессия VK не найдена. Войдите по QR-коду.",
-                "No VK session was found. Sign in with the QR code.",
+                "Сессия VK не найдена. Войдите в аккаунт.",
+                "No VK session was found. Sign in to your account.",
             ),
             Self::Expired => language.text(
-                "Сессия VK истекла. Войдите по QR-коду заново.",
-                "The VK session has expired. Sign in with the QR code again.",
+                "Вы вышли из аккаунта VK или сессия была завершена. Войдите заново.",
+                "You were signed out of VK or the session ended. Sign in again.",
             ),
             Self::TokenExpired => language.text(
                 "Не удалось обновить ключ музыки VK. Повторите попытку.",
@@ -124,8 +124,8 @@ impl WebAudioError {
                 "VK temporarily did not complete the request. You are still signed in; try again shortly.",
             ),
             Self::WrongAccount => language.text(
-                "Сессия VK не соответствует подтверждённому аккаунту. Повторите вход по QR-коду.",
-                "The VK session does not match the approved account. Sign in with a QR code again.",
+                "Сессия VK не соответствует подтверждённому аккаунту. Войдите заново.",
+                "The VK session does not match the approved account. Sign in again.",
             ),
             Self::Unverified => language.text(
                 "Не удалось подтвердить аккаунт сессии сайта VK. Повторите подключение музыки.",
@@ -685,7 +685,7 @@ fn network(error: crate::vk_http::Error) -> WebAudioError {
 
 fn token_error_to_web(error: crate::qr_auth::Error) -> WebAudioError {
     match error {
-        crate::qr_auth::Error::Api(5) => WebAudioError::Expired,
+        crate::qr_auth::Error::Api(5 | 1114 | 1116 | 1117 | 3610) => WebAudioError::Expired,
         crate::qr_auth::Error::Api(6 | 9 | 10 | 29) => WebAudioError::Temporary,
         crate::qr_auth::Error::Timeout => WebAudioError::Timeout,
         crate::qr_auth::Error::Network => WebAudioError::Network,
@@ -907,8 +907,16 @@ impl WebAudioClient {
         let Some(exchange) = current.exchange_token.as_deref() else {
             return Err(WebAudioError::Expired);
         };
-        let renewed =
-            vk_tokens::refresh_access_token(exchange, owner).map_err(token_error_to_web)?;
+        let renewed = vk_tokens::refresh_access_token(exchange, owner).map_err(|error| {
+            let mapped = token_error_to_web(error);
+            if mapped == WebAudioError::Expired
+                && let Ok(mut guard) = self.token_session.write()
+            {
+                // Revoked/invalid exchange token cannot succeed on a recheck.
+                guard.exchange_token = None;
+            }
+            mapped
+        })?;
         self.apply_renewed_tokens(renewed)
     }
 
@@ -3885,7 +3893,7 @@ fn detail_response(text: &str) -> Result<Value, WebAudioError> {
     if let Some(error) = value.get("error") {
         log_api_error(error);
         return Err(match error.get("error_code").and_then(number) {
-            Some(5 | 27 | 28) => WebAudioError::TokenExpired,
+            Some(5 | 27 | 28 | 1114 | 1116 | 1117 | 3610) => WebAudioError::TokenExpired,
             // "Too many requests per second": slow down pacer and pause briefly.
             Some(6) => {
                 crate::vk_pace::cool_down();
@@ -4587,7 +4595,7 @@ fn parse_mix_settings(text: &str) -> Result<MixSettings, WebAudioError> {
     if let Some(error) = value.get("error") {
         log_api_error(error);
         return Err(match error.get("error_code").and_then(number) {
-            Some(5 | 27 | 28) => WebAudioError::TokenExpired,
+            Some(5 | 27 | 28 | 1114 | 1116 | 1117 | 3610) => WebAudioError::TokenExpired,
             _ => WebAudioError::Rejected,
         });
     }
@@ -4659,7 +4667,7 @@ fn parse_mix_page(text: &str) -> Result<HomeTracks, WebAudioError> {
     if let Some(error) = value.get("error") {
         log_api_error(error);
         return Err(match error.get("error_code").and_then(number) {
-            Some(5 | 27 | 28) => WebAudioError::TokenExpired,
+            Some(5 | 27 | 28 | 1114 | 1116 | 1117 | 3610) => WebAudioError::TokenExpired,
             _ => WebAudioError::Rejected,
         });
     }

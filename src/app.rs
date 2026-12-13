@@ -4209,6 +4209,14 @@ impl MusicApp {
                         );
                         self.playback_error = Some(UiError::Music(WebAudioError::NoStream));
                     }
+                    Err(UiError::Music(
+                        error @ (WebAudioError::Expired
+                        | WebAudioError::NoSession
+                        | WebAudioError::WrongAccount),
+                    )) => {
+                        self.pause_after_resolve = false;
+                        self.disconnect_session("playback", error);
+                    }
                     Err(error) => {
                         self.pause_after_resolve = false;
                         crate::diagnostics::event(
@@ -4560,6 +4568,31 @@ impl MusicApp {
         }
     }
 
+    fn disconnect_session(&mut self, stage: &str, error: WebAudioError) {
+        crate::diagnostics::event(
+            "session",
+            &format!("account_disconnected stage={stage} reason={error:?}"),
+        );
+        let clear_saved = matches!(error, WebAudioError::Expired | WebAudioError::WrongAccount);
+        self.reset();
+        self.auth_error = Some(UiError::Music(error));
+        if clear_saved && !cfg!(test) {
+            self.workers.retain(|worker| !worker.is_finished());
+            if let Ok(worker) = thread::Builder::new()
+                .name("vk-session-clear".into())
+                .spawn(|| {
+                    let cleared = music_session_store::clear().is_ok();
+                    crate::diagnostics::event(
+                        "session",
+                        &format!("expired_session_cleared ok={cleared}"),
+                    );
+                })
+            {
+                self.workers.push(worker);
+            }
+        }
+    }
+
     fn save_recent(&mut self, ctx: &egui::Context) {
         if let Some(session) = &self.session {
             let snapshot = Arc::new(self.recent.clone());
@@ -4867,14 +4900,9 @@ impl MusicApp {
                     music_error @ (WebAudioError::Expired
                     | WebAudioError::NoSession
                     | WebAudioError::WrongAccount),
-                ) = &error
+                ) = error
                 {
-                    crate::diagnostics::event(
-                        "session",
-                        &format!("account_disconnected stage=library reason={music_error:?}"),
-                    );
-                    self.reset();
-                    self.auth_error = Some(error);
+                    self.disconnect_session("library", music_error);
                 } else if self.session.is_some() {
                     self.audio_error = Some(error);
                 } else {
@@ -5385,9 +5413,12 @@ impl MusicApp {
                     }
                 }
             }
-            Err(error @ WebAudioError::WrongAccount) => {
-                self.reset();
-                self.auth_error = Some(UiError::Music(error));
+            Err(
+                error @ (WebAudioError::Expired
+                | WebAudioError::NoSession
+                | WebAudioError::WrongAccount),
+            ) => {
+                self.disconnect_session("mix", error);
             }
             Err(WebAudioError::Canceled) => {}
             // VK gave the same batch again: a track mix goes on from another track.
@@ -5702,6 +5733,13 @@ impl MusicApp {
                 self.sort_cache = None;
             }
             Err(WebAudioError::Canceled) => {}
+            Err(
+                error @ (WebAudioError::Expired
+                | WebAudioError::NoSession
+                | WebAudioError::WrongAccount),
+            ) => {
+                self.disconnect_session("library_tail", error);
+            }
             Err(error) => self.audio_error = Some(UiError::Music(error)),
         }
     }
@@ -7270,12 +7308,7 @@ impl MusicApp {
                 | WebAudioError::NoSession
                 | WebAudioError::WrongAccount),
             ) => {
-                crate::diagnostics::event(
-                    "session",
-                    &format!("account_disconnected stage=playlists reason={error:?}"),
-                );
-                self.reset();
-                self.auth_error = Some(UiError::Music(error));
+                self.disconnect_session("playlists", error);
             }
             Err(WebAudioError::Canceled) => {}
             Err(error) => self.playlist_error = Some(error),
@@ -7430,9 +7463,12 @@ impl MusicApp {
                 ));
             }
             Err(WebAudioError::Canceled) => {}
-            Err(error @ WebAudioError::WrongAccount) => {
-                self.reset();
-                self.auth_error = Some(UiError::Music(error));
+            Err(
+                error @ (WebAudioError::Expired
+                | WebAudioError::NoSession
+                | WebAudioError::WrongAccount),
+            ) => {
+                self.disconnect_session("playlist_create", error);
             }
             Err(error) => {
                 if let Some(form) = &mut self.playlist_create_form {
@@ -7761,12 +7797,7 @@ impl MusicApp {
                 | WebAudioError::NoSession
                 | WebAudioError::WrongAccount),
             ) => {
-                crate::diagnostics::event(
-                    "session",
-                    &format!("account_disconnected stage=home reason={error:?}"),
-                );
-                self.reset();
-                self.auth_error = Some(UiError::Music(error));
+                self.disconnect_session("home", error);
             }
             Err(WebAudioError::Canceled) => {}
             Err(error) => {
@@ -8271,9 +8302,12 @@ impl MusicApp {
                 }
             }
             Err(WebAudioError::Canceled) => {}
-            Err(error @ WebAudioError::WrongAccount) => {
-                self.reset();
-                self.auth_error = Some(UiError::Music(error));
+            Err(
+                error @ (WebAudioError::Expired
+                | WebAudioError::NoSession
+                | WebAudioError::WrongAccount),
+            ) => {
+                self.disconnect_session("like", error);
             }
             Err(error) => self.like_error = Some(error),
         }
@@ -9070,9 +9104,12 @@ impl MusicApp {
                     }
                 }
             }
-            Err(error @ WebAudioError::WrongAccount) => {
-                self.reset();
-                self.auth_error = Some(UiError::Music(error));
+            Err(
+                error @ (WebAudioError::Expired
+                | WebAudioError::NoSession
+                | WebAudioError::WrongAccount),
+            ) => {
+                self.disconnect_session("artist_popular", error);
             }
             Err(WebAudioError::Canceled) => {}
             Err(error) => {
@@ -10369,15 +10406,58 @@ impl MusicApp {
                 .color(theme::muted()),
             );
         } else if self.session.is_none() {
-            theme::inset_heading(ui, |ui| {
-                ui.label(
-                    RichText::new(t(
-                        "Ваша библиотека начнётся с подключения аккаунта",
-                        "Connect your account to see your library",
-                    ))
-                    .color(theme::muted()),
-                )
-            });
+            if let Some(error) = self.auth_error.as_ref() {
+                let heading = if matches!(
+                    error,
+                    UiError::Music(WebAudioError::Expired | WebAudioError::WrongAccount)
+                ) {
+                    t("Сессия VK завершена", "Signed out of VK")
+                } else {
+                    t("Вход не выполнен", "Not signed in")
+                };
+                let message = error.message(language);
+                Frame::new()
+                    .fill(Color32::from_rgb(58, 40, 41))
+                    .inner_margin(egui::Margin::same(12))
+                    .corner_radius(8)
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(heading).family(theme::semibold()));
+                        ui.label(message);
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(theme::on_primary_text(t(
+                                        "Войти",
+                                        "Sign in",
+                                    )))
+                                    .fill(theme::primary()),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                self.open_password_login();
+                            }
+                            if ui
+                                .button(t("Войти по QR-коду", "Sign in with QR code"))
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                self.connect_qr(&ctx);
+                            }
+                        });
+                    });
+            } else {
+                theme::inset_heading(ui, |ui| {
+                    ui.label(
+                        RichText::new(t(
+                            "Ваша библиотека начнётся с подключения аккаунта",
+                            "Connect your account to see your library",
+                        ))
+                        .color(theme::muted()),
+                    )
+                });
+            }
         }
         ui.add_space(8.0);
         if self.session.is_some() || !self.view_tracks().is_empty() {
@@ -11127,9 +11207,12 @@ impl MusicApp {
                 ));
             }
             Err(WebAudioError::Canceled) => {}
-            Err(error @ WebAudioError::WrongAccount) => {
-                self.reset();
-                self.auth_error = Some(UiError::Music(error));
+            Err(
+                error @ (WebAudioError::Expired
+                | WebAudioError::NoSession
+                | WebAudioError::WrongAccount),
+            ) => {
+                self.disconnect_session("track_menu", error);
             }
             Err(error) => self.track_menu_error = Some(error),
         }
