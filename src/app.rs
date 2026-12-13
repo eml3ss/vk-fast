@@ -14304,18 +14304,21 @@ impl MusicApp {
                     }
                 }
                 if query.matches(Setting::DoubleClickPlay) {
-                    let label = t(
-                        "Запускать трек двойным щелчком",
-                        "Play tracks with a double click",
-                    );
-                    if theme::switch(ui, &mut self.double_click_to_play, label).changed() {
+                    let label = t("Запускать трек одним кликом", "Play track on single click");
+                    let mut single_click = !self.double_click_to_play;
+                    if theme::switch(ui, &mut single_click, label).changed() {
+                        self.double_click_to_play = !single_click;
                         self.click_behavior_save_failed =
                             !save_click_behavior(self.double_click_to_play);
                     }
-                    ui.label(RichText::new(t(
-                        "Выключено — один клик по строке. Кнопка Play вместо номера всегда запускает трек одним кликом.",
-                        "Off: click a row once. The Play button in place of its number always works with one click.",
-                    )).small().color(theme::muted()));
+                    ui.label(
+                        RichText::new(t(
+                            "Запускает воспроизведение сразу при нажатии на строку трека.",
+                            "Starts playback immediately when clicking a track row.",
+                        ))
+                        .small()
+                        .color(theme::muted()),
+                    );
                     if self.click_behavior_save_failed {
                         ui.colored_label(
                             theme::error(),
@@ -14338,8 +14341,8 @@ impl MusicApp {
                     }
                     ui.label(
                         RichText::new(t(
-                            "Выключено — на странице «Поиск» поиск начинается сразу при вводе текста.",
-                            "Off: on the Search page, search starts as you type.",
+                            "На странице «Поиск» запрос отправляется только после нажатия Enter.",
+                            "On the Search page, queries are sent only after pressing Enter.",
                         ))
                         .small()
                         .color(theme::muted()),
@@ -20576,10 +20579,7 @@ mod tests {
             app.settings_section = SettingsSection::Interface;
             let size = egui::vec2(1040.0, 800.0);
             let mut tick = 0;
-            let label = language.text(
-                "Запускать трек двойным щелчком",
-                "Play tracks with a double click",
-            );
+            let label = language.text("Запускать трек одним кликом", "Play track on single click");
             account_ui_frame(&ctx, &mut app, size, &mut tick, Vec::new());
             let output = account_ui_frame(&ctx, &mut app, size, &mut tick, Vec::new());
             let position = account_ui_text_rect(&output, label).unwrap().center();
