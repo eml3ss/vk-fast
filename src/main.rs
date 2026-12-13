@@ -39,6 +39,8 @@ mod i18n;
 mod icons;
 mod image_menu;
 #[cfg(target_os = "ios")]
+mod ios_scroll;
+#[cfg(target_os = "ios")]
 mod ios_tabs;
 mod keybinds;
 mod library_cache;

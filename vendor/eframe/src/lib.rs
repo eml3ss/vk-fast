@@ -246,8 +246,9 @@ mod native;
 
 #[cfg(target_os = "ios")]
 pub use native::ios::{
-    MiniPlayer, MiniPlayerAction, Sheet, SheetItem, TabBar, TabItem, safe_area_insets,
-    show_mini_player, show_sheet, show_tab_bar, use_playback_audio_session,
+    MiniPlayer, MiniPlayerAction, ScrollIndicator, Sheet, SheetItem, TabBar, TabItem,
+    safe_area_insets, scroll_indicators, show_mini_player, show_sheet, show_tab_bar,
+    use_playback_audio_session,
 };
 
 #[cfg(target_os = "macos")]

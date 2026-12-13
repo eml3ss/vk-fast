@@ -939,3 +939,94 @@ fn symbol_weighted(name: &str, size: f64, weight: UIImageSymbolWeight) -> Option
     let config = UIImageSymbolConfiguration::configurationWithPointSize_weight(size, weight);
     UIImage::systemImageNamed_withConfiguration(&NSString::from_str(name), Some(&config))
 }
+
+// ----------------------------------------------------------------------------
+// Native scroll indicators.
+
+use objc2_ui_kit::{UIScrollViewContentInsetAdjustmentBehavior, UIScrollViewIndicatorStyle};
+
+/// A list the app scrolls itself, whose scroll indicators iOS draws.
+#[derive(Clone, Copy, Debug)]
+pub struct ScrollIndicator {
+    /// Stays the same for the same list from frame to frame.
+    pub id: u64,
+    /// The list's visible part in the window, in native points:
+    /// `[x, y, width, height]`.
+    pub frame: [f64; 4],
+    /// The size of all of its contents, in native points.
+    pub content: [f64; 2],
+    /// How far it is scrolled, in native points.
+    pub offset: [f64; 2],
+    /// It moved since the last frame: the indicators show, and fade out
+    /// by themselves once it stops, as UIKit does.
+    pub moved: bool,
+}
+
+thread_local! {
+    static INDICATORS: RefCell<Vec<(u64, Retained<UIScrollView>)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Shows iOS's own scroll indicators over lists drawn by the app: under
+/// each, a `UIScrollView` that takes no touches and only mirrors the list's
+/// size and scroll, flashing its indicators while the list moves. Call once
+/// a frame from the main thread with every list in view; views of lists no
+/// longer given are removed. They sit under the tab bar and other views.
+pub fn scroll_indicators(window: &RawWindowHandle, lists: &[ScrollIndicator], dark: bool) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let RawWindowHandle::UiKit(handle) = window else {
+        return;
+    };
+    #[allow(unsafe_code)]
+    // SAFETY: the handle is winit's live UIView of this window, which outlives
+    // this call; it is only touched on the main thread.
+    let view: &UIView = unsafe { handle.ui_view.cast::<UIView>().as_ref() };
+    INDICATORS.with_borrow_mut(|shown| {
+        shown.retain(|(id, scroll)| {
+            let keep = lists.iter().any(|list| list.id == *id);
+            if !keep {
+                scroll.removeFromSuperview();
+            }
+            keep
+        });
+        for list in lists {
+            let scroll = match shown.iter().find(|(id, _)| *id == list.id) {
+                Some((_, scroll)) => scroll.clone(),
+                None => {
+                    let scroll = UIScrollView::new(mtm);
+                    scroll.setUserInteractionEnabled(false);
+                    scroll.setScrollsToTop(false);
+                    scroll.setContentInsetAdjustmentBehavior(
+                        UIScrollViewContentInsetAdjustmentBehavior::Never,
+                    );
+                    // Under the tab bar and the mini player.
+                    view.insertSubview_atIndex(&scroll, 0);
+                    shown.push((list.id, scroll.clone()));
+                    scroll
+                }
+            };
+            scroll.setIndicatorStyle(if dark {
+                UIScrollViewIndicatorStyle::White
+            } else {
+                UIScrollViewIndicatorStyle::Black
+            });
+            let [x, y, width, height] = list.frame;
+            let frame = CGRect::new(CGPoint::new(x, y), CGSize::new(width, height));
+            if scroll.frame() != frame {
+                scroll.setFrame(frame);
+            }
+            let content = CGSize::new(list.content[0], list.content[1]);
+            if scroll.contentSize() != content {
+                scroll.setContentSize(content);
+            }
+            let offset = CGPoint::new(list.offset[0], list.offset[1]);
+            if scroll.contentOffset() != offset {
+                scroll.setContentOffset(offset);
+            }
+            if list.moved {
+                scroll.flashScrollIndicators();
+            }
+        }
+    });
+}

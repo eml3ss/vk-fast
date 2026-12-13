@@ -777,10 +777,13 @@ pub fn track_title(
     title
 }
 
-fn scrollbar_scope<R>(
+fn scrollbar_scope<T>(
     ui: &mut egui::Ui,
-    render: impl FnOnce(&mut egui::Ui, std::sync::Arc<egui::Style>) -> R,
-) -> R {
+    render: impl FnOnce(
+        &mut egui::Ui,
+        std::sync::Arc<egui::Style>,
+    ) -> egui::scroll_area::ScrollAreaOutput<T>,
+) -> egui::scroll_area::ScrollAreaOutput<T> {
     // Apply the lighter colors to the bar while keeping content controls unchanged.
     let content_style = ui.style().clone();
     ui.scope(|ui| {
@@ -789,7 +792,11 @@ fn scrollbar_scope<R>(
         visuals.widgets.inactive.bg_fill = palette.scroll_handle;
         visuals.widgets.hovered.bg_fill = palette.scroll_hovered;
         visuals.widgets.active.bg_fill = palette.scroll_active;
-        render(ui, content_style)
+        let output = render(ui, content_style);
+        // iOS: the system draws the list's indicators.
+        #[cfg(target_os = "ios")]
+        crate::ios_scroll::note(ui, &output);
+        output
     })
     .inner
 }
@@ -1162,8 +1169,8 @@ fn install_style(ctx: &egui::Context) {
     });
 }
 
-/// iOS-like scroll indicators: a thin rounded handle over the content, no
-/// track and no room taken, shown only while the list is touched or moves.
+/// iOS: egui's bars take no room and never show; the system draws the
+/// indicators instead (`ios_scroll`).
 fn ios_scroll_style() -> egui::style::ScrollStyle {
     egui::style::ScrollStyle {
         floating: true,
@@ -1177,9 +1184,10 @@ fn ios_scroll_style() -> egui::style::ScrollStyle {
         dormant_background_opacity: 0.0,
         active_background_opacity: 0.0,
         interact_background_opacity: 0.0,
+        // The system draws the indicators (`ios_scroll`).
         dormant_handle_opacity: 0.0,
-        active_handle_opacity: 0.6,
-        interact_handle_opacity: 0.6,
+        active_handle_opacity: 0.0,
+        interact_handle_opacity: 0.0,
         ..egui::style::ScrollStyle::floating()
     }
 }

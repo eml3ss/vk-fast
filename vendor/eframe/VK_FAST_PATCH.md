@@ -206,3 +206,10 @@ sheet (`UISheetPresentationController`, medium and large detents, grabber)
 with a header (picture, title, subtitle) and rows of an SF Symbol and a
 title. The tapped row reaches the app through a callback after the sheet has
 closed, from the dismissal's completion block (`block2`).
+
+## iOS scroll indicators
+
+`native/ios.rs` adds `scroll_indicators`: for each list the app scrolls
+itself, a `UIScrollView` that takes no touches, placed under the other
+native views, mirrors the list's frame, content size and offset, and
+flashes its indicators while the list moves, so iOS draws them.

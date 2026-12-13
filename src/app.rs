@@ -15689,6 +15689,7 @@ impl eframe::App for MusicApp {
             self.sync_ios_player(ui.ctx(), frame);
             self.render_in_safe_area(ui);
             self.ios_now_playing(ui.ctx());
+            crate::ios_scroll::sync(ui.ctx());
         }
         #[cfg(not(target_os = "ios"))]
         {
