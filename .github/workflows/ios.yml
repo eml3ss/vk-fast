@@ -2,9 +2,7 @@ name: iOS
 
 # Experimental iOS build (docs/ios.md). It runs only for the ios branch or by
 # hand and never touches releases: the IPA is a workflow artifact, signed
-# ad hoc, for SideStore or LiveContainer, which sign it themselves. A second
-# job runs the app in the iOS Simulator with sample data and keeps
-# screenshots, to see the interface without a device.
+# ad hoc, for SideStore or LiveContainer, which sign it themselves.
 on:
   push:
     branches: [ios]
@@ -48,56 +46,3 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  simulator:
-    name: iOS Simulator screenshots
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-ios-sim
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ios-sim
-      - name: Build
-        run: cargo build --locked --release --target aarch64-apple-ios-sim --bin vk-fast
-      - name: Bundle
-        run: |
-          scripts/ios-bundle.sh target/aarch64-apple-ios-sim/release/vk-fast \
-            "dist/VK Fast.app" iphonesimulator "${{ github.run_number }}"
-      - name: Run and take screenshots
-        run: |
-          mkdir -p shots
-          # The newest available iPhone on the newest iOS runtime.
-          device=$(xcrun simctl list devices available -j | python3 -c '
-          import json, sys
-          runtimes = json.load(sys.stdin)["devices"]
-          best = None
-          for runtime, devices in runtimes.items():
-              if "iOS" not in runtime:
-                  continue
-              version = tuple(int(part) for part in runtime.rsplit("iOS-", 1)[1].split("-"))
-              for device in devices:
-                  if device["name"].startswith("iPhone") and "Pro Max" not in device["name"]:
-                      key = (version, device["name"])
-                      if best is None or key > best[0]:
-                          best = (key, device["udid"], device["name"], runtime)
-          print(best[1]); print(best[2], best[3], file=sys.stderr)
-          ')
-          xcrun simctl boot "$device"
-          xcrun simctl bootstatus "$device" -b
-          xcrun simctl install "$device" "dist/VK Fast.app"
-          xcrun simctl launch --stdout="$PWD/shots/stdout.txt" --stderr="$PWD/shots/stderr.txt" \
-            "$device" io.github.eml3ss.VkFast --demo --lang ru
-          sleep 12
-          xcrun simctl io "$device" screenshot shots/portrait.png
-          xcrun simctl spawn "$device" log show --last 2m --style compact \
-            --predicate 'process == "vk-fast"' > shots/system-log.txt 2>&1 || true
-          cp ~/Library/Logs/DiagnosticReports/vk-fast* shots/ 2>/dev/null || true
-          ls -l shots
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: ios-simulator
-          path: shots
-          retention-days: 14

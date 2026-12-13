@@ -57,6 +57,14 @@ Changes:
   returning the system's error text on refusal (objc2-avf-audio, iOS only).
   The default "solo ambient" category is muted by the ring/silent switch and
   stops in the background.
+- iOS tab bar (`native/ios.rs`): safe `show_tab_bar` adds UIKit's own
+  UITabBar to the bottom of the window's UIView (Auto Layout to the view's
+  leading, trailing and bottom edges), so the system draws it, as Liquid
+  Glass on iOS 26. Called each frame on the main thread; it changes items,
+  selection, visibility, tint and light/dark style only when they differ, and
+  returns the height it covers in native points. Taps arrive through a small
+  `define_class!` delegate (`tabBar:didSelectItem:`, item tag = index) kept
+  with the bar in a main-thread thread-local.
 
 - A safe Windows `windows_small_icon_size()` wrapper reads `SM_CXSMICON`,
   so the application builds its tray image at the notification area's exact
