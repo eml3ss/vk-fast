@@ -2,7 +2,9 @@ name: iOS
 
 # Experimental iOS build (docs/ios.md). It runs only for the ios branch or by
 # hand and never touches releases: the IPA is a workflow artifact, signed
-# ad hoc, for SideStore or LiveContainer, which sign it themselves.
+# ad hoc, for SideStore or LiveContainer, which sign it themselves. A second
+# job runs the app in the iOS Simulator with sample data and keeps
+# screenshots, to see the interface without a device.
 on:
   push:
     branches: [ios]
@@ -15,12 +17,13 @@ concurrency:
   group: ios-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+
 jobs:
   ipa:
     name: iOS IPA
     runs-on: macos-latest
-    env:
-      IPHONEOS_DEPLOYMENT_TARGET: "15.0"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -34,67 +37,8 @@ jobs:
       - name: Package IPA
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
-          build=${{ github.run_number }}
-          app="dist/Payload/VK Fast.app"
-          mkdir -p "$app"
-          cp target/aarch64-apple-ios/release/vk-fast "$app/vk-fast"
-          # The icon: the macOS artwork filling the whole square, which iOS
-          # shapes itself (assets/vk-fast-icon-ios.png), compiled by actool
-          # into Assets.car from one 1024 px image.
-          icons=dist/Assets.xcassets/AppIcon.appiconset
-          mkdir -p "$icons"
-          cp assets/vk-fast-icon-ios.png "$icons/icon-1024.png"
-          cat > "$icons/Contents.json" <<'JSON'
-          {
-            "images": [
-              { "filename": "icon-1024.png", "idiom": "universal", "platform": "ios", "size": "1024x1024" }
-            ],
-            "info": { "author": "xcode", "version": 1 }
-          }
-          JSON
-          printf '{ "info": { "author": "xcode", "version": 1 } }\n' > dist/Assets.xcassets/Contents.json
-          xcrun actool dist/Assets.xcassets --compile "$app" --platform iphoneos \
-            --minimum-deployment-target "$IPHONEOS_DEPLOYMENT_TARGET" \
-            --target-device iphone --target-device ipad --app-icon AppIcon \
-            --output-partial-info-plist dist/icon-info.plist >/dev/null
-          cat > "$app/Info.plist" <<PLIST
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0"><dict>
-            <key>CFBundleExecutable</key><string>vk-fast</string>
-            <key>CFBundleIdentifier</key><string>io.github.eml3ss.VkFast</string>
-            <key>CFBundleName</key><string>VK Fast</string>
-            <key>CFBundleDisplayName</key><string>VK Fast</string>
-            <key>CFBundlePackageType</key><string>APPL</string>
-            <key>CFBundleShortVersionString</key><string>$version</string>
-            <key>CFBundleVersion</key><string>$build</string>
-            <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
-            <key>MinimumOSVersion</key><string>$IPHONEOS_DEPLOYMENT_TARGET</string>
-            <key>LSRequiresIPhoneOS</key><true/>
-            <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
-            <key>UIRequiredDeviceCapabilities</key><array><string>arm64</string></array>
-            <key>UILaunchScreen</key><dict/>
-            <key>UIApplicationSupportsIndirectInputEvents</key><true/>
-            <key>UISupportedInterfaceOrientations</key><array>
-              <string>UIInterfaceOrientationPortrait</string>
-              <string>UIInterfaceOrientationLandscapeLeft</string>
-              <string>UIInterfaceOrientationLandscapeRight</string>
-            </array>
-            <key>UISupportedInterfaceOrientations~ipad</key><array>
-              <string>UIInterfaceOrientationPortrait</string>
-              <string>UIInterfaceOrientationPortraitUpsideDown</string>
-              <string>UIInterfaceOrientationLandscapeLeft</string>
-              <string>UIInterfaceOrientationLandscapeRight</string>
-            </array>
-            <key>UIBackgroundModes</key><array><string>audio</string></array>
-            <key>UIFileSharingEnabled</key><true/>
-            <key>LSSupportsOpeningDocumentsInPlace</key><true/>
-          </dict></plist>
-          PLIST
-          /usr/libexec/PlistBuddy -c "Merge dist/icon-info.plist" "$app/Info.plist"
-          plutil -lint "$app/Info.plist"
-          codesign --force --sign - --timestamp=none "$app"
-          codesign --verify --strict "$app"
+          scripts/ios-bundle.sh target/aarch64-apple-ios/release/vk-fast \
+            "dist/Payload/VK Fast.app" iphoneos "${{ github.run_number }}"
           (cd dist && zip -qry "../VK-Fast-$version-ios.ipa" Payload)
           ls -l "VK-Fast-$version-ios.ipa"
       - uses: actions/upload-artifact@v4
@@ -102,4 +46,58 @@ jobs:
           name: ios
           path: VK-Fast-*-ios.ipa
           if-no-files-found: error
+          retention-days: 14
+
+  simulator:
+    name: iOS Simulator screenshots
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ios-sim
+      - name: Build
+        run: cargo build --locked --release --target aarch64-apple-ios-sim --bin vk-fast
+      - name: Bundle
+        run: |
+          scripts/ios-bundle.sh target/aarch64-apple-ios-sim/release/vk-fast \
+            "dist/VK Fast.app" iphonesimulator "${{ github.run_number }}"
+      - name: Run and take screenshots
+        run: |
+          mkdir -p shots
+          # The newest available iPhone on the newest iOS runtime.
+          device=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          runtimes = json.load(sys.stdin)["devices"]
+          best = None
+          for runtime, devices in runtimes.items():
+              if "iOS" not in runtime:
+                  continue
+              version = tuple(int(part) for part in runtime.rsplit("iOS-", 1)[1].split("-"))
+              for device in devices:
+                  if device["name"].startswith("iPhone") and "Pro Max" not in device["name"]:
+                      key = (version, device["name"])
+                      if best is None or key > best[0]:
+                          best = (key, device["udid"], device["name"], runtime)
+          print(best[1]); print(best[2], best[3], file=sys.stderr)
+          ')
+          xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" "dist/VK Fast.app"
+          xcrun simctl launch --stdout="$PWD/shots/stdout.txt" --stderr="$PWD/shots/stderr.txt" \
+            "$device" io.github.eml3ss.VkFast --demo --lang ru
+          sleep 12
+          xcrun simctl io "$device" screenshot shots/portrait.png
+          xcrun simctl spawn "$device" log show --last 2m --style compact \
+            --predicate 'process == "vk-fast"' > shots/system-log.txt 2>&1 || true
+          cp ~/Library/Logs/DiagnosticReports/vk-fast* shots/ 2>/dev/null || true
+          ls -l shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-simulator
+          path: shots
           retention-days: 14

@@ -38,6 +38,8 @@ mod home_ui;
 mod i18n;
 mod icons;
 mod image_menu;
+#[cfg(target_os = "ios")]
+mod ios_tabs;
 mod keybinds;
 mod library_cache;
 mod link_router;

@@ -245,7 +245,7 @@ pub use web::{WebLogger, WebRunner};
 mod native;
 
 #[cfg(target_os = "ios")]
-pub use native::ios::use_playback_audio_session;
+pub use native::ios::{TabBar, TabItem, show_tab_bar, use_playback_audio_session};
 
 #[cfg(target_os = "macos")]
 pub use native::macos::WindowChromeMetrics;

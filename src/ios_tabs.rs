@@ -1,0 +1,77 @@
+//! iOS: Home, Search and My music live in UIKit's own tab bar at the bottom
+//! of the screen (Liquid Glass on iOS 26) instead of the left panel. The bar
+//! is drawn by the system over the egui view (`eframe::show_tab_bar`); this
+//! module feeds it each frame and keeps, on the UI thread, the tab the user
+//! tapped and how much of the window's bottom the bar covers.
+
+use std::cell::Cell;
+
+use eframe::egui;
+use raw_window_handle::HasWindowHandle as _;
+
+use crate::i18n::Language;
+
+/// The tabs, in the bar's order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Home,
+    Search,
+    Library,
+}
+
+const TABS: [Tab; 3] = [Tab::Home, Tab::Search, Tab::Library];
+
+thread_local! {
+    static TAPPED: Cell<Option<usize>> = const { Cell::new(None) };
+    static COVERED: Cell<f32> = const { Cell::new(0.0) };
+}
+
+/// Updates the native bar and returns the tab tapped since the last frame.
+pub fn sync(
+    ctx: &egui::Context,
+    frame: &eframe::Frame,
+    language: Language,
+    selected: Option<Tab>,
+    hidden: bool,
+) -> Option<Tab> {
+    let Ok(handle) = frame.window_handle() else {
+        return None;
+    };
+    let items = [
+        eframe::TabItem {
+            title: language.text("Главная", "Home"),
+            symbol: "house.fill",
+        },
+        eframe::TabItem {
+            title: language.text("Поиск", "Search"),
+            symbol: "magnifyingglass",
+        },
+        eframe::TabItem {
+            title: language.text("Моя музыка", "My music"),
+            symbol: "heart.fill",
+        },
+    ];
+    let accent = crate::theme::accent();
+    let waker = ctx.clone();
+    let covered = eframe::show_tab_bar(
+        &handle.as_raw(),
+        eframe::TabBar {
+            items: &items,
+            selected: selected.and_then(|tab| TABS.iter().position(|&each| each == tab)),
+            hidden,
+            tint: [accent.r(), accent.g(), accent.b()],
+            dark: !crate::theme::is_light(),
+        },
+        move |index| {
+            TAPPED.set(Some(index));
+            waker.request_repaint();
+        },
+    );
+    COVERED.set(covered / ctx.zoom_factor());
+    TAPPED.take().and_then(|index| TABS.get(index).copied())
+}
+
+/// The height the bar takes from the bottom of the window, in egui points.
+pub fn covered() -> f32 {
+    COVERED.get()
+}

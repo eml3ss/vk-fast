@@ -10137,43 +10137,46 @@ impl MusicApp {
     fn sidebar_items(&mut self, ui: &mut egui::Ui) -> Option<MusicPage> {
         let language = self.language;
         let mut open = None;
-        if Self::nav_item(
-            ui,
-            Icon::Home,
-            language.text("Главная", "Home"),
-            !matches!(
-                self.page,
-                MusicPage::Library
-                    | MusicPage::Search(_)
-                    | MusicPage::Playlist(_)
-                    | MusicPage::Album(_)
-                    | MusicPage::Artist(_)
-                    | MusicPage::LocalFiles
-            ),
-        )
-        .clicked()
-        {
-            open = Some(MusicPage::Home);
-        }
-        if Self::nav_item(
-            ui,
-            Icon::Search,
-            language.text("Поиск", "Search"),
-            matches!(self.page, MusicPage::Search(_)),
-        )
-        .clicked()
-        {
-            open = Some(MusicPage::Search(String::new()));
-        }
-        if Self::nav_item(
-            ui,
-            Icon::Heart,
-            language.text("Моя музыка", "My music"),
-            self.page == MusicPage::Library,
-        )
-        .clicked()
-        {
-            open = Some(MusicPage::Library);
+        // iOS has these three in the native tab bar at the bottom.
+        if !cfg!(target_os = "ios") {
+            if Self::nav_item(
+                ui,
+                Icon::Home,
+                language.text("Главная", "Home"),
+                !matches!(
+                    self.page,
+                    MusicPage::Library
+                        | MusicPage::Search(_)
+                        | MusicPage::Playlist(_)
+                        | MusicPage::Album(_)
+                        | MusicPage::Artist(_)
+                        | MusicPage::LocalFiles
+                ),
+            )
+            .clicked()
+            {
+                open = Some(MusicPage::Home);
+            }
+            if Self::nav_item(
+                ui,
+                Icon::Search,
+                language.text("Поиск", "Search"),
+                matches!(self.page, MusicPage::Search(_)),
+            )
+            .clicked()
+            {
+                open = Some(MusicPage::Search(String::new()));
+            }
+            if Self::nav_item(
+                ui,
+                Icon::Heart,
+                language.text("Моя музыка", "My music"),
+                self.page == MusicPage::Library,
+            )
+            .clicked()
+            {
+                open = Some(MusicPage::Library);
+            }
         }
         if self
             .session
@@ -15121,6 +15124,17 @@ impl MusicApp {
                 .response
                 .rect
         };
+        // iOS: room under the player for the native tab bar, which the
+        // system draws over the window.
+        #[cfg(target_os = "ios")]
+        if !lyrics_fullscreen && crate::ios_tabs::covered() > 0.0 {
+            egui::Panel::bottom("ios-tab-bar")
+                .resizable(false)
+                .exact_size(crate::ios_tabs::covered())
+                .show_separator_line(false)
+                .frame(Frame::new().fill(theme::panel()))
+                .show(ui, |_| {});
+        }
         let player = match (show_player, dark_bar) {
             (false, _) => None,
             (true, true) => Some(crate::palette::dark_scene(|| player(ui))),
@@ -15455,7 +15469,11 @@ impl eframe::App for MusicApp {
         self.background_tick(ctx, Some(frame));
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        #[cfg(target_os = "ios")]
+        self.sync_ios_tabs(ui.ctx(), frame);
+        #[cfg(not(target_os = "ios"))]
+        let _ = frame;
         self.render(ui);
         if ui.ctx().cumulative_frame_nr() < 3 {
             // Keep startup reveal frames flowing until the window finishes its
@@ -15468,6 +15486,29 @@ impl eframe::App for MusicApp {
 }
 
 impl MusicApp {
+    /// iOS: Home, Search and My music in the native tab bar; a tapped tab
+    /// opens its page as the left panel's items do elsewhere.
+    #[cfg(target_os = "ios")]
+    fn sync_ios_tabs(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        use crate::ios_tabs::Tab;
+        let selected = match self.page {
+            MusicPage::Search(_) => Some(Tab::Search),
+            MusicPage::Library => Some(Tab::Library),
+            MusicPage::Playlist(_)
+            | MusicPage::Album(_)
+            | MusicPage::Artist(_)
+            | MusicPage::LocalFiles => None,
+            _ => Some(Tab::Home),
+        };
+        let hidden = self.settings_open || self.lyrics.fullscreen;
+        match crate::ios_tabs::sync(ctx, frame, self.language, selected, hidden) {
+            Some(Tab::Home) => self.open_home(ctx),
+            Some(Tab::Search) => self.open_search(ctx, None),
+            Some(Tab::Library) => self.navigate_music(ctx, MusicPage::Library),
+            None => {}
+        }
+    }
+
     pub(super) fn background_tick(&mut self, ctx: &egui::Context, frame: Option<&eframe::Frame>) {
         // Defer non-visual native initialization across the cloaked startup
         // reveal frames (0..3) so tray/SMTC/hotkey setup cannot delay reveal.
