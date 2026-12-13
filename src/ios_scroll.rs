@@ -83,6 +83,20 @@ struct Scroll {
     page_covered: bool,
     /// The app is dragging a row (lifted by holding) or carrying a track.
     gestures: bool,
+    /// TEMPORARY: what the on-screen debug readout shows.
+    debug: Debug,
+}
+
+/// TEMPORARY: counts for the on-screen readout of a device build.
+#[derive(Default, Clone, Copy)]
+struct Debug {
+    presses: u32,
+    moves: u32,
+    releases: u32,
+    touches: u32,
+    drags: u32,
+    applied: u32,
+    pressed_list: Option<(f32, f32)>,
 }
 
 thread_local! {
@@ -95,6 +109,15 @@ thread_local! {
             time: None,
             page_covered: false,
             gestures: true,
+            debug: Debug {
+                presses: 0,
+                moves: 0,
+                releases: 0,
+                touches: 0,
+                drags: 0,
+                applied: 0,
+                pressed_list: None,
+            },
         })
     };
 }
@@ -144,6 +167,22 @@ pub fn input(ctx: &egui::Context, raw: &mut egui::RawInput) {
             }
         }
         let events = std::mem::take(&mut raw.events);
+        for event in &events {
+            match event {
+                egui::Event::PointerButton {
+                    pressed: true, pos, ..
+                } => {
+                    scroll.debug.presses += 1;
+                    scroll.debug.pressed_list = scroll
+                        .list_at(*pos)
+                        .map(|list| (list.max, list.visible.height()));
+                }
+                egui::Event::PointerButton { pressed: false, .. } => scroll.debug.releases += 1,
+                egui::Event::PointerMoved(_) => scroll.debug.moves += 1,
+                egui::Event::Touch { .. } => scroll.debug.touches += 1,
+                _ => {}
+            }
+        }
         for event in events {
             if let Some(event) = scroll.touch_event(ctx, event, now, &mut raw.events) {
                 raw.events.push(event);
@@ -297,6 +336,7 @@ impl Scroll {
                     return egui.then_some(event);
                 };
                 let offset = self.motion(ctx, id).map_or(0.0, |motion| motion.at.offset);
+                self.debug.drags += 1;
                 self.touch = Touch::Drag {
                     list: id,
                     anchor: pos.y,
@@ -349,6 +389,7 @@ impl Scroll {
             _ => None,
         };
         let lists = &self.lists;
+        let debug = &mut self.debug;
         let mut moving = false;
         self.motions.retain(|motion| {
             let Some(mut state) = egui::scroll_area::State::load(ctx, motion.id) else {
@@ -356,6 +397,7 @@ impl Scroll {
             };
             state.offset.y = motion.at.offset;
             state.store(ctx, motion.id);
+            debug.applied += 1;
             let max = lists
                 .iter()
                 .find(|list| list.id == motion.id)
@@ -393,9 +435,81 @@ pub fn sync(ctx: &egui::Context, page_covered: bool) {
         ctx.request_repaint();
     }
     #[cfg(target_os = "ios")]
+    debug_readout(ctx, &noted, &motions);
+    #[cfg(target_os = "ios")]
     indicators(ctx, noted, &motions, page_covered);
     #[cfg(not(target_os = "ios"))]
     let _ = (noted, motions);
+}
+
+/// TEMPORARY: what the scrolling sees, over the top of the screen, to find
+/// on a device why lists do not scroll.
+#[cfg(target_os = "ios")]
+fn debug_readout(ctx: &egui::Context, noted: &[Noted], motions: &[(egui::Id, f32)]) {
+    let (debug, touch, gestures, covered, time) = SCROLL.with_borrow(|scroll| {
+        let touch = match &scroll.touch {
+            Touch::Up => "up".to_owned(),
+            Touch::Down { list, egui, .. } => {
+                format!("down list={} egui={egui}", list.is_some())
+            }
+            Touch::Sideways { egui } => format!("sideways egui={egui}"),
+            Touch::Drag {
+                anchor, y, pulled, ..
+            } => {
+                format!("drag pulled={pulled:.0} moved={:.0}", anchor - y)
+            }
+        };
+        (
+            scroll.debug,
+            touch,
+            scroll.gestures,
+            scroll.page_covered,
+            scroll.time.unwrap_or(0.0),
+        )
+    });
+    let mut text = format!(
+        "t={time:.2} press={} move={} release={} touch={} drags={} applied={}\n\
+         touch: {touch} gestures={gestures} covered={covered}\n\
+         pressed list max/h: {:?}\nmotions: {:?}\n",
+        debug.presses,
+        debug.moves,
+        debug.releases,
+        debug.touches,
+        debug.drags,
+        debug.applied,
+        debug.pressed_list,
+        motions
+            .iter()
+            .map(|(_, offset)| offset.round())
+            .collect::<Vec<_>>(),
+    );
+    for noted in noted.iter().take(6) {
+        let list = noted.list;
+        let stored = egui::scroll_area::State::load(ctx, list.id).map(|state| state.offset.y);
+        text += &format!(
+            "list {:?} vis=({:.0},{:.0} {:.0}x{:.0}) max={:.0} drawn={:.0} stored={:?} bg={}\n",
+            list.id.short_debug_format(),
+            list.visible.left(),
+            list.visible.top(),
+            list.visible.width(),
+            list.visible.height(),
+            list.max,
+            noted.offset,
+            stored.map(f32::round),
+            list.layer == egui::LayerId::background(),
+        );
+    }
+    let painter = ctx.debug_painter();
+    let top = f32::from(crate::ios_tabs::safe_area().top) + 4.0;
+    let galley = painter.layout(
+        text,
+        egui::FontId::monospace(10.0),
+        egui::Color32::YELLOW,
+        ctx.content_rect().width() - 16.0,
+    );
+    let rect = egui::Rect::from_min_size(egui::pos2(8.0, top), galley.size()).expand(4.0);
+    painter.rect_filled(rect, 4.0, egui::Color32::from_black_alpha(200));
+    painter.galley(egui::pos2(8.0, top), galley, egui::Color32::YELLOW);
 }
 
 /// The system's indicators over this frame's lists.
