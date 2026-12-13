@@ -14230,8 +14230,8 @@ impl MusicApp {
                     }
                     ui.label(
                         RichText::new(t(
-                            "Выключено — кнопки окна встроены в верхнюю панель VK Fast.",
-                            "Off: window controls are integrated into the VK Fast toolbar.",
+                            "Использует стандартную рамку и кнопки окна вашей операционной системы.",
+                            "Uses your operating system's standard window frame and controls.",
                         ))
                         .small()
                         .color(theme::muted()),
