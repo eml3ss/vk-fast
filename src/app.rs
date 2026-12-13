@@ -31,6 +31,9 @@ mod discography_app;
 mod discord_rpc_app;
 #[path = "download_app.rs"]
 mod download_app;
+#[cfg(target_os = "ios")]
+#[path = "ios_app.rs"]
+mod ios_app;
 #[path = "library_app.rs"]
 mod library_app;
 #[cfg(test)]
@@ -456,6 +459,10 @@ enum MusicPage {
     /// Tracks from a folder on this computer, a playlist pinned first in
     /// the sidebar library.
     LocalFiles,
+    /// iOS: the account's playlists, albums and artists (the left panel's
+    /// list elsewhere), opened from My music.
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    Collections,
 }
 
 impl MusicPage {
@@ -3514,7 +3521,7 @@ impl MusicApp {
             | MusicPage::Playlist(_)
             | MusicPage::Owner(_)
             | MusicPage::TrackAlbum(_, _) => self.page.detail_key().unwrap_or_default(),
-            MusicPage::Home | MusicPage::Library => "library".into(),
+            MusicPage::Home | MusicPage::Library | MusicPage::Collections => "library".into(),
             MusicPage::ArtistLibrary(artist) => format!("artist-library:{}", artist.id),
             MusicPage::ArtistPopular(artist) => format!("artist-popular:{}", artist.id),
             MusicPage::ArtistDiscography(artist) => {
@@ -3757,6 +3764,9 @@ impl MusicApp {
                 if self.local.enabled {
                     self.restart_local_scan();
                 }
+            }
+            MusicPage::Collections => {
+                self.playlist_sidebar_action(ctx, playlist_ui::Action::Refresh);
             }
             MusicPage::Search(_) | MusicPage::Recent => {}
         }
@@ -5510,7 +5520,7 @@ impl MusicApp {
                 }
             }
             // Each release plays as its own queue; the page has no one list.
-            MusicPage::ArtistDiscography(_) => &[],
+            MusicPage::ArtistDiscography(_) | MusicPage::Collections => &[],
             MusicPage::LocalFiles => &self.local.tracks,
             MusicPage::Recent => &self.recent,
             MusicPage::Search(query) => self
@@ -10208,6 +10218,14 @@ impl MusicApp {
             egui::Stroke::new(1.0, theme::tone(Color32::from_rgb(57, 65, 77))),
         );
         ui.add_space(0.0);
+        self.library_list(ui);
+        open
+    }
+
+    /// The account's playlists, albums and artists with their filters and
+    /// search: the left panel's list, and on iOS the Playlists page.
+    fn library_list(&mut self, ui: &mut egui::Ui) {
+        let language = self.language;
         let selected = match &self.page {
             MusicPage::Playlist(playlist) | MusicPage::Album(playlist) => {
                 Some((playlist.owner_id, playlist.id))
@@ -10249,7 +10267,32 @@ impl MusicApp {
         ) {
             self.playlist_sidebar_action(ui.ctx(), action);
         }
-        open
+    }
+
+    /// The library list as a page of its own (iOS), with Back to My music.
+    fn collections_content(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        if !self.back_history.is_empty() {
+            ui.horizontal(|ui| {
+                if icons::compact_button(
+                    ui,
+                    Icon::ArrowLeft,
+                    self.language.text("Назад", "Back"),
+                    true,
+                    false,
+                )
+                .clicked()
+                {
+                    self.go_back(&ctx);
+                }
+            });
+        }
+        if self.page != MusicPage::Collections {
+            return;
+        }
+        Frame::new()
+            .inner_margin(egui::Margin::symmetric(10, 8))
+            .show(ui, |ui| self.library_list(ui));
     }
 
     fn content(&mut self, ui: &mut egui::Ui) {
@@ -10399,6 +10442,10 @@ impl MusicApp {
         });
         if self.page != rendered_page || self.settings_open {
             return;
+        }
+        #[cfg(target_os = "ios")]
+        if is_library {
+            self.playlists_tile(ui);
         }
         if self.demo {
             ui.label(
@@ -15168,35 +15215,39 @@ impl MusicApp {
         self.lyrics.reset_player_reveal();
         let left_max = (ui.available_width() * 0.4).clamp(LEFT_PANEL_WIDTHS.0, LEFT_PANEL_WIDTHS.1);
         self.seed_panel_width(ui.ctx(), 0, LEFT_PANEL_ID);
-        let left = egui::Panel::left(LEFT_PANEL_ID)
-            .resizable(true)
-            .default_size(self.panel_widths[0])
-            .size_range(LEFT_PANEL_WIDTHS.0..=left_max)
-            // Panels as dark as the page are set apart by a line.
-            .show_separator_line(theme::panel_line().is_some())
-            .frame(
-                Frame::new()
-                    .fill(theme::panel())
-                    .inner_margin(egui::Margin {
-                        left: 18,
-                        right: 18,
-                        top: 18
-                            + if self.system_titlebar {
-                                0
-                            } else {
-                                titlebar::native_buttons_inset(ui.ctx()) as i8
-                            },
-                        bottom: if self.settings_open { 18 } else { 9 },
-                    }),
-            )
-            .show(ui, |ui| {
-                if self.settings_open {
-                    self.settings_sidebar(ui);
-                } else {
-                    self.sidebar(ui);
-                }
-            });
-        self.remember_panel_width(ui.ctx(), 0, LEFT_PANEL_ID, left.response.rect.width());
+        // iOS has no left panel: its pages are in the tab bar and the
+        // library on My music's Playlists page. Settings keep theirs.
+        if !cfg!(target_os = "ios") || self.settings_open {
+            let left = egui::Panel::left(LEFT_PANEL_ID)
+                .resizable(true)
+                .default_size(self.panel_widths[0])
+                .size_range(LEFT_PANEL_WIDTHS.0..=left_max)
+                // Panels as dark as the page are set apart by a line.
+                .show_separator_line(theme::panel_line().is_some())
+                .frame(
+                    Frame::new()
+                        .fill(theme::panel())
+                        .inner_margin(egui::Margin {
+                            left: 18,
+                            right: 18,
+                            top: 18
+                                + if self.system_titlebar {
+                                    0
+                                } else {
+                                    titlebar::native_buttons_inset(ui.ctx()) as i8
+                                },
+                            bottom: if self.settings_open { 18 } else { 9 },
+                        }),
+                )
+                .show(ui, |ui| {
+                    if self.settings_open {
+                        self.settings_sidebar(ui);
+                    } else {
+                        self.sidebar(ui);
+                    }
+                });
+            self.remember_panel_width(ui.ctx(), 0, LEFT_PANEL_ID, left.response.rect.width());
+        }
         egui::Panel::top("header")
             .resizable(false)
             .show_separator_line(false)
@@ -15238,6 +15289,8 @@ impl MusicApp {
                     self.discography_content(ui);
                 } else if self.page == MusicPage::LocalFiles {
                     self.local_files_content(ui);
+                } else if self.page == MusicPage::Collections {
+                    self.collections_content(ui);
                 } else if self.page.detail_key().is_some() {
                     self.detail_content(ui);
                 } else {
@@ -15471,10 +15524,15 @@ impl eframe::App for MusicApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         #[cfg(target_os = "ios")]
-        self.sync_ios_tabs(ui.ctx(), frame);
+        {
+            self.sync_ios_tabs(ui.ctx(), frame);
+            self.render_in_safe_area(ui);
+        }
         #[cfg(not(target_os = "ios"))]
-        let _ = frame;
-        self.render(ui);
+        {
+            let _ = frame;
+            self.render(ui);
+        }
         if ui.ctx().cumulative_frame_nr() < 3 {
             // Keep startup reveal frames flowing until the window finishes its
             // cloaked native presents, then run deferred init on frame 3.
@@ -15486,29 +15544,6 @@ impl eframe::App for MusicApp {
 }
 
 impl MusicApp {
-    /// iOS: Home, Search and My music in the native tab bar; a tapped tab
-    /// opens its page as the left panel's items do elsewhere.
-    #[cfg(target_os = "ios")]
-    fn sync_ios_tabs(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
-        use crate::ios_tabs::Tab;
-        let selected = match self.page {
-            MusicPage::Search(_) => Some(Tab::Search),
-            MusicPage::Library => Some(Tab::Library),
-            MusicPage::Playlist(_)
-            | MusicPage::Album(_)
-            | MusicPage::Artist(_)
-            | MusicPage::LocalFiles => None,
-            _ => Some(Tab::Home),
-        };
-        let hidden = self.settings_open || self.lyrics.fullscreen;
-        match crate::ios_tabs::sync(ctx, frame, self.language, selected, hidden) {
-            Some(Tab::Home) => self.open_home(ctx),
-            Some(Tab::Search) => self.open_search(ctx, None),
-            Some(Tab::Library) => self.navigate_music(ctx, MusicPage::Library),
-            None => {}
-        }
-    }
-
     pub(super) fn background_tick(&mut self, ctx: &egui::Context, frame: Option<&eframe::Frame>) {
         // Defer non-visual native initialization across the cloaked startup
         // reveal frames (0..3) so tray/SMTC/hotkey setup cannot delay reveal.

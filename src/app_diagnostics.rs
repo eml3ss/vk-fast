@@ -403,6 +403,7 @@ fn page_kind(page: &MusicPage) -> &'static str {
         MusicPage::ArtistPopular(_) => "Artist popular",
         MusicPage::ArtistDiscography(_) => "Artist discography",
         MusicPage::LocalFiles => "Local tracks",
+        MusicPage::Collections => "Playlists",
     }
 }
 

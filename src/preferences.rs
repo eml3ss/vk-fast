@@ -1211,11 +1211,13 @@ impl Snapshot {
 
     /// Never on macOS: the setting is hidden there (`settings_search`).
     pub fn system_titlebar(&self) -> bool {
-        !cfg!(target_os = "macos")
-            && self
-                .prefs
-                .as_ref()
-                .map_or(DEFAULT_SYSTEM_TITLEBAR, |prefs| prefs.system_titlebar)
+        // iOS windows have no frame to drag, resize or close: no own buttons.
+        cfg!(target_os = "ios")
+            || (!cfg!(target_os = "macos")
+                && self
+                    .prefs
+                    .as_ref()
+                    .map_or(DEFAULT_SYSTEM_TITLEBAR, |prefs| prefs.system_titlebar))
     }
 
     pub fn double_click_to_play(&self) -> bool {

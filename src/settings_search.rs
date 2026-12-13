@@ -76,8 +76,9 @@ impl Query {
         }
         // macOS keeps its own window frame and buttons (`window_shell::decorations`).
         // A closed macOS window always stays in the Dock (`preferences::minimize_to_tray`).
+        // iOS has neither a window frame nor a tray.
         if matches!(setting, Setting::SystemTitlebar | Setting::MinimizeToTray)
-            && cfg!(target_os = "macos")
+            && (cfg!(target_os = "macos") || cfg!(target_os = "ios"))
         {
             return false;
         }
@@ -85,6 +86,7 @@ impl Query {
         // volume keys to no application: no switch at all.
         if matches!(setting, Setting::VolumeKeys)
             && (cfg!(target_os = "macos")
+                || cfg!(target_os = "ios")
                 || crate::volume_keys::support() == crate::volume_keys::Support::Wayland)
         {
             return false;
