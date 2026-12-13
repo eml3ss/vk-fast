@@ -106,7 +106,7 @@ impl Query {
                 "интерфейс системный заголовок окна панель оформление рамка кнопки interface system title bar titlebar custom window decoration frame caption controls"
             }
             Setting::CompactSeek => {
-                "интерфейс короткая полоска по центру плеер вид прогресс перемотка interface centered compact seek bar player progress timeline layout"
+                "интерфейс полоса полоска воспроизведения на всю ширину растягивает плеер вид прогресс перемотка interface full width playback seek bar stretches player progress timeline layout"
             }
             Setting::DoubleClickPlay => {
                 "интерфейс воспроизведение запускать трек треки щелчок щелчком клик кликом двойной двойным одинарный одинарным нажатие два раза мышь interface playback play track tracks single double click clicks mouse"

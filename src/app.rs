@@ -14262,14 +14262,19 @@ impl MusicApp {
                     }
                 }
                 if query.matches(Setting::CompactSeek) {
-                    let label = t("Короткая полоска по центру", "Centered compact seek bar");
-                    if theme::switch(ui, &mut self.compact_seek_bar, label).changed() {
+                    let label = t(
+                        "Полоса воспроизведения на всю ширину",
+                        "Full-width playback bar",
+                    );
+                    let mut full_width = !self.compact_seek_bar;
+                    if theme::switch(ui, &mut full_width, label).changed() {
+                        self.compact_seek_bar = !full_width;
                         self.seek_layout_save_failed = !save_seek_layout(self.compact_seek_bar);
                     }
                     ui.label(
                         RichText::new(t(
-                            "Выключено — полоска занимает всю ширину плеера.",
-                            "Off: the seek bar spans the full player width.",
+                            "Растягивает полосу воспроизведения на всю ширину плеера.",
+                            "Stretches the playback bar across the full width of the player.",
                         ))
                         .small()
                         .color(theme::muted()),
@@ -18147,7 +18152,10 @@ mod tests {
             for _ in 0..3 {
                 output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
             }
-            let label = language.text("Короткая полоска по центру", "Centered compact seek bar");
+            let label = language.text(
+                "Полоса воспроизведения на всю ширину",
+                "Full-width playback bar",
+            );
             assert!(account_ui_text_rect(&output, label).is_none());
             app.settings_section = SettingsSection::Playback;
             output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
