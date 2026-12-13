@@ -37,8 +37,25 @@ struct State {
     queued: Option<((u64, Option<(i64, i64)>, bool), usize)>,
 }
 
+/// What the rows of the action sheet that is up stand for.
+enum SheetRows {
+    Track(Track, Vec<SheetRow>),
+    Playlists(Track, Vec<AlbumRef>),
+    Artists(Track, Vec<ArtistRef>),
+}
+
+/// A row of the track's action sheet.
+#[derive(Clone)]
+enum SheetRow {
+    Action(track_menu::Action),
+    Playlists,
+    Artists,
+}
+
 thread_local! {
     static STATE: RefCell<State> = RefCell::default();
+    static SHEET: RefCell<Option<SheetRows>> = const { RefCell::new(None) };
+    static PICKED: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
 /// Whether any of the player is on screen (also while it rises or falls):
@@ -121,20 +138,20 @@ fn line(
 /// A chevron pointing down: close the player.
 fn paint_chevron(painter: &egui::Painter, rect: egui::Rect, color: Color32) {
     let c = rect.center();
-    let w = rect.width() * 0.32;
-    let h = rect.width() * 0.16;
+    let w = rect.width() * 0.2;
+    let h = rect.width() * 0.1;
     painter.add(egui::Shape::line(
         vec![
             egui::pos2(c.x - w, c.y - h),
             egui::pos2(c.x, c.y + h),
             egui::pos2(c.x + w, c.y - h),
         ],
-        egui::Stroke::new(2.6, color),
+        egui::Stroke::new(2.2, color),
     ));
     for x in [c.x - w, c.x + w] {
-        painter.circle_filled(egui::pos2(x, c.y - h), 1.3, color);
+        painter.circle_filled(egui::pos2(x, c.y - h), 1.1, color);
     }
-    painter.circle_filled(egui::pos2(c.x, c.y + h), 1.3, color);
+    painter.circle_filled(egui::pos2(c.x, c.y + h), 1.1, color);
 }
 
 /// Three dots: more actions.
@@ -187,6 +204,7 @@ impl MusicApp {
 
     fn now_playing_contents(&mut self, ui: &mut egui::Ui, full: egui::Rect, track: &Track) {
         let ctx = ui.ctx().clone();
+        self.take_sheet_pick(&ctx);
         let language = self.language;
         let t = |ru, en| language.text(ru, en);
         let safe = crate::ios_tabs::safe_area();
@@ -525,11 +543,8 @@ impl MusicApp {
             glass(more_tap.is_pointer_button_down_on()),
         );
         paint_dots(ui.painter(), more, WHITE);
-        if let Some(chosen) = egui::Popup::menu(&more_tap)
-            .show(|menu| self.track_context_menu(menu, track))
-            .and_then(|inner| inner.inner)
-        {
-            action = Some(chosen);
+        if more_tap.clicked() {
+            self.open_track_sheet(&ctx, track);
         }
 
         // The track's actions, a row that scrolls sideways.
@@ -685,13 +700,13 @@ impl MusicApp {
         let pressed = play_tap.is_pointer_button_down_on();
         ui.painter().circle_filled(
             play.center(),
-            if pressed { 32.0 } else { 34.0 },
+            if pressed { 27.0 } else { 29.0 },
             theme::primary(),
         );
         icons::play_pause(
             ui.painter(),
             ui.id().with("now-playing-play"),
-            egui::Rect::from_center_size(play.center(), egui::vec2(28.0, 28.0)),
+            egui::Rect::from_center_size(play.center(), egui::vec2(32.0, 32.0)),
             active,
             theme::on_fill(theme::primary(), WHITE),
         );
@@ -817,37 +832,8 @@ impl MusicApp {
             connected && self.playlist_add_request.is_none(),
             false,
         );
-        if add.clicked() && !self.playlists_requested {
-            action = Some(TrackAction::Menu(
-                track.clone(),
-                track_menu::Action::RefreshPlaylists,
-            ));
-        }
-        let loading = self.playlist_request.is_some() || !self.playlists_requested;
-        if let Some(chosen) = egui::Popup::menu(&add)
-            .show(|menu| {
-                if self.editable_playlists.is_empty() {
-                    menu.label(if loading {
-                        t("Загружаем плейлисты…", "Loading playlists…")
-                    } else {
-                        t("Нет своих плейлистов", "No playlists of your own")
-                    });
-                    return None;
-                }
-                let mut chosen = None;
-                for playlist in &self.editable_playlists {
-                    if menu.button(&playlist.title).clicked() {
-                        chosen = Some(TrackAction::Menu(
-                            track.clone(),
-                            track_menu::Action::AddToPlaylist(playlist.clone()),
-                        ));
-                    }
-                }
-                chosen
-            })
-            .and_then(|inner| inner.inner)
-        {
-            action = Some(chosen);
+        if add.clicked() {
+            self.open_playlists_sheet(ui.ctx(), track);
         }
         let mix_label = t("Микс по треку", "Track mix");
         if chip(
@@ -974,5 +960,247 @@ impl MusicApp {
             }
             View::Player => {}
         }
+    }
+}
+
+impl MusicApp {
+    /// Shows a native sheet; its pick comes back through `take_sheet_pick`.
+    fn present_sheet(
+        &self,
+        ctx: &egui::Context,
+        track: &Track,
+        rows: &[eframe::SheetItem<'_>],
+    ) -> bool {
+        let Some(window) = crate::ios_tabs::window() else {
+            return false;
+        };
+        let cover = super::ios_player::playing_cover();
+        let waker = ctx.clone();
+        eframe::show_sheet(
+            &window,
+            eframe::Sheet {
+                title: &track.title,
+                subtitle: &track.artist,
+                cover: cover.as_deref().map(Vec::as_slice),
+                items: rows,
+                dark: !theme::is_light(),
+            },
+            move |index| {
+                PICKED.set(Some(index));
+                waker.request_repaint();
+            },
+        )
+    }
+
+    /// The track's actions as a sheet from the bottom ("…" in the player).
+    fn open_track_sheet(&mut self, ctx: &egui::Context, track: &Track) {
+        let language = self.language;
+        let t = |ru, en| language.text(ru, en);
+        let local = crate::local_music::is_local(track);
+        let connected = !self.demo && self.search_ready();
+        let queueable = (connected || local) && track.unavailable != Some(true);
+        let artists = track_menu::artists(track);
+        let mut rows: Vec<(SheetRow, &str, &str, bool, bool)> = vec![
+            (
+                SheetRow::Action(track_menu::Action::PlayNext),
+                t("Воспроизвести следующим", "Play next"),
+                "text.line.first.and.arrowtriangle.forward",
+                false,
+                queueable,
+            ),
+            (
+                SheetRow::Action(track_menu::Action::AddToQueue),
+                t("Добавить в очередь", "Add to queue"),
+                "text.append",
+                false,
+                queueable,
+            ),
+        ];
+        if !local {
+            rows.push((
+                SheetRow::Playlists,
+                t("Добавить в плейлист", "Add to playlist"),
+                "plus.circle",
+                false,
+                connected,
+            ));
+            if let Some(playlist) = self.removable_playlist(track) {
+                rows.push((
+                    SheetRow::Action(track_menu::Action::RemoveFromPlaylist(playlist)),
+                    t("Удалить из плейлиста", "Remove from playlist"),
+                    "minus.circle",
+                    true,
+                    connected,
+                ));
+            }
+            let disliked = self.disliked.contains(&track.key());
+            rows.push((
+                SheetRow::Action(track_menu::Action::ToggleDislike),
+                if disliked {
+                    t("Убрать из «Не нравится»", "Remove dislike")
+                } else {
+                    t("Не нравится", "Dislike")
+                },
+                if disliked {
+                    "hand.thumbsdown.fill"
+                } else {
+                    "hand.thumbsdown"
+                },
+                false,
+                connected && self.dislike_request.is_none() && track.unavailable != Some(true),
+            ));
+            rows.push((
+                SheetRow::Action(track_menu::Action::TrackMix),
+                t("Микс по треку", "Go to track mix"),
+                "dot.radiowaves.left.and.right",
+                false,
+                connected,
+            ));
+        }
+        rows.push((
+            match artists.as_slice() {
+                [artist] => SheetRow::Action(track_menu::Action::Artist(artist.clone())),
+                _ => SheetRow::Artists,
+            },
+            t("К исполнителю", "Go to artist"),
+            "music.mic",
+            false,
+            !artists.is_empty(),
+        ));
+        if !local {
+            rows.push((
+                SheetRow::Action(track_menu::Action::Album),
+                t("К альбому", "Go to album"),
+                "square.stack",
+                false,
+                true,
+            ));
+            rows.push((
+                SheetRow::Action(track_menu::Action::Download),
+                t("Скачать", "Download"),
+                "arrow.down.circle",
+                false,
+                connected && track.unavailable != Some(true) && !self.downloading(track.key()),
+            ));
+            rows.push((
+                SheetRow::Action(track_menu::Action::CopyLink),
+                t("Копировать ссылку", "Copy link"),
+                "link",
+                false,
+                true,
+            ));
+        }
+        let items: Vec<_> = rows
+            .iter()
+            .map(
+                |(_, title, symbol, destructive, enabled)| eframe::SheetItem {
+                    title,
+                    symbol,
+                    destructive: *destructive,
+                    enabled: *enabled,
+                },
+            )
+            .collect();
+        if self.present_sheet(ctx, track, &items) {
+            crate::diagnostics::event("ui", "now playing: track sheet");
+            SHEET.set(Some(SheetRows::Track(
+                track.clone(),
+                rows.into_iter().map(|(row, ..)| row).collect(),
+            )));
+        }
+    }
+
+    /// The account's own playlists, to add the track to one.
+    fn open_playlists_sheet(&mut self, ctx: &egui::Context, track: &Track) {
+        let language = self.language;
+        if !self.playlists_requested {
+            self.handle_track_action(
+                ctx,
+                TrackAction::Menu(track.clone(), track_menu::Action::RefreshPlaylists),
+            );
+        }
+        let playlists = self.editable_playlists.clone();
+        let loading = self.playlist_request.is_some() || !self.playlists_requested;
+        let empty = [eframe::SheetItem {
+            title: if loading {
+                language.text("Загружаем плейлисты…", "Loading playlists…")
+            } else {
+                language.text("Нет своих плейлистов", "No playlists of your own")
+            },
+            symbol: "music.note.list",
+            destructive: false,
+            enabled: false,
+        }];
+        let items: Vec<_> = playlists
+            .iter()
+            .map(|playlist| eframe::SheetItem {
+                title: &playlist.title,
+                symbol: "music.note.list",
+                destructive: false,
+                enabled: self.playlist_add_request.is_none(),
+            })
+            .collect();
+        let shown = self.present_sheet(ctx, track, if items.is_empty() { &empty } else { &items });
+        if shown {
+            crate::diagnostics::event("ui", "now playing: playlists sheet");
+            SHEET.set(Some(SheetRows::Playlists(track.clone(), playlists)));
+        }
+    }
+
+    fn open_artists_sheet(&mut self, ctx: &egui::Context, track: &Track) {
+        let artists = track_menu::artists(track);
+        let items: Vec<_> = artists
+            .iter()
+            .map(|artist| eframe::SheetItem {
+                title: &artist.name,
+                symbol: "music.mic",
+                destructive: false,
+                enabled: true,
+            })
+            .collect();
+        if self.present_sheet(ctx, track, &items) {
+            SHEET.set(Some(SheetRows::Artists(track.clone(), artists)));
+        }
+    }
+
+    /// Runs the row picked in the sheet that just closed.
+    fn take_sheet_pick(&mut self, ctx: &egui::Context) {
+        let Some(index) = PICKED.take() else {
+            return;
+        };
+        let Some(rows) = SHEET.take() else {
+            return;
+        };
+        let action = match rows {
+            SheetRows::Track(track, rows) => match rows.get(index) {
+                Some(SheetRow::Action(action)) => Some((track, action.clone())),
+                Some(SheetRow::Playlists) => {
+                    self.open_playlists_sheet(ctx, &track);
+                    None
+                }
+                Some(SheetRow::Artists) => {
+                    self.open_artists_sheet(ctx, &track);
+                    None
+                }
+                None => None,
+            },
+            SheetRows::Playlists(track, playlists) => playlists
+                .get(index)
+                .map(|playlist| (track, track_menu::Action::AddToPlaylist(playlist.clone()))),
+            SheetRows::Artists(track, artists) => artists
+                .get(index)
+                .map(|artist| (track, track_menu::Action::Artist(artist.clone()))),
+        };
+        let Some((track, action)) = action else {
+            return;
+        };
+        // Going to a page lowers the player over it.
+        if matches!(
+            action,
+            track_menu::Action::Artist(_) | track_menu::Action::Album
+        ) {
+            close();
+        }
+        self.handle_track_action(ctx, TrackAction::Menu(track, action));
     }
 }

@@ -531,7 +531,7 @@ pub fn show(ui: &mut egui::Ui, view: View<'_>) -> Option<Action> {
     action
 }
 
-fn artists(track: &Track) -> Vec<ArtistRef> {
+pub(crate) fn artists(track: &Track) -> Vec<ArtistRef> {
     let mut seen = HashSet::new();
     let artists: Vec<_> = track
         .artists

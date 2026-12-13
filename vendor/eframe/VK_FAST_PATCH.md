@@ -198,3 +198,11 @@ through it. Taps reach the app through a callback; the views change only
 when what they show differs. Unsafe code is limited to the window's
 `UIView` pointer, the action target class and setters `objc2-ui-kit`
 marks unsafe, each with a `SAFETY` comment.
+
+## iOS action sheet
+
+`native/ios.rs` adds `show_sheet`: a view controller presented as a system
+sheet (`UISheetPresentationController`, medium and large detents, grabber)
+with a header (picture, title, subtitle) and rows of an SF Symbol and a
+title. The tapped row reaches the app through a callback after the sheet has
+closed, from the dismissal's completion block (`block2`).

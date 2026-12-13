@@ -174,3 +174,9 @@ impl Cover {
         }
     }
 }
+
+/// The playing track's cover as loaded for the mini player, for the
+/// header of its action sheet.
+pub(super) fn playing_cover() -> Option<std::sync::Arc<Vec<u8>>> {
+    COVER.with_borrow(|cover| cover.bytes.clone())
+}

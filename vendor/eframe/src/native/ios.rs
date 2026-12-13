@@ -318,7 +318,7 @@ pub enum MiniPlayerAction {
     Open,
 }
 
-const MINI_HEIGHT: f64 = 48.0;
+const MINI_HEIGHT: f64 = 56.0;
 const MINI_MARGIN: f64 = 20.0;
 const MINI_GAP: f64 = 4.0;
 const MINI_COVER: f64 = 30.0;
@@ -628,4 +628,314 @@ fn layout_mini(view: &UIView, mini: &Mini) {
         CGPoint::new(text_x, middle + 1.0),
         CGSize::new(text_width, 16.0),
     ));
+}
+
+// ----------------------------------------------------------------------------
+// Native action sheet.
+
+use objc2_ui_kit::{
+    UIControl, UILayoutConstraintAxis, UIScrollView, UISheetPresentationControllerDetent,
+    UIStackView,
+    UIStackViewAlignment, UIViewController,
+};
+
+/// One row of a [`Sheet`].
+#[derive(Clone, Copy, Debug)]
+pub struct SheetItem<'a> {
+    /// The row's text.
+    pub title: &'a str,
+    /// An SF Symbol name for its icon.
+    pub symbol: &'a str,
+    /// Drawn red: removes something.
+    pub destructive: bool,
+    /// Greyed out and not tappable when `false`.
+    pub enabled: bool,
+}
+
+/// A sheet of actions rising from the bottom, as iOS apps show a track's
+/// actions: a header with a picture, a title and a subtitle, then the rows.
+#[derive(Clone, Copy, Debug)]
+pub struct Sheet<'a> {
+    /// The header's title (a track's name).
+    pub title: &'a str,
+    /// Under it (the artists); empty hides it.
+    pub subtitle: &'a str,
+    /// The header's picture, encoded (JPEG, PNG, WebP); `None` shows a note.
+    pub cover: Option<&'a [u8]>,
+    /// The rows, top to bottom.
+    pub items: &'a [SheetItem<'a>],
+    /// Draw it dark.
+    pub dark: bool,
+}
+
+const SHEET_ROW: f64 = 52.0;
+const SHEET_COVER: f64 = 52.0;
+
+thread_local! {
+    static ON_SHEET: RefCell<Option<Box<dyn Fn(usize)>>> = const { RefCell::new(None) };
+    static SHEET: RefCell<Option<(Retained<UIViewController>, Retained<SheetTarget>)>> =
+        const { RefCell::new(None) };
+}
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements, the class adds no
+    // ivars and no `Drop`, and it is only used on the main thread.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "VkFastSheetTarget"]
+    struct SheetTarget;
+
+    // SAFETY: each method has the `void (id sender)` signature UIKit uses
+    // for control actions, and the sender is always a row (a UIControl).
+    impl SheetTarget {
+        #[unsafe(method(vkFastRowDown:))]
+        fn row_down(&self, sender: &UIView) {
+            sender.setBackgroundColor(Some(&UIColor::tertiarySystemFillColor()));
+        }
+
+        #[unsafe(method(vkFastRowUp:))]
+        fn row_up(&self, sender: &UIView) {
+            sender.setBackgroundColor(None);
+        }
+
+        #[unsafe(method(vkFastRowPick:))]
+        fn row_pick(&self, sender: &UIView) {
+            sender.setBackgroundColor(None);
+            let index = sender.tag();
+            let Some(index) = usize::try_from(index).ok() else {
+                return;
+            };
+            let shown = SHEET.with_borrow(|sheet| sheet.as_ref().map(|(vc, _)| vc.clone()));
+            let Some(vc) = shown else {
+                return;
+            };
+            // The choice is handed over once the sheet is gone, so a sheet
+            // it opens (a list of playlists) is not refused while this one
+            // still leaves.
+            let done = block2::RcBlock::new(move || {
+                SHEET.set(None);
+                ON_SHEET.with_borrow(|on_pick| {
+                    if let Some(on_pick) = on_pick {
+                        on_pick(index);
+                    }
+                });
+            });
+            vc.dismissViewControllerAnimated_completion(true, Some(&done));
+        }
+    }
+);
+
+impl SheetTarget {
+    #[allow(unsafe_code)]
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        // SAFETY: `init` is NSObject's designated initializer and the class
+        // adds no ivars to initialize.
+        unsafe { msg_send![Self::alloc(mtm), init] }
+    }
+}
+
+/// Presents `sheet` from the window's top view controller, as a system
+/// sheet (Liquid Glass on iOS 26) at half the screen that can be pulled up
+/// or swiped away. `on_pick` gets the tapped row's index after the sheet has
+/// closed; a sheet swiped away calls nothing. Returns `false` when there is
+/// no view controller to present it from or a sheet is already up.
+#[allow(unsafe_code)]
+pub fn show_sheet(
+    window: &RawWindowHandle,
+    sheet: Sheet<'_>,
+    on_pick: impl Fn(usize) + 'static,
+) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    let RawWindowHandle::UiKit(handle) = window else {
+        return false;
+    };
+    // SAFETY: the handle is winit's live UIView of this window, which outlives
+    // this call; it is only touched on the main thread.
+    let view: &UIView = unsafe { handle.ui_view.cast::<UIView>().as_ref() };
+    let Some(mut presenter) = view.window().and_then(|window| window.rootViewController()) else {
+        return false;
+    };
+    if presenter.presentedViewController().is_some() {
+        // A sheet (or anything else) is up already.
+        return false;
+    }
+    let target = SheetTarget::new(mtm);
+    let vc = UIViewController::new(mtm);
+    let Some(root) = vc.view() else {
+        return false;
+    };
+    vc.setOverrideUserInterfaceStyle(if sheet.dark {
+        UIUserInterfaceStyle::Dark
+    } else {
+        UIUserInterfaceStyle::Light
+    });
+    if let Some(controller) = vc.sheetPresentationController() {
+        let detents = NSArray::from_retained_slice(&[
+            UISheetPresentationControllerDetent::mediumDetent(mtm),
+            UISheetPresentationControllerDetent::largeDetent(mtm),
+        ]);
+        controller.setDetents(&detents);
+        controller.setPrefersGrabberVisible(true);
+    }
+
+    let scroll = UIScrollView::new(mtm);
+    scroll.setTranslatesAutoresizingMaskIntoConstraints(false);
+    root.addSubview(&scroll);
+    let stack = UIStackView::new(mtm);
+    stack.setTranslatesAutoresizingMaskIntoConstraints(false);
+    stack.setAxis(UILayoutConstraintAxis::Vertical);
+    stack.setAlignment(UIStackViewAlignment::Fill);
+    stack.setSpacing(2.0);
+    scroll.addSubview(&stack);
+    let content = scroll.contentLayoutGuide();
+    let frame = scroll.frameLayoutGuide();
+    let mut constraints = vec![
+        scroll.topAnchor().constraintEqualToAnchor(&root.topAnchor()),
+        scroll.bottomAnchor().constraintEqualToAnchor(&root.bottomAnchor()),
+        scroll.leadingAnchor().constraintEqualToAnchor(&root.leadingAnchor()),
+        scroll.trailingAnchor().constraintEqualToAnchor(&root.trailingAnchor()),
+        stack.topAnchor().constraintEqualToAnchor_constant(&content.topAnchor(), 28.0),
+        stack.bottomAnchor().constraintEqualToAnchor_constant(&content.bottomAnchor(), -16.0),
+        stack.leadingAnchor().constraintEqualToAnchor_constant(&content.leadingAnchor(), 16.0),
+        stack.trailingAnchor().constraintEqualToAnchor_constant(&content.trailingAnchor(), -16.0),
+        content.widthAnchor().constraintEqualToAnchor(&frame.widthAnchor()),
+    ];
+
+    // The header: the picture, the title and the subtitle.
+    let header = UIStackView::new(mtm);
+    header.setAxis(UILayoutConstraintAxis::Horizontal);
+    header.setAlignment(UIStackViewAlignment::Center);
+    header.setSpacing(14.0);
+    let cover = UIImageView::initWithImage(UIImageView::alloc(mtm), None);
+    cover.layer().setCornerRadius(8.0);
+    cover.setClipsToBounds(true);
+    match sheet
+        .cover
+        .and_then(|bytes| UIImage::imageWithData(&NSData::with_bytes(bytes)))
+    {
+        Some(image) => {
+            cover.setContentMode(UIViewContentMode::ScaleAspectFill);
+            cover.setImage(Some(&image));
+        }
+        None => {
+            cover.setContentMode(UIViewContentMode::Center);
+            cover.setImage(symbol("music.note", 20.0, mtm).as_deref());
+            cover.setBackgroundColor(Some(&UIColor::tertiarySystemFillColor()));
+            // SAFETY: a plain colour on the main thread.
+            unsafe { cover.setTintColor(Some(&UIColor::secondaryLabelColor())) };
+        }
+    }
+    constraints.push(cover.widthAnchor().constraintEqualToConstant(SHEET_COVER));
+    constraints.push(cover.heightAnchor().constraintEqualToConstant(SHEET_COVER));
+    header.addArrangedSubview(&cover);
+    let texts = UIStackView::new(mtm);
+    texts.setAxis(UILayoutConstraintAxis::Vertical);
+    texts.setSpacing(2.0);
+    let title = UILabel::new(mtm);
+    title.setText(Some(&NSString::from_str(sheet.title)));
+    let subtitle = UILabel::new(mtm);
+    subtitle.setText(Some(&NSString::from_str(sheet.subtitle)));
+    // SAFETY: system fonts and colours set on fresh labels on the main thread.
+    unsafe {
+        title.setFont(Some(&UIFont::systemFontOfSize_weight(17.0, 0.3)));
+        subtitle.setFont(Some(&UIFont::systemFontOfSize_weight(14.0, 0.0)));
+        subtitle.setTextColor(Some(&UIColor::secondaryLabelColor()));
+    }
+    texts.addArrangedSubview(&title);
+    if !sheet.subtitle.is_empty() {
+        texts.addArrangedSubview(&subtitle);
+    }
+    header.addArrangedSubview(&texts);
+    constraints.push(header.heightAnchor().constraintEqualToConstant(SHEET_COVER + 12.0));
+    stack.addArrangedSubview(&header);
+    let line = UIView::new(mtm);
+    line.setBackgroundColor(Some(&UIColor::separatorColor()));
+    constraints.push(line.heightAnchor().constraintEqualToConstant(0.5));
+    stack.addArrangedSubview(&line);
+    stack.setCustomSpacing_afterView(10.0, &header);
+    stack.setCustomSpacing_afterView(8.0, &line);
+
+    // The rows: an icon in a column of its own, so every title starts at
+    // the same place, and the title.
+    for (index, item) in sheet.items.iter().enumerate() {
+        let row = UIControl::new(mtm);
+        row.setTag(index as isize);
+        row.layer().setCornerRadius(12.0);
+        row.setEnabled(item.enabled);
+        if !item.enabled {
+            row.setAlpha(0.4);
+        }
+        let color = if item.destructive {
+            UIColor::systemRedColor()
+        } else {
+            UIColor::labelColor()
+        };
+        let icon = UIImageView::initWithImage(
+            UIImageView::alloc(mtm),
+            symbol_weighted(item.symbol, 19.0, UIImageSymbolWeight::Regular).as_deref(),
+        );
+        icon.setContentMode(UIViewContentMode::Center);
+        icon.setUserInteractionEnabled(false);
+        icon.setTranslatesAutoresizingMaskIntoConstraints(false);
+        let label = UILabel::new(mtm);
+        label.setText(Some(&NSString::from_str(item.title)));
+        label.setUserInteractionEnabled(false);
+        label.setTranslatesAutoresizingMaskIntoConstraints(false);
+        // SAFETY: a system font and colours on fresh views on the main thread.
+        unsafe {
+            icon.setTintColor(Some(&color));
+            label.setTextColor(Some(&color));
+            label.setFont(Some(&UIFont::systemFontOfSize_weight(17.0, 0.0)));
+        }
+        row.addSubview(&icon);
+        row.addSubview(&label);
+        constraints.extend([
+            row.heightAnchor().constraintEqualToConstant(SHEET_ROW),
+            icon.leadingAnchor().constraintEqualToAnchor_constant(&row.leadingAnchor(), 8.0),
+            icon.centerYAnchor().constraintEqualToAnchor(&row.centerYAnchor()),
+            icon.widthAnchor().constraintEqualToConstant(32.0),
+            label.leadingAnchor().constraintEqualToAnchor_constant(&icon.trailingAnchor(), 14.0),
+            label.trailingAnchor().constraintEqualToAnchor_constant(&row.trailingAnchor(), -8.0),
+            label.centerYAnchor().constraintEqualToAnchor(&row.centerYAnchor()),
+        ]);
+        // SAFETY: the target lives as long as the sheet (kept in `SHEET`),
+        // and each selector names one of its `(id sender)` methods.
+        unsafe {
+            row.addTarget_action_forControlEvents(
+                Some(&target),
+                sel!(vkFastRowDown:),
+                UIControlEvents::TouchDown | UIControlEvents::TouchDragEnter,
+            );
+            row.addTarget_action_forControlEvents(
+                Some(&target),
+                sel!(vkFastRowUp:),
+                UIControlEvents::TouchUpOutside
+                    | UIControlEvents::TouchCancel
+                    | UIControlEvents::TouchDragExit,
+            );
+            row.addTarget_action_forControlEvents(
+                Some(&target),
+                sel!(vkFastRowPick:),
+                UIControlEvents::TouchUpInside,
+            );
+        }
+        stack.addArrangedSubview(&row);
+    }
+    NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(&constraints), mtm);
+
+    ON_SHEET.set(Some(Box::new(on_pick)));
+    SHEET.set(Some((vc.clone(), target)));
+    // The topmost controller presents: the root one, unless it shows one.
+    while let Some(next) = presenter.presentedViewController() {
+        presenter = next;
+    }
+    presenter.presentViewController_animated_completion(&vc, true, None);
+    true
+}
+
+fn symbol_weighted(name: &str, size: f64, weight: UIImageSymbolWeight) -> Option<Retained<UIImage>> {
+    let config = UIImageSymbolConfiguration::configurationWithPointSize_weight(size, weight);
+    UIImage::systemImageNamed_withConfiguration(&NSString::from_str(name), Some(&config))
 }

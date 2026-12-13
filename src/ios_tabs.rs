@@ -26,6 +26,13 @@ thread_local! {
     static TAPPED: Cell<Option<usize>> = const { Cell::new(None) };
     static COVERED: Cell<f32> = const { Cell::new(0.0) };
     static SAFE_AREA: Cell<egui::Margin> = const { Cell::new(egui::Margin::ZERO) };
+    static WINDOW: Cell<Option<raw_window_handle::RawWindowHandle>> = const { Cell::new(None) };
+}
+
+/// The window's handle as of this frame, for native views shown outside
+/// the frame's own calls (an action sheet).
+pub fn window() -> Option<raw_window_handle::RawWindowHandle> {
+    WINDOW.get()
 }
 
 /// Updates the native bar and returns the tab tapped since the last frame.
@@ -53,6 +60,7 @@ pub fn sync(
             symbol: "heart.fill",
         },
     ];
+    WINDOW.set(Some(handle.as_raw()));
     let accent = crate::theme::accent();
     let waker = ctx.clone();
     let covered = eframe::show_tab_bar(
