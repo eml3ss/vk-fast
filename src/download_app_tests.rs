@@ -183,3 +183,30 @@ fn the_player_and_lists_choose_their_buttons_separately_in_settings() {
     assert_eq!(boxes.len(), 8, "four buttons, two places");
     assert!(boxes.iter().all(|rect| rect.corner_radius == 7.0.into()));
 }
+
+#[test]
+fn the_downloading_notice_stays_while_the_download_runs() {
+    let ctx = egui::Context::default();
+    let mut app = search_test_app(&ctx);
+    let (sender, receiver) = mpsc::sync_channel(1);
+    app.downloads.push(DownloadJob {
+        key: (1, 2),
+        receiver,
+    });
+    // Its 3 s are nearly over: pushed on while the download runs.
+    let soon = Instant::now() + Duration::from_millis(100);
+    app.track_menu_notice = Some(("Downloading the track…".into(), soon));
+    app.poll_downloads();
+    let (_, until) = app.track_menu_notice.clone().unwrap();
+    assert!(until > Instant::now() + Duration::from_secs(2));
+    // A newer notice is left as it is.
+    app.track_menu_notice = Some(("Added to queue".into(), soon));
+    app.poll_downloads();
+    assert_eq!(app.track_menu_notice.clone().unwrap().1, soon);
+    // Done: the result replaces it.
+    app.track_menu_notice = Some(("Downloading the track…".into(), soon));
+    sender.send(Err(())).unwrap();
+    app.poll_downloads();
+    let (notice, _) = app.track_menu_notice.clone().unwrap();
+    assert_eq!(notice, "Could not download the track");
+}

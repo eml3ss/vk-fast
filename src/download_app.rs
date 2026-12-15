@@ -154,14 +154,17 @@ impl MusicApp {
                 self.workers.push(worker);
                 self.downloads.push(DownloadJob { key, receiver });
                 self.track_menu_notice = Some((
-                    self.language
-                        .text("Скачиваем трек…", "Downloading the track…")
-                        .into(),
+                    self.downloading_notice().into(),
                     Instant::now() + Duration::from_secs(3),
                 ));
             }
             Err(_) => self.download_failed(),
         }
+    }
+
+    fn downloading_notice(&self) -> &'static str {
+        self.language
+            .text("Скачиваем трек…", "Downloading the track…")
     }
 
     fn download_failed(&mut self) {
@@ -187,6 +190,18 @@ impl MusicApp {
                 false
             }
         });
+        // «Downloading» stays while a download runs, instead of going after
+        // its 3 s: it is pushed on before it would start to fade. A newer
+        // notice is left alone.
+        if !self.downloads.is_empty() {
+            let notice = self.downloading_notice();
+            if let Some((message, until)) = &mut self.track_menu_notice
+                && message == notice
+                && until.saturating_duration_since(Instant::now()) < Duration::from_millis(1500)
+            {
+                *until = Instant::now() + Duration::from_secs(3);
+            }
+        }
         for result in finished {
             match result {
                 Ok(path) => {
