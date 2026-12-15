@@ -867,6 +867,18 @@ impl WebAudioClient {
         .expect("synthetic token client")
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_test_access_key(&self, key: (i64, i64), access_key: &str) {
+        let mut state = self.state.lock().unwrap();
+        state.streams.insert(
+            key,
+            StreamInfo {
+                access_key: Some(Zeroizing::new(access_key.to_owned())),
+                ..StreamInfo::default()
+            },
+        );
+    }
+
     /// The token session when `auth.refreshTokens` renewed it since last asked.
     pub fn take_token_update(&self) -> Option<TokenSession> {
         let revision = self.token_revision.load(Ordering::Acquire);
@@ -3401,13 +3413,18 @@ impl WebAudioClient {
         key: (i64, i64),
         row: &Value,
     ) -> Result<(), WebAudioError> {
-        let info = stream_info(row, key);
+        let mut info = stream_info(row, key);
         if info.reload_id.is_none() && info.original_url.is_none() && info.servers.is_none() {
             return Err(WebAudioError::NoStream);
         }
         let mut state = self.state.lock().map_err(|_| WebAudioError::Unverified)?;
         if state.verified_owner != Some(owner) || state.generation != generation {
             return Err(WebAudioError::Unverified);
+        }
+        if info.access_key.is_none()
+            && let Some(existing) = state.streams.get(&key)
+        {
+            info.access_key = existing.access_key.clone();
         }
         state.streams.insert(key, info);
         Ok(())
@@ -3417,6 +3434,18 @@ impl WebAudioClient {
     /// The short-lived media URL is returned to the decoder, never logged.
     pub fn resolve(&self, key: (i64, i64)) -> Result<String, WebAudioError> {
         self.resolve_on(key, Server::Main)
+    }
+
+    /// Returns the track's VK `access_key` when known in this verified session,
+    /// sanitized to the alphanumeric format accepted in `https://vk.ru/audio<owner>_<id>_<key>`
+    /// links (`link_router`).
+    pub fn track_access_key(&self, key: (i64, i64)) -> Option<String> {
+        let state = self.state.lock().ok()?;
+        let access = state.streams.get(&key)?.access_key.as_deref()?;
+        (!access.is_empty()
+            && access.len() <= 64
+            && access.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+        .then(|| access.to_owned())
     }
 
     fn resolve_on(&self, key: (i64, i64), server: Server) -> Result<String, WebAudioError> {
@@ -5870,6 +5899,61 @@ mod library_count_tests {
         );
         assert_eq!(page.count, Some(native));
         assert!(native >= page.items.len());
+    }
+
+    #[test]
+    fn track_access_key_returns_valid_alphanumeric_keys_and_survives_reload() {
+        let client = WebAudioClient::synthetic();
+        client.accept_profile(42).unwrap();
+        let generation = client.state.lock().unwrap().generation;
+        let canceled = AtomicBool::new(false);
+        let raw = json!({
+            "count": 2,
+            "items": [
+                {
+                    "owner_id": 42,
+                    "id": 101,
+                    "title": "Uploaded",
+                    "artist": "User",
+                    "duration": 90,
+                    "access_key": "0123456789abcdef12",
+                    "url": "https://cdn.example.test/a.mp3"
+                },
+                {
+                    "owner_id": 42,
+                    "id": 102,
+                    "title": "Bad key",
+                    "artist": "User",
+                    "duration": 90,
+                    "access_key": "bad_key-with-punct",
+                    "url": "https://cdn.example.test/b.mp3"
+                }
+            ]
+        });
+        let (_, streams) = parse_audio_get_page(&raw, 0).unwrap();
+        client
+            .commit_home_streams(42, generation, streams, &canceled)
+            .unwrap();
+        assert_eq!(
+            client.track_access_key((42, 101)).as_deref(),
+            Some("0123456789abcdef12")
+        );
+        assert_eq!(client.track_access_key((42, 102)), None);
+        assert_eq!(client.track_access_key((42, 999)), None);
+
+        // Reload metadata without access_key must preserve the known access_key.
+        let reload_row = json!({
+            "owner_id": 42,
+            "id": 101,
+            "url": "https://cdn.example.test/a-fresh.mp3"
+        });
+        client
+            .commit_reload_metadata(42, generation, (42, 101), &reload_row)
+            .unwrap();
+        assert_eq!(
+            client.track_access_key((42, 101)).as_deref(),
+            Some("0123456789abcdef12")
+        );
     }
 }
 

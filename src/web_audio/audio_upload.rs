@@ -147,6 +147,12 @@ impl WebAudioClient {
         object.entry("duration").or_insert(Value::from(0));
         let mut track = parse_track(&saved).map_err(|_| Error::Uncertain)?;
         track.library_liked = Some(true);
+        let _ = self.commit_home_streams(
+            owner,
+            generation,
+            HashMap::from([(track.key(), stream_info(&saved, track.key()))]),
+            canceled,
+        );
         Ok(track)
     }
 }

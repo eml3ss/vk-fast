@@ -11018,7 +11018,16 @@ impl MusicApp {
                     .filter(|key| key.0 != 0 && key.1 > 0)
                     .unwrap_or(track.key());
                 if key.0 != 0 && key.1 > 0 {
-                    ctx.copy_text(format!("https://vk.ru/audio{}_{}", key.0, key.1));
+                    let access = self
+                        .session
+                        .as_ref()
+                        .and_then(|session| session.music.as_ref())
+                        .and_then(|music| music.track_access_key(key));
+                    let url = match access {
+                        Some(access) => format!("https://vk.ru/audio{}_{}_{access}", key.0, key.1),
+                        None => format!("https://vk.ru/audio{}_{}", key.0, key.1),
+                    };
+                    ctx.copy_text(url);
                     self.link_copied_notice();
                 }
             }
@@ -20157,6 +20166,44 @@ mod tests {
                 assert!(app.like_request.is_none() && app.playlist_add_request.is_none());
             }
         }
+    }
+
+    #[test]
+    fn copy_track_link_appends_known_access_key_for_matching_key_only() {
+        let ctx = egui::Context::default();
+        let mut app = search_test_app(&ctx);
+        let music = WebAudioClient::synthetic();
+        music.set_test_access_key((42, 777), "a1b2c3d4e5f6070809");
+        app.session.as_mut().unwrap().music = Some(music);
+
+        let copy_url = |ctx: &egui::Context, app: &mut MusicApp, track: &Track| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                app.handle_track_menu_action(ui.ctx(), track, track_menu::Action::CopyLink);
+            });
+            output.textures_delta.clear();
+            output
+                .platform_output
+                .commands
+                .into_iter()
+                .find_map(|cmd| match cmd {
+                    egui::OutputCommand::CopyText(text) => Some(text),
+                    _ => None,
+                })
+                .expect("copied URL")
+        };
+
+        let mut uploaded = like_test_page(1, &[777]).items.remove(0);
+        uploaded.release_key = None;
+        let url = copy_url(&ctx, &mut app, &uploaded);
+        assert_eq!(url, "https://vk.ru/audio42_777_a1b2c3d4e5f6070809");
+        assert!(crate::link_router::parse(&url).is_some());
+
+        // When a track links via a different catalog release_key, do not attach
+        // the library copy's personal access_key to the release_key.
+        let mut catalog = uploaded.clone();
+        catalog.release_key = Some((-2000, 999));
+        let catalog_url = copy_url(&ctx, &mut app, &catalog);
+        assert_eq!(catalog_url, "https://vk.ru/audio-2000_999");
     }
 
     #[test]
