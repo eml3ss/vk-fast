@@ -6569,6 +6569,7 @@ impl MusicApp {
         // Whether the results fill the view: a short page says it is
         // searching under its content, a full one keeps the corner spinner.
         let mut page_short = true;
+        theme::fade_next_scroll_bar();
         let scroll = theme::scroll_area(
             ui,
             egui::ScrollArea::vertical()
@@ -9257,6 +9258,7 @@ impl MusicApp {
         let mut open_library = false;
         let mut open_popular = false;
         let connected = !self.demo && self.search_ready();
+        theme::fade_next_scroll_bar();
         theme::scroll_area(
             ui,
             egui::ScrollArea::vertical()
@@ -9684,6 +9686,7 @@ impl MusicApp {
             ui.data(|data| data.get_temp(tab_id)).unwrap_or_default();
         let mut action = None;
         let mut track_action = None;
+        theme::fade_next_scroll_bar();
         theme::scroll_area(
             ui,
             egui::ScrollArea::vertical()
@@ -10719,6 +10722,7 @@ impl MusicApp {
             .scope(|ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 ui.style_mut().interaction.selectable_labels = false;
+                theme::fade_next_scroll_bar();
                 theme::scroll_rows_led(
                     ui,
                     egui::ScrollArea::vertical()

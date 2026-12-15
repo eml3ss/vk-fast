@@ -779,8 +779,14 @@ pub fn track_title(
 
 fn scrollbar_scope<R>(
     ui: &mut egui::Ui,
-    render: impl FnOnce(&mut egui::Ui, std::sync::Arc<egui::Style>) -> R,
-) -> R {
+    render: impl FnOnce(
+        &mut egui::Ui,
+        std::sync::Arc<egui::Style>,
+    ) -> egui::scroll_area::ScrollAreaOutput<R>,
+) -> egui::scroll_area::ScrollAreaOutput<R> {
+    // Taken here, so a list nested inside a fading one keeps its own bar.
+    let fading = FADE_NEXT_BARS.with(|next| next.replace(false));
+    let user_scrolling = USER_SCROLLING.with(|next| next.replace(None));
     // Apply the lighter colors to the bar while keeping content controls unchanged.
     let content_style = ui.style().clone();
     ui.scope(|ui| {
@@ -789,9 +795,160 @@ fn scrollbar_scope<R>(
         visuals.widgets.inactive.bg_fill = palette.scroll_handle;
         visuals.widgets.hovered.bg_fill = palette.scroll_hovered;
         visuals.widgets.active.bg_fill = palette.scroll_active;
-        render(ui, content_style)
+        if !fading {
+            return render(ui, content_style);
+        }
+        // A thin bar shown only for a moment is brighter than a list's
+        // usual one, and brighter still on the pointer and while dragged:
+        // each step closer to the theme's text, so light themes darken it.
+        let toward_text = |t| palette.scroll_active.lerp_to_gamma(palette.text, t);
+        visuals.widgets.inactive.bg_fill = toward_text(0.15);
+        visuals.widgets.hovered.bg_fill = toward_text(0.35);
+        visuals.widgets.active.bg_fill = toward_text(0.6);
+        let key = ui.id().with("fading-scroll-bar");
+        let now = ui.input(|input| input.time);
+        let seen = ui.ctx().data(|data| data.get_temp::<FadingBar>(key));
+        let opacity = seen.map_or(0.0, |bar| bar_opacity(now - bar.moved_at));
+        let solid = ui.spacing().scroll;
+        ui.spacing_mut().scroll = egui::style::ScrollStyle {
+            floating: true,
+            // Half as wide until the pointer reaches it; egui then widens
+            // it to the full bar with its own short animation.
+            floating_width: solid.bar_width / 2.0,
+            // Over the rows, taking no room of its own: the page keeps its
+            // full width with the bar hidden.
+            floating_allocated_width: 0.0,
+            dormant_handle_opacity: opacity,
+            active_handle_opacity: opacity,
+            interact_handle_opacity: 1.0,
+            dormant_background_opacity: 0.0,
+            active_background_opacity: 0.0,
+            interact_background_opacity: 1.0,
+            ..solid
+        };
+        // The bar lies over the rows' right edge. While the pointer is on it
+        // (or drags it) the rows under it do not take the pointer: their
+        // clip stops at the bar, which then covers that strip anyway.
+        let pointer = ui.input(|input| input.pointer.hover_pos());
+        let blocked = seen.filter(|bar| {
+            bar.overflows
+                && (pointer.is_some_and(|point| bar.gutter.contains(point))
+                    || ui.ctx().is_being_dragged(bar.area.with(1_usize)))
+        });
+        BLOCKED_STRIP.with(|strip| strip.set(blocked.map(|bar| bar.gutter.left())));
+        let output = render(ui, content_style);
+        BLOCKED_STRIP.with(|strip| strip.set(None));
+        let offset = output.state.offset.y;
+        // The pointer on the bar keeps it, and it fades only once the pointer
+        // has left, as after scrolling.
+        let gutter = egui::Rect::from_x_y_ranges(
+            output.inner_rect.right() - solid.bar_width..=output.inner_rect.right(),
+            output.inner_rect.y_range(),
+        );
+        let overflows = output.content_size.y > output.inner_rect.height();
+        let on_bar = overflows && pointer.is_some_and(|point| gutter.contains(point));
+        let moved = match user_scrolling {
+            None => seen.is_some_and(|bar| (bar.offset - offset).abs() > 0.5),
+            // The wheel over a list that scrolls itself shows the bar even
+            // before egui's smoothing has moved it.
+            Some(user) => overflows && (user || ui.ctx().is_being_dragged(output.id.with(1_usize))),
+        };
+        let moved_at = match seen {
+            // Another list in the same place (a new page) starts hidden.
+            Some(bar) if bar.area == output.id && (on_bar || moved) => now,
+            Some(bar) if bar.area == output.id => bar.moved_at,
+            _ => f64::NEG_INFINITY,
+        };
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(
+                key,
+                FadingBar {
+                    area: output.id,
+                    offset,
+                    moved_at,
+                    gutter,
+                    overflows,
+                },
+            )
+        });
+        let since = now - moved_at;
+        if since < BAR_HOLD {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(BAR_HOLD - since));
+        } else if since < BAR_HOLD + BAR_FADE {
+            ui.ctx().request_repaint();
+        }
+        output
     })
     .inner
+}
+
+thread_local! {
+    static FADE_NEXT_BARS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FADE_IN_TESTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static USER_SCROLLING: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    static BLOCKED_STRIP: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
+}
+
+/// How long a page's scroll bar stays after the list stops moving.
+const BAR_HOLD: f64 = 1.5;
+/// How long it then takes to fade out.
+const BAR_FADE: f64 = 0.3;
+
+#[derive(Clone, Copy)]
+struct FadingBar {
+    area: egui::Id,
+    offset: f32,
+    moved_at: f64,
+    /// Where the bar takes the pointer, at its full width.
+    gutter: egui::Rect,
+    overflows: bool,
+}
+
+/// The contents of a fading list: its own style, and no pointer under the
+/// bar while the pointer is on it.
+fn enter_contents(ui: &mut egui::Ui, style: std::sync::Arc<egui::Style>) {
+    ui.set_style(style);
+    // Taken, so a list nested inside keeps its own clip.
+    if let Some(left) = BLOCKED_STRIP.with(|strip| strip.take()) {
+        let mut clip = ui.clip_rect();
+        clip.max.x = clip.max.x.min(left);
+        ui.set_clip_rect(clip);
+    }
+}
+
+/// The bar's handle `since` seconds after its list last moved.
+fn bar_opacity(since: f64) -> f32 {
+    let t = ((since - BAR_HOLD) / BAR_FADE).clamp(0.0, 1.0) as f32;
+    1.0 - t * t * (3.0 - 2.0 * t)
+}
+
+/// Makes the next scroll list (one of the `scroll_*` functions, called
+/// right after) show its bar over its right edge, taking no room, only while
+/// it scrolls, for 1.5 s after it stops and while the pointer is on the bar. For the main pages; panels,
+/// popups and settings keep their bars.
+pub fn fade_next_scroll_bar() {
+    // Tests measure the bars at rest; the fade has its own test.
+    if cfg!(test) && !FADE_IN_TESTS.with(std::cell::Cell::get) {
+        return;
+    }
+    FADE_NEXT_BARS.with(|next| next.set(true));
+}
+
+/// Lets a test see fading bars (they are off in tests).
+#[cfg(test)]
+pub fn fade_bars_in_tests(on: bool) {
+    FADE_IN_TESTS.with(|fade| fade.set(on));
+}
+
+/// `fade_next_scroll_bar` for a list that also scrolls itself (lyrics
+/// following their line): only the user's scrolling, `user_scrolling` this
+/// frame or dragging the bar, shows the bar.
+pub fn fade_next_scroll_bar_for_user(user_scrolling: bool) {
+    fade_next_scroll_bar();
+    if FADE_NEXT_BARS.with(std::cell::Cell::get) {
+        USER_SCROLLING.with(|next| next.set(Some(user_scrolling)));
+    }
 }
 
 /// egui gives the wheel to nothing while a widget is dragged. A dragged row
@@ -959,7 +1116,7 @@ pub fn scroll_area<R>(
     scrollbar_scope(ui, |ui, content_style| {
         area.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
             .show(ui, |ui| {
-                ui.set_style(content_style);
+                enter_contents(ui, content_style);
                 let inner = contents(ui);
                 after_contents(ui, None);
                 inner
@@ -977,7 +1134,7 @@ pub fn scroll_rows<R>(
     scrollbar_scope(ui, |ui, content_style| {
         area.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
             .show_rows(ui, row_height, rows, |ui, range| {
-                ui.set_style(content_style);
+                enter_contents(ui, content_style);
                 let first_row = range.start;
                 let inner = contents(ui, range);
                 let spacing = ui.spacing().item_spacing.y;
@@ -1004,7 +1161,7 @@ pub fn scroll_rows_led<R>(
     scrollbar_scope(ui, |ui, content_style| {
         area.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
             .show_viewport(ui, |ui, viewport| {
-                ui.set_style(content_style);
+                enter_contents(ui, content_style);
                 // The same arithmetic as `ScrollArea::show_rows`, shifted
                 // down by the lead and its gap.
                 let spacing = ui.spacing().item_spacing.y;
@@ -1050,7 +1207,7 @@ pub fn scroll_viewport<R>(
     scrollbar_scope(ui, |ui, content_style| {
         area.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
             .show_viewport(ui, |ui, viewport| {
-                ui.set_style(content_style);
+                enter_contents(ui, content_style);
                 let inner = contents(ui, viewport);
                 after_contents(ui, None);
                 inner
@@ -1462,6 +1619,106 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_fading_page_bar_shows_while_its_list_moves_and_fades_after() {
+        FADE_IN_TESTS.with(|on| on.set(true));
+        let ctx = egui::Context::default();
+        let frame = |time: f64, scroll: f32| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400.0, 300.0),
+                )),
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                fade_next_scroll_bar();
+                let mut area = egui::ScrollArea::vertical().id_salt("page");
+                if scroll > 0.0 {
+                    area = area.vertical_scroll_offset(scroll);
+                }
+                scroll_area(ui, area, |ui| {
+                    ui.add_space(2000.0);
+                });
+            });
+            output.textures_delta.clear();
+            // The handle's opacity: the alpha of its fill (the handle is the
+            // bar's shorter rectangle; the track runs the full height).
+            output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(rect)
+                        if rect.rect.width() > 0.0
+                            && (27.5..250.0).contains(&rect.rect.height()) =>
+                    {
+                        Some(f32::from(rect.fill.a()) / 255.0)
+                    }
+                    _ => None,
+                })
+                .unwrap_or(0.0)
+        };
+        frame(0.0, 0.0);
+        assert!(frame(0.1, 0.0) < 0.01, "hidden before any scrolling");
+        frame(1.0, 200.0);
+        assert!(frame(1.1, 0.0) > 0.99, "shown while the list moves");
+        assert!(frame(2.4, 0.0) > 0.99, "still shown 1.4 s after it stopped");
+        assert!(frame(3.0, 0.0) < 0.01, "faded out 2 s after it stopped");
+        FADE_IN_TESTS.with(|on| on.set(false));
+    }
+
+    #[test]
+    fn rows_under_a_fading_bar_do_not_take_the_pointer_on_it() {
+        FADE_IN_TESTS.with(|on| on.set(true));
+        let ctx = egui::Context::default();
+        let frame = |pointer: egui::Pos2| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400.0, 300.0),
+                )),
+                ..Default::default()
+            };
+            input.events.push(egui::Event::PointerMoved(pointer));
+            let mut row = None;
+            let mut output = ctx.run_ui(input, |ui| {
+                fade_next_scroll_bar();
+                scroll_area(ui, egui::ScrollArea::vertical().id_salt("page"), |ui| {
+                    let (_, response) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), 40.0),
+                        egui::Sense::click(),
+                    );
+                    row = Some(response.contains_pointer());
+                    ui.add_space(2000.0);
+                });
+            });
+            output.textures_delta.clear();
+            row.unwrap()
+        };
+        let right = 400.0;
+        let on_bar = egui::pos2(right - 3.0, 20.0);
+        for _ in 0..3 {
+            frame(on_bar);
+        }
+        assert!(!frame(on_bar), "the row under the bar took the pointer");
+        assert!(
+            frame(egui::pos2(right - 40.0, 20.0)),
+            "the row beside it lost it"
+        );
+        FADE_IN_TESTS.with(|on| on.set(false));
+    }
+
+    #[test]
+    fn the_bar_holds_then_fades_smoothly() {
+        assert_eq!(bar_opacity(0.0), 1.0);
+        assert_eq!(bar_opacity(BAR_HOLD), 1.0);
+        let middle = bar_opacity(BAR_HOLD + BAR_FADE / 2.0);
+        assert!((middle - 0.5).abs() < 0.01);
+        assert_eq!(bar_opacity(BAR_HOLD + BAR_FADE), 0.0);
+        assert_eq!(bar_opacity(f64::INFINITY), 0.0);
+    }
 
     #[test]
     fn default_theme_draws_egui_widgets_exactly_as_before_themes() {

@@ -964,6 +964,7 @@ impl MusicApp {
         let cover_url = self.local_cover_url();
         let mut action = None;
         let mut track_action = None;
+        theme::fade_next_scroll_bar();
         theme::scroll_area(
             ui,
             egui::ScrollArea::vertical()

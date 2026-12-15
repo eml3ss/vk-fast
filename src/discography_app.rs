@@ -251,6 +251,7 @@ impl MusicApp {
         let mut intent = None;
         let mut wanted = Vec::new();
         let mut blocks = HashMap::with_capacity(releases.len());
+        theme::fade_next_scroll_bar();
         let output = theme::scroll_area(ui, area, |ui| {
             let top = ui.cursor().top();
             let width = ui.available_width();

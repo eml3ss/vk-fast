@@ -118,6 +118,10 @@ struct Centring {
 /// (At the default length of the fullscreen lyrics animations.)
 const CENTRING_TIME: f64 = 0.45;
 
+/// How long the lines take to move to the next one while following the
+/// song (egui's own scroll took about 0.1 s for a line: too fast to read).
+const FOLLOW_SCROLL_SECONDS: f32 = 0.4;
+
 /// Moves the fullscreen cover towards the middle when there are no lines
 /// (`centred`), or back; how far it is, eased.
 fn centring(ctx: &egui::Context, slot: &mut Option<Centring>, centred: bool) -> f32 {
@@ -166,11 +170,15 @@ struct Highlight {
     since: Option<f64>,
 }
 impl Highlight {
-    const FADE: f64 = 0.25;
+    /// As long as the lines take to move to it, and eased the same way at
+    /// both ends: a linear quarter second against the slower scroll looked
+    /// jerky.
+    const FADE: f64 = FOLLOW_SCROLL_SECONDS as f64;
 
     fn progress(&self, now: f64) -> f32 {
         self.since.map_or(1.0, |since| {
-            ((now - since) / Self::FADE).clamp(0.0, 1.0) as f32
+            let t = ((now - since) / Self::FADE).clamp(0.0, 1.0) as f32;
+            t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
         })
     }
 
@@ -994,23 +1002,15 @@ fn lines(
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
         ui.set_clip_rect(ui.clip_rect().intersect(rect));
         if fullscreen {
-            // Over the backdrop the bar's track shows only while the pointer
-            // is on the bar; its handle and the room it takes stay the same.
-            let solid = ui.spacing().scroll;
-            ui.spacing_mut().scroll = egui::style::ScrollStyle {
-                floating: true,
-                floating_width: solid.bar_width,
-                floating_allocated_width: solid.bar_width
-                    + solid.bar_inner_margin
-                    + solid.bar_outer_margin,
-                dormant_background_opacity: 0.0,
-                active_background_opacity: 0.0,
-                interact_background_opacity: 1.0,
-                dormant_handle_opacity: 1.0,
-                active_handle_opacity: 1.0,
-                interact_handle_opacity: 1.0,
-                ..solid
-            };
+            // The pages' bar: thin and shown only while the user scrolls,
+            // never while the lines follow the song.
+            let wheel_here = ui.input(|input| {
+                input.pointer.hover_pos().is_some_and(|point| rect.contains(point))
+                    && input.events.iter().any(|event| {
+                        matches!(event, egui::Event::MouseWheel { delta, .. } if *delta != egui::Vec2::ZERO)
+                    })
+            });
+            theme::fade_next_scroll_bar_for_user(wheel_here);
         }
         // A fresh identity also discards the previous track's animated target
         // and kinetic scrolling, which setting only the offset would retain.
@@ -1106,7 +1106,8 @@ fn lines(
                     let animation = if jump || resized {
                         egui::style::ScrollAnimation::none()
                     } else {
-                        ui.style().scroll_animation
+                        // Slow enough for the eyes to follow the line.
+                        egui::style::ScrollAnimation::duration(FOLLOW_SCROLL_SECONDS)
                     };
                     match active {
                         Some(index) => {
@@ -1850,7 +1851,8 @@ mod tests {
     }
 
     #[test]
-    fn fullscreen_scrollbar_track_shows_only_under_the_pointer() {
+    fn fullscreen_scrollbar_shows_only_for_the_user_not_while_following_the_song() {
+        theme::fade_bars_in_tests(true);
         let ctx = egui::Context::default();
         theme::install(&ctx);
         let mut state = State::default();
@@ -1865,7 +1867,16 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    lines(ui, state, ui.max_rect(), &data, 35.0, 18.0, true, false);
+                    lines(
+                        ui,
+                        state,
+                        ui.max_rect(),
+                        &data,
+                        35.0 + time * 20.0,
+                        18.0,
+                        true,
+                        false,
+                    );
                 },
             );
             output.textures_delta.clear();
@@ -1904,13 +1915,48 @@ mod tests {
                 Some(egui::pos2(size.x - 7.0, 200.0)),
             );
         }
-        let (idle, hovered) = (bars(&idle), bars(&hovered));
-        // The handle shows either way; the full-height track only on hover.
+        let mut wheeled = egui::FullOutput::default();
+        for tick in 40..42 {
+            wheeled = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    time: Some(f64::from(tick) * 0.1),
+                    events: vec![
+                        egui::Event::PointerMoved(egui::pos2(200.0, 200.0)),
+                        egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: egui::vec2(0.0, -40.0),
+                            modifiers: egui::Modifiers::NONE,
+                            phase: egui::TouchPhase::Move,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    lines(
+                        ui,
+                        &mut state,
+                        ui.max_rect(),
+                        &data,
+                        35.0,
+                        18.0,
+                        true,
+                        false,
+                    );
+                },
+            );
+            wheeled.textures_delta.clear();
+        }
+        theme::fade_bars_in_tests(false);
+        let (idle, hovered, wheeled) = (bars(&idle), bars(&hovered), bars(&wheeled));
+        // Following the song (a new line every half second) leaves the bar
+        // hidden; the pointer on it shows it with its track, and the
+        // wheel shows the handle.
         let track =
             |found: &[(Rect, Color32)]| found.iter().any(|(rect, _)| rect.height() > size.y * 0.9);
-        assert!(!idle.is_empty(), "the handle stays visible");
-        assert!(!track(&idle), "no track away from the bar: {idle:?}");
+        assert!(idle.is_empty(), "no bar while the lines follow: {idle:?}");
         assert!(track(&hovered), "the track shows on the bar: {hovered:?}");
+        assert!(!wheeled.is_empty(), "the wheel shows the bar");
     }
 
     #[test]

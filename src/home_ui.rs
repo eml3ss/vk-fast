@@ -92,6 +92,7 @@ pub fn show(
     } else {
         scroll
     };
+    theme::fade_next_scroll_bar();
     theme::scroll_area(ui, scroll, |ui| {
         // VK Mix's colours keep their white text in a light theme too.
         action = theme::dark_scene(ui, |ui| hero(ui, &view)).or(action.take());
