@@ -9996,19 +9996,6 @@ impl MusicApp {
             Some(home_ui::Action::ConfigureRecommendations) => {
                 self.open_recommendation_settings(&ctx);
             }
-            Some(home_ui::Action::PlayTrack(key)) => {
-                if self
-                    .playing
-                    .as_ref()
-                    .is_some_and(|track| track.key() == key)
-                {
-                    self.toggle_playback(&ctx);
-                } else {
-                    self.leave_mix();
-                    self.replace_play_queue_from(Some(self.recent.clone()), "recent".into());
-                    self.play_track(&ctx, key);
-                }
-            }
             Some(home_ui::Action::OpenCollection(id)) => self.open_collection(&ctx, id, false),
             Some(home_ui::Action::PlayCollection(id)) => self.play_home_collection(&ctx, id),
             Some(home_ui::Action::PlayCatalogMix(mix)) => self.play_catalog_mix(&ctx, mix),

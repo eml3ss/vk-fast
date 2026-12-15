@@ -51,7 +51,6 @@ pub enum Action {
     OpenLibrary,
     OpenRecent,
     PlayMix,
-    PlayTrack((i64, i64)),
     OpenCollection(String),
     PlayCollection(String),
     PlayCatalogMix(CatalogMix),
@@ -1330,7 +1329,7 @@ fn shortcuts(ui: &mut egui::Ui, covers: &mut CoverCache, view: &HomeView<'_>) ->
             view.language.text("недавних треков", "recent tracks")
         )
     };
-    let mut entries = vec![
+    let entries = [
         (
             view.language.text("Моя музыка", "My music"),
             library_subtitle,
@@ -1346,15 +1345,6 @@ fn shortcuts(ui: &mut egui::Ui, covers: &mut CoverCache, view: &HomeView<'_>) ->
             Action::OpenRecent,
         ),
     ];
-    if let Some(track) = view.playing {
-        entries.push((
-            view.language.text("Продолжить", "Continue"),
-            format!("{} · {}", track.artist, track.display_title()),
-            std::slice::from_ref(track),
-            Icon::Play,
-            Action::PlayTrack(track.key()),
-        ));
-    }
     let columns = columns(ui.available_width()).min(entries.len());
     let width = cell_width(ui.available_width(), columns);
     let mut action = None;
@@ -1372,10 +1362,6 @@ fn shortcuts(ui: &mut egui::Ui, covers: &mut CoverCache, view: &HomeView<'_>) ->
                         egui::vec2(64.0, 64.0),
                     );
                     collage(ui, covers, art, tracks, *icon);
-                    if response.hovered() && matches!(intent, Action::PlayTrack(_)) {
-                        // "Continue" plays its track, as a recent card does.
-                        hover_play(ui.painter(), art);
-                    }
                     icons::paint(
                         ui.painter(),
                         egui::Rect::from_min_size(
@@ -1402,13 +1388,6 @@ fn shortcuts(ui: &mut egui::Ui, covers: &mut CoverCache, view: &HomeView<'_>) ->
         });
     }
     action
-}
-
-/// A hovered track's cover, as in a queue row: dimmed under a play sign
-/// half its size.
-fn hover_play(painter: &egui::Painter, art: egui::Rect) {
-    painter.rect_filled(art, 6.0, Color32::from_black_alpha(165));
-    icons::paint_play_pause_icon(painter, cover_sign(art), false, Color32::WHITE);
 }
 
 /// Where the sign goes on a dimmed cover: half its size.
@@ -2895,7 +2874,7 @@ mod tests {
     }
 
     #[test]
-    fn the_continue_card_dims_its_cover_on_hover_but_the_recent_card_does_not() {
+    fn shortcuts_show_only_library_and_recent_without_continue_or_hover_dim() {
         let context = egui::Context::default();
         theme::install(&context);
         let mut covers = CoverCache::new();
@@ -2945,17 +2924,13 @@ mod tests {
             output.textures_delta.clear();
             output
         };
-        let at = |output: &egui::FullOutput, label: &str| {
-            output
-                .shapes
-                .iter()
-                .find_map(|shape| match &shape.shape {
-                    egui::Shape::Text(text) if text.galley.text() == label => {
-                        Some(text.visual_bounding_rect().center())
-                    }
-                    _ => None,
-                })
-                .unwrap()
+        let find = |output: &egui::FullOutput, label: &str| {
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == label => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
         };
         let dimmed = |output: &egui::FullOutput| {
             output
@@ -2971,15 +2946,17 @@ mod tests {
         frame(Vec::new());
         let output = frame(Vec::new());
         assert_eq!(dimmed(&output), 0);
-        let (resume, recent_card) = (at(&output, "Continue"), at(&output, "Recent"));
-        frame(vec![egui::Event::PointerMoved(resume)]);
-        assert_eq!(dimmed(&frame(vec![egui::Event::PointerMoved(resume)])), 1);
-        frame(vec![egui::Event::PointerMoved(recent_card)]);
-        assert_eq!(
-            dimmed(&frame(vec![egui::Event::PointerMoved(recent_card)])),
-            0,
-            "the Recent card opens a page; it plays nothing"
-        );
+        assert!(find(&output, "Continue").is_none());
+        let recent_card = find(&output, "Recent").expect("Recent shortcut card");
+        let library_card = find(&output, "My music").expect("My music shortcut card");
+        for position in [library_card, recent_card] {
+            frame(vec![egui::Event::PointerMoved(position)]);
+            assert_eq!(
+                dimmed(&frame(vec![egui::Event::PointerMoved(position)])),
+                0,
+                "shortcut cards open pages; they do not dim covers on hover"
+            );
+        }
     }
 
     fn enter(pressed: bool) -> Vec<egui::Event> {
