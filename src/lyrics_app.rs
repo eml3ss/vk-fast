@@ -354,7 +354,7 @@ impl MusicApp {
             .right_side_panel(ui)
             .show_collapsible(ui, &mut open, |ui| {
                 ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
-                action = self.lyrics_contents(ui, false, true, None, 0.0);
+                action = self.lyrics_contents(ui, false, true, None);
             });
         if let Some(artwork) = self.lyrics.view.artwork {
             self.cover_flight.saw_panel(ui.ctx(), artwork);
@@ -440,7 +440,7 @@ impl MusicApp {
                             .max_rect(bottom),
                         |ui| {
                             ui.set_clip_rect(clip.intersect(bottom));
-                            self.lyrics_contents(ui, false, false, None, 0.0)
+                            self.lyrics_contents(ui, false, false, None)
                         },
                     )
                     .inner;
@@ -466,7 +466,6 @@ impl MusicApp {
         fullscreen: bool,
         show_track: bool,
         window_buttons: Option<egui::Rect>,
-        bottom_inset: f32,
     ) -> Option<lyrics_ui::Action> {
         let snapshot = self.playback_snapshot();
         let retry_allowed = self
@@ -517,7 +516,11 @@ impl MusicApp {
                         .hides_home_cover(crate::cover_flight::Home::Panel)
                 },
                 entrance,
-                bottom_inset,
+                hover_player_room: if fullscreen && self.hide_player_in_fullscreen {
+                    PLAYER_BAR_HEIGHT
+                } else {
+                    0.0
+                },
             },
         )
     }
@@ -554,7 +557,7 @@ impl MusicApp {
                     ui.set_clip_rect(clip);
                     // The window under the scene takes no clicks through it.
                     let _ = ui.interact(clip, ui.id().with("cover"), egui::Sense::click());
-                    theme::dark_scene(ui, |ui| self.lyrics_fullscreen(ui, 0.0));
+                    theme::dark_scene(ui, |ui| self.lyrics_fullscreen(ui));
                     ui.expand_to_include_rect(full);
                 });
             });
@@ -670,7 +673,7 @@ impl MusicApp {
 
     /// The lyrics over the whole window. A window that is not fullscreen
     /// keeps VK Fast's own buttons at the top right.
-    pub(super) fn lyrics_fullscreen(&mut self, ui: &mut egui::Ui, bottom_inset: f32) {
+    pub(super) fn lyrics_fullscreen(&mut self, ui: &mut egui::Ui) {
         let page = ui.available_rect_before_wrap();
         // One identity whether drawn over the window while the cover flies
         // or in place of it: the lines keep their scroll from one to the
@@ -679,11 +682,11 @@ impl MusicApp {
             egui::UiBuilder::new()
                 .id(egui::Id::new("fullscreen-lyrics"))
                 .max_rect(page),
-            |ui| self.lyrics_fullscreen_contents(ui, bottom_inset),
+            |ui| self.lyrics_fullscreen_contents(ui),
         );
     }
 
-    fn lyrics_fullscreen_contents(&mut self, ui: &mut egui::Ui, bottom_inset: f32) {
+    fn lyrics_fullscreen_contents(&mut self, ui: &mut egui::Ui) {
         let page = ui.available_rect_before_wrap();
         let buttons = if self.system_titlebar {
             0.0
@@ -701,7 +704,7 @@ impl MusicApp {
         );
         // The lyrics' own buttons join them in one row, on their left.
         let window_buttons = (buttons > 0.0).then_some(rect);
-        let action = self.lyrics_contents(ui, true, true, window_buttons, bottom_inset);
+        let action = self.lyrics_contents(ui, true, true, window_buttons);
         if let Some(artwork) = self.lyrics.full_view.artwork {
             self.cover_flight.saw_fullscreen(ui.ctx(), artwork);
         }

@@ -1565,3 +1565,24 @@ fn the_animated_background_is_no_longer_under_interface() {
     assert!(account_ui_text_rect(&output, "Animated fullscreen background").is_none());
     assert!(account_ui_text_rect(&output, "Open fullscreen from the cover").is_some());
 }
+
+#[test]
+fn the_page_at_start_sits_under_the_interface_language_and_opens_that_page() {
+    let ctx = egui::Context::default();
+    let mut app = account_ui_app(&ctx, Language::English);
+    app.settings_open = true;
+    app.settings_section = SettingsSection::General;
+    let size = egui::vec2(1120.0, 950.0);
+    let mut tick = 0;
+    let output = warm(&ctx, &mut app, size, &mut tick);
+    let language = content_text(&output, "Interface language");
+    let start = content_text(&output, "Page at start");
+    let tray = content_text(&output, "Minimize to system tray when closing");
+    assert!(language.top() < start.top() && start.top() < tray.top());
+    assert_eq!(app.start_page, preferences::StartPage::Home);
+    // Found by its own words in the settings search.
+    assert!(crate::settings_search::Query::new("стартовая").matches(Setting::StartPage));
+    assert!(MusicPage::start(preferences::StartPage::Home) == MusicPage::Home);
+    assert!(MusicPage::start(preferences::StartPage::Search) == MusicPage::Search(String::new()));
+    assert!(MusicPage::start(preferences::StartPage::Library) == MusicPage::Library);
+}

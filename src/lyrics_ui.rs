@@ -45,10 +45,12 @@ pub struct View<'a> {
     /// Seconds since fullscreen lyrics began to open: the lines rise into
     /// place one after another. `None` once they stand.
     pub entrance: Option<f32>,
-    /// Height in logical points occupied at the bottom of the screen by the
-    /// sliding hover player bar (0 when hidden). Clips the lower edge of the
-    /// lyrics symmetrically above the rising bar without shifting their layout.
-    pub bottom_inset: f32,
+    /// The room at the bottom where the hidden player bar slides in over the
+    /// lines when the pointer comes (0 without it); the lines stay as they
+    /// are under it. "Follow current line" stands above it: placed
+    /// in it, the button brought the bar up under the pointer and rode away
+    /// on it, then dropped back as the pointer followed and the bar left.
+    pub hover_player_room: f32,
 }
 struct Row {
     galley: Arc<egui::Galley>,
@@ -735,11 +737,6 @@ pub fn show(
             if view.fullscreen {
                 area.max.y = area.max.y.min(rect.bottom() - (area.top() - rect.top()));
             }
-            let old_clip = ui.clip_rect();
-            if view.fullscreen && view.bottom_inset > 0.0 {
-                let clip_bottom = (area.max.y - view.bottom_inset).max(area.top());
-                ui.set_clip_rect(old_clip.intersect(area.with_max_y(clip_bottom)));
-            }
             if let Some(at) = lines(
                 ui,
                 state,
@@ -752,14 +749,13 @@ pub fn show(
             ) {
                 action = Some(Action::Seek(at));
             }
-            ui.set_clip_rect(old_clip);
             // Selecting text holds the view still only for a moment: while
             // the selection is held and fades, the view will follow again by
             // itself, so it offers no button to.
             let returning = state.selection.anchor.is_some() && state.selection.follow;
             if !state.follow && !returning && lyrics.synced {
                 let follow = Rect::from_center_size(
-                    content.center_bottom() - egui::vec2(0.0, 20.0 + view.bottom_inset),
+                    content.center_bottom() - egui::vec2(0.0, 20.0 + view.hover_player_room),
                     egui::vec2(content.width().min(220.0), 32.0),
                 );
                 let response = ui.put(
@@ -1996,7 +1992,7 @@ mod tests {
                             window_buttons: None,
                             hide_cover: false,
                             entrance: None,
-                            bottom_inset: 0.0,
+                            hover_player_room: 0.0,
                         },
                     );
                 },
@@ -2020,6 +2016,60 @@ mod tests {
         let above = track.top();
         let below = size.y - track.bottom();
         assert!((above - below).abs() < 0.5, "{above} vs {below}");
+    }
+
+    #[test]
+    fn the_follow_button_stands_above_the_hover_player() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut covers = CoverCache::new();
+        let mut state = State::default();
+        let data = crate::lyrics::test_data(40, true);
+        let size = egui::vec2(1000.0, 600.0);
+        let mut follow_button = |state: &mut State, room: f32| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+                |ui| {
+                    show(
+                        ui,
+                        state,
+                        &mut covers,
+                        None,
+                        View {
+                            language: Language::English,
+                            track: None,
+                            lyrics: Some(&data),
+                            error: None,
+                            loading: false,
+                            position: 0.0,
+                            playing: false,
+                            fullscreen: true,
+                            retry_allowed: true,
+                            show_track: true,
+                            window_buttons: None,
+                            hide_cover: false,
+                            entrance: None,
+                            hover_player_room: room,
+                        },
+                    );
+                },
+            );
+            output.textures_delta.clear();
+            texts(&output)
+                .into_iter()
+                .find(|(text, ..)| text == "Follow current line")
+                .map(|(_, rect, ..)| rect.center().y)
+        };
+        follow_button(&mut state, 0.0);
+        state.follow = false;
+        let room = 90.0;
+        let plain = follow_button(&mut state, 0.0).expect("the button");
+        let above = follow_button(&mut state, room).unwrap();
+        // Above the room the bar slides into, whether the bar is there or not.
+        assert!((plain - above - room).abs() < 0.5, "{plain} {above}");
     }
 
     #[test]
@@ -2058,7 +2108,7 @@ mod tests {
                             window_buttons: None,
                             hide_cover: false,
                             entrance: None,
-                            bottom_inset: 0.0,
+                            hover_player_room: 0.0,
                         },
                     );
                 },
@@ -2184,7 +2234,7 @@ mod tests {
                                 window_buttons: None,
                                 hide_cover: false,
                                 entrance: None,
-                                bottom_inset: 0.0,
+                                hover_player_room: 0.0,
                             },
                         );
                     },
@@ -2555,7 +2605,7 @@ mod tests {
                                 window_buttons: None,
                                 hide_cover: false,
                                 entrance: None,
-                                bottom_inset: 0.0,
+                                hover_player_room: 0.0,
                             },
                         );
                     },
@@ -2671,7 +2721,7 @@ mod tests {
                             window_buttons: None,
                             hide_cover: false,
                             entrance: None,
-                            bottom_inset: 0.0,
+                            hover_player_room: 0.0,
                         },
                     );
                 },

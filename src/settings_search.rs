@@ -10,6 +10,7 @@ use crate::{
 #[derive(Clone, Copy)]
 pub enum Setting {
     Language,
+    StartPage,
     Theme,
     Accent,
     UiScale,
@@ -92,6 +93,9 @@ impl Query {
         let keywords = match setting {
             Setting::Language => {
                 "общие язык языки интерфейса русский английский перевод локализация general interface language languages russian english translation localization"
+            }
+            Setting::StartPage => {
+                "общие страница при запуске старт стартовая начальная открывать главная поиск моя музыка вкладка general page at start startup launch open home search my music tab"
             }
             Setting::Theme => {
                 "интерфейс тема темы оформление цвет цвета цветовая схема тёмная темная чёрная черная oled олед графит серая полночь синяя фон палитра внешний вид создать тему новая своя редактор изменить удалить папка тем файлы interface theme themes appearance colour color colors scheme dark black oled amoled graphite grey gray midnight blue background palette look create new custom own editor edit delete folder files"

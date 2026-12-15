@@ -459,6 +459,15 @@ enum MusicPage {
 }
 
 impl MusicPage {
+    /// The page the window opens on, by the "Page at start" setting.
+    fn start(page: preferences::StartPage) -> Self {
+        match page {
+            preferences::StartPage::Home => Self::Home,
+            preferences::StartPage::Search => Self::Search(String::new()),
+            preferences::StartPage::Library => Self::Library,
+        }
+    }
+
     fn detail_key(&self) -> Option<String> {
         match self {
             Self::Artist(artist) => Some(if artist.id.is_empty() {
@@ -1688,6 +1697,9 @@ pub struct MusicApp {
     click_behavior_save_failed: bool,
     search_on_enter: bool,
     search_on_enter_save_failed: bool,
+    /// The page the window opens on ("Page at start" in General).
+    start_page: preferences::StartPage,
+    start_page_save_failed: bool,
     /// Recent searches are kept and shown above the popular ones.
     search_history: bool,
     /// VK's popular searches are shown on the empty search page.
@@ -2124,6 +2136,11 @@ impl MusicApp {
         } else {
             prefs.cache_max_age_days()
         };
+        let start_page = if cfg!(test) {
+            preferences::StartPage::default()
+        } else {
+            prefs.start_page()
+        };
         let search_lists = if cfg!(test) {
             (true, true)
         } else {
@@ -2180,7 +2197,7 @@ impl MusicApp {
             workers: Vec::new(),
             library: Library::default(),
             track_view_cache: track_view_cache::TrackViewCache::default(),
-            page: MusicPage::default(),
+            page: MusicPage::start(start_page),
             scrolling: Scrolling::default(),
             back_history: Vec::new(),
             forward_history: Vec::new(),
@@ -2333,6 +2350,8 @@ impl MusicApp {
             double_click_to_play: prefs.double_click_to_play(),
             click_behavior_save_failed: false,
             search_on_enter: prefs.search_on_enter(),
+            start_page,
+            start_page_save_failed: false,
             search_history: search_lists.0,
             popular_searches: search_lists.1,
             search_lists_save_failed: false,
@@ -12417,6 +12436,40 @@ impl MusicApp {
         }
     }
 
+    /// "Page at start": which page the window opens on next time.
+    fn start_page_setting(&mut self, ui: &mut egui::Ui) {
+        let language = self.language;
+        let name = |page| match page {
+            preferences::StartPage::Home => language.text("Главная", "Home"),
+            preferences::StartPage::Search => language.text("Поиск", "Search"),
+            preferences::StartPage::Library => language.text("Моя музыка", "My music"),
+        };
+        ui.label(language.text("Страница при запуске", "Page at start"));
+        let previous = self.start_page;
+        egui::ComboBox::from_id_salt("settings-start-page")
+            .width(200.0)
+            .selected_text(name(self.start_page))
+            .show_ui(ui, |ui| {
+                for page in preferences::StartPage::ALL {
+                    ui.selectable_value(&mut self.start_page, page, name(page));
+                }
+            });
+        if self.start_page != previous {
+            crate::diagnostics::event("settings", &format!("start page={:?}", self.start_page));
+            self.start_page_save_failed =
+                !cfg!(test) && preferences::save_start_page(self.start_page).is_err();
+        }
+        if self.start_page_save_failed {
+            ui.colored_label(
+                theme::error(),
+                language.text(
+                    "Не удалось сохранить настройку.",
+                    "Could not save the setting.",
+                ),
+            );
+        }
+    }
+
     /// The choice of how long an unplayed track stays in the audio cache.
     fn cache_age_setting(&mut self, ui: &mut egui::Ui) {
         let language = self.language;
@@ -13802,6 +13855,7 @@ impl MusicApp {
         let fields: &[Setting] = match section {
             SettingsSection::General => &[
                 Setting::Language,
+                Setting::StartPage,
                 Setting::MinimizeToTray,
                 Setting::LinkHandler,
                 Setting::DiscordRpc,
@@ -13878,21 +13932,26 @@ impl MusicApp {
                         self.language_save_failed =
                             preferences::save_language(self.language).is_err();
                     }
-                    ui.add_space(8.0);
-                    ui.label(
-                        RichText::new(t(
-                            "Изменения сохраняются автоматически.",
-                            "Changes are saved automatically.",
-                        ))
-                        .small()
-                        .color(theme::muted()),
-                    );
                     if self.language_save_failed {
                         ui.colored_label(
                             theme::error(),
                             t("Не удалось сохранить язык.", "Could not save the language."),
                         );
                     }
+                    if query.matches(Setting::StartPage)
+                        || query.matches(Setting::MinimizeToTray)
+                        || query.matches(Setting::LinkHandler)
+                        || query.matches(Setting::DiscordRpc)
+                        || query.matches(Setting::Broadcast)
+                        || query.matches(Setting::Logging)
+                        || query.matches(Setting::DownloadFolder)
+                        || query.matches(Setting::LocalMusic)
+                    {
+                        ui.add_space(16.0);
+                    }
+                }
+                if query.matches(Setting::StartPage) {
+                    self.start_page_setting(ui);
                     if query.matches(Setting::MinimizeToTray)
                         || query.matches(Setting::LinkHandler)
                         || query.matches(Setting::DiscordRpc)
@@ -15135,12 +15194,11 @@ impl MusicApp {
                 self.lyrics.reset_player_reveal();
                 0.0
             };
-            let bottom_inset = lyrics_app::PLAYER_BAR_HEIGHT * player_reveal;
             egui::CentralPanel::default()
                 .frame(Frame::NONE)
                 // Over the cover: a dark scene in a light theme too.
                 .show(ui, |ui| {
-                    theme::dark_scene(ui, |ui| self.lyrics_fullscreen(ui, bottom_inset))
+                    theme::dark_scene(ui, |ui| self.lyrics_fullscreen(ui))
                 });
             if self.hide_player_in_fullscreen {
                 self.paint_fullscreen_hover_player(ui, dark_bar, player_reveal);
@@ -16364,6 +16422,8 @@ mod tests {
             downloads: Vec::new(),
             add_tracks: None,
             search_on_enter_save_failed: false,
+            start_page: preferences::StartPage::default(),
+            start_page_save_failed: false,
             middle_autoscroll: false,
             middle_autoscroll_save_failed: false,
             explicit_badge: true,

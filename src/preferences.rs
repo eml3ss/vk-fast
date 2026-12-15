@@ -95,6 +95,9 @@ struct Preferences {
     auto_updates: bool,
     #[serde(deserialize_with = "deserialize_update_channel")]
     update_channel: UpdateChannel,
+    /// The page the window opens on.
+    #[serde(deserialize_with = "deserialize_start_page")]
+    start_page: StartPage,
     #[serde(deserialize_with = "deserialize_update_check_hours")]
     update_check_hours: u16,
     #[serde(deserialize_with = "deserialize_search_on_enter")]
@@ -219,6 +222,7 @@ impl Default for Preferences {
             discord_rpc_enabled: DEFAULT_DISCORD_RPC_ENABLED,
             auto_updates: DEFAULT_AUTO_UPDATES,
             update_channel: UpdateChannel::Stable,
+            start_page: StartPage::default(),
             update_check_hours: DEFAULT_UPDATE_CHECK_HOURS,
             search_on_enter: DEFAULT_SEARCH_ON_ENTER,
             middle_autoscroll: false,
@@ -457,6 +461,27 @@ pub enum UpdateChannel {
     #[default]
     Stable,
     Beta,
+}
+
+/// The page the window opens on: Home unless another was chosen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StartPage {
+    #[default]
+    Home,
+    Search,
+    Library,
+}
+
+impl StartPage {
+    pub const ALL: [Self; 3] = [Self::Home, Self::Search, Self::Library];
+}
+
+fn deserialize_start_page<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<StartPage, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 fn deserialize_update_channel<'de, D: serde::Deserializer<'de>>(
@@ -1419,6 +1444,12 @@ impl Snapshot {
             .map_or(DEFAULT_UPDATE_CHECK_HOURS, |prefs| prefs.update_check_hours)
     }
 
+    pub fn start_page(&self) -> StartPage {
+        self.prefs
+            .as_ref()
+            .map_or_else(StartPage::default, |prefs| prefs.start_page)
+    }
+
     #[cfg(any(windows, target_os = "macos", test))]
     pub fn update_channel(&self) -> UpdateChannel {
         self.prefs
@@ -1686,6 +1717,12 @@ pub fn save_update_check_hours(hours: u16) -> io::Result<()> {
     })
 }
 
+pub fn save_start_page(page: StartPage) -> io::Result<()> {
+    update_at(&preferences_path()?, |preferences| {
+        preferences.start_page = page
+    })
+}
+
 #[cfg(any(windows, target_os = "macos", test))]
 pub fn save_update_channel(channel: UpdateChannel) -> io::Result<()> {
     update_at(&preferences_path()?, |preferences| {
@@ -1765,6 +1802,29 @@ mod tests {
             assert_eq!(preferences.update_check_hours, hours);
         }
         assert!(save_update_check_hours(5).is_err());
+    }
+
+    #[test]
+    fn the_start_page_is_home_unless_another_was_chosen() {
+        for json in [r#"{}"#, r#"{"start_page":"queue"}"#, r#"{"start_page":3}"#] {
+            let preferences: Preferences = serde_json::from_str(json).unwrap();
+            assert_eq!(preferences.start_page, StartPage::Home);
+        }
+        let directory = TestDirectory::new();
+        let path = directory.0.join("preferences.json");
+        for page in StartPage::ALL {
+            update_at(&path, |preferences| preferences.start_page = page).unwrap();
+            assert_eq!(Snapshot::from_path(&path).start_page(), page);
+        }
+        update_at(&path, |preferences| {
+            preferences.start_page = StartPage::Search
+        })
+        .unwrap();
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains(r#""start_page":"search""#)
+        );
     }
 
     #[test]
