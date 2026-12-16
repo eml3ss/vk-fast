@@ -3,11 +3,14 @@
 //! offline exchange token for renewal, and `auth.refreshTokens` renews the
 //! access token without a password or website cookies.
 use crate::{
+    i18n::Language,
     model::{Profile, profile_avatar_from_object},
     vk::qr_auth::{self, Error},
     vk::vk_http::Client,
 };
 use serde_json::Value;
+#[cfg(not(test))]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use zeroize::Zeroizing;
 
@@ -18,10 +21,69 @@ pub const API_HOST: &str = "api.vk.ru";
 /// Mobile User-Agent required by VK's `audio.*` and `catalog.*` API methods.
 /// Build 8.190-70000 receives VK's current Home catalog with `recomms_slider`,
 /// `genres`, `vibes`, `listenothers`, and `artist_mix` cards in one request.
-pub const MOBILE_USER_AGENT: &str =
+const MOBILE_USER_AGENT_RU: &str =
     "VKAndroidApp/8.190-70000 (Android 15; SDK 35; arm64-v8a; VK; ru)";
+const MOBILE_USER_AGENT_EN: &str =
+    "VKAndroidApp/8.190-70000 (Android 15; SDK 35; arm64-v8a; VK; en)";
 const API_VERSION: &str = "5.199";
 const MAX_TOKEN: usize = 4096;
+
+#[cfg(not(test))]
+static API_ENGLISH: AtomicBool = AtomicBool::new(false);
+
+// Tests run in parallel on separate threads; keep each test's VK API language isolated.
+#[cfg(test)]
+thread_local! {
+    static API_ENGLISH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Sets the language sent in VK API `User-Agent` and `lang` parameters across all VK clients.
+pub fn set_language(language: Language) {
+    let english = matches!(language, Language::English);
+    #[cfg(not(test))]
+    API_ENGLISH.store(english, Ordering::Release);
+    #[cfg(test)]
+    API_ENGLISH.with(|cell| cell.set(english));
+}
+
+/// Returns the current language used for VK API requests.
+pub fn language() -> Language {
+    #[cfg(not(test))]
+    let english = API_ENGLISH.load(Ordering::Acquire);
+    #[cfg(test)]
+    let english = API_ENGLISH.with(std::cell::Cell::get);
+    if english {
+        Language::English
+    } else {
+        Language::Russian
+    }
+}
+
+/// Mobile User-Agent string matching `language` (`ru` or `en`).
+pub fn mobile_user_agent_for(language: Language) -> &'static str {
+    match language {
+        Language::Russian => MOBILE_USER_AGENT_RU,
+        Language::English => MOBILE_USER_AGENT_EN,
+    }
+}
+
+/// Mobile User-Agent string for the active interface language.
+pub fn mobile_user_agent() -> &'static str {
+    mobile_user_agent_for(language())
+}
+
+/// VK API `lang` parameter value matching `language`.
+pub fn api_lang_for(language: Language) -> &'static str {
+    match language {
+        Language::Russian => "ru",
+        Language::English => "en",
+    }
+}
+
+/// VK API `lang` parameter value for the active interface language.
+pub fn api_lang() -> &'static str {
+    api_lang_for(language())
+}
 
 /// OAuth token credentials for a signed-in account. No `Debug`: both tokens
 /// grant access to the account.
@@ -64,15 +126,16 @@ fn call_raw(
 ) -> Result<Value, Error> {
     let client = client()?;
     crate::vk::vk_pace::wait();
-    let mut form = Vec::with_capacity(parameters.len() + 2);
+    let mut form = Vec::with_capacity(parameters.len() + 3);
     if let Some(token) = access_token {
         form.push(("access_token", token));
     }
     form.push(("v", API_VERSION));
+    form.push(("lang", api_lang()));
     form.extend_from_slice(parameters);
     let response = client
         .post(format!("https://{API_HOST}/method/{method}"))
-        .header(reqwest::header::USER_AGENT, MOBILE_USER_AGENT)
+        .header(reqwest::header::USER_AGENT, mobile_user_agent())
         .form(&form)
         .send_logged("vk-tokens", &format!("api {method}"))
         .map_err(qr_auth::network)?;
@@ -337,5 +400,24 @@ mod tests {
         assert_eq!(profile.last_name, "Lovelace");
         assert!(profile.avatar_url.is_some());
         assert!(parse_profile(&value, 99).is_err());
+    }
+
+    #[test]
+    fn mobile_user_agent_and_api_lang_follow_interface_language() {
+        set_language(Language::Russian);
+        assert_eq!(language(), Language::Russian);
+        assert_eq!(api_lang(), "ru");
+        assert!(mobile_user_agent().ends_with("; VK; ru)"));
+
+        set_language(Language::English);
+        assert_eq!(language(), Language::English);
+        assert_eq!(api_lang(), "en");
+        assert!(mobile_user_agent().ends_with("; VK; en)"));
+        assert_eq!(
+            mobile_user_agent().strip_suffix("; VK; en)"),
+            mobile_user_agent_for(Language::Russian).strip_suffix("; VK; ru)")
+        );
+
+        set_language(Language::Russian);
     }
 }

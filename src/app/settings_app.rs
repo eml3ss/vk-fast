@@ -565,6 +565,24 @@ impl MusicApp {
         fields.iter().any(|field| query.matches(*field))
     }
 
+    pub(super) fn apply_language(&mut self) {
+        if !cfg!(test) {
+            self.language_save_failed = preferences::save_language(self.language).is_err();
+        }
+        crate::vk::vk_tokens::set_language(self.language);
+        self.home_requested = false;
+        self.home_request = None;
+        self.catalog_request = None;
+        self.mix_settings.close();
+        self.search.popular_requested = false;
+        self.search.popular_request = None;
+        self.search.popular_error = None;
+        self.search.cache.clear();
+        self.search.fetched = None;
+        self.details.clear();
+        self.detail_request = None;
+    }
+
     fn settings_fields(
         &mut self,
         ui: &mut egui::Ui,
@@ -590,8 +608,7 @@ impl MusicApp {
                             ui.selectable_value(&mut self.language, Language::English, "English");
                         });
                     if self.language != previous {
-                        self.language_save_failed =
-                            preferences::save_language(self.language).is_err();
+                        self.apply_language();
                     }
                     if self.language_save_failed {
                         ui.colored_label(

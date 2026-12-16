@@ -944,16 +944,20 @@ impl WebAudioClient {
         }
     }
 
+    fn api_method_url(api_host: &str, method: &str, lang: &str) -> String {
+        format!("https://{api_host}/method/{method}?v=5.289&lang={lang}")
+    }
+
     fn post_api_method(
         &self,
         session: &MixSession,
         method: &str,
         form: &[(&str, &str)],
     ) -> Result<Response, WebAudioError> {
-        let url = format!("https://{}/method/{method}?v=5.289", session.api_host);
+        let url = Self::api_method_url(session.api_host, method, vk_tokens::api_lang());
         self.http
             .post(url)
-            .header(reqwest::header::USER_AGENT, vk_tokens::MOBILE_USER_AGENT)
+            .header(reqwest::header::USER_AGENT, vk_tokens::mobile_user_agent())
             .form(form)
             .send_vk(&format!("api {method}"))
             .map_err(network)
@@ -9540,5 +9544,28 @@ mod token_mode_tests {
             "https://cs1-88v4.vkuseraudio.net/p2/reloaded.mp3"
         );
         assert!(parse_audio_get_by_id_row(&by_id, (42, 999)).is_err());
+    }
+
+    #[test]
+    fn api_method_url_includes_active_vk_language() {
+        vk_tokens::set_language(crate::i18n::Language::Russian);
+        assert_eq!(
+            WebAudioClient::api_method_url(
+                vk_tokens::API_HOST,
+                "catalog.getAudio",
+                vk_tokens::api_lang(),
+            ),
+            "https://api.vk.ru/method/catalog.getAudio?v=5.289&lang=ru"
+        );
+        vk_tokens::set_language(crate::i18n::Language::English);
+        assert_eq!(
+            WebAudioClient::api_method_url(
+                vk_tokens::API_HOST,
+                "catalog.getAudio",
+                vk_tokens::api_lang(),
+            ),
+            "https://api.vk.ru/method/catalog.getAudio?v=5.289&lang=en"
+        );
+        vk_tokens::set_language(crate::i18n::Language::Russian);
     }
 }

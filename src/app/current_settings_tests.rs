@@ -1590,3 +1590,27 @@ fn the_page_at_start_sits_under_the_interface_language_and_opens_that_page() {
     assert!(MusicPage::start(preferences::StartPage::Search) == MusicPage::Search(String::new()));
     assert!(MusicPage::start(preferences::StartPage::Library) == MusicPage::Library);
 }
+
+#[test]
+fn changing_interface_language_updates_vk_user_agent_and_invalidates_vk_cached_views() {
+    let ctx = egui::Context::default();
+    let mut app = account_ui_app(&ctx, Language::Russian);
+    assert_eq!(crate::vk::vk_tokens::api_lang(), "ru");
+    assert!(crate::vk::vk_tokens::mobile_user_agent().ends_with("; VK; ru)"));
+
+    app.home_requested = true;
+    app.search.popular_requested = true;
+    app.language = Language::English;
+    app.apply_language();
+
+    assert_eq!(crate::vk::vk_tokens::api_lang(), "en");
+    assert!(crate::vk::vk_tokens::mobile_user_agent().ends_with("; VK; en)"));
+    assert!(!app.home_requested);
+    assert!(!app.search.popular_requested);
+    assert!(app.details.is_empty());
+
+    // Startup with English sets the English VK language before any requests.
+    let _en_app = account_ui_app(&ctx, Language::English);
+    assert_eq!(crate::vk::vk_tokens::api_lang(), "en");
+    assert!(crate::vk::vk_tokens::mobile_user_agent().ends_with("; VK; en)"));
+}

@@ -361,8 +361,12 @@ pub fn start_token(control: Control, events: SyncSender<Event>) -> Result<Signed
     let api_call = |method: &str, version: &str, params: &[(&str, &str)]| -> Result<Value, Error> {
         let response = client
             .post(format!("{API}{method}"))
-            .query(&[("v", version), ("client_id", vk_tokens::OAUTH_CLIENT_ID)])
-            .header(reqwest::header::USER_AGENT, vk_tokens::MOBILE_USER_AGENT)
+            .query(&[
+                ("v", version),
+                ("lang", vk_tokens::api_lang()),
+                ("client_id", vk_tokens::OAUTH_CLIENT_ID),
+            ])
+            .header(reqwest::header::USER_AGENT, vk_tokens::mobile_user_agent())
             .form(params)
             .send_logged("qr-tokens", &format!("api {method}"))
             .map_err(network)?;

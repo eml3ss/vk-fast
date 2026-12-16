@@ -1,6 +1,6 @@
 //! Native VK Android OAuth sign-in by login and password over HTTP/2.
 //!
-//! Uses the same `client_id=2274003` and `vk_tokens::MOBILE_USER_AGENT` as QR
+//! Uses the same `client_id=2274003` and `vk_tokens::mobile_user_agent()` as QR
 //! sign-in (`POST https://oauth.vk.ru/token` with `grant_type=password` and
 //! `2fa_supported=1`), handles 2FA code challenges (`need_validation` and
 //! `force_sms=1`), fetches the profile (`users.get`) and offline
@@ -430,7 +430,7 @@ fn post_oauth(
         ("password", password),
         ("device_id", device_id),
         ("2fa_supported", "1"),
-        ("lang", "ru"),
+        ("lang", vk_tokens::api_lang()),
         ("v", API_VERSION),
     ];
     if force_sms {
@@ -442,7 +442,7 @@ fn post_oauth(
     crate::vk::vk_pace::wait();
     let response = client
         .post(OAUTH_TOKEN_URL)
-        .header(reqwest::header::USER_AGENT, vk_tokens::MOBILE_USER_AGENT)
+        .header(reqwest::header::USER_AGENT, vk_tokens::mobile_user_agent())
         .form(&form)
         .send_logged("password-login", "oauth token")
         .map_err(|error| Error::from(qr_auth::network(error)))?;

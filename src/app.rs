@@ -2105,6 +2105,7 @@ impl MusicApp {
         crate::ui::palette::set_active(appearance);
         crate::ui::palette::set_accent(accent);
         theme::install(ctx);
+        crate::vk::vk_tokens::set_language(language);
         // The animations as chosen; tests keep the defaults.
         if !cfg!(test) {
             crate::ui::animations::apply(prefs.animations());
