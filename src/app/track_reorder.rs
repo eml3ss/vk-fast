@@ -90,12 +90,12 @@ impl MusicApp {
                 .collect();
             let at = moved.to.min(order.len());
             order.insert(at, key);
-            if crate::local_music::is_local_key(key) {
+            if crate::audio::local_music::is_local_key(key) {
                 self.place_local_likes(&order);
                 ctx.request_repaint();
                 return;
             }
-            let local = |other: &&(i64, i64)| crate::local_music::is_local_key(**other);
+            let local = |other: &&(i64, i64)| crate::audio::local_music::is_local_key(**other);
             let below = order[at + 1..].iter().find(|other| !local(other)).copied();
             let before = order[..at]
                 .iter()
@@ -108,7 +108,7 @@ impl MusicApp {
                 (None, Some(before)) => Neighbour::After(before),
                 (None, None) => return,
             }
-        } else if crate::local_music::is_local_key(key) {
+        } else if crate::audio::local_music::is_local_key(key) {
             return;
         } else {
             neighbour
@@ -133,8 +133,8 @@ impl MusicApp {
         let repaint = self.repaint_target.with_context(ctx);
         let worker_playlist = playlist.clone();
         let vk_neighbour = match neighbour {
-            Neighbour::After(other) => crate::web_audio::Neighbour::After(other),
-            Neighbour::Before(other) => crate::web_audio::Neighbour::Before(other),
+            Neighbour::After(other) => crate::vk::web_audio::Neighbour::After(other),
+            Neighbour::Before(other) => crate::vk::web_audio::Neighbour::Before(other),
         };
         self.workers.retain(|worker| !worker.is_finished());
         match thread::Builder::new()
@@ -347,7 +347,7 @@ mod drag_tests {
         app.queue_ui.open = true;
         // An own playlist, deliberately not in the editable list: the drop
         // reaches "add to playlist", which then refuses without asking VK.
-        app.playlist_items = vec![crate::playlist_ui::PlaylistItem {
+        app.playlist_items = vec![crate::ui::playlist_ui::PlaylistItem {
             release: Default::default(),
             reference: AlbumRef {
                 id: 9,
@@ -356,7 +356,7 @@ mod drag_tests {
                 access_key: None,
                 cover_url: None,
             },
-            kind: crate::web_audio::CollectionKind::Playlist,
+            kind: crate::vk::web_audio::CollectionKind::Playlist,
             subtitle: String::new(),
             can_edit: true,
             pinned: false,
@@ -485,7 +485,7 @@ mod drag_tests {
         // In the queue it is queued at once and dragged on there, to the top
         // of the added tracks.
         assert_eq!(queued(&app), [keys[0], keys[3], keys[2]]);
-        assert!(crate::track_drag::carried(&ctx).is_none());
+        assert!(crate::ui::track_drag::carried(&ctx).is_none());
 
         // Carried in and back out again, it leaves the queue.
         let back = egui::pos2(page.center().x, page.center().y);

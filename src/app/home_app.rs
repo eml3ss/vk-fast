@@ -69,7 +69,7 @@ impl MusicApp {
     }
 
     /// Which album or playlist is current or loading, for cover play buttons.
-    pub(super) fn cover_playback(&self) -> crate::cover_play::Playback {
+    pub(super) fn cover_playback(&self) -> crate::ui::cover_play::Playback {
         let active = self
             .queue_origin
             .as_deref()
@@ -81,7 +81,7 @@ impl MusicApp {
             })
             .and_then(|key| key.split_once('_'))
             .and_then(|(owner, id)| Some((owner.parse().ok()?, id.parse().ok()?)));
-        crate::cover_play::Playback {
+        crate::ui::cover_play::Playback {
             pending: self.playlist_controls.pending_play(),
             active,
             audible: self.shows_pause(),
@@ -90,7 +90,7 @@ impl MusicApp {
 
     /// The sidebar's covers: VK's collections, and the local files' row
     /// while its queue plays.
-    pub(super) fn sidebar_playback(&self) -> crate::cover_play::Playback {
+    pub(super) fn sidebar_playback(&self) -> crate::ui::cover_play::Playback {
         let mut playback = self.cover_playback();
         if playback.active.is_none()
             && !self.mix_active
@@ -192,7 +192,7 @@ impl MusicApp {
     fn load_home_catalog(
         &mut self,
         ctx: &egui::Context,
-        client: crate::web_audio::WebAudioClient,
+        client: crate::vk::web_audio::WebAudioClient,
         owner: i64,
     ) {
         if self.catalog_request.is_some() {

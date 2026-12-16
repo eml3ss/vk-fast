@@ -32,7 +32,7 @@ fn logger() -> &'static Logger {
 
 pub fn file_path() -> io::Result<PathBuf> {
     #[cfg(windows)]
-    let base = crate::app_paths::config_dir()?;
+    let base = crate::storage::app_paths::config_dir()?;
     #[cfg(not(windows))]
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)

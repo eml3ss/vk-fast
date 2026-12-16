@@ -112,8 +112,8 @@ impl MusicApp {
         // Another theme comes with its own accent (blue for the built-in
         // ones); only the current theme's accent is kept, across restarts,
         // until the theme changes.
-        if self.accent != crate::palette::THEME_ACCENT {
-            self.accent = crate::palette::THEME_ACCENT;
+        if self.accent != crate::ui::palette::THEME_ACCENT {
+            self.accent = crate::ui::palette::THEME_ACCENT;
             self.save_accent_now();
         }
         theme::apply(ctx, self.theme, self.accent);
@@ -123,13 +123,13 @@ impl MusicApp {
 
     pub(super) fn open_theme_editor(&mut self, ctx: &egui::Context, editing: Option<theme::Theme>) {
         let editor = match editing {
-            Some(theme) => crate::theme_editor::Editor::edit(
+            Some(theme) => crate::ui::theme_editor::Editor::edit(
                 theme.code(),
                 theme.title(self.language),
                 theme.palette(),
             ),
             // A new theme starts as the window looks now, accent included.
-            None => crate::theme_editor::Editor::new(crate::palette::current()),
+            None => crate::ui::theme_editor::Editor::new(crate::ui::palette::current()),
         };
         crate::diagnostics::event(
             "appearance",
@@ -197,7 +197,7 @@ impl MusicApp {
         {
             let (sender, receiver) = std::sync::mpsc::channel();
             let repaint = ctx.clone();
-            crate::themes::reload(move |catalog| {
+            crate::ui::themes::reload(move |catalog| {
                 let _ = sender.send(catalog);
                 repaint.request_repaint();
             });
@@ -208,12 +208,16 @@ impl MusicApp {
     /// Use the themes just read from disk, keeping the chosen theme (its
     /// colours as the file has them now), or the dark one if it is gone.
     #[cfg_attr(test, allow(dead_code))]
-    fn take_theme_catalog(&mut self, ctx: &egui::Context, catalog: Vec<crate::themes::Definition>) {
+    fn take_theme_catalog(
+        &mut self,
+        ctx: &egui::Context,
+        catalog: Vec<crate::ui::themes::Definition>,
+    ) {
         let chosen = self.theme.code().to_owned();
-        crate::themes::replace(catalog);
+        crate::ui::themes::replace(catalog);
         crate::diagnostics::event(
             "appearance",
-            &format!("themes reloaded count={}", crate::themes::count()),
+            &format!("themes reloaded count={}", crate::ui::themes::count()),
         );
         match theme::Theme::from_code(&chosen) {
             Some(kept) => {
@@ -243,11 +247,11 @@ impl MusicApp {
             let current = self.theme.code().to_owned();
             let failed = Arc::clone(&self.theme_file_failed);
             let repaint = ctx.clone();
-            crate::themes::delete(&id, move |deleted| {
+            crate::ui::themes::delete(&id, move |deleted| {
                 failed.store(!deleted, Ordering::Relaxed);
                 repaint.request_repaint();
             });
-            crate::themes::remove(&id);
+            crate::ui::themes::remove(&id);
             // Indexes after the deleted theme moved down by one.
             match theme::Theme::from_code(&current) {
                 Some(kept) if current != id => {
@@ -293,8 +297,8 @@ impl MusicApp {
                 definition.palette = editor.palette.as_theme();
                 definition
             }
-            None => crate::themes::Definition::new(
-                crate::themes::new_id(&editor.name),
+            None => crate::ui::themes::Definition::new(
+                crate::ui::themes::new_id(&editor.name),
                 &editor.name,
                 editor.palette,
             ),
@@ -316,11 +320,11 @@ impl MusicApp {
         {
             let failed = Arc::clone(&self.theme_file_failed);
             let repaint = ctx.clone();
-            crate::themes::save(&definition, move |saved| {
+            crate::ui::themes::save(&definition, move |saved| {
                 failed.store(!saved, Ordering::Relaxed);
                 repaint.request_repaint();
             });
-            let theme = theme::Theme::at(crate::themes::upsert(definition));
+            let theme = theme::Theme::at(crate::ui::themes::upsert(definition));
             self.choose_theme(ctx, theme);
         }
     }

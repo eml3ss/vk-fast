@@ -5,7 +5,6 @@
 use super::*;
 
 #[cfg(test)]
-#[path = "playlist_add_app_tests.rs"]
 mod tests;
 
 /// Library matches shown under a query.
@@ -35,7 +34,7 @@ pub(super) struct AddTracks {
     /// The query VK was asked for, and when to ask for the typed one.
     searched: String,
     search_due: Option<Instant>,
-    search: Option<SearchRequest<crate::web_audio::SearchResults>>,
+    search: Option<SearchRequest<crate::vk::web_audio::SearchResults>>,
     found: Vec<Track>,
     search_error: Option<WebAudioError>,
     /// Tracks already in the playlist when the window opened.
@@ -578,7 +577,7 @@ impl MusicApp {
             .is_some_and(|playing| playing.key() == track.key());
         // Pause while the track is on its way too (its link being found,
         // loading), as everywhere else: no Play in between.
-        let play_state = crate::cover_play::PlayState::new(false, playing, self.shows_pause());
+        let play_state = crate::ui::cover_play::PlayState::new(false, playing, self.shows_pause());
         let mut clicked = false;
         let mut cover_clicked = false;
         ui.scope_builder(
@@ -588,13 +587,15 @@ impl MusicApp {
                 .layout(Layout::left_to_right(Align::Center)),
             |ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
-                let cover =
-                    self.covers
-                        .show(ui, crate::cover_lookup::cover(track).as_deref(), 36.0);
+                let cover = self.covers.show(
+                    ui,
+                    crate::covers::cover_lookup::cover(track).as_deref(),
+                    36.0,
+                );
                 // Play or pause on the cover, as on Home's recent tracks: the
                 // cover dimmed under the sign while the row is hovered, and
                 // always on the current track.
-                crate::home_ui::track_cover_state(
+                crate::ui::home_ui::track_cover_state(
                     ui.painter(),
                     ui.id().with(("play-pause", track.key())),
                     cover.rect,

@@ -27,6 +27,7 @@
 ## Архитектура и интерфейс
 
 - Приложение написано на Rust с egui/eframe, без Tauri, webview и JavaScript. Способы входа — QR-код и логин/пароль с 2FA через `oauth.vk.ru/token` по HTTP/2; не возвращайте вход через сайт VK (`id.vk.ru`) и cookies без явной просьбы.
+- Код разложен по папкам-модулям: `app/` (методы `MusicApp` по областям), `audio/`, `vk/`, `lyrics/`, `covers/`, `storage/`, `ui/`, `platform/`; в корне `src` только `main.rs`, `app.rs`, файлы групп, `model`, `i18n` и `diagnostics`. Новый модуль кладите в подходящую группу по обычным правилам путей Rust (тесты модуля `x` — `x/tests.rs`); `#[path]` — только для выбора файла по платформе.
 - `unsafe`-код используйте только в крайнем случае, когда безопасного API или обёртки нет: минимально, с комментарием `SAFETY` и за безопасным интерфейсом в `vendor/eframe`; в коде самого приложения `unsafe` не появляется.
 - Вход (QR и логин/пароль) открывается только по действию пользователя; при запуске восстанавливается сохранённая сессия. Логин, пароль и коды 2FA хранятся только в памяти (`Zeroizing`), очищаются при закрытии/отмене и не попадают в логи и историю отмены egui.
 - Все запросы `WebAudioClient` идут в `api.vk.ru` через `vk_http` (`reqwest` + rustls, без cookies) с одним мобильным `User-Agent` (`vk_tokens::MOBILE_USER_AGENT`); не возвращайте `wreq`/BoringSSL без явной просьбы. Устаревшие cookie-сессии удаляются только после расшифровки (никогда при заблокированном хранилище). Не добавляйте чтение или импорт cookies, паролей, истории и профилей браузеров.
@@ -80,7 +81,7 @@
 - Проверки D-Bus/MPRIS запускайте в изолированной сессии, чтобы не управлять чужими плеерами. Например:
 
   ```sh
-  VK_FAST_MEDIA_ISOLATED_TEST=1 dbus-run-session -- cargo test --locked system_media::dbus_tests::isolated_mpris_roundtrip_metadata_commands_stale_seeks_and_cleanup -- --ignored --exact --nocapture
+  VK_FAST_MEDIA_ISOLATED_TEST=1 dbus-run-session -- cargo test --locked platform::system_media::dbus_tests::isolated_mpris_roundtrip_metadata_commands_stale_seeks_and_cleanup -- --ignored --exact --nocapture
   ```
 
 - Ручной вход выполняет владелец аккаунта. Синтетический тест или Wine не подтверждают работу настоящего Windows-интерфейса и WASAPI.

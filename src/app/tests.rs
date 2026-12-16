@@ -17,7 +17,7 @@ fn playing_wakes_only_for_visible_changes_and_the_track_end() {
     // An unknown length is checked often.
     assert!(secs(playing_wake(5.5, 0.0, 750.0)) <= 0.25);
 }
-use crate::web_audio::MixPage;
+use crate::vk::web_audio::MixPage;
 
 struct SeekIntentHarness {
     context: egui::Context,
@@ -256,7 +256,7 @@ fn seek_track_reserves_compact_time_slots_once_for_each_track() {
                         let output =
                             account_ui_frame(&context, &mut app, size, &mut frame, Vec::new());
                         let track = account_ui_shapes(&output).into_iter().find_map(|shape| {
-                            crate::seek_bar::painted_capsule(shape)
+                            crate::ui::seek_bar::painted_capsule(shape)
                                 .map(|(rect, _)| rect)
                                 .filter(|rect| {
                                     (rect.height() - 7.0).abs() <= 0.5
@@ -337,7 +337,7 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         recent_latest: HashMap::new(),
         play_queue: None,
         play_order: PlaybackOrder::default(),
-        playback_modes_writer: crate::playback_modes::Writer::default(),
+        playback_modes_writer: crate::audio::playback_modes::Writer::default(),
         queued_tracks: HashMap::new(),
         queue_ui: queue_app::PanelState::default(),
         lyrics: lyrics_app::State::default(),
@@ -415,7 +415,7 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         demo: false,
         language,
         player: Player::new(),
-        blocked_artists: crate::blocked_artists::Blocked::default(),
+        blocked_artists: crate::storage::blocked_artists::Blocked::default(),
         skipping_blocked: false,
         unavailable_playback: unavailable_playback::State::default(),
         playback_retry: playback_retry::State::default(),
@@ -455,8 +455,8 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         avatar_refresh_url: None,
         volume_save_at: None,
         volume_save_failed: false,
-        equalizer: crate::equalizer::Settings::default(),
-        equalizer_ui: crate::equalizer_ui::State::default(),
+        equalizer: crate::audio::equalizer::Settings::default(),
+        equalizer_ui: crate::ui::equalizer_ui::State::default(),
         equalizer_save_at: None,
         equalizer_save_failed: false,
         compact_seek_bar: false,
@@ -472,8 +472,8 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         popular_searches: true,
         search_lists_save_failed: false,
         search_history_writer: Default::default(),
-        track_buttons_player: crate::track_buttons::Set::PLAYER,
-        track_buttons_lists: crate::track_buttons::Set::LISTS,
+        track_buttons_player: crate::ui::track_buttons::Set::PLAYER,
+        track_buttons_lists: crate::ui::track_buttons::Set::LISTS,
         local: local_music_app::LocalMusic::default(),
         track_buttons_save_failed: false,
         download_dir: String::new(),
@@ -492,7 +492,7 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         show_bitrate_save_failed: false,
         deezer_covers: true,
         deezer_covers_save_failed: false,
-        cover_lookup: crate::cover_lookup::Lookup::new(RepaintTarget::default(), false),
+        cover_lookup: crate::covers::cover_lookup::Lookup::new(RepaintTarget::default(), false),
         preloaded_cover: None,
         animated_backdrop: true,
         cover_opens_fullscreen: false,
@@ -534,7 +534,7 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         animated_backdrop_save_failed: false,
         volume_keys_enabled: false,
         volume_keys_save_failed: false,
-        volume_keys: crate::volume_keys::VolumeKeys::default(),
+        volume_keys: crate::platform::volume_keys::VolumeKeys::default(),
         seek_pixels: 0.0,
         autoscroll: Default::default(),
         page_rect: egui::Rect::NOTHING,
@@ -1025,7 +1025,7 @@ fn a_late_catalog_hides_duplicate_genre_cards_and_keeps_loaded_tracks() {
         music: None,
         cache_warning: false,
     });
-    let source = |id: &str, title: &str| crate::web_audio::HomeCollection {
+    let source = |id: &str, title: &str| crate::vk::web_audio::HomeCollection {
         id: id.into(),
         owner_id: 42,
         playlist_id: 5,
@@ -1040,12 +1040,12 @@ fn a_late_catalog_hides_duplicate_genre_cards_and_keeps_loaded_tracks() {
     assert_eq!(app.home_collections.len(), 2, "legacy Home shows first");
     app.home_collections[0].tracks = page(2, &[7, 8]).items;
 
-    let mut catalog = crate::web_audio::HomeCatalog::default();
-    catalog.genres.push(crate::web_audio::MixTile {
+    let mut catalog = crate::vk::web_audio::HomeCatalog::default();
+    catalog.genres.push(crate::vk::web_audio::MixTile {
         id: "pop_genre".into(),
         title: "Поп".into(),
         image_url: None,
-        mix: crate::web_audio::CatalogMix::Common {
+        mix: crate::vk::web_audio::CatalogMix::Common {
             options: vec![("additionals".into(), "pop".into())],
         },
     });
@@ -1074,7 +1074,7 @@ fn home_play_button_starts_a_collection_without_opening_its_page() {
     let ctx = egui::Context::default();
     let mut app = account_ui_app(&ctx, Language::English);
     app.page = MusicPage::Home;
-    app.home_sources.push(crate::web_audio::HomeCollection {
+    app.home_sources.push(crate::vk::web_audio::HomeCollection {
         id: "unloaded".into(),
         owner_id: 42,
         playlist_id: 5,
@@ -1273,7 +1273,7 @@ fn pausing_mix_cancels_delayed_advance_but_keeps_the_next_batch() {
     assert!(!app.mix_advance);
     assert!(
         sender
-            .send(Ok(crate::web_audio::MixPage {
+            .send(Ok(crate::vk::web_audio::MixPage {
                 tracks: page(1, &[3]).items,
                 has_more: true
             }))
@@ -1314,7 +1314,7 @@ fn player_volume_rail(output: &egui::FullOutput, size: egui::Vec2) -> egui::Rect
     account_ui_shapes(output)
         .into_iter()
         .find_map(|shape| {
-            crate::seek_bar::painted_capsule(shape)
+            crate::ui::seek_bar::painted_capsule(shape)
                 .filter(|(rect, fill)| {
                     *fill == Color32::from_rgb(43, 49, 59)
                         && (rect.height() - 7.0).abs() < 0.5
@@ -1332,7 +1332,7 @@ fn seek_track_in_player(output: &egui::FullOutput, screen_height: f32) -> egui::
     account_ui_shapes(output)
         .into_iter()
         .find_map(|shape| {
-            crate::seek_bar::painted_capsule(shape)
+            crate::ui::seek_bar::painted_capsule(shape)
                 .map(|(rect, _)| rect)
                 .filter(|rect| {
                     (rect.height() - 7.0).abs() < 0.5
@@ -1983,7 +1983,7 @@ fn the_seek_bar_glows_only_while_waiting_on_vk_and_not_at_once() {
                 .filter(|(index, _)| matches!(index % 4, 1 | 2))
                 .map(|(_, vertex)| vertex.color);
             let first = fills.next();
-            crate::seek_bar::painted_capsule(shape).is_some_and(|(rect, _)| {
+            crate::ui::seek_bar::painted_capsule(shape).is_some_and(|(rect, _)| {
                 (rect.center() - seek.center()).length() < 0.5
                     && fills.any(|fill| Some(fill) != first)
             })
@@ -2412,7 +2412,7 @@ fn player_transport_stays_centered_with_solid_glyphs_and_separate_metadata_and_v
             let seek_track = shapes
                 .iter()
                 .find_map(|shape| {
-                    crate::seek_bar::painted_capsule(shape)
+                    crate::ui::seek_bar::painted_capsule(shape)
                         .map(|(rect, _)| rect)
                         .filter(|rect| {
                             (rect.height() - 7.0).abs() <= 0.5
@@ -3449,7 +3449,7 @@ fn track_buttons_work_before_my_music_has_loaded() {
     let track = page(1, &[7]).items.remove(0);
     let mut enabled = Vec::new();
     ctx.run_ui(egui::RawInput::default(), |ui| {
-        for button in crate::track_buttons::Button::ALL {
+        for button in crate::ui::track_buttons::Button::ALL {
             enabled.push(app.track_button(ui, &track, button).enabled());
         }
     })
@@ -3469,7 +3469,7 @@ fn links_from_later_launches_wait_for_music_and_open_the_newest_release() {
     let ctx = egui::Context::default();
     let mut app = search_test_app(&ctx);
     app.demo = false;
-    let activation = crate::single_instance::Activation::default();
+    let activation = crate::platform::single_instance::Activation::default();
     app.attach_instance(activation.clone());
     activation.open_link("https://vk.ru/audio1_2");
     activation.open_link("https://example.com/not-music");
@@ -3485,15 +3485,18 @@ fn links_from_later_launches_wait_for_music_and_open_the_newest_release() {
     };
     assert_eq!(
         app.pending_link,
-        Some(crate::link_router::Target::Album(album.clone()))
+        Some(crate::platform::link_router::Target::Album(album.clone()))
     );
     assert!(activation.take_links().is_empty());
     assert!(app.page != MusicPage::Album(album.clone()));
     assert!(app.workers.is_empty());
-    assert!(link_page(crate::link_router::Target::Album(album.clone())) == MusicPage::Album(album));
     assert!(
-        link_page(crate::link_router::Target::Track(
-            crate::link_router::TrackLink {
+        link_page(crate::platform::link_router::Target::Album(album.clone()))
+            == MusicPage::Album(album)
+    );
+    assert!(
+        link_page(crate::platform::link_router::Target::Track(
+            crate::platform::link_router::TrackLink {
                 key: (1, 2),
                 access_key: Some("0a1b".into()),
             }
@@ -3504,7 +3507,8 @@ fn links_from_later_launches_wait_for_music_and_open_the_newest_release() {
         name: "synthetic".into(),
     };
     assert!(
-        link_page(crate::link_router::Target::Artist(artist.clone())) == MusicPage::Artist(artist)
+        link_page(crate::platform::link_router::Target::Artist(artist.clone()))
+            == MusicPage::Artist(artist)
     );
 }
 
@@ -3590,7 +3594,7 @@ fn link_handler_switch_describes_the_browser_and_waits_for_windows_confirmation(
     app.language = Language::Russian;
     app.settings_open = true;
     app.settings_section = SettingsSection::General;
-    app.link_handler = Some(crate::link_router::Status {
+    app.link_handler = Some(crate::platform::link_router::Status {
         enabled: true,
         active: false,
         browser: Some("Helium".into()),
@@ -3943,7 +3947,7 @@ fn my_music_dates_are_when_the_copy_was_added_not_the_sources() {
     in_playlist.added = Some(1_450_000_000);
     app.details.insert(
         MusicPage::Playlist(album.clone()).detail_key().unwrap(),
-        Arc::new(DetailPage::Playlist(crate::web_audio::AlbumPage {
+        Arc::new(DetailPage::Playlist(crate::vk::web_audio::AlbumPage {
             kind: Default::default(),
             album,
             artists: Vec::new(),
@@ -3952,7 +3956,7 @@ fn my_music_dates_are_when_the_copy_was_added_not_the_sources() {
             creator: None,
             tracks: vec![in_playlist],
             total_tracks: Some(1),
-            stats: crate::web_audio::AlbumStats::default(),
+            stats: crate::vk::web_audio::AlbumStats::default(),
         })),
     );
     let mut fresh = wrong.clone();
@@ -4286,7 +4290,7 @@ fn copy_track_link_appends_known_access_key_for_matching_key_only() {
     uploaded.release_key = None;
     let url = copy_url(&ctx, &mut app, &uploaded);
     assert_eq!(url, "https://vk.ru/audio42_777_a1b2c3d4e5f6070809");
-    assert!(crate::link_router::parse(&url).is_some());
+    assert!(crate::platform::link_router::parse(&url).is_some());
 
     // When a track links via a different catalog release_key, do not attach
     // the library copy's personal access_key to the release_key.
@@ -4727,7 +4731,7 @@ fn double_click_preference_is_an_interface_switch_and_settings_search_finds_it()
 
 fn playlist_create_reply(
     owner: i64,
-    result: Result<crate::web_audio::UserPlaylist, WebAudioError>,
+    result: Result<crate::vk::web_audio::UserPlaylist, WebAudioError>,
 ) -> PlaylistCreateRequest {
     let (sender, receiver) = mpsc::sync_channel(1);
     sender.send(result).ok().unwrap();
@@ -4856,10 +4860,10 @@ fn playlist_dialog_blocks_player_shortcuts_and_background_history() {
     assert_eq!(app.playlist_create_form.as_ref().unwrap().name, "Draft");
 }
 
-pub(super) fn search_test_playlist(id: i64) -> crate::web_audio::UserPlaylist {
-    crate::web_audio::UserPlaylist {
+pub(super) fn search_test_playlist(id: i64) -> crate::vk::web_audio::UserPlaylist {
+    crate::vk::web_audio::UserPlaylist {
         release: Default::default(),
-        kind: crate::web_audio::CollectionKind::Playlist,
+        kind: crate::vk::web_audio::CollectionKind::Playlist,
         byline: String::new(),
         original: None,
         album: AlbumRef {
@@ -4875,8 +4879,8 @@ pub(super) fn search_test_playlist(id: i64) -> crate::web_audio::UserPlaylist {
     }
 }
 
-fn search_test_results(ids: &[i64], next_offset: usize) -> crate::web_audio::SearchResults {
-    crate::web_audio::SearchResults {
+fn search_test_results(ids: &[i64], next_offset: usize) -> crate::vk::web_audio::SearchResults {
+    crate::vk::web_audio::SearchResults {
         album_kinds: Default::default(),
         tracks: page(ids.len(), ids).items,
         artists: Vec::new(),
@@ -4931,7 +4935,7 @@ fn queued_launch_activation_waits_for_the_first_ui_frame_and_survives_window_rec
     let contexts = [egui::Context::default(), egui::Context::default()];
     let mut app = account_ui_app(&contexts[0], Language::English);
     app.resume_position = Some(42.0);
-    let activation = crate::single_instance::Activation::default();
+    let activation = crate::platform::single_instance::Activation::default();
     app.attach_instance(activation.clone());
 
     for (index, ctx) in contexts.iter().enumerate() {
@@ -5765,7 +5769,7 @@ fn search_tabs_show_every_result_and_page_on_like_vks_show_all() {
     assert!(account_ui_text_rect(&output, "Release 9").is_some());
     assert!(account_ui_text_rect(&output, "Could not load more.").is_none());
     // A page that fails waits for Retry instead of asking again.
-    app.search.more_kind = Some(crate::web_audio::SearchKind::Albums);
+    app.search.more_kind = Some(crate::vk::web_audio::SearchKind::Albums);
     app.search.more_request = Some(search_test_reply(
         "query",
         0,
@@ -5775,7 +5779,7 @@ fn search_tabs_show_every_result_and_page_on_like_vks_show_all() {
     app.poll_search(&ctx);
     assert_eq!(
         app.search.more_failed,
-        Some(crate::web_audio::SearchKind::Albums)
+        Some(crate::vk::web_audio::SearchKind::Albums)
     );
     output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
     assert!(account_ui_text_rect(&output, "Could not load more.").is_some());
@@ -5788,8 +5792,8 @@ fn search_tabs_show_every_result_and_page_on_like_vks_show_all() {
         0,
         app.search.generation,
         Ok((
-            crate::web_audio::SearchKind::Albums,
-            crate::web_audio::SearchMore {
+            crate::vk::web_audio::SearchKind::Albums,
+            crate::vk::web_audio::SearchMore {
                 albums: vec![album(9), album(10), album(11)],
                 next: None,
                 ..Default::default()
@@ -5801,8 +5805,10 @@ fn search_tabs_show_every_result_and_page_on_like_vks_show_all() {
     let results = app.search.results.as_ref().unwrap();
     assert_eq!(results.albums.len(), 11);
     assert_eq!(
-        *results.more.cursor(crate::web_audio::SearchKind::Albums),
-        crate::web_audio::SearchCursor::Done
+        *results
+            .more
+            .cursor(crate::vk::web_audio::SearchKind::Albums),
+        crate::vk::web_audio::SearchCursor::Done
     );
     assert!(account_ui_text_rect(&output, "Release 11").is_some());
     // Nothing more to ask for: no request and no failure.
@@ -5817,7 +5823,7 @@ fn search_tabs_show_every_result_and_page_on_like_vks_show_all() {
 
 #[test]
 fn singles_and_eps_are_named_so_on_their_page_and_in_search() {
-    use crate::artist_releases::Kind;
+    use crate::vk::artist_releases::Kind;
     let ctx = egui::Context::default();
     let mut app = search_test_app(&ctx);
     let album = |id: i64| AlbumRef {
@@ -5858,7 +5864,7 @@ fn singles_and_eps_are_named_so_on_their_page_and_in_search() {
         let key = app.page.detail_key().unwrap();
         app.details.insert(
             key,
-            Arc::new(DetailPage::Album(crate::web_audio::AlbumPage {
+            Arc::new(DetailPage::Album(crate::vk::web_audio::AlbumPage {
                 kind: data,
                 album: album(id),
                 artists: Vec::new(),
@@ -6317,13 +6323,13 @@ fn playlists_open_their_own_page_without_replacing_the_playing_queue() {
     );
     app.details.insert(
         key.clone(),
-        Arc::new(DetailPage::Playlist(crate::web_audio::AlbumPage {
+        Arc::new(DetailPage::Playlist(crate::vk::web_audio::AlbumPage {
             kind: Default::default(),
             album: reference.clone(),
             artists: Vec::new(),
             year: None,
             description: Some("Hand picked tracks".into()),
-            creator: Some(crate::web_audio::PlaylistCreator {
+            creator: Some(crate::vk::web_audio::PlaylistCreator {
                 owner_id: -99,
                 name: "Creator group".into(),
             }),
@@ -6336,7 +6342,7 @@ fn playlists_open_their_own_page_without_replacing_the_playing_queue() {
                 })
                 .collect(),
             total_tracks: None,
-            stats: crate::web_audio::AlbumStats {
+            stats: crate::vk::web_audio::AlbumStats {
                 plays: Some(861),
                 created_at: Some(1785426660),
                 updated_at: Some(1785426660),
@@ -6345,7 +6351,7 @@ fn playlists_open_their_own_page_without_replacing_the_playing_queue() {
     );
     app.playlist_items = vec![playlist_ui::PlaylistItem {
         release: Default::default(),
-        kind: crate::web_audio::CollectionKind::Playlist,
+        kind: crate::vk::web_audio::CollectionKind::Playlist,
         reference: reference.clone(),
         subtitle: "Personal selection".into(),
         can_edit: false,
@@ -6426,13 +6432,13 @@ fn playlists_open_their_own_page_without_replacing_the_playing_queue() {
     let creator = account_ui_text_rect(&output, "Creator group")
         .unwrap()
         .center();
-    let publisher = crate::web_audio::PlaylistCreator {
+    let publisher = crate::vk::web_audio::PlaylistCreator {
         owner_id: -99,
         name: "Creator group".into(),
     };
     app.details.insert(
         MusicPage::Owner(publisher.clone()).detail_key().unwrap(),
-        Arc::new(DetailPage::Owner(crate::web_audio::OwnerPage {
+        Arc::new(DetailPage::Owner(crate::vk::web_audio::OwnerPage {
             creator: publisher.clone(),
             image_url: None,
             description: None,
@@ -6496,9 +6502,9 @@ fn playlist_replies_are_account_bound_cancelable_and_not_retried_every_frame() {
         cover_url: None,
     };
     let response = || {
-        vec![crate::web_audio::UserPlaylist {
+        vec![crate::vk::web_audio::UserPlaylist {
             release: Default::default(),
-            kind: crate::web_audio::CollectionKind::Playlist,
+            kind: crate::vk::web_audio::CollectionKind::Playlist,
             byline: String::new(),
             original: None,
             album: reference.clone(),
@@ -6597,7 +6603,7 @@ fn release_information_is_below_tracks_and_only_on_release_pages() {
     }
     app.details.insert(
         MusicPage::Album(album.clone()).detail_key().unwrap(),
-        Arc::new(DetailPage::Album(crate::web_audio::AlbumPage {
+        Arc::new(DetailPage::Album(crate::vk::web_audio::AlbumPage {
             kind: Default::default(),
             album: album.clone(),
             artists: vec![artist.clone()],
@@ -6606,7 +6612,7 @@ fn release_information_is_below_tracks_and_only_on_release_pages() {
             creator: None,
             tracks: tracks.clone(),
             total_tracks: None,
-            stats: crate::web_audio::AlbumStats {
+            stats: crate::vk::web_audio::AlbumStats {
                 plays: Some(861),
                 created_at: Some(1785426660),
                 updated_at: Some(1785426660),
@@ -6615,7 +6621,7 @@ fn release_information_is_below_tracks_and_only_on_release_pages() {
     );
     app.details.insert(
         MusicPage::Artist(artist.clone()).detail_key().unwrap(),
-        Arc::new(DetailPage::Artist(crate::web_audio::ArtistPage {
+        Arc::new(DetailPage::Artist(crate::vk::web_audio::ArtistPage {
             artist: artist.clone(),
             image_url: None,
             tracks: tracks.clone(),
@@ -6671,7 +6677,7 @@ fn an_artist_page_opens_its_tracks_from_my_music_from_a_you_liked_entry() {
     popular[0].title = "Popular one".into();
     app.details.insert(
         MusicPage::Artist(artist.clone()).detail_key().unwrap(),
-        Arc::new(DetailPage::Artist(crate::web_audio::ArtistPage {
+        Arc::new(DetailPage::Artist(crate::vk::web_audio::ArtistPage {
             artist: artist.clone(),
             image_url: None,
             tracks: popular,
@@ -6774,11 +6780,11 @@ fn an_artist_page_shows_all_popular_in_heading_and_expands_on_the_left() {
     }
     app.details.insert(
         MusicPage::Artist(artist.clone()).detail_key().unwrap(),
-        Arc::new(DetailPage::Artist(crate::web_audio::ArtistPage {
+        Arc::new(DetailPage::Artist(crate::vk::web_audio::ArtistPage {
             artist: artist.clone(),
             image_url: None,
             tracks: popular.clone(),
-            popular_source: crate::artist_catalog::PopularTracksSource {
+            popular_source: crate::vk::artist_catalog::PopularTracksSource {
                 total: Some(10),
                 ..Default::default()
             },
@@ -6966,7 +6972,7 @@ fn compact_track_gutter_is_fixed_and_scrollbar_has_its_own_space() {
                     if (rect.rect.width() - 8.0).abs() < 0.5
                         && rect.rect.height() >= 27.5
                         && rect.rect.left() > row.right()
-                        && rect.fill == crate::palette::current().scroll_handle =>
+                        && rect.fill == crate::ui::palette::current().scroll_handle =>
                 {
                     Some(rect.rect)
                 }
@@ -7162,7 +7168,7 @@ fn artist_network_errors_and_playlist_or_stale_replies_never_redirect_to_search(
 }
 
 fn artist_test_page(artist: ArtistRef, releases_pending: bool) -> DetailPage {
-    DetailPage::Artist(crate::web_audio::ArtistPage {
+    DetailPage::Artist(crate::vk::web_audio::ArtistPage {
         artist,
         image_url: None,
         tracks: Vec::new(),
@@ -7385,7 +7391,7 @@ fn valid_empty_release_and_playlist_pages_remain_open() {
         };
         app.navigate_music(&ctx, target.clone());
         let key = app.page.detail_key().unwrap();
-        let data = crate::web_audio::AlbumPage {
+        let data = crate::vk::web_audio::AlbumPage {
             kind: Default::default(),
             album,
             artists: Vec::new(),
@@ -7394,7 +7400,7 @@ fn valid_empty_release_and_playlist_pages_remain_open() {
             creator: None,
             tracks: Vec::new(),
             total_tracks: None,
-            stats: crate::web_audio::AlbumStats::default(),
+            stats: crate::vk::web_audio::AlbumStats::default(),
         };
         let (sender, receiver) = mpsc::sync_channel(1);
         sender
@@ -7558,7 +7564,7 @@ fn detail_history_keeps_queue_and_cancels_a_different_pending_page_even_when_tar
     app.filter = "saved search".into();
     app.details.insert(
         MusicPage::Album(album.clone()).detail_key().unwrap(),
-        Arc::new(DetailPage::Album(crate::web_audio::AlbumPage {
+        Arc::new(DetailPage::Album(crate::vk::web_audio::AlbumPage {
             kind: Default::default(),
             album: album.clone(),
             artists: vec![artist.clone()],
@@ -7857,7 +7863,7 @@ fn cancel_qr_discards_a_late_signed_in_session() {
     app.qr_pending = Some(receiver);
     app.qr_control = Some(qr_auth::Control::default());
     app.qr_open = true;
-    let tokens = crate::vk_tokens::TokenSession {
+    let tokens = crate::vk::vk_tokens::TokenSession {
         access_token: zeroize::Zeroizing::new("vk1.a.synthetic".into()),
         exchange_token: None,
     };
@@ -8278,7 +8284,7 @@ fn the_shuffle_row_has_as_much_room_below_as_above_on_every_list() {
     };
     app.details.insert(
         MusicPage::Playlist(reference.clone()).detail_key().unwrap(),
-        Arc::new(DetailPage::Playlist(crate::web_audio::AlbumPage {
+        Arc::new(DetailPage::Playlist(crate::vk::web_audio::AlbumPage {
             kind: Default::default(),
             album: reference.clone(),
             artists: Vec::new(),

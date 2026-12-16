@@ -1,7 +1,7 @@
 //! "Configure recommendations": loads VK's artist suggestions and searches,
 //! keeps the picks local and applies them as follows/unfollows on Save.
 use super::*;
-use crate::web_audio::{ArtistPicks, FollowedArtist};
+use crate::vk::web_audio::{ArtistPicks, FollowedArtist};
 
 /// Search waits for typing to pause this long.
 const SEARCH_DELAY: Duration = Duration::from_millis(350);
@@ -374,7 +374,7 @@ impl MusicApp {
             .error
             .as_ref()
             .map(|error| error.localized(self.language));
-        let view = crate::recommendations_ui::View {
+        let view = crate::ui::recommendations_ui::View {
             language: self.language,
             picks: if searching {
                 &state.results
@@ -394,24 +394,24 @@ impl MusicApp {
             error: error.as_deref(),
         };
         let mut query = self.recommendations.query.clone();
-        let output = crate::recommendations_ui::show(ctx, &mut self.covers, view, &mut query);
+        let output = crate::ui::recommendations_ui::show(ctx, &mut self.covers, view, &mut query);
         self.recommendations.query = query;
         match output {
-            crate::recommendations_ui::Output::None => {}
-            crate::recommendations_ui::Output::Close => {
+            crate::ui::recommendations_ui::Output::None => {}
+            crate::ui::recommendations_ui::Output::Close => {
                 if self.recommendations.save_request.is_none() {
                     self.recommendations.close();
                 }
             }
-            crate::recommendations_ui::Output::Toggle(id) => {
+            crate::ui::recommendations_ui::Output::Toggle(id) => {
                 if self.recommendations.initial.is_some()
                     && self.recommendations.save_request.is_none()
                 {
                     self.recommendations.toggle(&id);
                 }
             }
-            crate::recommendations_ui::Output::LoadMore => self.load_artist_picks(ctx),
-            crate::recommendations_ui::Output::Save => self.save_recommendation_settings(ctx),
+            crate::ui::recommendations_ui::Output::LoadMore => self.load_artist_picks(ctx),
+            crate::ui::recommendations_ui::Output::Save => self.save_recommendation_settings(ctx),
         }
     }
 }
@@ -419,7 +419,7 @@ impl MusicApp {
 #[cfg(test)]
 mod tests {
     use super::State;
-    use crate::{model::ArtistRef, web_audio::FollowedArtist};
+    use crate::{model::ArtistRef, vk::web_audio::FollowedArtist};
 
     fn artist(id: &str) -> FollowedArtist {
         FollowedArtist {

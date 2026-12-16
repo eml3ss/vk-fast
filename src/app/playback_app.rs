@@ -36,7 +36,7 @@ impl MusicApp {
         saved: Option<playback_resume::Snapshot>,
     ) {
         let Some(saved) = saved else { return };
-        let local = crate::local_music::is_local_key(saved.track.key());
+        let local = crate::audio::local_music::is_local_key(saved.track.key());
         if self.demo
             || self
                 .session
@@ -65,7 +65,7 @@ impl MusicApp {
         self.restore_right_panel_state(right_panel);
         // Credentials and stream URLs are always resolved afresh after Play;
         // a local file's link is its path.
-        if !crate::local_music::is_local_key(saved.track.key()) {
+        if !crate::audio::local_music::is_local_key(saved.track.key()) {
             saved.track.url = None;
         }
         if let Some(album) = &mut saved.track.album {
@@ -122,7 +122,7 @@ impl MusicApp {
             || self.advance_on_load
     }
 
-    pub(super) fn playback_snapshot(&self) -> crate::playback::Snapshot {
+    pub(super) fn playback_snapshot(&self) -> crate::audio::playback::Snapshot {
         let mut snapshot = self.player.snapshot();
         if let Some(position) = self.resume_position.filter(|_| self.playing.is_some()) {
             snapshot.position = position;
@@ -162,7 +162,7 @@ impl MusicApp {
         }
         let owner = self.session.as_ref()?.profile.id;
         let track = self.playing.clone()?;
-        let local = crate::local_music::is_local_key(track.key());
+        let local = crate::audio::local_music::is_local_key(track.key());
         if owner <= 0 || (!local && (track.id <= 0 || track.owner_id == 0)) {
             return None;
         }
@@ -241,7 +241,7 @@ impl MusicApp {
         // A local file plays without VK.
         let account_id = match &self.session {
             Some(session) => session.profile.id,
-            None if crate::local_music::is_local_key(key) => 0,
+            None if crate::audio::local_music::is_local_key(key) => 0,
             None => return,
         };
         let Some(track) = self.known_track(key) else {
@@ -360,7 +360,7 @@ impl MusicApp {
             .spawn(move || {
                 let result = (|| {
                     // A file on this computer plays as it is: no cache, no VK.
-                    if crate::local_music::is_local(&track) {
+                    if crate::audio::local_music::is_local(&track) {
                         crate::diagnostics::event("playback", "resolve: local_file");
                         return match track.url.clone() {
                             Some(url) => Ok(ResolvedTrack {
@@ -377,7 +377,7 @@ impl MusicApp {
                             .ok()
                             .flatten()
                             .is_some_and(|frames| {
-                                crate::playback::completed_duration_plausible(
+                                crate::audio::playback::completed_duration_plausible(
                                     frames,
                                     cache_key.duration,
                                 ) && cache.contains_range(&cache_key, 0, frames).unwrap_or(false)
@@ -618,15 +618,15 @@ impl MusicApp {
                 }
                 keybinds::Command::Page(direction) => {
                     self.page_key = Some((direction, ctx.input(|input| input.time)));
-                    self.key_scroll(ctx, crate::autoscroll::KeyScroll::Page(direction));
+                    self.key_scroll(ctx, crate::ui::autoscroll::KeyScroll::Page(direction));
                 }
                 keybinds::Command::Top => {
                     self.scrolling.stop();
-                    self.key_scroll(ctx, crate::autoscroll::KeyScroll::Top);
+                    self.key_scroll(ctx, crate::ui::autoscroll::KeyScroll::Top);
                 }
                 keybinds::Command::Bottom => {
                     self.scrolling.stop();
-                    self.key_scroll(ctx, crate::autoscroll::KeyScroll::Bottom);
+                    self.key_scroll(ctx, crate::ui::autoscroll::KeyScroll::Bottom);
                 }
                 _ => {}
             }
@@ -655,14 +655,14 @@ impl MusicApp {
         }
         if now - since >= DELAY {
             let points = direction * SPEED * dt.min(0.05);
-            self.key_scroll(ctx, crate::autoscroll::KeyScroll::Glide(points));
+            self.key_scroll(ctx, crate::ui::autoscroll::KeyScroll::Glide(points));
         }
         ctx.request_repaint();
     }
 
     /// Page Up/Down, Home and End scroll the list under the pointer, or the
     /// page when the pointer is elsewhere.
-    fn key_scroll(&self, ctx: &egui::Context, scroll: crate::autoscroll::KeyScroll) {
+    fn key_scroll(&self, ctx: &egui::Context, scroll: crate::ui::autoscroll::KeyScroll) {
         let window = ctx.content_rect();
         let anchor = ctx
             .input(|input| input.pointer.hover_pos())
@@ -673,7 +673,7 @@ impl MusicApp {
                     .then(|| self.page_rect.center())
             });
         if let Some(anchor) = anchor {
-            crate::autoscroll::request_key_scroll(ctx, anchor, scroll);
+            crate::ui::autoscroll::request_key_scroll(ctx, anchor, scroll);
         }
     }
 
@@ -1155,7 +1155,8 @@ impl MusicApp {
                             let key = resolved.track.key();
                             self.schedule_broadcast(
                                 ctx,
-                                Some(key).filter(|key| !crate::local_music::is_local_key(*key)),
+                                Some(key)
+                                    .filter(|key| !crate::audio::local_music::is_local_key(*key)),
                             );
                         }
                         self.playing_offline = resolved.url.is_none();

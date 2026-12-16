@@ -1,6 +1,6 @@
 //! The native window may be hidden only while a working tray can restore it.
 use super::*;
-use crate::system_tray::{Command, SystemTray};
+use crate::platform::system_tray::{Command, SystemTray};
 
 #[derive(Default)]
 pub(super) struct State {
@@ -63,7 +63,7 @@ impl MusicApp {
         let token = self
             .instance_activation
             .as_ref()
-            .and_then(crate::single_instance::Activation::take_token);
+            .and_then(crate::platform::single_instance::Activation::take_token);
         #[cfg(target_os = "linux")]
         let give_token = |token: Option<String>| {
             if let Some(token) = token {
@@ -85,7 +85,7 @@ impl MusicApp {
             && !self.tray.hidden
             && !self.tray.quitting
             && !ctx.input(|input| input.focused)
-            && let Some(compositor) = crate::window_focus::compositor()
+            && let Some(compositor) = crate::platform::window_focus::compositor()
         {
             // niri, Hyprland and sway focus the existing window in place;
             // re-creating it below would make the tiling layout place it again.
@@ -93,7 +93,7 @@ impl MusicApp {
             let _ = thread::Builder::new()
                 .name("vk-window-focus".into())
                 .spawn(move || {
-                    if !crate::window_focus::focus(compositor, pid) {
+                    if !crate::platform::window_focus::focus(compositor, pid) {
                         crate::diagnostics::event("window", "compositor_focus: failed");
                     }
                 });
@@ -135,15 +135,13 @@ impl MusicApp {
                 crate::diagnostics::event("tray", "click: hide_native_window");
             }
             Command::Show | Command::ToggleWindow => self.show_application(ctx),
-            Command::TogglePlayback => {
-                self.handle_system_media_command(ctx, crate::system_media::Command::Toggle)
-            }
+            Command::TogglePlayback => self
+                .handle_system_media_command(ctx, crate::platform::system_media::Command::Toggle),
             Command::Next => {
-                self.handle_system_media_command(ctx, crate::system_media::Command::Next)
+                self.handle_system_media_command(ctx, crate::platform::system_media::Command::Next)
             }
-            Command::Previous => {
-                self.handle_system_media_command(ctx, crate::system_media::Command::Previous)
-            }
+            Command::Previous => self
+                .handle_system_media_command(ctx, crate::platform::system_media::Command::Previous),
             Command::Quit => self.request_quit(ctx),
             Command::Unavailable => {
                 self.tray.failed = true;

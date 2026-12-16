@@ -89,7 +89,7 @@ impl State {
     }
 
     /// Names saved by an earlier run; fresher ones learned meanwhile win.
-    pub(super) fn restore(&mut self, saved: crate::screen_cache::AlbumNames) {
+    pub(super) fn restore(&mut self, saved: crate::storage::screen_cache::AlbumNames) {
         for (owner, id, title) in saved {
             self.names.entry((owner, id)).or_insert(title);
         }
@@ -212,7 +212,7 @@ impl MusicApp {
         if let Ok(worker) = thread::Builder::new()
             .name("vk-album-titles".into())
             .spawn(move || {
-                let names = crate::vk_pace::background(|| {
+                let names = crate::vk::vk_pace::background(|| {
                     client.tracks_metadata(owner, &keys, &worker_cancel)
                 });
                 let _ = sender.send(names);
@@ -279,10 +279,10 @@ impl MusicApp {
         let Some(owner) = self.session.as_ref().map(|session| session.profile.id) else {
             return;
         };
-        let names: crate::screen_cache::AlbumNames = state
+        let names: crate::storage::screen_cache::AlbumNames = state
             .names
             .iter()
-            .take(crate::screen_cache::MAX_ALBUM_NAMES)
+            .take(crate::storage::screen_cache::MAX_ALBUM_NAMES)
             .map(|((album_owner, id), title)| (*album_owner, *id, title.clone()))
             .collect();
         self.album_titles.unsaved = false;
@@ -290,7 +290,7 @@ impl MusicApp {
         if let Ok(worker) = thread::Builder::new()
             .name("vk-screen-cache-save".into())
             .spawn(move || {
-                let _ = crate::screen_cache::save_album_names(owner, &names);
+                let _ = crate::storage::screen_cache::save_album_names(owner, &names);
             })
         {
             self.workers.push(worker);
@@ -350,7 +350,7 @@ impl MusicApp {
             .name("vk-album-names".into())
             .spawn(move || {
                 let mut titles = Vec::with_capacity(albums.len());
-                crate::vk_pace::background(|| {
+                crate::vk::vk_pace::background(|| {
                     for album in &albums {
                         if worker_cancel.load(Ordering::Acquire) {
                             break;
@@ -503,7 +503,7 @@ impl MusicApp {
     /// stands in only when VK gives no title or cannot be asked.
     pub(super) fn player_album(&self, track: &Track) -> Option<String> {
         // A local file's album is its tag.
-        if crate::local_music::is_local(track) {
+        if crate::audio::local_music::is_local(track) {
             return self.local_album(track).map(str::to_owned);
         }
         let album = track.album.as_ref()?;
@@ -683,7 +683,7 @@ mod tests {
             .collect();
         app.details.insert(
             app.page.detail_key().unwrap(),
-            Arc::new(DetailPage::Playlist(crate::web_audio::AlbumPage {
+            Arc::new(DetailPage::Playlist(crate::vk::web_audio::AlbumPage {
                 kind: Default::default(),
                 album,
                 artists: Vec::new(),
@@ -692,7 +692,7 @@ mod tests {
                 creator: None,
                 tracks: tracks.clone(),
                 total_tracks: Some(150),
-                stats: crate::web_audio::AlbumStats::default(),
+                stats: crate::vk::web_audio::AlbumStats::default(),
             })),
         );
         app.fill_own_playlist_albums();

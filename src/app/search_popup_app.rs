@@ -9,7 +9,6 @@
 use super::*;
 
 #[cfg(test)]
-#[path = "search_popup_app_tests.rs"]
 mod tests;
 
 /// Suggestions shown in the popup, which Up and Down step through.
@@ -63,7 +62,7 @@ impl MusicApp {
             .map(String::from)
             .to_vec();
         self.search.hints_for = query.into();
-        self.search.results = Some(Arc::new(crate::web_audio::SearchResults {
+        self.search.results = Some(Arc::new(crate::vk::web_audio::SearchResults {
             album_kinds: Default::default(),
             tracks: self
                 .library
@@ -113,7 +112,7 @@ impl MusicApp {
     fn search_popup_results(
         &self,
         query: &str,
-    ) -> Option<(Arc<crate::web_audio::SearchResults>, bool)> {
+    ) -> Option<(Arc<crate::vk::web_audio::SearchResults>, bool)> {
         if self.search.results_query == query
             && let Some(results) = &self.search.results
         {
@@ -367,7 +366,7 @@ impl MusicApp {
     fn search_popup_results_list(
         &mut self,
         ui: &mut egui::Ui,
-        results: &crate::web_audio::SearchResults,
+        results: &crate::vk::web_audio::SearchResults,
         complete: bool,
     ) -> Option<Click> {
         let language = self.language;
@@ -481,7 +480,7 @@ impl MusicApp {
         let unavailable = self.unplayable(track);
         // Pause while the track is on its way too (its link being found,
         // loading), as everywhere else: no Play in between.
-        let play_state = crate::cover_play::PlayState::new(false, playing, self.shows_pause());
+        let play_state = crate::ui::cover_play::PlayState::new(false, playing, self.shows_pause());
         let over = ui.rect_contains_pointer(rect);
         if response.hovered() {
             ui.painter().rect_filled(rect, 8.0, theme::selected());
@@ -495,13 +494,18 @@ impl MusicApp {
                 .max_rect(cover)
                 .id_salt(("search-popup-cover", track.key())),
             |ui| {
-                let url = crate::cover_lookup::cover(track);
+                let url = crate::covers::cover_lookup::cover(track);
                 let cover = self.covers.show(ui, url.as_deref(), COVER);
-                crate::queue_flight::note_cover(ui.ctx(), track.key(), cover.rect, url.as_deref());
+                crate::ui::queue_flight::note_cover(
+                    ui.ctx(),
+                    track.key(),
+                    cover.rect,
+                    url.as_deref(),
+                );
                 // Play or pause on the cover, as in the queue and on Home:
                 // the cover dimmed under the sign while the row is hovered,
                 // and always on the current track.
-                crate::home_ui::track_cover_state(
+                crate::ui::home_ui::track_cover_state(
                     ui.painter(),
                     ui.id().with("play-pause"),
                     cover.rect,

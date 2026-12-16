@@ -1,14 +1,12 @@
 //! Sidebar playlist actions. Network jobs keep their account and target identity.
 #[cfg(test)]
-#[path = "playlist_mix_notice_tests.rs"]
 mod mix_notice_tests;
 #[cfg(test)]
-#[path = "playlist_actions_tests.rs"]
 mod tests;
 
 use super::*;
-use crate::web_audio::{PlaylistCoverChange, PlaylistEditDetails, PlaylistEditUpdate};
-use crate::{playlist_cover, playlist_edit_ui, playlist_pins};
+use crate::vk::web_audio::{PlaylistCoverChange, PlaylistEditDetails, PlaylistEditUpdate};
+use crate::{covers::playlist_cover, storage::playlist_pins, ui::playlist_edit_ui};
 
 type Key = (i64, i64);
 
@@ -31,10 +29,10 @@ pub(super) struct State {
 
 struct FollowRequest {
     owner: i64,
-    kind: crate::web_audio::CollectionKind,
+    kind: crate::vk::web_audio::CollectionKind,
     byline: String,
     canceled: Arc<AtomicBool>,
-    receiver: Receiver<Result<crate::web_audio::PlaylistFollowChange, WebAudioError>>,
+    receiver: Receiver<Result<crate::vk::web_audio::PlaylistFollowChange, WebAudioError>>,
 }
 impl Drop for FollowRequest {
     fn drop(&mut self) {
@@ -198,9 +196,9 @@ impl MusicApp {
 
     pub(super) fn toggle_playlist_follow(&mut self, ctx: &egui::Context, target: AlbumRef) {
         let kind = if matches!(self.page, MusicPage::Album(_) | MusicPage::TrackAlbum(_, _)) {
-            crate::web_audio::CollectionKind::Album
+            crate::vk::web_audio::CollectionKind::Album
         } else {
-            crate::web_audio::CollectionKind::Playlist
+            crate::vk::web_audio::CollectionKind::Playlist
         };
         let byline = self
             .page
@@ -229,7 +227,7 @@ impl MusicApp {
         &mut self,
         ctx: &egui::Context,
         target: AlbumRef,
-        kind: crate::web_audio::CollectionKind,
+        kind: crate::vk::web_audio::CollectionKind,
         byline: String,
     ) {
         let Some(view) = self.playlist_follow_view(&target).filter(|view| !view.busy) else {
@@ -374,7 +372,7 @@ impl MusicApp {
     fn sidebar_collection_page(&self, reference: AlbumRef) -> MusicPage {
         if self.playlist_items.iter().any(|item| {
             key(&item.reference) == key(&reference)
-                && item.kind == crate::web_audio::CollectionKind::Album
+                && item.kind == crate::vk::web_audio::CollectionKind::Album
         }) {
             MusicPage::Album(reference)
         } else {
@@ -596,8 +594,8 @@ impl MusicApp {
     ) {
         match action {
             playlist_ui::Action::AddCarriedTrack(reference) => {
-                if let Some(carried) = crate::track_drag::carried(ctx) {
-                    crate::track_drag::clear(ctx);
+                if let Some(carried) = crate::ui::track_drag::carried(ctx) {
+                    crate::ui::track_drag::clear(ctx);
                     self.handle_track_menu_action(
                         ctx,
                         &carried.track,
@@ -899,10 +897,11 @@ impl MusicApp {
         }
         if job == Job::Save
             && (form.name.trim().is_empty()
-                || form.name.trim().chars().count() > crate::web_audio::PLAYLIST_TITLE_MAX_CHARS
+                || form.name.trim().chars().count()
+                    > crate::vk::web_audio::PLAYLIST_TITLE_MAX_CHARS
                 || form.name.chars().any(char::is_control)
                 || form.description.chars().count()
-                    > crate::web_audio::PLAYLIST_DESCRIPTION_MAX_CHARS)
+                    > crate::vk::web_audio::PLAYLIST_DESCRIPTION_MAX_CHARS)
         {
             return;
         }

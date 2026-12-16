@@ -920,9 +920,9 @@ impl MusicApp {
             .qr_error
             .as_ref()
             .map(|error| error.message(self.language));
-        let output = crate::qr_login_ui::show(
+        let output = crate::ui::qr_login_ui::show(
             ctx,
-            crate::qr_login_ui::View {
+            crate::ui::qr_login_ui::View {
                 language: self.language,
                 texture: self.qr_texture.as_ref(),
                 stage: self.qr_stage,
@@ -936,20 +936,20 @@ impl MusicApp {
             },
         );
         match output.action {
-            Some(crate::qr_login_ui::Action::Cancel) => {
+            Some(crate::ui::qr_login_ui::Action::Cancel) => {
                 self.cancel_qr();
                 if self.session.is_none() && !self.demo && self.pending.is_none() {
                     self.restore_session(ctx);
                 }
             }
-            Some(crate::qr_login_ui::Action::Refresh) => self.connect_qr(ctx),
-            Some(crate::qr_login_ui::Action::Submit) => {
+            Some(crate::ui::qr_login_ui::Action::Refresh) => self.connect_qr(ctx),
+            Some(crate::ui::qr_login_ui::Action::Submit) => {
                 if let Some(control) = &self.qr_control {
                     self.qr_error = None;
                     control.submit_code(std::mem::take(&mut self.qr_code_input));
                 }
             }
-            Some(crate::qr_login_ui::Action::UsePassword) => self.open_password_login(),
+            Some(crate::ui::qr_login_ui::Action::UsePassword) => self.open_password_login(),
             None => {}
         }
         Some(output.layout)
@@ -980,9 +980,9 @@ impl MusicApp {
                 None => format!("{base}."),
             }
         });
-        let action = crate::password_login_ui::show(
+        let action = crate::ui::password_login_ui::show(
             ctx,
-            crate::password_login_ui::View {
+            crate::ui::password_login_ui::View {
                 language: self.language,
                 login: &mut self.password_login.login,
                 password: &mut self.password_login.password,
@@ -998,29 +998,29 @@ impl MusicApp {
             },
         );
         match action {
-            Some(crate::password_login_ui::Action::Cancel) => {
+            Some(crate::ui::password_login_ui::Action::Cancel) => {
                 self.cancel_password_login();
                 if self.session.is_none() && !self.demo && self.pending.is_none() {
                     self.restore_session(ctx);
                 }
             }
-            Some(crate::password_login_ui::Action::SubmitCredentials) => {
+            Some(crate::ui::password_login_ui::Action::SubmitCredentials) => {
                 self.submit_password_login(ctx);
             }
-            Some(crate::password_login_ui::Action::SubmitCode) => {
+            Some(crate::ui::password_login_ui::Action::SubmitCode) => {
                 if let Some(control) = &self.password_login.control {
                     self.password_login.error = None;
                     self.password_login.sms_notice = None;
                     control.submit_code(std::mem::take(&mut self.password_login.code));
                 }
             }
-            Some(crate::password_login_ui::Action::RequestSms) => {
+            Some(crate::ui::password_login_ui::Action::RequestSms) => {
                 if let Some(control) = &self.password_login.control {
                     self.password_login.error = None;
                     control.request_sms();
                 }
             }
-            Some(crate::password_login_ui::Action::UseQr) => {
+            Some(crate::ui::password_login_ui::Action::UseQr) => {
                 self.connect_qr(ctx);
             }
             None => {}

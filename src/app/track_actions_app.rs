@@ -322,7 +322,7 @@ impl MusicApp {
         let Some(url) = self
             .playing
             .as_ref()
-            .and_then(crate::lyrics_ui::fullscreen_cover)
+            .and_then(crate::ui::lyrics_ui::fullscreen_cover)
         else {
             return;
         };
@@ -363,7 +363,7 @@ impl MusicApp {
 
     pub(super) fn track_is_liked(&self, track: &Track) -> bool {
         // A local file is saved on this computer, not in VK.
-        if crate::local_music::is_local(track) {
+        if crate::audio::local_music::is_local(track) {
             return self.local_liked(track.key());
         }
         let Some(session) = &self.session else {
@@ -404,7 +404,7 @@ impl MusicApp {
                 },
             ),
             !self.demo
-                && (crate::local_music::is_local(track)
+                && (crate::audio::local_music::is_local(track)
                     || (self.vk_connected()
                         && self.like_request.is_none()
                         && self.playlist_add_request.is_none())),
@@ -467,7 +467,7 @@ impl MusicApp {
         if self.demo
             || self.dislike_request.is_some()
             || !self.vk_connected()
-            || crate::local_music::is_local(track)
+            || crate::audio::local_music::is_local(track)
         {
             return;
         }
@@ -551,7 +551,7 @@ impl MusicApp {
         if !self.track_is_liked(&source) {
             self.like_asked = Some((source.key(), Instant::now()));
         }
-        if crate::local_music::is_local(&source) {
+        if crate::audio::local_music::is_local(&source) {
             self.toggle_local_like(ctx, &source);
             return;
         }
@@ -998,7 +998,7 @@ impl MusicApp {
             .into_iter()
             // Local tracks are not VK's to describe.
             .filter(|key| {
-                !crate::local_music::is_local_key(*key)
+                !crate::audio::local_music::is_local_key(*key)
                     && !self.metadata_attempted.contains(key)
                     && unique.insert(*key)
             })
@@ -1018,7 +1018,7 @@ impl MusicApp {
             .spawn(move || {
                 let fetch = || client.tracks_metadata(owner, &keys, &worker_cancel);
                 let result = if background {
-                    crate::vk_pace::background(fetch)
+                    crate::vk::vk_pace::background(fetch)
                 } else {
                     fetch()
                 };

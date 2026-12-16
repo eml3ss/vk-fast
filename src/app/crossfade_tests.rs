@@ -71,7 +71,7 @@ fn no_crossfade_before_its_seconds_when_off_on_repeat_one_or_for_short_tracks() 
     assert!(app.playback_pending.is_none());
     // Repeat one plays the same track again from its end, as before.
     let mut app = playing_at(&ctx, 197.0);
-    while app.play_order.repeat() != crate::play_order::RepeatMode::One {
+    while app.play_order.repeat() != crate::audio::play_order::RepeatMode::One {
         app.play_order.cycle_repeat();
     }
     app.poll_playback(&ctx);

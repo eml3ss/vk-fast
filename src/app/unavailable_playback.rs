@@ -2,7 +2,6 @@
 use super::*;
 
 #[cfg(test)]
-#[path = "unavailable_playback_tests.rs"]
 mod tests;
 
 type Key = (i64, i64);

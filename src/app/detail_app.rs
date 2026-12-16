@@ -53,8 +53,8 @@ impl MusicApp {
                     MusicPage::Playlist(playlist) => client
                         .collection_page(owner, &playlist, &worker_cancel)
                         .map(|(page, kind)| match kind {
-                            crate::web_audio::CollectionKind::Album => DetailPage::Album(page),
-                            crate::web_audio::CollectionKind::Playlist => {
+                            crate::vk::web_audio::CollectionKind::Album => DetailPage::Album(page),
+                            crate::vk::web_audio::CollectionKind::Playlist => {
                                 DetailPage::Playlist(page)
                             }
                         }),
@@ -593,7 +593,7 @@ impl MusicApp {
                     let subtitle = year.map_or_else(String::new, |year| year.to_string());
                     let kind = match data {
                         Some(DetailPage::Album(page))
-                            if page.kind != crate::artist_releases::Kind::Unknown =>
+                            if page.kind != crate::vk::artist_releases::Kind::Unknown =>
                         {
                             page.kind
                         }
@@ -844,7 +844,7 @@ impl MusicApp {
                 {
                     self.play_catalog_mix(
                         &ctx,
-                        crate::web_audio::CatalogMix::Artist {
+                        crate::vk::web_audio::CatalogMix::Artist {
                             entity_id: artist.id.clone(),
                         },
                     );
@@ -941,7 +941,7 @@ impl MusicApp {
             Icon::HeartFilled,
             theme::accent(),
         );
-        let subtitle = crate::release_info::counted(
+        let subtitle = crate::vk::release_info::counted(
             tracks.len() as u64,
             language,
             ["трек", "трека", "треков"],
@@ -977,7 +977,11 @@ impl MusicApp {
             .clicked()
     }
 
-    fn owner_content(&mut self, ui: &mut egui::Ui, creator: &crate::web_audio::PlaylistCreator) {
+    fn owner_content(
+        &mut self,
+        ui: &mut egui::Ui,
+        creator: &crate::vk::web_audio::PlaylistCreator,
+    ) {
         let stored = self
             .page
             .detail_key()
@@ -991,7 +995,7 @@ impl MusicApp {
         let language = self.language;
         let loading = self.detail_request.is_some();
         let tab_id = egui::Id::new(("owner-tab", creator.owner_id));
-        let mut tab: crate::owner_ui::Tab =
+        let mut tab: crate::ui::owner_ui::Tab =
             ui.data(|data| data.get_temp(tab_id)).unwrap_or_default();
         let mut action = None;
         let mut track_action = None;
@@ -1002,7 +1006,7 @@ impl MusicApp {
                 .id_salt(("playlist-owner", creator.owner_id))
                 .auto_shrink([false, false]),
             |ui| {
-                action = crate::owner_ui::show(
+                action = crate::ui::owner_ui::show(
                     ui,
                     &mut self.covers,
                     language,
@@ -1012,13 +1016,13 @@ impl MusicApp {
                     playback,
                     &mut tab,
                 );
-                if tab == crate::owner_ui::Tab::Playlists {
+                if tab == crate::ui::owner_ui::Tab::Playlists {
                     return;
                 }
                 let Some(page) = page.filter(|page| page.closed.is_none()) else {
                     return;
                 };
-                ui.add_space(if tab == crate::owner_ui::Tab::All {
+                ui.add_space(if tab == crate::ui::owner_ui::Tab::All {
                     24.0
                 } else {
                     16.0
@@ -1100,16 +1104,16 @@ impl MusicApp {
             self.handle_track_action(&ctx, track_action);
         }
         match action {
-            Some(crate::owner_ui::Action::OpenPlaylist(playlist)) => {
+            Some(crate::ui::owner_ui::Action::OpenPlaylist(playlist)) => {
                 self.navigate_music(&ctx, MusicPage::Playlist(playlist))
             }
-            Some(crate::owner_ui::Action::PlayPlaylist(playlist)) => {
+            Some(crate::ui::owner_ui::Action::PlayPlaylist(playlist)) => {
                 self.play_cover(&ctx, playlist.clone(), MusicPage::Playlist(playlist));
             }
-            Some(crate::owner_ui::Action::More) if self.detail_error.is_none() => {
+            Some(crate::ui::owner_ui::Action::More) if self.detail_error.is_none() => {
                 self.load_more_owner(&ctx)
             }
-            Some(crate::owner_ui::Action::Retry) => {
+            Some(crate::ui::owner_ui::Action::Retry) => {
                 if page.is_some_and(|page| {
                     page.retry_offset
                         .is_some_and(|offset| offset > 0 && page.next_offset == Some(offset))
@@ -1119,7 +1123,7 @@ impl MusicApp {
                     self.ensure_detail(&ctx, true);
                 }
             }
-            Some(crate::owner_ui::Action::More) | None => {}
+            Some(crate::ui::owner_ui::Action::More) | None => {}
         }
     }
 

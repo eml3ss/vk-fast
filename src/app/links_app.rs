@@ -16,19 +16,21 @@ impl MusicApp {
             .spawn(move || {
                 let result = enable.map(|enable| {
                     if enable {
-                        crate::link_router::enable()
+                        crate::platform::link_router::enable()
                     } else {
-                        crate::link_router::disable()
+                        crate::platform::link_router::disable()
                     }
                 });
-                let _ = sender.send((result, crate::link_router::status()));
+                let _ = sender.send((result, crate::platform::link_router::status()));
                 ctx.request_repaint();
             }) {
             Ok(worker) => {
                 self.workers.push(worker);
                 self.link_handler_pending = Some(receiver);
             }
-            Err(_) => self.link_handler_error = Some(crate::link_router::RouterError::System),
+            Err(_) => {
+                self.link_handler_error = Some(crate::platform::link_router::RouterError::System)
+            }
         }
     }
 
@@ -47,7 +49,7 @@ impl MusicApp {
             Err(mpsc::TryRecvError::Empty) => {}
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.link_handler_pending = None;
-                self.link_handler_error = Some(crate::link_router::RouterError::System);
+                self.link_handler_error = Some(crate::platform::link_router::RouterError::System);
             }
         }
     }
@@ -57,7 +59,7 @@ impl MusicApp {
     pub(super) fn poll_links(&mut self, ctx: &egui::Context) {
         if let Some(activation) = &self.instance_activation {
             for link in activation.take_links() {
-                if let Some(target) = crate::link_router::parse(&link) {
+                if let Some(target) = crate::platform::link_router::parse(&link) {
                     self.pending_link = Some(target);
                 }
             }
@@ -73,7 +75,7 @@ impl MusicApp {
         let Some(target) = self.pending_link.take() else {
             return;
         };
-        if let crate::link_router::Target::Track(track) = target {
+        if let crate::platform::link_router::Target::Track(track) = target {
             self.play_linked_track(ctx, track);
             return;
         }
@@ -84,7 +86,11 @@ impl MusicApp {
     }
 
     /// A track link plays the track itself, as its own one-track queue.
-    fn play_linked_track(&mut self, ctx: &egui::Context, link: crate::link_router::TrackLink) {
+    fn play_linked_track(
+        &mut self,
+        ctx: &egui::Context,
+        link: crate::platform::link_router::TrackLink,
+    ) {
         if let Some(request) = self.link_track.take() {
             request.canceled.store(true, Ordering::Release);
         }
@@ -140,7 +146,7 @@ impl MusicApp {
     }
 
     pub(super) fn link_handler_settings(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        use crate::link_router::RouterError;
+        use crate::platform::link_router::RouterError;
         let language = self.language;
         let t = |ru, en| language.text(ru, en);
         let busy = self.link_handler_pending.is_some();

@@ -4,7 +4,7 @@ use crate::{
         MusicApp, SettingsSection,
         tests::{account_ui_app, account_ui_click, account_ui_frame, account_ui_text_rect},
     },
-    updater::tests::release,
+    platform::updater::tests::release,
 };
 
 fn ready_check(

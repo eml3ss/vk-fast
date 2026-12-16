@@ -6,10 +6,9 @@
 use super::*;
 
 #[cfg(test)]
-#[path = "mix_prepare_tests.rs"]
 mod tests;
 
-type MixReceiver = Receiver<Result<crate::web_audio::MixPage, WebAudioError>>;
+type MixReceiver = Receiver<Result<crate::vk::web_audio::MixPage, WebAudioError>>;
 
 pub(super) struct PreparedMix {
     owner: i64,

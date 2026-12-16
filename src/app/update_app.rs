@@ -11,10 +11,10 @@ use std::{
 
 use crate::{
     i18n::Language,
-    icons::{self, Icon},
-    repaint_target::RepaintTarget,
-    theme,
-    updater::{self, Error, Release, StagedUpdate},
+    platform::updater::{self, Error, Release, StagedUpdate},
+    ui::icons::{self, Icon},
+    ui::repaint_target::RepaintTarget,
+    ui::theme,
 };
 use eframe::egui::{self, Align, Color32, Layout, RichText, Sense};
 
@@ -359,7 +359,7 @@ impl State {
             self.save_failed = if cfg!(test) {
                 false
             } else {
-                crate::preferences::save_auto_updates(self.automatic).is_err()
+                crate::storage::preferences::save_auto_updates(self.automatic).is_err()
             };
             self.next_check = self
                 .automatic
@@ -414,7 +414,7 @@ impl State {
                 .width(200.0)
                 .selected_text(name(self.every_hours))
                 .show_ui(ui, |ui| {
-                    for hours in crate::preferences::UPDATE_CHECK_CHOICES {
+                    for hours in crate::storage::preferences::UPDATE_CHECK_CHOICES {
                         ui.selectable_value(&mut self.every_hours, hours, name(hours));
                     }
                 });
@@ -427,7 +427,7 @@ impl State {
             self.save_failed = if cfg!(test) {
                 false
             } else {
-                crate::preferences::save_update_check_hours(self.every_hours).is_err()
+                crate::storage::preferences::save_update_check_hours(self.every_hours).is_err()
             };
             if self.next_check.is_some() {
                 let now = Instant::now();
@@ -481,7 +481,7 @@ impl State {
             self.save_failed = if cfg!(test) {
                 false
             } else {
-                crate::preferences::save_update_channel(self.channel).is_err()
+                crate::storage::preferences::save_update_channel(self.channel).is_err()
             };
             self.release = None;
             self.phase = Phase::Idle;
@@ -669,5 +669,4 @@ impl State {
 }
 
 #[cfg(test)]
-#[path = "update_app/tests.rs"]
 mod tests;

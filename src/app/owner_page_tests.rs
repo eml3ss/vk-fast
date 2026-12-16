@@ -1,5 +1,5 @@
 use super::*;
-use crate::web_audio::{AlbumPage, AlbumStats, OwnerPage, PlaylistCreator, UserPlaylist};
+use crate::vk::web_audio::{AlbumPage, AlbumStats, OwnerPage, PlaylistCreator, UserPlaylist};
 
 fn creator(id: i64) -> PlaylistCreator {
     PlaylistCreator {
@@ -21,7 +21,7 @@ fn page(id: i64, offset: usize, items: &[i64]) -> OwnerPage {
             .iter()
             .map(|item| UserPlaylist {
                 release: Default::default(),
-                kind: crate::web_audio::CollectionKind::Playlist,
+                kind: crate::vk::web_audio::CollectionKind::Playlist,
                 byline: String::new(),
                 original: None,
                 album: AlbumRef {

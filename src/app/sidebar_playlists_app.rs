@@ -149,7 +149,7 @@ impl MusicApp {
         };
         let title = form.name.trim().to_owned();
         if title.is_empty()
-            || title.chars().count() > crate::web_audio::PLAYLIST_TITLE_MAX_CHARS
+            || title.chars().count() > crate::vk::web_audio::PLAYLIST_TITLE_MAX_CHARS
             || title.chars().any(char::is_control)
         {
             return;
@@ -287,13 +287,13 @@ impl MusicApp {
             ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::click());
         let group = pill
             .map(egui::Id::new)
-            .filter(|group| crate::nav_pill::active(ui.ctx(), *group));
+            .filter(|group| crate::ui::nav_pill::active(ui.ctx(), *group));
         let covered = match group {
             Some(group) => {
                 if selected {
-                    crate::nav_pill::select(ui, group, response.id, rect, 9.0);
+                    crate::ui::nav_pill::select(ui, group, response.id, rect, 9.0);
                 }
-                crate::nav_pill::coverage(ui.ctx(), group, rect, selected)
+                crate::ui::nav_pill::coverage(ui.ctx(), group, rect, selected)
             }
             None => f32::from(u8::from(selected)),
         };
@@ -303,7 +303,7 @@ impl MusicApp {
             }
             // Under the pill, which passes over it.
             Some(group) if !selected && response.hovered() => {
-                crate::nav_pill::hover(ui, group, rect, 9.0, theme::panel_hover());
+                crate::ui::nav_pill::hover(ui, group, rect, 9.0, theme::panel_hover());
             }
             None if response.hovered() => {
                 ui.painter().rect_filled(rect, 9.0, theme::panel_hover());
@@ -317,7 +317,7 @@ impl MusicApp {
                 egui::vec2(19.0, 19.0),
             ),
             icon,
-            crate::nav_pill::blend(theme::muted(), theme::on_active(theme::accent()), covered),
+            crate::ui::nav_pill::blend(theme::muted(), theme::on_active(theme::accent()), covered),
         );
         let text = ui.visuals().text_color();
         ui.painter().text(
@@ -325,7 +325,7 @@ impl MusicApp {
             egui::Align2::LEFT_CENTER,
             label,
             egui::TextStyle::Button.resolve(ui.style()),
-            crate::nav_pill::blend(text, theme::on_active(text), covered),
+            crate::ui::nav_pill::blend(text, theme::on_active(text), covered),
         );
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
@@ -335,9 +335,9 @@ impl MusicApp {
 
     pub(super) fn sidebar(&mut self, ui: &mut egui::Ui) {
         let group = egui::Id::new(SIDEBAR_PILL);
-        crate::nav_pill::begin(ui, group);
+        crate::ui::nav_pill::begin(ui, group);
         let open = self.sidebar_items(ui);
-        crate::nav_pill::finish(ui, group, theme::active());
+        crate::ui::nav_pill::finish(ui, group, theme::active());
         // A page is opened once the whole sidebar, playlists included, is
         // drawn: opening it in the middle left no item selected in that
         // frame (the one clicked drawn before, the old one after), and the
@@ -473,7 +473,7 @@ impl MusicApp {
         target: AlbumRef,
     ) {
         if self.demo
-            || crate::local_music::is_local(&source)
+            || crate::audio::local_music::is_local(&source)
             || !self.search_ready()
             || self.playlist_add_request.is_some()
             || self.like_request.is_some()

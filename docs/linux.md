@@ -45,7 +45,7 @@ mkdir -m 700 "$runtime"
 env -i PATH=/usr/bin:/bin HOME="$home" XDG_RUNTIME_DIR="$runtime" dbus-run-session -- sh -c '
   printf synthetic | gnome-keyring-daemon --foreground --components=secrets --unlock >/dev/null 2>&1 &
   sleep 1
-  VK_FAST_KEYRING_ISOLATED_TEST=1 "$0" music_session_store::tests::isolated_system_keyring_keeps_and_forgets_the_key --ignored --exact' "$PWD/$bin"
+  VK_FAST_KEYRING_ISOLATED_TEST=1 "$0" vk::music_session_store::tests::isolated_system_keyring_keeps_and_forgets_the_key --ignored --exact' "$PWD/$bin"
 rm -rf "$home" "$runtime"
 ```
 

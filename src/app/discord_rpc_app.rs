@@ -1,6 +1,6 @@
 //! Project only public music metadata into the optional Discord presence.
 use super::*;
-use crate::discord_rpc::{DiscordRpc, Snapshot, State as Playback};
+use crate::platform::discord_rpc::{DiscordRpc, Snapshot, State as Playback};
 use std::{io, sync::mpsc::SyncSender};
 
 const APPLICATION_ID: &str = match option_env!("VK_FAST_DISCORD_APPLICATION_ID") {
@@ -309,18 +309,18 @@ impl MusicApp {
                     .join(", ")
             },
             album: self.player_album(track),
-            cover_url: crate::cover_lookup::cover(track)
+            cover_url: crate::covers::cover_lookup::cover(track)
                 .as_deref()
-                .and_then(crate::discord_rpc::public_cover)
+                .and_then(crate::platform::discord_rpc::public_cover)
                 .or_else(|| {
                     track
                         .album
                         .as_ref()?
                         .cover_url
                         .as_deref()
-                        .and_then(crate::discord_rpc::public_cover)
+                        .and_then(crate::platform::discord_rpc::public_cover)
                 })
-                .or_else(|| crate::cover_lookup::public(track)),
+                .or_else(|| crate::covers::cover_lookup::public(track)),
             track_url: track_page_url(track),
             album_url: album_page_url(track),
             duration: f64::from(track.duration),
@@ -571,7 +571,8 @@ mod tests {
         });
         app.playing = Some(track);
         let payload =
-            crate::discord_rpc::test_activity(app.discord_rpc_snapshot().unwrap()).unwrap();
+            crate::platform::discord_rpc::test_activity(app.discord_rpc_snapshot().unwrap())
+                .unwrap();
         assert_eq!(payload["assets"]["large_image"], track_cover);
         assert_eq!(payload["details_url"], "https://vk.ru/audio-200_123");
         assert!(payload.get("state_url").is_none());
@@ -587,7 +588,8 @@ mod tests {
         ] {
             app.playing.as_mut().unwrap().cover_url = rejected.map(str::to_owned);
             let payload =
-                crate::discord_rpc::test_activity(app.discord_rpc_snapshot().unwrap()).unwrap();
+                crate::platform::discord_rpc::test_activity(app.discord_rpc_snapshot().unwrap())
+                    .unwrap();
             assert_eq!(payload["assets"]["large_image"], album_cover);
         }
         let (paused, _paused) = Player::test_paused(180, 12.0);
@@ -627,7 +629,7 @@ mod tests {
                 app.system_media_snapshot().track.unwrap().album.as_deref(),
                 Some(expected)
             );
-            let payload = crate::discord_rpc::test_activity(snapshot).unwrap();
+            let payload = crate::platform::discord_rpc::test_activity(snapshot).unwrap();
             assert_eq!(payload["assets"]["large_text"], expected);
             assert_eq!(
                 app.playing.as_ref().unwrap().album.as_ref().unwrap().title,

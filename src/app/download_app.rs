@@ -3,10 +3,9 @@
 //! when it is stored whole, otherwise from VK (filling the cache), on a
 //! worker; names never reach the log.
 use super::*;
-use crate::track_buttons::{Button, Set};
+use crate::ui::track_buttons::{Button, Set};
 
 #[cfg(test)]
-#[path = "download_app_tests.rs"]
 mod tests;
 use std::{
     io::{Read, Seek, Write},
@@ -22,7 +21,7 @@ impl MusicApp {
     /// The folder downloads go to: the chosen one or the system's.
     pub(super) fn download_dir(&self) -> PathBuf {
         if self.download_dir.is_empty() {
-            crate::downloads::default_dir()
+            crate::audio::downloads::default_dir()
         } else {
             PathBuf::from(&self.download_dir)
         }
@@ -37,7 +36,7 @@ impl MusicApp {
         if self.demo
             || self.downloading(key)
             || track.unavailable == Some(true)
-            || crate::local_music::is_local(track)
+            || crate::audio::local_music::is_local(track)
         {
             return;
         }
@@ -52,7 +51,7 @@ impl MusicApp {
         let store = self
             .audio_cache
             .clone()
-            .map(|cache| crate::audio_cache::MediaStore::new(cache, cache_key));
+            .map(|cache| crate::audio::audio_cache::MediaStore::new(cache, cache_key));
         let own_url = track.url.clone().filter(|url| url.starts_with("https://"));
         let dir = self.download_dir();
         let artist = track.artist.clone();
@@ -71,7 +70,7 @@ impl MusicApp {
             .as_ref()
             .and_then(|album| album.cover_url.clone())
             .into_iter()
-            .chain(crate::cover_lookup::cover(track).map(std::borrow::Cow::into_owned))
+            .chain(crate::covers::cover_lookup::cover(track).map(std::borrow::Cow::into_owned))
             .collect();
         let disk = self.covers.disk();
         let (sender, receiver) = mpsc::sync_channel(1);
@@ -98,10 +97,10 @@ impl MusicApp {
                     };
                     std::fs::create_dir_all(&dir).map_err(|_| ())?;
                     let mut audio = tempfile::NamedTempFile::new_in(&dir).map_err(|_| ())?;
-                    let extension = crate::media_decoder::save_whole(
+                    let extension = crate::audio::media_decoder::save_whole(
                         url.as_deref(),
                         store,
-                        &crate::media_decoder::Cancellation::default(),
+                        &crate::audio::media_decoder::Cancellation::default(),
                         audio.as_file_mut(),
                     )
                     .map_err(|_| ())?;
@@ -110,7 +109,7 @@ impl MusicApp {
                     // MP3 and AAC get our tag in place of VK's (which names
                     // only the encoder); an M4A keeps its own atoms.
                     let (start, end) = if matches!(extension, "mp3" | "aac") {
-                        let range = crate::downloads::audio_range(source).map_err(|_| ())?;
+                        let range = crate::audio::downloads::audio_range(source).map_err(|_| ())?;
                         // The largest real cover: never VK's note stand-in for
                         // a track without one.
                         let largest = music
@@ -121,12 +120,12 @@ impl MusicApp {
                             .into_iter()
                             .chain(cover_urls)
                             .find_map(|url| {
-                                crate::cover_art::original(&disk, &url)
+                                crate::covers::cover_art::original(&disk, &url)
                                     .ok()
-                                    .filter(|bytes| !crate::downloads::vk_placeholder(bytes))
+                                    .filter(|bytes| !crate::audio::downloads::vk_placeholder(bytes))
                             })
-                            .and_then(crate::downloads::tag_cover);
-                        let tag = crate::downloads::id3(&crate::downloads::Tags {
+                            .and_then(crate::audio::downloads::tag_cover);
+                        let tag = crate::audio::downloads::id3(&crate::audio::downloads::Tags {
                             title: &title,
                             artist: &artist,
                             album: album.as_deref(),
@@ -143,8 +142,8 @@ impl MusicApp {
                     std::io::copy(&mut (&mut *source).take(end - start), file.as_file_mut())
                         .map_err(|_| ())?;
                     file.as_file_mut().sync_all().map_err(|_| ())?;
-                    let name = crate::downloads::file_name(&artist, &title, extension);
-                    crate::downloads::place(file, &dir, &name).map_err(|_| ())
+                    let name = crate::audio::downloads::file_name(&artist, &title, extension);
+                    crate::audio::downloads::place(file, &dir, &name).map_err(|_| ())
                 })();
                 let _ = sender.send(result);
                 repaint.request_repaint();
@@ -380,7 +379,7 @@ impl MusicApp {
         for button in Button::ALL {
             let (row, _) =
                 ui.allocate_exact_size(egui::vec2(names + PLACE * 2.0, ROW), egui::Sense::hover());
-            crate::icons::paint(
+            crate::ui::icons::paint(
                 ui.painter(),
                 egui::Rect::from_center_size(
                     row.left_center() + egui::vec2(8.0, 0.0),
@@ -446,7 +445,7 @@ impl MusicApp {
             Button::Dislike => self.dislike_button(ui, track),
             Button::Mix => self.track_mix_button(ui),
             Button::Download => {
-                let response = crate::icons::track_button(
+                let response = crate::ui::icons::track_button(
                     ui,
                     Icon::Save,
                     Button::Download.label(self.language),

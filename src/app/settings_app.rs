@@ -57,7 +57,7 @@ impl MusicApp {
         );
         ui.add_space(6.0);
         let group = egui::Id::new(SETTINGS_PILL);
-        crate::nav_pill::begin(ui, group);
+        crate::ui::nav_pill::begin(ui, group);
         // Chosen after every section is drawn, as in the sidebar: the pill
         // then moves up as well as down.
         let mut chosen = None;
@@ -81,7 +81,7 @@ impl MusicApp {
             self.settings_section = section;
             self.settings_query.clear();
         }
-        crate::nav_pill::finish(ui, group, theme::active());
+        crate::ui::nav_pill::finish(ui, group, theme::active());
     }
 
     pub(super) fn settings_content(&mut self, ui: &mut egui::Ui) {
@@ -281,7 +281,7 @@ impl MusicApp {
     /// Settings → Animations: each newer animation on or off, and how long
     /// it takes (0.1 to 2 s).
     fn animation_settings(&mut self, ui: &mut egui::Ui) {
-        use crate::animations::{self, Kind, MAX_MS, MIN_MS};
+        use crate::ui::animations::{self, Kind, MAX_MS, MIN_MS};
         let language = self.language;
         let t = |ru, en| language.text(ru, en);
         let mut settings = animations::current();
@@ -429,7 +429,11 @@ impl MusicApp {
 
     /// Applies a changed equalizer at once and saves it shortly after, so a
     /// drag writes the file once.
-    fn equalizer_changed(&mut self, ctx: &egui::Context, outcome: crate::equalizer_ui::Outcome) {
+    fn equalizer_changed(
+        &mut self,
+        ctx: &egui::Context,
+        outcome: crate::ui::equalizer_ui::Outcome,
+    ) {
         if outcome.sound {
             self.player
                 .set_equalizer(self.equalizer.enabled, &self.equalizer.gains);
@@ -448,7 +452,7 @@ impl MusicApp {
             } else {
                 "manual"
             },
-            crate::equalizer::Builtin::id,
+            crate::audio::equalizer::Builtin::id,
         );
         // Preset names are the user's text and never reach the log.
         crate::diagnostics::event(
@@ -773,21 +777,23 @@ impl MusicApp {
                 if query.matches(Setting::Theme)
                     && let Some(editor) = &mut self.theme_editor
                 {
-                    let outcome = crate::theme_editor::show(ui, editor, language);
+                    let outcome = crate::ui::theme_editor::show(ui, editor, language);
                     if outcome.changed {
                         theme::preview(&ctx, Some(editor.palette));
                     }
                     match outcome.action {
-                        Some(crate::theme_editor::Action::Save) => {
+                        Some(crate::ui::theme_editor::Action::Save) => {
                             self.close_theme_editor(&ctx, true);
                         }
-                        Some(crate::theme_editor::Action::Cancel) => self.leave_theme_editor(&ctx),
+                        Some(crate::ui::theme_editor::Action::Cancel) => {
+                            self.leave_theme_editor(&ctx)
+                        }
                         None => {}
                     }
                     if self.theme_leave
                         && let Some(editor) = &self.theme_editor
                         && let Some(leave) =
-                            crate::theme_editor::confirm_leave(&ctx, editor, language)
+                            crate::ui::theme_editor::confirm_leave(&ctx, editor, language)
                     {
                         if leave {
                             self.close_theme_editor(&ctx, false);
@@ -801,12 +807,16 @@ impl MusicApp {
                     ui.label(t("Тема оформления", "Theme"));
                     ui.add_space(4.0);
                     let mut chosen = self.theme;
-                    match crate::appearance_ui::theme_cards(ui, &mut chosen, self.accent, language)
-                    {
-                        Some(crate::appearance_ui::CardAction::Picked) => {
+                    match crate::ui::appearance_ui::theme_cards(
+                        ui,
+                        &mut chosen,
+                        self.accent,
+                        language,
+                    ) {
+                        Some(crate::ui::appearance_ui::CardAction::Picked) => {
                             // The new theme spreads from the card clicked.
                             if self.theme_reveal_enabled
-                                && crate::animations::on(crate::animations::Kind::Theme)
+                                && crate::ui::animations::on(crate::ui::animations::Kind::Theme)
                                 && chosen != self.theme
                             {
                                 let center = ctx
@@ -817,19 +827,19 @@ impl MusicApp {
                                 self.choose_theme(&ctx, chosen);
                             }
                         }
-                        Some(crate::appearance_ui::CardAction::Create) => {
+                        Some(crate::ui::appearance_ui::CardAction::Create) => {
                             self.open_theme_editor(&ctx, None);
                         }
-                        Some(crate::appearance_ui::CardAction::Edit(theme)) => {
+                        Some(crate::ui::appearance_ui::CardAction::Edit(theme)) => {
                             self.open_theme_editor(&ctx, Some(theme));
                         }
-                        Some(crate::appearance_ui::CardAction::Delete(theme)) => {
+                        Some(crate::ui::appearance_ui::CardAction::Delete(theme)) => {
                             self.theme_delete = Some(theme);
                         }
                         None => {}
                     }
                     if let Some(deleted) = self.theme_delete
-                        && let Some(delete) = crate::theme_editor::confirm_delete(
+                        && let Some(delete) = crate::ui::theme_editor::confirm_delete(
                             &ctx,
                             deleted.title(language),
                             language,
@@ -862,7 +872,7 @@ impl MusicApp {
                 if query.matches(Setting::Accent) {
                     ui.label(t("Цвет акцента", "Accent colour"));
                     ui.add_space(4.0);
-                    let outcome = crate::appearance_ui::accent_picker(
+                    let outcome = crate::ui::appearance_ui::accent_picker(
                         ui,
                         &mut self.accent,
                         self.theme.palette().own_accent(),
@@ -896,11 +906,11 @@ impl MusicApp {
                 if query.matches(Setting::Theme) {
                     ui.add_space(16.0);
                     let open = ui.add_enabled(
-                        crate::app_paths::config_dir().is_ok(),
+                        crate::storage::app_paths::config_dir().is_ok(),
                         egui::Button::new(t("Открыть папку с темами", "Open themes folder")),
                     );
                     if open.clicked()
-                        && let Ok(config) = crate::app_paths::config_dir()
+                        && let Ok(config) = crate::storage::app_paths::config_dir()
                     {
                         let folder = config.join("themes");
                         // The path itself never reaches the log.
@@ -1411,8 +1421,8 @@ impl MusicApp {
                         ui.add_space(16.0);
                     }
                     shown = true;
-                    let support = crate::volume_keys::support();
-                    let available = support == crate::volume_keys::Support::Available;
+                    let support = crate::platform::volume_keys::support();
+                    let available = support == crate::platform::volume_keys::Support::Available;
                     let label = t(
                         "Изменение громкости с помощью Ctrl + мультимедийных клавиш",
                         "Adjust the volume with Ctrl + media keys",
@@ -1428,13 +1438,13 @@ impl MusicApp {
                             !cfg!(test) && preferences::save_volume_keys(enabled).is_err();
                     }
                     let hint = match support {
-                        crate::volume_keys::Support::Available => t(
+                        crate::platform::volume_keys::Support::Available => t(
                             "Зажатие Ctrl при использовании мультимедийных клавиш будет менять громкость треков в VK Fast.",
                             "Holding down Ctrl while using media keys will change the volume of tracks in VK Fast.",
                         ),
                         // Hidden in a Wayland session, which takes no keys.
-                        crate::volume_keys::Support::Wayland
-                        | crate::volume_keys::Support::Unsupported => {
+                        crate::platform::volume_keys::Support::Wayland
+                        | crate::platform::volume_keys::Support::Unsupported => {
                             t("Недоступно в этой системе.", "Unavailable on this system.")
                         }
                     };
@@ -1451,11 +1461,11 @@ impl MusicApp {
                         ui.colored_label(
                             theme::error(),
                             match error {
-                                crate::volume_keys::Error::Taken => t(
+                                crate::platform::volume_keys::Error::Taken => t(
                                     "Эти сочетания уже заняты другой программой.",
                                     "Another program already uses these combinations.",
                                 ),
-                                crate::volume_keys::Error::Failed => t(
+                                crate::platform::volume_keys::Error::Failed => t(
                                     "Не удалось занять клавиши громкости.",
                                     "Could not take the volume keys.",
                                 ),
@@ -1593,7 +1603,7 @@ impl MusicApp {
             }
             SettingsSection::Equalizer => {
                 if query.matches(Setting::Equalizer) {
-                    let outcome = crate::equalizer_ui::show(
+                    let outcome = crate::ui::equalizer_ui::show(
                         ui,
                         language,
                         &mut self.equalizer,
@@ -1614,7 +1624,7 @@ impl MusicApp {
             SettingsSection::About => {
                 if query.matches(Setting::About) {
                     ui.horizontal(|ui| {
-                        crate::app_icon::show(ui, 56.0);
+                        crate::ui::app_icon::show(ui, 56.0);
                         ui.label(
                             RichText::new("VK")
                                 .size(28.0)

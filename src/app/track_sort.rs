@@ -50,7 +50,7 @@ pub(super) struct Columns {
 /// Narrowest the date column can be dragged: a date still fits.
 const DATE_MIN: f32 = 96.0;
 
-pub(super) use crate::preferences::TrackColumns;
+pub(super) use crate::storage::preferences::TrackColumns;
 
 thread_local! {
     static CHOSEN: std::cell::Cell<TrackColumns> = std::cell::Cell::new(TrackColumns::default());
@@ -657,7 +657,7 @@ fn resize_handles(
         if !cfg!(test) {
             let _ = std::thread::Builder::new()
                 .name("save-track-columns".into())
-                .spawn(move || crate::preferences::save_track_columns(after));
+                .spawn(move || crate::storage::preferences::save_track_columns(after));
         }
     }
 }
@@ -708,7 +708,7 @@ mod tests {
     #[test]
     fn the_date_header_and_its_sort_arrow_fit_before_the_row_buttons() {
         let ctx = egui::Context::default();
-        crate::theme::install(&ctx);
+        crate::ui::theme::install(&ctx);
         let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
         output.textures_delta.clear();
         for label in ["ДАТА ДОБАВЛЕНИЯ", "DATE ADDED"] {

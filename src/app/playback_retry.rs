@@ -6,7 +6,6 @@
 use super::*;
 
 #[cfg(test)]
-#[path = "playback_retry_tests.rs"]
 mod tests;
 
 /// How long after a failure the track is tried again.

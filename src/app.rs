@@ -66,25 +66,37 @@ mod unavailable_playback;
 mod update_app;
 
 use crate::{
-    audio_cache::{AudioCache, CacheKey, CacheStats},
-    avatar_cache::AvatarCache,
-    cover_art::{self, CoverCache},
-    detail_ui, home_ui,
+    audio::audio_cache::{AudioCache, CacheKey, CacheStats},
+    audio::play_order::{PlaybackOrder, RepeatMode},
+    audio::playback::{PlaybackError, PlaybackState, Player},
+    audio::playback_resume,
+    covers::avatar_cache::AvatarCache,
+    covers::cover_art::{self, CoverCache},
     i18n::Language,
-    icons::{self, Icon},
-    keybinds, library_cache,
     model::{AlbumRef, ArtistRef, AudioPage, Profile, Track, demo_tracks},
-    music_session_store, password_auth,
-    play_order::{PlaybackOrder, RepeatMode},
-    playback::{PlaybackError, PlaybackState, Player},
-    playback_resume, playlist_create_ui, playlist_ui, preferences, qr_auth, recent_cache,
-    release_info,
-    repaint_target::RepaintTarget,
-    scrolling::Scrolling,
-    search_swipe, search_ui, seek_bar,
-    settings_search::{self, Query as SettingsQuery, Setting},
-    theme, titlebar, track_menu,
-    web_audio::{WebAudioClient, WebAudioError},
+    storage::library_cache,
+    storage::preferences,
+    storage::recent_cache,
+    ui::detail_ui,
+    ui::home_ui,
+    ui::icons::{self, Icon},
+    ui::keybinds,
+    ui::playlist_create_ui,
+    ui::playlist_ui,
+    ui::repaint_target::RepaintTarget,
+    ui::scrolling::Scrolling,
+    ui::search_swipe,
+    ui::search_ui,
+    ui::seek_bar,
+    ui::settings_search::{self, Query as SettingsQuery, Setting},
+    ui::theme,
+    ui::titlebar,
+    ui::track_menu,
+    vk::music_session_store,
+    vk::password_auth,
+    vk::qr_auth,
+    vk::release_info,
+    vk::web_audio::{WebAudioClient, WebAudioError},
 };
 
 const PLAYER_PADDING_Y: i8 = 8;
@@ -425,7 +437,7 @@ enum MusicPage {
     Artist(ArtistRef),
     Album(AlbumRef),
     Playlist(AlbumRef),
-    Owner(crate::web_audio::PlaylistCreator),
+    Owner(crate::vk::web_audio::PlaylistCreator),
     TrackAlbum((i64, i64), String),
     /// An artist's tracks in My music, opened from the artist's page.
     ArtistLibrary(ArtistRef),
@@ -482,10 +494,10 @@ impl MusicPage {
 
 #[derive(Clone)]
 enum DetailPage {
-    Artist(crate::web_audio::ArtistPage),
-    Album(crate::web_audio::AlbumPage),
-    Playlist(crate::web_audio::AlbumPage),
-    Owner(crate::web_audio::OwnerPage),
+    Artist(crate::vk::web_audio::ArtistPage),
+    Album(crate::vk::web_audio::AlbumPage),
+    Playlist(crate::vk::web_audio::AlbumPage),
+    Owner(crate::vk::web_audio::OwnerPage),
 }
 
 impl DetailPage {
@@ -580,27 +592,31 @@ struct SearchState {
     popup_anchor: Option<egui::Rect>,
     popup_rect: Option<egui::Rect>,
     generation: u64,
-    results: Option<Arc<crate::web_audio::SearchResults>>,
+    results: Option<Arc<crate::vk::web_audio::SearchResults>>,
     results_query: String,
     results_error: Option<WebAudioError>,
     failed_offset: usize,
     category: SearchCategory,
     swipe: search_swipe::Swipe,
-    results_request: Option<SearchRequest<crate::web_audio::SearchResults>>,
+    results_request: Option<SearchRequest<crate::vk::web_audio::SearchResults>>,
     /// The next page of the artist, album or playlist tab, and the tab whose
     /// last page failed (it waits for "Retry" instead of asking again).
-    more_request:
-        Option<SearchRequest<(crate::web_audio::SearchKind, crate::web_audio::SearchMore)>>,
-    more_failed: Option<crate::web_audio::SearchKind>,
-    more_kind: Option<crate::web_audio::SearchKind>,
+    more_request: Option<
+        SearchRequest<(
+            crate::vk::web_audio::SearchKind,
+            crate::vk::web_audio::SearchMore,
+        )>,
+    >,
+    more_failed: Option<crate::vk::web_audio::SearchKind>,
+    more_kind: Option<crate::vk::web_audio::SearchKind>,
     /// The tracks and artists of the search on its way, which arrive before
     /// its albums and playlists: the popup shows them at once.
-    preview: Option<(String, Arc<crate::web_audio::SearchResults>)>,
-    preview_receiver: Option<mpsc::Receiver<crate::web_audio::SearchResults>>,
+    preview: Option<(String, Arc<crate::vk::web_audio::SearchResults>)>,
+    preview_receiver: Option<mpsc::Receiver<crate::vk::web_audio::SearchResults>>,
     /// The last complete first page and when it came: Enter on the same
     /// query soon after shows it without asking VK again.
     fetched: Option<(String, Instant)>,
-    cache: HashMap<String, Arc<crate::web_audio::SearchResults>>,
+    cache: HashMap<String, Arc<crate::vk::web_audio::SearchResults>>,
 }
 
 /// How long a search's first page counts as fresh for Enter.
@@ -618,11 +634,11 @@ enum SearchCategory {
 
 impl SearchCategory {
     /// The tab VK continues with "Show all", if this is one.
-    fn kind(self) -> Option<crate::web_audio::SearchKind> {
+    fn kind(self) -> Option<crate::vk::web_audio::SearchKind> {
         match self {
-            Self::Artists => Some(crate::web_audio::SearchKind::Artists),
-            Self::Albums => Some(crate::web_audio::SearchKind::Albums),
-            Self::Playlists => Some(crate::web_audio::SearchKind::Playlists),
+            Self::Artists => Some(crate::vk::web_audio::SearchKind::Artists),
+            Self::Albums => Some(crate::vk::web_audio::SearchKind::Albums),
+            Self::Playlists => Some(crate::vk::web_audio::SearchKind::Playlists),
             Self::All | Self::Tracks => None,
         }
     }
@@ -690,12 +706,14 @@ impl Drop for DetailRequest {
 }
 
 /// The page a VK Music link opens: a track opens its album or single.
-fn link_page(target: crate::link_router::Target) -> MusicPage {
+fn link_page(target: crate::platform::link_router::Target) -> MusicPage {
     match target {
-        crate::link_router::Target::Track(track) => MusicPage::TrackAlbum(track.key, String::new()),
-        crate::link_router::Target::Album(album) => MusicPage::Album(album),
-        crate::link_router::Target::Playlist(playlist) => MusicPage::Playlist(playlist),
-        crate::link_router::Target::Artist(artist) => MusicPage::Artist(artist),
+        crate::platform::link_router::Target::Track(track) => {
+            MusicPage::TrackAlbum(track.key, String::new())
+        }
+        crate::platform::link_router::Target::Album(album) => MusicPage::Album(album),
+        crate::platform::link_router::Target::Playlist(playlist) => MusicPage::Playlist(playlist),
+        crate::platform::link_router::Target::Artist(artist) => MusicPage::Artist(artist),
     }
 }
 
@@ -705,8 +723,8 @@ struct LinkTrackRequest {
 }
 
 type LinkHandlerReply = (
-    Option<Result<(), crate::link_router::RouterError>>,
-    crate::link_router::Status,
+    Option<Result<(), crate::platform::link_router::RouterError>>,
+    crate::platform::link_router::Status,
 );
 
 enum TrackAction {
@@ -769,7 +787,7 @@ struct PlaylistCreateForm {
 struct PlaylistCreateRequest {
     owner: i64,
     canceled: Arc<AtomicBool>,
-    receiver: Receiver<Result<crate::web_audio::UserPlaylist, WebAudioError>>,
+    receiver: Receiver<Result<crate::vk::web_audio::UserPlaylist, WebAudioError>>,
 }
 
 impl Drop for PlaylistCreateRequest {
@@ -791,7 +809,7 @@ impl Drop for LikeRequest {
 }
 
 enum HomeReply {
-    Catalog(Vec<crate::web_audio::HomeCollection>),
+    Catalog(Vec<crate::vk::web_audio::HomeCollection>),
     Tracks(String, Vec<Track>),
 }
 
@@ -807,7 +825,7 @@ struct HomeRequest {
 struct CatalogRequest {
     owner: i64,
     canceled: Arc<AtomicBool>,
-    receiver: Receiver<Result<crate::web_audio::HomeCatalog, WebAudioError>>,
+    receiver: Receiver<Result<crate::vk::web_audio::HomeCatalog, WebAudioError>>,
 }
 
 impl Drop for CatalogRequest {
@@ -819,7 +837,7 @@ impl Drop for CatalogRequest {
 struct PlaylistRequest {
     owner: i64,
     canceled: Arc<AtomicBool>,
-    receiver: Receiver<Result<Vec<crate::web_audio::UserPlaylist>, WebAudioError>>,
+    receiver: Receiver<Result<Vec<crate::vk::web_audio::UserPlaylist>, WebAudioError>>,
 }
 
 impl Drop for PlaylistRequest {
@@ -847,7 +865,7 @@ struct MixRequest {
     start: bool,
     seed: Option<MixSeed>,
     canceled: Arc<AtomicBool>,
-    receiver: Receiver<Result<crate::web_audio::MixPage, WebAudioError>>,
+    receiver: Receiver<Result<crate::vk::web_audio::MixPage, WebAudioError>>,
 }
 
 impl Drop for MixRequest {
@@ -856,14 +874,14 @@ impl Drop for MixRequest {
     }
 }
 
-type MixSettingsReceiver = Receiver<Result<crate::web_audio::MixSettings, WebAudioError>>;
+type MixSettingsReceiver = Receiver<Result<crate::vk::web_audio::MixSettings, WebAudioError>>;
 
 /// The "Configure VK Mix" dialog: VK's options load in the background.
 #[derive(Default)]
 struct MixSettingsDialog {
     open: bool,
     request: Option<(Arc<AtomicBool>, MixSettingsReceiver)>,
-    settings: Option<crate::web_audio::MixSettings>,
+    settings: Option<crate::vk::web_audio::MixSettings>,
     selection: Vec<(String, String)>,
     error: Option<WebAudioError>,
 }
@@ -1112,7 +1130,7 @@ struct CrossfadePreload {
 
 struct QrConnected {
     profile: Profile,
-    tokens: crate::vk_tokens::TokenSession,
+    tokens: crate::vk::vk_tokens::TokenSession,
     music: WebAudioClient,
     page: AudioPage,
     cached: Vec<Track>,
@@ -1515,18 +1533,18 @@ pub struct MusicApp {
     recent_latest: HashMap<i64, Arc<Vec<Track>>>,
     play_queue: Option<Vec<Track>>,
     play_order: PlaybackOrder,
-    playback_modes_writer: crate::playback_modes::Writer,
+    playback_modes_writer: crate::audio::playback_modes::Writer,
     queued_tracks: HashMap<(i64, i64), Track>,
     queue_ui: queue_app::PanelState,
     lyrics: lyrics_app::State,
     queue_origin: Option<String>,
     home_collections: Vec<home_ui::Collection>,
-    home_sources: Vec<crate::web_audio::HomeCollection>,
-    home_catalog: crate::web_audio::HomeCatalog,
+    home_sources: Vec<crate::vk::web_audio::HomeCollection>,
+    home_catalog: crate::vk::web_audio::HomeCatalog,
     catalog_request: Option<CatalogRequest>,
-    catalog_mix: Option<(u64, crate::web_audio::CatalogMix)>,
+    catalog_mix: Option<(u64, crate::vk::web_audio::CatalogMix)>,
     /// The user's VK Mix settings, sent with every VK Mix batch.
-    mix_tuning: Option<crate::web_audio::MixTuning>,
+    mix_tuning: Option<crate::vk::web_audio::MixTuning>,
     mix_settings: MixSettingsDialog,
     recommendations: recommendations_app::State,
     home_request: Option<HomeRequest>,
@@ -1615,7 +1633,7 @@ pub struct MusicApp {
     unavailable_playback: unavailable_playback::State,
     /// Artists blocked from the artist menu: their tracks are greyed out
     /// and skipped (`blocked_artists`).
-    blocked_artists: crate::blocked_artists::Blocked,
+    blocked_artists: crate::storage::blocked_artists::Blocked,
     /// A blocked track is being skipped: no "Track unavailable" notice.
     skipping_blocked: bool,
     playback_retry: playback_retry::State,
@@ -1630,11 +1648,11 @@ pub struct MusicApp {
     discord_rpc_enabled: bool,
     discord_rpc_save_failed: bool,
     /// The system link handler as last read; None until Settings load it.
-    link_handler: Option<crate::link_router::Status>,
+    link_handler: Option<crate::platform::link_router::Status>,
     link_handler_pending: Option<Receiver<LinkHandlerReply>>,
-    link_handler_error: Option<crate::link_router::RouterError>,
+    link_handler_error: Option<crate::platform::link_router::RouterError>,
     /// A VK Music link from the system, opened once music is connected.
-    pending_link: Option<crate::link_router::Target>,
+    pending_link: Option<crate::platform::link_router::Target>,
     /// A linked track being looked up before it starts playing.
     link_track: Option<LinkTrackRequest>,
     #[cfg(any(windows, target_os = "macos", test))]
@@ -1666,8 +1684,8 @@ pub struct MusicApp {
     volume_save_at: Option<Instant>,
     volume_save_failed: bool,
     /// The equalizer's curve and presets, as last applied to the player.
-    equalizer: crate::equalizer::Settings,
-    equalizer_ui: crate::equalizer_ui::State,
+    equalizer: crate::audio::equalizer::Settings,
+    equalizer_ui: crate::ui::equalizer_ui::State,
     equalizer_save_at: Option<Instant>,
     equalizer_save_failed: bool,
     compact_seek_bar: bool,
@@ -1686,10 +1704,10 @@ pub struct MusicApp {
     /// VK's popular searches are shown on the empty search page.
     popular_searches: bool,
     search_lists_save_failed: bool,
-    search_history_writer: crate::search_history::Writer,
+    search_history_writer: crate::storage::search_history::Writer,
     /// The buttons beside a track in the player and in track lists.
-    track_buttons_player: crate::track_buttons::Set,
-    track_buttons_lists: crate::track_buttons::Set,
+    track_buttons_player: crate::ui::track_buttons::Set,
+    track_buttons_lists: crate::ui::track_buttons::Set,
     /// Tracks from a folder on this computer (`local_music_app`).
     local: local_music_app::LocalMusic,
     track_buttons_save_failed: bool,
@@ -1711,7 +1729,7 @@ pub struct MusicApp {
     /// Covers from Deezer for tracks VK has none for (`cover_lookup`).
     deezer_covers: bool,
     deezer_covers_save_failed: bool,
-    cover_lookup: crate::cover_lookup::Lookup,
+    cover_lookup: crate::covers::cover_lookup::Lookup,
     /// The fullscreen cover last fetched onto the disk ahead of time.
     preloaded_cover: Option<String>,
     /// The fullscreen player's animated blurred backdrop.
@@ -1736,7 +1754,7 @@ pub struct MusicApp {
     theme_save_failed: bool,
     /// «Создать тему» or «Изменить тему» is open: the window is drawn in its
     /// draft until it is saved or cancelled.
-    theme_editor: Option<crate::theme_editor::Editor>,
+    theme_editor: Option<crate::ui::theme_editor::Editor>,
     /// The last theme file written in the background could not be.
     theme_file_failed: Arc<AtomicBool>,
     /// «Удалить тему?» is asked for this theme of the user's.
@@ -1744,16 +1762,16 @@ pub struct MusicApp {
     /// «Выйти без сохранения?» is asked before leaving an edited theme.
     theme_leave: bool,
     /// The themes folder being read again for «Оформление».
-    theme_reload: Option<std::sync::mpsc::Receiver<Vec<crate::themes::Definition>>>,
+    theme_reload: Option<std::sync::mpsc::Receiver<Vec<crate::ui::themes::Definition>>>,
     /// Kept for as long as the app runs: it reports changes to theme files.
     #[allow(dead_code)]
     theme_watcher: Option<notify::RecommendedWatcher>,
     /// A chosen theme spreading over the window in a circle; off in tests,
     /// which expect a picked theme at once.
-    theme_reveal: crate::theme_reveal::Reveal,
+    theme_reveal: crate::ui::theme_reveal::Reveal,
     theme_reveal_enabled: bool,
     /// The cover flying between the player and fullscreen lyrics.
-    cover_flight: crate::cover_flight::Flight,
+    cover_flight: crate::ui::cover_flight::Flight,
     cover_flight_enabled: bool,
     /// A theme file changed since the last frame.
     theme_files_changed: Arc<AtomicBool>,
@@ -1772,7 +1790,7 @@ pub struct MusicApp {
     cache_jobs: u32,
     /// Tests keep what the editor saved here instead of the catalog.
     #[cfg(test)]
-    saved_theme: Option<crate::themes::Definition>,
+    saved_theme: Option<crate::ui::themes::Definition>,
     /// The theme tests deleted, instead of taking it out of the catalog.
     #[cfg(test)]
     deleted_theme: Option<String>,
@@ -1793,10 +1811,10 @@ pub struct MusicApp {
     /// Ctrl + the keyboard's volume keys change VK Fast's own volume.
     volume_keys_enabled: bool,
     volume_keys_save_failed: bool,
-    volume_keys: crate::volume_keys::VolumeKeys,
+    volume_keys: crate::platform::volume_keys::VolumeKeys,
     /// The seek bar's width in physical pixels when last drawn.
     seek_pixels: f32,
-    autoscroll: crate::autoscroll::Autoscroll,
+    autoscroll: crate::ui::autoscroll::Autoscroll,
     /// The page area of the last frame, where a middle click autoscrolls.
     page_rect: egui::Rect,
     /// A Page key held down: its direction and when it was pressed.
@@ -1847,7 +1865,7 @@ pub struct MusicApp {
     panel_widths: [f32; 2],
     ui_context: egui::Context,
     repaint_target: RepaintTarget,
-    instance_activation: Option<crate::single_instance::Activation>,
+    instance_activation: Option<crate::platform::single_instance::Activation>,
     audio_cache: Option<AudioCache>,
     cache_limit_mb: u32,
     /// Days a cached track may go unplayed (0: no limit), and when the
@@ -1939,7 +1957,7 @@ impl MusicApp {
         if opening_settings {
             self.start_cache_job(ctx, CacheAction::Info);
             self.start_storage_job(ctx, StorageAction::Info);
-            if crate::link_router::available() {
+            if crate::platform::link_router::available() {
                 self.start_link_handler_job(ctx, None);
             }
         }
@@ -2030,7 +2048,7 @@ impl MusicApp {
             self.last_history_frame = Some(frame);
             self.forward_history.push(self.location());
             // Leaving a release's page, its cover flies back into its card.
-            crate::page_flight::back(ctx);
+            crate::ui::page_flight::back(ctx);
             self.apply_location(ctx, location, true);
         } else if self.settings_open {
             self.last_history_frame = Some(frame);
@@ -2080,16 +2098,16 @@ impl MusicApp {
         // Before the first frame, so the window never shows another theme.
         // Tests keep the default theme: it is one global for all of them.
         let (appearance, accent) = if cfg!(test) {
-            (theme::Theme::default(), crate::palette::THEME_ACCENT)
+            (theme::Theme::default(), crate::ui::palette::THEME_ACCENT)
         } else {
             (prefs.theme(), prefs.accent())
         };
-        crate::palette::set_active(appearance);
-        crate::palette::set_accent(accent);
+        crate::ui::palette::set_active(appearance);
+        crate::ui::palette::set_accent(accent);
         theme::install(ctx);
         // The animations as chosen; tests keep the defaults.
         if !cfg!(test) {
-            crate::animations::apply(prefs.animations());
+            crate::ui::animations::apply(prefs.animations());
             track_sort::choose(prefs.track_columns());
         }
         // Theme files changed by hand show at once; tests never watch the
@@ -2100,7 +2118,7 @@ impl MusicApp {
         } else {
             let changed = Arc::clone(&theme_files_changed);
             let repaint = ctx.clone();
-            crate::themes::watch(move || {
+            crate::ui::themes::watch(move || {
                 changed.store(true, Ordering::Relaxed);
                 repaint.request_repaint_after(THEME_FILES_SETTLE);
             })
@@ -2130,8 +2148,8 @@ impl MusicApp {
         let (track_buttons, download_dir) = if cfg!(test) {
             (
                 (
-                    crate::track_buttons::Set::PLAYER,
-                    crate::track_buttons::Set::LISTS,
+                    crate::ui::track_buttons::Set::PLAYER,
+                    crate::ui::track_buttons::Set::LISTS,
                 ),
                 String::new(),
             )
@@ -2156,7 +2174,7 @@ impl MusicApp {
         #[cfg(test)]
         let equalizer = {
             let _ = preferences::load_equalizer;
-            crate::equalizer::Settings::default()
+            crate::audio::equalizer::Settings::default()
         };
         player.set_equalizer(equalizer.enabled, &equalizer.gains);
         // UI tests never read the user's preferences for it.
@@ -2190,7 +2208,7 @@ impl MusicApp {
             recent_latest: HashMap::new(),
             play_queue: None,
             play_order: PlaybackOrder::with_modes(shuffle, repeat),
-            playback_modes_writer: crate::playback_modes::Writer::default(),
+            playback_modes_writer: crate::audio::playback_modes::Writer::default(),
             queued_tracks: HashMap::new(),
             queue_ui: queue_app::PanelState::default(),
             lyrics: lyrics_app::State::default(),
@@ -2269,7 +2287,7 @@ impl MusicApp {
             language,
             player,
             blocked_artists: if cfg!(test) {
-                crate::blocked_artists::Blocked::default()
+                crate::storage::blocked_artists::Blocked::default()
             } else {
                 preferences::load_blocked_artists()
             },
@@ -2321,7 +2339,7 @@ impl MusicApp {
             volume_save_at: None,
             volume_save_failed: false,
             equalizer,
-            equalizer_ui: crate::equalizer_ui::State::default(),
+            equalizer_ui: crate::ui::equalizer_ui::State::default(),
             equalizer_save_at: None,
             equalizer_save_failed: false,
             compact_seek_bar: prefs.compact_seek_bar(),
@@ -2355,7 +2373,7 @@ impl MusicApp {
             show_bitrate_save_failed: false,
             deezer_covers: prefs.deezer_covers(),
             deezer_covers_save_failed: false,
-            cover_lookup: crate::cover_lookup::Lookup::new(
+            cover_lookup: crate::covers::cover_lookup::Lookup::new(
                 RepaintTarget::new(ctx),
                 !cfg!(test) && !demo,
             ),
@@ -2404,7 +2422,7 @@ impl MusicApp {
             animated_backdrop_save_failed: false,
             volume_keys_enabled: prefs.volume_keys(),
             volume_keys_save_failed: false,
-            volume_keys: crate::volume_keys::VolumeKeys::default(),
+            volume_keys: crate::platform::volume_keys::VolumeKeys::default(),
             seek_pixels: 0.0,
             autoscroll: Default::default(),
             page_rect: egui::Rect::NOTHING,
@@ -2489,7 +2507,10 @@ impl MusicApp {
         self.ui_context.clone()
     }
 
-    pub(crate) fn attach_instance(&mut self, activation: crate::single_instance::Activation) {
+    pub(crate) fn attach_instance(
+        &mut self,
+        activation: crate::platform::single_instance::Activation,
+    ) {
         activation.set_repaint_target(self.repaint_target.clone());
         self.instance_activation = Some(activation);
     }
@@ -2501,7 +2522,7 @@ impl MusicApp {
             && self
                 .instance_activation
                 .as_ref()
-                .is_some_and(crate::single_instance::Activation::take_pending)
+                .is_some_and(crate::platform::single_instance::Activation::take_pending)
             && !self.tray_quit_requested()
         {
             self.show_application(ctx);
@@ -2521,8 +2542,8 @@ impl MusicApp {
             });
             theme::install(ctx);
             self.set_zoom(ctx, self.ui_scale_applied);
-            crate::app_icon::rebind(&self.ui_context);
-            crate::app_icon::rebind(ctx);
+            crate::ui::app_icon::rebind(&self.ui_context);
+            crate::ui::app_icon::rebind(ctx);
             self.covers.rebind_context(ctx);
             self.avatars.rebind_context(ctx);
             self.playlist_controls.rebind(ctx);
@@ -2596,7 +2617,7 @@ impl MusicApp {
             self.theme_delete = theme::Theme::all().last().filter(|theme| !theme.builtin());
         }
         if has("--accent-picker") {
-            egui::Popup::open_id(ctx, egui::Id::new(crate::appearance_ui::PICKER));
+            egui::Popup::open_id(ctx, egui::Id::new(crate::ui::appearance_ui::PICKER));
         }
         if has("--account-menu") {
             egui::Popup::open_id(ctx, egui::Id::new("account-popup"));
@@ -2610,7 +2631,7 @@ impl MusicApp {
         if has("--anti-bot") {
             self.page = MusicPage::Library;
             self.audio_error = Some(UiError::Music(WebAudioError::Temporary));
-            crate::web_audio::hold_vk_for(Some(Duration::from_secs(4 * 60 + 52)));
+            crate::vk::web_audio::hold_vk_for(Some(Duration::from_secs(4 * 60 + 52)));
         }
         if has("--toast") {
             self.track_menu_notice = Some((
@@ -2858,14 +2879,15 @@ impl MusicApp {
         }
         theme::set_explicit_badges(ui.ctx(), self.explicit_badge);
         self.cover_flight.begin_frame();
-        crate::page_flight::set_enabled(
+        crate::ui::page_flight::set_enabled(
             ui.ctx(),
-            self.cover_flight_enabled && crate::animations::on(crate::animations::Kind::AlbumCover),
+            self.cover_flight_enabled
+                && crate::ui::animations::on(crate::ui::animations::Kind::AlbumCover),
         );
         self.render_frame(ui);
         self.paint_cover_flight(ui.ctx());
-        crate::page_flight::paint(ui.ctx(), &mut self.covers, self.page_rect);
-        crate::queue_flight::paint(ui.ctx(), &mut self.covers);
+        crate::ui::page_flight::paint(ui.ctx(), &mut self.covers, self.page_rect);
+        crate::ui::queue_flight::paint(ui.ctx(), &mut self.covers);
         self.theme_reveal.paint(ui.ctx());
         self.autoscroll.show_cursor(ui.ctx());
         // Rows drawn this frame that still miss their album's name.
@@ -2876,8 +2898,8 @@ impl MusicApp {
     /// The playing track's cover, between the player and fullscreen lyrics.
     fn paint_cover_flight(&mut self, ctx: &egui::Context) {
         let track = self.playing.as_ref();
-        let large = track.and_then(crate::lyrics_ui::fullscreen_cover);
-        let shown = track.and_then(crate::cover_lookup::cover);
+        let large = track.and_then(crate::ui::lyrics_ui::fullscreen_cover);
+        let shown = track.and_then(crate::covers::cover_lookup::cover);
         let urls: Vec<&str> = [large.as_deref(), shown.as_deref()]
             .into_iter()
             .flatten()
@@ -2887,7 +2909,7 @@ impl MusicApp {
 
     fn render_frame(&mut self, ui: &mut egui::Ui) {
         self.scrolling.apply(ui.ctx());
-        crate::track_drag::begin_frame(ui.ctx());
+        crate::ui::track_drag::begin_frame(ui.ctx());
         if ui.ctx().current_pass_index() == 0 {
             let enabled = self.middle_autoscroll && !self.lyrics.fullscreen;
             self.autoscroll.apply(ui.ctx(), enabled, self.page_rect);
@@ -2958,7 +2980,7 @@ impl MusicApp {
                 )
                 .show(ui, |ui| {
                     if dark_bar {
-                        *ui.visuals_mut() = theme::visuals(&crate::palette::current());
+                        *ui.visuals_mut() = theme::visuals(&crate::ui::palette::current());
                     }
                     self.player_bar(ui);
                 })
@@ -2967,7 +2989,7 @@ impl MusicApp {
         };
         let player = match (show_player, dark_bar) {
             (false, _) => None,
-            (true, true) => Some(crate::palette::dark_scene(|| player(ui))),
+            (true, true) => Some(crate::ui::palette::dark_scene(|| player(ui))),
             (true, false) => Some(player(ui)),
         };
         if lyrics_fullscreen {
@@ -3075,7 +3097,7 @@ impl MusicApp {
             });
         self.page_rect = page.response.rect;
         self.search_popup(ui.ctx());
-        crate::track_drag::end_frame(ui.ctx(), &mut self.covers);
+        crate::ui::track_drag::end_frame(ui.ctx(), &mut self.covers);
         let _ = self.qr_window(ui.ctx());
         self.password_window(ui.ctx());
         self.mix_settings_window(ui.ctx());
@@ -3331,14 +3353,14 @@ impl MusicApp {
             self.poll_system_media(ctx, frame);
         }
         self.save_session_cookies();
-        crate::ui_fonts::refresh(ctx);
+        crate::ui::ui_fonts::refresh(ctx);
         self.poll_instance_activation(ctx);
         self.poll_links(ctx);
         self.poll_link_track(ctx);
         self.poll_link_handler();
         self.cover_lookup.poll(self.deezer_covers);
         if self.deezer_covers && self.cover_lookup.prefetch_due() {
-            crate::cover_lookup::prefetch(self.view_tracks());
+            crate::covers::cover_lookup::prefetch(self.view_tracks());
         }
         self.preload_fullscreen_cover(ctx);
         self.poll_lyrics(ctx);
@@ -3538,7 +3560,7 @@ impl MusicApp {
     /// nothing for a while (`web_audio::vk_hold_left`) and, once the pause is
     /// over, loads music again by itself, with or without the window.
     fn follow_vk_hold(&mut self, ctx: &egui::Context) {
-        if let Some(left) = crate::web_audio::vk_hold_left() {
+        if let Some(left) = crate::vk::web_audio::vk_hold_left() {
             self.vk_hold_seen = true;
             ctx.request_repaint_after(left + Duration::from_millis(50));
         } else if self.vk_hold_seen && self.pending.is_none() {
@@ -3700,8 +3722,8 @@ fn system_scales_monitors() -> bool {
 /// A Wayland session: the compositor scales each monitor itself.
 fn wayland_session() -> bool {
     matches!(
-        crate::volume_keys::support(),
-        crate::volume_keys::Support::Wayland
+        crate::platform::volume_keys::support(),
+        crate::platform::volume_keys::Support::Wayland
     )
 }
 

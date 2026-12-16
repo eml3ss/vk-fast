@@ -65,7 +65,7 @@ impl MusicApp {
         if !self.search_history || self.demo || self.search.history_owner != Some(owner) {
             return;
         }
-        crate::search_history::remember(&mut self.search.history, query);
+        crate::storage::search_history::remember(&mut self.search.history, query);
         self.search_history_writer.save(owner, &self.search.history);
     }
 
@@ -74,7 +74,7 @@ impl MusicApp {
             return;
         };
         match query {
-            Some(query) => crate::search_history::forget(&mut self.search.history, query),
+            Some(query) => crate::storage::search_history::forget(&mut self.search.history, query),
             None => self.search.history.clear(),
         }
         self.search_history_writer.save(owner, &self.search.history);
@@ -88,7 +88,7 @@ impl MusicApp {
                 Ok(mut loaded) => {
                     if self.search.history_owner == Some(*owner) && self.search_history {
                         for query in self.search.history.iter().rev() {
-                            crate::search_history::remember(&mut loaded, query);
+                            crate::storage::search_history::remember(&mut loaded, query);
                         }
                         self.search.history = loaded;
                     }
@@ -114,7 +114,8 @@ impl MusicApp {
         if let Ok(worker) = thread::Builder::new()
             .name("vk-search-history-load".into())
             .spawn(move || {
-                let _ = sender.send(crate::search_history::load(owner).unwrap_or_default());
+                let _ =
+                    sender.send(crate::storage::search_history::load(owner).unwrap_or_default());
                 ctx.request_repaint();
             })
         {
@@ -278,7 +279,7 @@ impl MusicApp {
             match self.spawn_search(ctx, query.clone(), 0, move |client, owner, cancel| {
                 // Watched while typing: ahead of every other request to VK,
                 // the search's own included.
-                crate::vk_pace::urgent(|| client.search_hints(owner, &worker_query, cancel))
+                crate::vk::vk_pace::urgent(|| client.search_hints(owner, &worker_query, cancel))
             }) {
                 Ok(request) => self.search.hints_request = Some(request),
                 Err(error) => self.search.hints_error = Some(error),
@@ -367,7 +368,7 @@ impl MusicApp {
                     } else {
                         self.search.cache.remove(&request.query);
                         let mut page = self.search.results.take().unwrap_or_else(|| {
-                            Arc::new(crate::web_audio::SearchResults {
+                            Arc::new(crate::vk::web_audio::SearchResults {
                                 album_kinds: Default::default(),
                                 tracks: Vec::new(),
                                 artists: Vec::new(),
@@ -465,7 +466,7 @@ impl MusicApp {
 
     /// A release's kind VK already told this window: in the search results
     /// or on an artist page that is open or was opened. Never asks VK.
-    pub(super) fn known_release_kind(&self, album: &AlbumRef) -> crate::artist_releases::Kind {
+    pub(super) fn known_release_kind(&self, album: &AlbumRef) -> crate::vk::artist_releases::Kind {
         let key = (album.owner_id, album.id);
         if let Some(kind) = self
             .search
@@ -479,7 +480,7 @@ impl MusicApp {
         if let Some(kind) = self.details.values().find_map(|page| match page.as_ref() {
             DetailPage::Album(album) | DetailPage::Playlist(album)
                 if (album.album.owner_id, album.album.id) == key
-                    && album.kind != crate::artist_releases::Kind::Unknown =>
+                    && album.kind != crate::vk::artist_releases::Kind::Unknown =>
             {
                 Some(album.kind)
             }
@@ -502,15 +503,15 @@ impl MusicApp {
             })
             .find(|release| {
                 (release.album.owner_id, release.album.id) == key
-                    && release.kind != crate::artist_releases::Kind::Unknown
+                    && release.kind != crate::vk::artist_releases::Kind::Unknown
             })
-            .map_or(crate::artist_releases::Kind::Unknown, |release| {
+            .map_or(crate::vk::artist_releases::Kind::Unknown, |release| {
                 release.kind
             })
     }
 
     /// The next page of the open artist, album or playlist tab.
-    fn start_search_more(&mut self, ctx: &egui::Context, kind: crate::web_audio::SearchKind) {
+    fn start_search_more(&mut self, ctx: &egui::Context, kind: crate::vk::web_audio::SearchKind) {
         if self.search.more_request.is_some() || !self.search_ready() {
             return;
         }
@@ -518,9 +519,9 @@ impl MusicApp {
             return;
         };
         let cursor = match results.more.cursor(kind) {
-            crate::web_audio::SearchCursor::Start => None,
-            crate::web_audio::SearchCursor::Next(cursor) => Some(cursor.clone()),
-            crate::web_audio::SearchCursor::Done => return,
+            crate::vk::web_audio::SearchCursor::Start => None,
+            crate::vk::web_audio::SearchCursor::Next(cursor) => Some(cursor.clone()),
+            crate::vk::web_audio::SearchCursor::Done => return,
         };
         let sections = results.more.sections.clone();
         let query = self.search.results_query.clone();
@@ -555,7 +556,7 @@ impl MusicApp {
         let on_search = !self.settings_open && matches!(self.page, MusicPage::Search(_));
         if input.changed {
             // A pasted VK Music link opens the track or page, not a search.
-            if let Some(target) = crate::link_router::parse(&self.search.input) {
+            if let Some(target) = crate::platform::link_router::parse(&self.search.input) {
                 self.search.input.clear();
                 self.search.edit();
                 self.pending_link = Some(target);
@@ -862,7 +863,7 @@ impl MusicApp {
             && self.search.results_request.is_none()
             && self.search.more_request.is_none()
             && self.search.more_failed.is_none()
-            && *results.more.cursor(kind) != crate::web_audio::SearchCursor::Done
+            && *results.more.cursor(kind) != crate::vk::web_audio::SearchCursor::Done
             && !self.search.swipe.active()
             && matches!(&self.page, MusicPage::Search(current) if current == &query)
             && scroll.state.offset.y + scroll.inner_rect.height() * 1.5 + 116.0
@@ -903,7 +904,7 @@ impl MusicApp {
     fn render_search_categories(
         &mut self,
         ui: &mut egui::Ui,
-        results: &crate::web_audio::SearchResults,
+        results: &crate::vk::web_audio::SearchResults,
     ) -> (Option<search_ui::Action>, Option<TrackAction>) {
         let available = ui.available_rect_before_wrap();
         let width = available.width().max(1.0);
@@ -965,7 +966,7 @@ impl MusicApp {
     fn render_search_category(
         &mut self,
         ui: &mut egui::Ui,
-        results: &crate::web_audio::SearchResults,
+        results: &crate::vk::web_audio::SearchResults,
         category: SearchCategory,
     ) -> (Option<search_ui::Action>, Option<TrackAction>) {
         let language = self.language;

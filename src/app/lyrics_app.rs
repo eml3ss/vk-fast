@@ -2,11 +2,10 @@
 use super::*;
 use crate::{
     lyrics::{self, ConfigAction, Error, Event, Query, Service, Source, Status, VkSession},
-    lyrics_ui,
+    ui::lyrics_ui,
 };
 
 #[cfg(test)]
-#[path = "lyrics_app_tests.rs"]
 mod tests;
 
 #[derive(Default)]
@@ -31,7 +30,7 @@ pub(super) struct State {
     /// Fullscreen lyrics' own: while the cover flies, they are drawn over
     /// the panel's in the same frame.
     full_view: lyrics_ui::State,
-    backdrop: crate::backdrop::Backdrop,
+    backdrop: crate::covers::backdrop::Backdrop,
     /// When fullscreen lyrics began to open, while their lines still rise
     /// into place.
     entrance: Option<f64>,
@@ -104,8 +103,8 @@ impl State {
 }
 
 impl MusicApp {
-    pub fn right_panel_state(&self) -> crate::window_state::RightPanel {
-        crate::window_state::RightPanel {
+    pub fn right_panel_state(&self) -> crate::platform::window_state::RightPanel {
+        crate::platform::window_state::RightPanel {
             lyrics_open: self.lyrics.active && self.lyrics.open,
             queue_open: self.queue_ui.open,
             split: if self.queue_ui.split > 0.0 && self.queue_ui.split < 1.0 {
@@ -116,7 +115,7 @@ impl MusicApp {
         }
     }
 
-    pub fn restore_right_panel_state(&mut self, state: crate::window_state::RightPanel) {
+    pub fn restore_right_panel_state(&mut self, state: crate::platform::window_state::RightPanel) {
         self.lyrics.active = state.lyrics_open;
         self.lyrics.open = state.lyrics_open;
         self.queue_ui.open = state.queue_open;
@@ -226,7 +225,7 @@ impl MusicApp {
                 let vk = self
                     .session
                     .as_ref()
-                    .filter(|_| !crate::local_music::is_local_key(query.key))
+                    .filter(|_| !crate::audio::local_music::is_local_key(query.key))
                     .and_then(|session| {
                         session.music.clone().map(|client| VkSession {
                             owner: session.profile.id,
@@ -276,7 +275,7 @@ impl MusicApp {
         &mut self,
         ctx: &egui::Context,
         fullscreen: bool,
-        home: Option<crate::cover_flight::Home>,
+        home: Option<crate::ui::cover_flight::Home>,
     ) {
         if self.lyrics.fullscreen == fullscreen {
             return;
@@ -294,8 +293,8 @@ impl MusicApp {
         }
         self.lyrics.fullscreen = fullscreen;
         if self.cover_flight_enabled {
-            use crate::animations::{Kind, on};
-            use crate::cover_flight::Home;
+            use crate::ui::animations::{Kind, on};
+            use crate::ui::cover_flight::Home;
             // Their lines rise into place only into a scene opening afresh,
             // not one turned back on its way out.
             self.lyrics.entrance =
@@ -513,7 +512,7 @@ impl MusicApp {
                     self.cover_flight.hides_fullscreen_cover()
                 } else {
                     self.cover_flight
-                        .hides_home_cover(crate::cover_flight::Home::Panel)
+                        .hides_home_cover(crate::ui::cover_flight::Home::Panel)
                 },
                 entrance,
                 hover_player_room: if fullscreen && self.hide_player_in_fullscreen {
@@ -540,7 +539,7 @@ impl MusicApp {
         // (and grows out of it), filling it: drawn where it stands open,
         // carried there by the layer's transform.
         let id = egui::Id::new("lyrics-scene");
-        let transform = crate::cover_flight::scene_transform(full, shown);
+        let transform = crate::ui::cover_flight::scene_transform(full, shown);
         ctx.set_transform_layer(egui::LayerId::new(egui::Order::Middle, id), transform);
         let clip = transform.inverse() * shown;
         egui::Area::new(id)
@@ -595,7 +594,8 @@ impl MusicApp {
             0.0
         };
         if frame != reveal.frame || !reveal.moving {
-            let step = crate::animations::progress(crate::animations::Kind::FullscreenPlayer, dt);
+            let step =
+                crate::ui::animations::progress(crate::ui::animations::Kind::FullscreenPlayer, dt);
             reveal.position = if target > reveal.position {
                 (reveal.position + step).min(target)
             } else {
@@ -640,7 +640,7 @@ impl MusicApp {
                 ui.scope_builder(egui::UiBuilder::new().max_rect(panel), |ui| {
                     let mut draw = |ui: &mut egui::Ui| {
                         if dark_bar {
-                            *ui.visuals_mut() = theme::visuals(&crate::palette::current());
+                            *ui.visuals_mut() = theme::visuals(&crate::ui::palette::current());
                         }
                         // Block clicks on empty bar space from reaching the lyrics below.
                         let _ = ui.interact(panel, ui.id().with("backdrop"), egui::Sense::click());
@@ -663,7 +663,7 @@ impl MusicApp {
                         }
                     };
                     if dark_bar {
-                        crate::palette::dark_scene(|| draw(ui));
+                        crate::ui::palette::dark_scene(|| draw(ui));
                     } else {
                         draw(ui);
                     }
@@ -732,7 +732,7 @@ impl MusicApp {
             lyrics_ui::Action::Fullscreen => {
                 // Opened from the panel, the cover flies from its card.
                 let home = (!self.lyrics.fullscreen && self.cover_flight.panel_shown())
-                    .then_some(crate::cover_flight::Home::Panel);
+                    .then_some(crate::ui::cover_flight::Home::Panel);
                 self.set_lyrics_fullscreen_from(ctx, !self.lyrics.fullscreen, home);
             }
             lyrics_ui::Action::Reload => {
@@ -746,7 +746,7 @@ impl MusicApp {
                     let vk = self
                         .session
                         .as_ref()
-                        .filter(|_| !crate::local_music::is_local_key(query.key))
+                        .filter(|_| !crate::audio::local_music::is_local_key(query.key))
                         .and_then(|session| {
                             session.music.clone().map(|client| VkSession {
                                 owner: session.profile.id,

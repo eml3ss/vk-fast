@@ -26,18 +26,18 @@ pub(super) struct LocalMusic {
     /// The chosen folder; empty for the system's Music.
     pub(super) dir: String,
     pub(super) save_failed: bool,
-    library: Option<crate::local_music::Library>,
+    library: Option<crate::audio::local_music::Library>,
     pub(super) tracks: Arc<[Track]>,
     /// The tracks' album tags, by key.
-    pub(super) albums: Arc<crate::local_music::Albums>,
+    pub(super) albums: Arc<crate::audio::local_music::Albums>,
     pub(super) scan: Scan,
     pick: Option<mpsc::Receiver<Option<PathBuf>>>,
     /// The sidebar's collections with this row among them, and the row's
     /// subtitle they were made with (`refresh_local_sidebar`).
-    pub(super) sidebar: Option<(String, Vec<crate::playlist_ui::PlaylistItem>)>,
+    pub(super) sidebar: Option<(String, Vec<crate::ui::playlist_ui::PlaylistItem>)>,
     pub(super) sidebar_dirty: bool,
     /// Local tracks saved to My music, newest first, and the same as a set.
-    pub(super) likes: Vec<crate::local_music::Like>,
+    pub(super) likes: Vec<crate::audio::local_music::Like>,
     liked: HashSet<(i64, i64)>,
     likes_revision: u64,
     /// My music with the saved local files above VK's tracks, and what it
@@ -52,7 +52,7 @@ pub(super) struct LocalMusic {
     /// folder's (`ordered`).
     pub(super) order: Vec<(i64, i64)>,
     /// A local file to reopen with once the folder is scanned.
-    pub(super) resume: Option<crate::playback_resume::Snapshot>,
+    pub(super) resume: Option<crate::audio::playback_resume::Snapshot>,
 }
 
 /// The local files' edit window: only the cover can change.
@@ -63,7 +63,10 @@ pub(super) struct CoverEditor {
     remove: bool,
     picker: Option<
         mpsc::Receiver<
-            Result<Option<crate::playlist_cover::ChosenCover>, crate::playlist_cover::CoverError>,
+            Result<
+                Option<crate::covers::playlist_cover::ChosenCover>,
+                crate::covers::playlist_cover::CoverError,
+            >,
         >,
     >,
     saving: Option<mpsc::Receiver<Result<String, ()>>>,
@@ -117,7 +120,7 @@ impl LocalMusic {
     /// The folder scanned: the chosen one or the system's Music.
     pub(super) fn folder(&self) -> PathBuf {
         if self.dir.is_empty() {
-            crate::downloads::user_dir(crate::downloads::UserDir::Music)
+            crate::audio::downloads::user_dir(crate::audio::downloads::UserDir::Music)
         } else {
             PathBuf::from(&self.dir)
         }
@@ -128,7 +131,7 @@ impl MusicApp {
     /// The playlist's own cover, when it has one.
     pub(super) fn local_cover_url(&self) -> Option<String> {
         (!self.local.cover.is_empty())
-            .then(|| crate::local_music::playlist_cover_url(&self.local.cover))
+            .then(|| crate::audio::local_music::playlist_cover_url(&self.local.cover))
             .flatten()
     }
 
@@ -150,10 +153,10 @@ impl MusicApp {
             return;
         };
         let busy = editor.picker.is_some() || editor.saving.is_some();
-        let action = crate::playlist_edit_ui::show(
+        let action = crate::ui::playlist_edit_ui::show(
             ctx,
             &mut self.covers,
-            crate::playlist_edit_ui::View {
+            crate::ui::playlist_edit_ui::View {
                 language: self.language,
                 name: &mut editor.name,
                 description: &mut editor.description,
@@ -171,14 +174,14 @@ impl MusicApp {
             },
         );
         match action {
-            Some(crate::playlist_edit_ui::Action::Cancel) if !busy => self.local.editor = None,
-            Some(crate::playlist_edit_ui::Action::ChangeCover) => self.choose_local_cover(ctx),
-            Some(crate::playlist_edit_ui::Action::RemoveCover) => {
+            Some(crate::ui::playlist_edit_ui::Action::Cancel) if !busy => self.local.editor = None,
+            Some(crate::ui::playlist_edit_ui::Action::ChangeCover) => self.choose_local_cover(ctx),
+            Some(crate::ui::playlist_edit_ui::Action::RemoveCover) => {
                 editor.chosen = None;
                 editor.preview = None;
                 editor.remove = true;
             }
-            Some(crate::playlist_edit_ui::Action::Save) => self.save_local_cover(ctx),
+            Some(crate::ui::playlist_edit_ui::Action::Save) => self.save_local_cover(ctx),
             _ => {}
         }
     }
@@ -196,7 +199,7 @@ impl MusicApp {
         if thread::Builder::new()
             .name("vk-local-cover-picker".into())
             .spawn(move || {
-                let _ = sender.send(crate::playlist_cover::choose(language));
+                let _ = sender.send(crate::covers::playlist_cover::choose(language));
                 repaint.request_repaint();
             })
             .is_ok()
@@ -222,7 +225,7 @@ impl MusicApp {
         if cfg!(test) {
             return;
         }
-        let Some(dir) = crate::local_music::playlist_cover_dir() else {
+        let Some(dir) = crate::audio::local_music::playlist_cover_dir() else {
             editor.error = Some(
                 self.language
                     .text("Не удалось сохранить обложку.", "Could not save the cover.")
@@ -236,7 +239,7 @@ impl MusicApp {
             .name("vk-local-cover-save".into())
             .spawn(move || {
                 let result = match chosen {
-                    Some(jpeg) => crate::local_music::save_playlist_cover(dir, &jpeg)
+                    Some(jpeg) => crate::audio::local_music::save_playlist_cover(dir, &jpeg)
                         .map_err(|_| ())
                         .and_then(|name| {
                             preferences::save_local_cover(&name)
@@ -244,7 +247,7 @@ impl MusicApp {
                                 .map_err(|_| ())
                         }),
                     None => {
-                        crate::local_music::remove_playlist_covers(dir, None);
+                        crate::audio::local_music::remove_playlist_covers(dir, None);
                         preferences::save_local_cover("")
                             .map(|()| String::new())
                             .map_err(|_| ())
@@ -332,7 +335,7 @@ impl MusicApp {
     /// computer only, written off the interface thread.
     pub(super) fn toggle_local_like(&mut self, ctx: &egui::Context, track: &Track) {
         let key = track.key();
-        if !crate::local_music::is_local_key(key) || self.demo {
+        if !crate::audio::local_music::is_local_key(key) || self.demo {
             return;
         }
         let liked = !self.local.liked.remove(&key);
@@ -344,14 +347,14 @@ impl MusicApp {
                 .tracks
                 .iter()
                 .map(Track::key)
-                .find(|key| !crate::local_music::is_local_key(*key));
+                .find(|key| !crate::audio::local_music::is_local_key(*key));
             let at = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |elapsed| elapsed.as_secs() as i64);
             self.local.liked.insert(key);
             self.local.likes.insert(
                 0,
-                crate::local_music::Like {
+                crate::audio::local_music::Like {
                     key,
                     at,
                     above,
@@ -398,7 +401,7 @@ impl MusicApp {
     /// (or below the last above it at the end), and files at one place in
     /// this order. Kept on this computer.
     pub(super) fn place_local_likes(&mut self, order: &[(i64, i64)]) {
-        let local = |key: &(i64, i64)| crate::local_music::is_local_key(*key);
+        let local = |key: &(i64, i64)| crate::audio::local_music::is_local_key(*key);
         let mut places = HashMap::new();
         let mut shown = Vec::new();
         for (index, key) in order.iter().enumerate() {
@@ -705,7 +708,7 @@ impl MusicApp {
         if self.local.library.is_none() {
             let repaint = self.repaint_target.with_context(ctx);
             self.local.library =
-                crate::local_music::Library::start(self.local.folder(), move || {
+                crate::audio::local_music::Library::start(self.local.folder(), move || {
                     repaint.request_repaint()
                 });
         }
@@ -714,14 +717,14 @@ impl MusicApp {
         };
         for update in library.poll() {
             match update {
-                crate::local_music::Update::Scanning => self.local.scan = Scan::Scanning,
-                crate::local_music::Update::Missing => {
+                crate::audio::local_music::Update::Scanning => self.local.scan = Scan::Scanning,
+                crate::audio::local_music::Update::Missing => {
                     self.local.scan = Scan::Missing;
                     self.local.resume = None;
                     self.local.tracks = Arc::default();
                     self.track_view_cache.invalidate();
                 }
-                crate::local_music::Update::Done {
+                crate::audio::local_music::Update::Done {
                     tracks,
                     albums,
                     unreadable,
@@ -813,7 +816,7 @@ impl MusicApp {
 
     /// A local track's album tag.
     pub(super) fn local_album(&self, track: &Track) -> Option<&str> {
-        crate::local_music::is_local(track)
+        crate::audio::local_music::is_local(track)
             .then(|| self.local.albums.get(&track.key()))
             .flatten()
             .map(String::as_str)
@@ -836,7 +839,7 @@ impl MusicApp {
                 .map(|session| session.profile.display_name())
                 .filter(|name| !name.is_empty())
                 .unwrap_or_else(|| {
-                    crate::release_info::counted(
+                    crate::vk::release_info::counted(
                         self.local.tracks.len() as u64,
                         language,
                         ["трек", "трека", "треков"],
@@ -1003,7 +1006,7 @@ impl MusicApp {
                 {
                     let mut notes = Vec::new();
                     if unreadable > 0 {
-                        notes.push(crate::release_info::counted(
+                        notes.push(crate::vk::release_info::counted(
                             unreadable as u64,
                             language,
                             [
@@ -1097,7 +1100,7 @@ impl MusicApp {
 
     /// The buttons beside the tracks of the open list: on the local files'
     /// page only the heart, the one that needs no VK.
-    pub(super) fn list_buttons(&self) -> crate::track_buttons::Set {
+    pub(super) fn list_buttons(&self) -> crate::ui::track_buttons::Set {
         if self.page == MusicPage::LocalFiles {
             local_buttons(self.track_buttons_lists)
         } else {
@@ -1168,11 +1171,12 @@ pub(super) fn ordered(tracks: Arc<[Track]>, order: &[(i64, i64)]) -> Arc<[Track]
     sorted.into()
 }
 
-pub(super) fn local_buttons(buttons: crate::track_buttons::Set) -> crate::track_buttons::Set {
-    use crate::track_buttons::{Button, Set};
+pub(super) fn local_buttons(
+    buttons: crate::ui::track_buttons::Set,
+) -> crate::ui::track_buttons::Set {
+    use crate::ui::track_buttons::{Button, Set};
     Set::from_bits(0).with(Button::Like, buttons.has(Button::Like))
 }
 
 #[cfg(test)]
-#[path = "local_music_app_tests.rs"]
 mod tests;

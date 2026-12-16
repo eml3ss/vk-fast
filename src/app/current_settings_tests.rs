@@ -398,7 +398,7 @@ fn track_list_empty_notices_follow_vk_counts_and_align_with_heading_but_not_foot
                 } else {
                     MusicPage::Album(reference.clone())
                 };
-                let data = crate::web_audio::AlbumPage {
+                let data = crate::vk::web_audio::AlbumPage {
                     kind: Default::default(),
                     album: reference,
                     artists: Vec::new(),
@@ -407,7 +407,7 @@ fn track_list_empty_notices_follow_vk_counts_and_align_with_heading_but_not_foot
                     creator: None,
                     tracks: Vec::new(),
                     total_tracks: count,
-                    stats: crate::web_audio::AlbumStats::default(),
+                    stats: crate::vk::web_audio::AlbumStats::default(),
                 };
                 app.details.insert(
                     page.detail_key().unwrap(),
@@ -634,7 +634,7 @@ fn track_titles_and_artists_are_centred_on_the_cover() {
 
 #[test]
 fn ctrl_volume_keys_switch_changes_app_volume_and_stays_grey_on_wayland() {
-    use crate::volume_keys::{Support, TEST_SUPPORT, press_for_test};
+    use crate::platform::volume_keys::{Support, TEST_SUPPORT, press_for_test};
     let size = egui::vec2(1120.0, 850.0);
     let ctx = egui::Context::default();
     let mut app = account_ui_app(&ctx, Language::English);
@@ -732,14 +732,15 @@ fn the_equalizer_is_shaped_on_its_graph_and_keeps_presets_of_its_own() {
     let mut tick = 0;
     let output = warm(&ctx, &mut app, size, &mut tick);
     assert!(
-        !app.equalizer.enabled && app.equalizer.builtin() == Some(crate::equalizer::Builtin::Flat)
+        !app.equalizer.enabled
+            && app.equalizer.builtin() == Some(crate::audio::equalizer::Builtin::Flat)
     );
     // The graph's panel; its ±12 dB lines sit 16 points inside it.
     let graph = account_ui_shapes(&output)
         .into_iter()
         .find_map(|shape| match shape {
             egui::Shape::Rect(rect)
-                if rect.fill == crate::theme::background()
+                if rect.fill == crate::ui::theme::background()
                     && (rect.rect.height() - 190.0).abs() < 0.5 =>
             {
                 Some(rect.rect)
@@ -804,10 +805,13 @@ fn the_equalizer_is_shaped_on_its_graph_and_keeps_presets_of_its_own() {
     let output = warm(&ctx, &mut app, size, &mut tick);
     let bass = account_ui_text_rect(&output, "More bass").expect("built-in presets listed");
     account_ui_click(&ctx, &mut app, size, &mut tick, bass.center());
-    assert_eq!(app.equalizer.gains, crate::equalizer::Builtin::Bass.gains());
+    assert_eq!(
+        app.equalizer.gains,
+        crate::audio::equalizer::Builtin::Bass.gains()
+    );
     assert_eq!(
         app.player.equalizer().1,
-        crate::equalizer::Builtin::Bass.gains()
+        crate::audio::equalizer::Builtin::Bass.gains()
     );
     // A changed curve can be saved under a name of the user's.
     let output = warm(&ctx, &mut app, size, &mut tick);
@@ -851,7 +855,7 @@ fn the_equalizer_is_shaped_on_its_graph_and_keeps_presets_of_its_own() {
     account_ui_click(&ctx, &mut app, size, &mut tick, reset.center());
     assert_eq!(
         app.equalizer.builtin(),
-        Some(crate::equalizer::Builtin::Flat)
+        Some(crate::audio::equalizer::Builtin::Flat)
     );
     assert_eq!(app.equalizer.presets.len(), 1);
     app.equalizer.gains = app.equalizer.presets[0].gains;
@@ -1026,8 +1030,8 @@ fn auto_scale_follows_the_monitor_until_a_zoom_key_and_is_hidden_on_wayland() {
     assert_eq!(ctx.zoom_factor(), 2.2);
 
     // Wayland: the compositor scales; no switch, and the scale is left alone.
-    crate::volume_keys::TEST_SUPPORT.with(|support| {
-        support.set(crate::volume_keys::Support::Wayland);
+    crate::platform::volume_keys::TEST_SUPPORT.with(|support| {
+        support.set(crate::platform::volume_keys::Support::Wayland);
     });
     app.auto_ui_scale = true;
     for _ in 0..4 {
@@ -1041,8 +1045,8 @@ fn auto_scale_follows_the_monitor_until_a_zoom_key_and_is_hidden_on_wayland() {
             .any(|shape| matches!(shape,
             egui::Shape::Text(text) if text.galley.text().starts_with("Scale to the monitor")))
     );
-    crate::volume_keys::TEST_SUPPORT.with(|support| {
-        support.set(crate::volume_keys::Support::Available);
+    crate::platform::volume_keys::TEST_SUPPORT.with(|support| {
+        support.set(crate::platform::volume_keys::Support::Available);
     });
 }
 
@@ -1091,8 +1095,8 @@ fn the_bitrate_pill_follows_its_switch_and_sits_on_the_titles_letters() {
     app.playing = Some(track.clone());
     app.selected = Some(track.key());
     let account = app.session.as_ref().unwrap().profile.id;
-    crate::playback::measured_for_test(
-        crate::audio_cache::CacheKey {
+    crate::audio::playback::measured_for_test(
+        crate::audio::audio_cache::CacheKey {
             account_id: account,
             owner_id: track.owner_id,
             track_id: track.id,
@@ -1251,9 +1255,9 @@ fn create_theme_draws_the_window_in_its_draft_and_keeps_it_only_on_save() {
     // The editor starts from the window as it is, and draws it in its draft.
     let output = open(&mut app, &mut tick);
     assert!(account_ui_text_rect(&output, "Open themes folder").is_none());
-    let original = crate::palette::current();
+    let original = crate::ui::palette::current();
     assert_eq!(
-        crate::palette::draft().map(|draft| draft.background),
+        crate::ui::palette::draft().map(|draft| draft.background),
         Some(original.background)
     );
     assert!(account_ui_text_rect(&output, "Accent colour").is_none());
@@ -1283,7 +1287,7 @@ fn create_theme_draws_the_window_in_its_draft_and_keeps_it_only_on_save() {
     let leave = account_ui_text_rect(&output, "Leave").unwrap();
     account_ui_click(&ctx, &mut app, size, &mut tick, leave.center());
     assert!(app.theme_editor.is_none());
-    assert_eq!(crate::palette::draft(), None);
+    assert_eq!(crate::ui::palette::draft(), None);
     assert_eq!(ctx.global_style().visuals.panel_fill, original.background);
     assert!(app.saved_theme.is_none());
 
@@ -1300,7 +1304,7 @@ fn create_theme_draws_the_window_in_its_draft_and_keeps_it_only_on_save() {
     assert!(app.theme_editor.is_none());
     assert!(app.settings_open);
     assert!(app.settings_section == SettingsSection::Appearance);
-    assert_eq!(crate::palette::draft(), None);
+    assert_eq!(crate::ui::palette::draft(), None);
     let output = warm(&ctx, &mut app, size, &mut tick);
     assert!(account_ui_text_rect(&output, "Create theme").is_some());
     // After a change it asks first, and Back again does not slip past it.
@@ -1339,7 +1343,7 @@ fn create_theme_draws_the_window_in_its_draft_and_keeps_it_only_on_save() {
     let save = account_ui_text_rect(&output, "Save").unwrap();
     account_ui_click(&ctx, &mut app, size, &mut tick, save.center());
     assert!(app.theme_editor.is_none());
-    assert_eq!(crate::palette::draft(), None);
+    assert_eq!(crate::ui::palette::draft(), None);
     let saved = app.saved_theme.take().expect("saved theme");
     assert_eq!(saved.id, "nochnaya-doroga");
     assert_eq!(saved.title(Language::Russian), "Ночная дорога");
@@ -1409,14 +1413,14 @@ fn an_anti_bot_check_shows_the_pause_and_when_the_app_tries_again() {
     app.audio_error = Some(UiError::Music(WebAudioError::Temporary));
     let size = egui::vec2(1120.0, 850.0);
     let mut tick = 0;
-    crate::web_audio::hold_vk_for(None);
+    crate::vk::web_audio::hold_vk_for(None);
     let output = warm(&ctx, &mut app, size, &mut tick);
     assert!(account_ui_text_rect(&output, "Could not load music").is_some());
     assert!(account_ui_text_rect(&output, "VK is limiting requests for now").is_none());
 
     // VK sent the app to its check: the card says VK limits requests and
     // when the app tries again; there is nothing to click.
-    crate::web_audio::hold_vk_for(Some(Duration::from_secs(4 * 60 + 52)));
+    crate::vk::web_audio::hold_vk_for(Some(Duration::from_secs(4 * 60 + 52)));
     let output = warm(&ctx, &mut app, size, &mut tick);
     assert!(account_ui_text_rect(&output, "VK is limiting requests for now").is_some());
     assert!(account_ui_text_rect(&output, "Next try in 4:52").is_some());
@@ -1427,13 +1431,13 @@ fn an_anti_bot_check_shows_the_pause_and_when_the_app_tries_again() {
     let output = warm(&ctx, &mut app, size, &mut tick);
     assert!(account_ui_text_rect(&output, "Could not load music").is_some());
     assert!(account_ui_text_rect(&output, "VK is limiting requests for now").is_none());
-    crate::web_audio::hold_vk_for(None);
+    crate::vk::web_audio::hold_vk_for(None);
     app.vk_hold_seen = false;
 }
 
 #[test]
 fn the_animations_section_turns_each_one_off_and_times_it() {
-    use crate::animations::{self, Kind};
+    use crate::ui::animations::{self, Kind};
     let ctx = egui::Context::default();
     let mut app = account_ui_app(&ctx, Language::English);
     app.settings_open = true;
@@ -1547,7 +1551,7 @@ fn the_animations_section_turns_each_one_off_and_times_it() {
 
 #[test]
 fn settings_search_finds_the_animations() {
-    use crate::settings_search::{Query, Setting};
+    use crate::ui::settings_search::{Query, Setting};
     assert!(Query::new("анимации").matches(Setting::Animations));
     assert!(Query::new("animation speed").matches(Setting::Animations));
     assert!(!Query::new("анимации").matches(Setting::Equalizer));
@@ -1581,7 +1585,7 @@ fn the_page_at_start_sits_under_the_interface_language_and_opens_that_page() {
     assert!(language.top() < start.top() && start.top() < tray.top());
     assert_eq!(app.start_page, preferences::StartPage::Home);
     // Found by its own words in the settings search.
-    assert!(crate::settings_search::Query::new("стартовая").matches(Setting::StartPage));
+    assert!(crate::ui::settings_search::Query::new("стартовая").matches(Setting::StartPage));
     assert!(MusicPage::start(preferences::StartPage::Home) == MusicPage::Home);
     assert!(MusicPage::start(preferences::StartPage::Search) == MusicPage::Search(String::new()));
     assert!(MusicPage::start(preferences::StartPage::Library) == MusicPage::Library);

@@ -1,9 +1,8 @@
 //! The right-hand queue drawer and explicit, local queue actions.
 use super::*;
-use crate::play_order::{TrackKey, Upcoming};
+use crate::audio::play_order::{TrackKey, Upcoming};
 
 #[cfg(test)]
-#[path = "queue_tests.rs"]
 mod tests;
 
 #[derive(Default)]
@@ -64,7 +63,7 @@ impl MusicApp {
     /// Adds `track` to the end of the queue (`at_end`, after the source's
     /// last track) or to play next, right after the current track.
     pub(super) fn add_to_queue(&mut self, ctx: &egui::Context, track: Track, at_end: bool) {
-        if (self.session.is_none() && !crate::local_music::is_local(&track)) || self.demo {
+        if (self.session.is_none() && !crate::audio::local_music::is_local(&track)) || self.demo {
             return;
         }
         if self.unplayable(&track) {
@@ -78,7 +77,7 @@ impl MusicApp {
             self.play_order.enqueue(track.key())
         };
         if added {
-            crate::queue_flight::start(ctx, track.key(), at_end);
+            crate::ui::queue_flight::start(ctx, track.key(), at_end);
             self.queued_tracks.insert(track.key(), track);
             self.prune_queued_tracks();
         }
@@ -105,7 +104,7 @@ impl MusicApp {
     /// Queues a track carried in from a list, without a notice: it shows up
     /// right under the pointer. Returns its entry.
     fn enqueue_carried(&mut self, track: &Track) -> Option<u64> {
-        if (self.session.is_none() && !crate::local_music::is_local(track))
+        if (self.session.is_none() && !crate::audio::local_music::is_local(track))
             || self.demo
             || self.unplayable(track)
         {
@@ -180,25 +179,25 @@ impl MusicApp {
         if self.queue_ui.adopted.is_some() && !ui.input(|input| input.pointer.primary_down()) {
             self.queue_ui.adopted = None;
         }
-        let target = crate::track_drag::target(ui, area);
-        if target != crate::track_drag::Target::None
-            && let Some(carried) = crate::track_drag::carried(ui.ctx())
+        let target = crate::ui::track_drag::target(ui, area);
+        if target != crate::ui::track_drag::Target::None
+            && let Some(carried) = crate::ui::track_drag::carried(ui.ctx())
         {
             if let Some(id) = self.enqueue_carried(&carried.track) {
-                crate::track_drag::hand_over(ui.ctx());
-                if target == crate::track_drag::Target::Hovered {
+                crate::ui::track_drag::hand_over(ui.ctx());
+                if target == crate::ui::track_drag::Target::Hovered {
                     self.queue_ui.adopted = Some(Adopted {
                         id,
                         track: carried.track,
                         started: false,
                     });
                 }
-            } else if target == crate::track_drag::Target::Dropped {
+            } else if target == crate::ui::track_drag::Target::Dropped {
                 // Refused: say why, as the menu does.
-                crate::track_drag::clear(ui.ctx());
+                crate::ui::track_drag::clear(ui.ctx());
                 self.add_to_queue(ui.ctx(), carried.track, false);
             } else {
-                crate::track_drag::paint_target(ui.ctx(), area, 10.0);
+                crate::ui::track_drag::paint_target(ui.ctx(), area, 10.0);
             }
         }
         let mut adoption = None;
@@ -317,7 +316,7 @@ impl MusicApp {
                 // flies to the queue button instead.
                 let list = ui.available_rect_before_wrap().intersect(ui.clip_rect());
                 if list.height() >= 40.0 {
-                    crate::queue_flight::note_panel(ui.ctx(), list);
+                    crate::ui::queue_flight::note_panel(ui.ctx(), list);
                 }
                 if panel.upcoming.is_empty() && extra.is_empty() {
                     ui.add(
@@ -587,9 +586,9 @@ impl MusicApp {
             Some(Adoption::Revert(id, track, row)) => {
                 self.play_order.remove_queued(id);
                 self.prune_queued_tracks();
-                crate::track_drag::carry(
+                crate::ui::track_drag::carry(
                     ctx,
-                    crate::track_drag::Carried {
+                    crate::ui::track_drag::Carried {
                         track: *track,
                         list: row,
                         row,
@@ -687,14 +686,14 @@ impl MusicApp {
             egui::vec2(36.0, 36.0),
         );
         ui.scope_builder(egui::UiBuilder::new().max_rect(cover), |ui| {
-            let url = crate::cover_lookup::cover(track);
+            let url = crate::covers::cover_lookup::cover(track);
             let shown = self.covers.show(ui, url.as_deref(), 36.0);
-            crate::queue_flight::note_cover(ui.ctx(), track.key(), shown.rect, url.as_deref());
+            crate::ui::queue_flight::note_cover(ui.ctx(), track.key(), shown.rect, url.as_deref());
             // An added entry: a track just added lands right on it.
             if let Some(id) = queued_id
                 && ui.clip_rect().contains_rect(shown.rect)
             {
-                crate::queue_flight::note_queue_row(ui.ctx(), track.key(), id, shown.rect);
+                crate::ui::queue_flight::note_queue_row(ui.ctx(), track.key(), id, shown.rect);
             }
         });
         let play = ui.interact(cover, ui.id().with("queue-row-play"), Sense::click());

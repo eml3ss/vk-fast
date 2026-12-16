@@ -121,9 +121,9 @@ impl MusicApp {
             .error
             .as_ref()
             .map(|error| error.localized(self.language));
-        let output = crate::mix_settings_ui::show(
+        let output = crate::ui::mix_settings_ui::show(
             ctx,
-            crate::mix_settings_ui::View {
+            crate::ui::mix_settings_ui::View {
                 language: self.language,
                 settings: self.mix_settings.settings.as_ref(),
                 loading: self.mix_settings.request.is_some(),
@@ -132,9 +132,9 @@ impl MusicApp {
             &mut self.mix_settings.selection,
         );
         match output {
-            crate::mix_settings_ui::Output::None => {}
-            crate::mix_settings_ui::Output::Close => self.mix_settings.close(),
-            crate::mix_settings_ui::Output::Apply => {
+            crate::ui::mix_settings_ui::Output::None => {}
+            crate::ui::mix_settings_ui::Output::Close => self.mix_settings.close(),
+            crate::ui::mix_settings_ui::Output::Apply => {
                 let choices = std::mem::take(&mut self.mix_settings.selection);
                 let mix_id = self
                     .mix_settings
@@ -143,7 +143,7 @@ impl MusicApp {
                     .map(|settings| settings.mix_id.clone())
                     .unwrap_or_else(|| "common".into());
                 self.mix_settings.close();
-                self.mix_tuning = (!choices.is_empty()).then(|| crate::web_audio::MixTuning {
+                self.mix_tuning = (!choices.is_empty()).then(|| crate::vk::web_audio::MixTuning {
                     mix_id,
                     id: random_mix_session(),
                     choices,
@@ -159,7 +159,7 @@ impl MusicApp {
     pub(super) fn play_catalog_mix(
         &mut self,
         ctx: &egui::Context,
-        mix: crate::web_audio::CatalogMix,
+        mix: crate::vk::web_audio::CatalogMix,
     ) {
         if self.demo || !self.search_ready() {
             return;

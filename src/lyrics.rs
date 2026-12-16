@@ -6,17 +6,11 @@ use serde_json::Value;
 use std::{io::Read, sync::Arc, time::Duration};
 use zeroize::Zeroizing;
 
-#[path = "lyrics_genius.rs"]
 mod genius;
-#[path = "lyrics_lrclib.rs"]
 mod lrclib;
-#[path = "lyrics_netease.rs"]
 mod netease;
-#[path = "lyrics_service.rs"]
 mod service;
-#[path = "lyrics_store.rs"]
 mod store;
-#[path = "lyrics_vk.rs"]
 mod vk;
 pub use service::{ConfigAction, Event, Service, VkSession};
 pub use store::{Source, Status};

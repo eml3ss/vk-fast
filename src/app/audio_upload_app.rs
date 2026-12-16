@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    audio_upload::{self, Error, Source},
-    audio_upload_ui::{self, Action},
+    ui::audio_upload_ui::{self, Action},
+    vk::audio_upload::{self, Error, Source},
 };
 use std::sync::atomic::AtomicU64;
 
@@ -265,5 +265,4 @@ impl MusicApp {
 }
 
 #[cfg(test)]
-#[path = "audio_upload_app_tests.rs"]
 mod tests;

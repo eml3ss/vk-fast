@@ -5,13 +5,12 @@
 //! with the artist's page; their tracks load in the background as they come
 //! near the view, through the same request as a release's own page.
 #[cfg(test)]
-#[path = "discography_app_tests.rs"]
 mod tests;
 
 use super::*;
-use crate::artist_releases::Release;
-use crate::discography_ui::{self, Filter};
-use crate::web_audio::AlbumPage;
+use crate::ui::discography_ui::{self, Filter};
+use crate::vk::artist_releases::Release;
+use crate::vk::web_audio::AlbumPage;
 
 type Key = (i64, i64);
 
@@ -323,7 +322,7 @@ impl MusicApp {
                             track_count: tracks.as_ref().map_or(0, Vec::len),
                             loading: tracks.is_none() && !failed,
                             playing: playback.state(release_key)
-                                == crate::cover_play::PlayState::Playing,
+                                == crate::ui::cover_play::PlayState::Playing,
                             can_edit_playlist: false,
                             follow,
                             mix: connected && album.owner_id != 0 && album.id > 0,
@@ -465,7 +464,7 @@ impl MusicApp {
                 self.toggle_collection_follow(
                     ctx,
                     album,
-                    crate::web_audio::CollectionKind::Album,
+                    crate::vk::web_audio::CollectionKind::Album,
                     byline,
                 );
             }
@@ -681,9 +680,24 @@ impl MusicApp {
         let mut tracks = crate::model::demo_tracks().into_iter();
         let mut releases = Vec::new();
         for (id, (title, kind, year, count)) in [
-            ("Тихий берег", crate::artist_releases::Kind::Single, 2026, 1),
-            ("После полуночи", crate::artist_releases::Kind::Ep, 2025, 3),
-            ("Радиоволны", crate::artist_releases::Kind::Album, 2023, 8),
+            (
+                "Тихий берег",
+                crate::vk::artist_releases::Kind::Single,
+                2026,
+                1,
+            ),
+            (
+                "После полуночи",
+                crate::vk::artist_releases::Kind::Ep,
+                2025,
+                3,
+            ),
+            (
+                "Радиоволны",
+                crate::vk::artist_releases::Kind::Album,
+                2023,
+                8,
+            ),
         ]
         .into_iter()
         .enumerate()
@@ -700,7 +714,7 @@ impl MusicApp {
                 MusicPage::Album(album.clone())
                     .detail_key()
                     .unwrap_or_default(),
-                Arc::new(DetailPage::Album(crate::web_audio::AlbumPage {
+                Arc::new(DetailPage::Album(crate::vk::web_audio::AlbumPage {
                     kind: Default::default(),
                     album: album.clone(),
                     artists: vec![artist.clone()],
@@ -723,7 +737,7 @@ impl MusicApp {
             MusicPage::Artist(artist.clone())
                 .detail_key()
                 .unwrap_or_default(),
-            Arc::new(DetailPage::Artist(crate::web_audio::ArtistPage {
+            Arc::new(DetailPage::Artist(crate::vk::web_audio::ArtistPage {
                 artist: artist.clone(),
                 image_url: None,
                 tracks: Vec::new(),

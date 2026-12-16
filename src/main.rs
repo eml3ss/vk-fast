@@ -3,103 +3,17 @@
     windows_subsystem = "windows"
 )]
 
-mod animations;
 mod app;
-mod app_icon;
-mod app_paths;
-mod appearance_ui;
-mod artist_catalog;
-mod artist_releases;
-mod audio_cache;
-mod audio_output;
-mod audio_upload;
-mod audio_upload_ui;
-mod autoscroll;
-mod avatar_cache;
-mod backdrop;
-mod blocked_artists;
-mod carousel;
-mod client_platform;
-mod cover_art;
-mod cover_cache;
-mod cover_flight;
-mod cover_lookup;
-mod cover_play;
-mod detail_ui;
+mod audio;
+mod covers;
 mod diagnostics;
-mod discography_ui;
-mod discord_rpc;
-mod downloads;
-mod equalizer;
-mod equalizer_ui;
-mod flatpak;
-mod home_ui;
 mod i18n;
-mod icons;
-mod image_menu;
-mod keybinds;
-mod library_cache;
-mod link_router;
-mod local_music;
-mod loudness;
 mod lyrics;
-mod lyrics_ui;
-mod media_decoder;
-mod mix_settings_ui;
 mod model;
-mod music_session_store;
-mod nav_pill;
-mod owner_ui;
-mod page_flight;
-mod palette;
-mod password_auth;
-mod password_login_ui;
-mod play_order;
-mod playback;
-mod playback_modes;
-mod playback_resume;
-mod playlist_cover;
-mod playlist_create_ui;
-mod playlist_edit_ui;
-mod playlist_pins;
-mod playlist_ui;
-mod preferences;
-mod qr_auth;
-mod qr_login_ui;
-mod queue_flight;
-mod recent_cache;
-mod recommendations_ui;
-mod release_info;
-mod repaint_target;
-mod screen_cache;
-mod scrolling;
-mod search_history;
-mod search_swipe;
-mod search_ui;
-mod seek_bar;
-mod settings_search;
-mod single_instance;
-mod system_media;
-mod system_tray;
-mod theme;
-mod theme_editor;
-mod theme_reveal;
-mod themes;
-mod titlebar;
-mod track_buttons;
-mod track_drag;
-mod track_menu;
-mod ui_fonts;
-#[cfg(any(windows, target_os = "macos", test))]
-mod updater;
-mod vk_http;
-mod vk_pace;
-mod vk_tokens;
-mod volume_keys;
-mod web_audio;
-mod window_focus;
-mod window_shell;
-mod window_state;
+mod platform;
+mod storage;
+mod ui;
+mod vk;
 
 use eframe::egui;
 
@@ -110,8 +24,8 @@ fn main() -> eframe::Result {
         if args.len() != 2 {
             std::process::exit(2);
         }
-        if let Err(error) = updater::install::run_helper(std::path::Path::new(&args[1])) {
-            updater::install::report_error(std::path::Path::new(&args[1]), error);
+        if let Err(error) = platform::updater::install::run_helper(std::path::Path::new(&args[1])) {
+            platform::updater::install::report_error(std::path::Path::new(&args[1]), error);
             std::process::exit(1);
         }
         return Ok(());
@@ -129,7 +43,7 @@ fn main() -> eframe::Result {
     // reach a well-known site. 0.9.2 shipped a Windows build that could not
     // verify any certificate.
     if args.iter().any(|arg| arg == "--check-tls") {
-        match vk_http::check_tls() {
+        match vk::vk_http::check_tls() {
             Ok(status) => {
                 println!("tls ok status={status}");
                 return Ok(());
@@ -142,10 +56,10 @@ fn main() -> eframe::Result {
     }
     #[cfg(windows)]
     if args.iter().any(|arg| arg == "--print-data-paths") {
-        let config =
-            app_paths::config_dir().map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
-        let cache =
-            app_paths::cache_dir().map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
+        let config = storage::app_paths::config_dir()
+            .map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
+        let cache = storage::app_paths::cache_dir()
+            .map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
         println!("{}", serde_json::json!({"config": config, "cache": cache}));
         return Ok(());
     }
@@ -242,7 +156,7 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     if args.iter().any(|arg| arg == "--check-fonts") {
-        ui_fonts::diagnostic();
+        ui::ui_fonts::diagnostic();
         return Ok(());
     }
     // The system link handler: VK Music links open in VK Fast, every other
@@ -253,13 +167,13 @@ fn main() -> eframe::Result {
                 eprintln!("--open-url requires a link.");
                 std::process::exit(2);
             };
-            if link_router::parse(link).is_none() {
+            if platform::link_router::parse(link).is_none() {
                 return forward_link(link);
             }
             // From the link helper: the app takes it through Launch Services.
             #[cfg(target_os = "macos")]
             if !link.starts_with("vkfast:") {
-                if link_router::open_in_app(link).is_err() {
+                if platform::link_router::open_in_app(link).is_err() {
                     eprintln!("VK Fast could not open the link.");
                 }
                 return Ok(());
@@ -291,12 +205,12 @@ fn main() -> eframe::Result {
     #[cfg(target_os = "linux")]
     let activation_token = std::env::var("XDG_ACTIVATION_TOKEN")
         .ok()
-        .filter(|token| window_focus::valid_token(token));
+        .filter(|token| platform::window_focus::valid_token(token));
     #[cfg(not(target_os = "linux"))]
     let activation_token: Option<String> = None;
     // Helpers and CLI checks above remain independent. Claim the GUI instance
     // before touching preferences, sessions, audio or diagnostic files.
-    let instance = match single_instance::acquire(
+    let instance = match platform::single_instance::acquire(
         |process_id| {
             #[cfg(windows)]
             let _ = eframe::allow_foreground_activation(process_id);
@@ -308,8 +222,8 @@ fn main() -> eframe::Result {
     )
     .map_err(|error| eframe::Error::AppCreation(Box::new(error)))?
     {
-        single_instance::Acquisition::Primary(primary) => primary,
-        single_instance::Acquisition::AlreadyRunning => return Ok(()),
+        platform::single_instance::Acquisition::Primary(primary) => primary,
+        platform::single_instance::Acquisition::AlreadyRunning => return Ok(()),
     };
     let activation = instance.activations();
     if let Some(link) = &open_link {
@@ -321,45 +235,47 @@ fn main() -> eframe::Result {
     {
         let activation = activation.clone();
         eframe::set_url_handler(move |link| {
-            if link_router::parse(&link).is_some() {
+            if platform::link_router::parse(&link).is_some() {
                 activation.open_link(&link);
             }
         });
     }
     // Keep an enabled link handler pointing at this copy of the application.
-    if link_router::available() {
+    if platform::link_router::available() {
         let _ = std::thread::Builder::new()
             .name("vk-link-handler".into())
-            .spawn(link_router::refresh_registration);
+            .spawn(platform::link_router::refresh_registration);
     }
     #[cfg(windows)]
     {
-        app_paths::config_dir().map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
-        app_paths::cache_dir().map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
+        storage::app_paths::config_dir()
+            .map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
+        storage::app_paths::cache_dir()
+            .map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
     }
-    if preferences::migrate_legacy().is_err() {
+    if storage::preferences::migrate_legacy().is_err() {
         eprintln!("Не удалось перенести настройки VK Fast в каталог конфигурации.");
     }
-    let prefs = preferences::load_snapshot();
+    let prefs = storage::preferences::load_snapshot();
     if diagnostics::init(prefs.logging_enabled()).is_err() {
         eprintln!("Could not enable VK Fast diagnostic logging.");
     }
-    themes::initialize();
+    ui::themes::initialize();
     let language = language_override.unwrap_or_else(|| prefs.language());
     let demo = args.iter().any(|arg| arg == "--demo");
     let qr_sign_in = args
         .iter()
         .any(|arg| arg == "--login" || arg == "--qr-login");
     let system_titlebar = prefs.system_titlebar();
-    ui_fonts::preload();
+    ui::ui_fonts::preload();
     #[cfg(windows)]
-    let _ = app_icon::tray_icon(eframe::windows_small_icon_size().unwrap_or(32));
+    let _ = ui::app_icon::tray_icon(eframe::windows_small_icon_size().unwrap_or(32));
     let options = move || eframe::NativeOptions {
-        viewport: window_shell::decorations(
+        viewport: platform::window_shell::decorations(
             egui::ViewportBuilder::default()
                 .with_title("VK Fast")
-                .with_icon(app_icon::native_icon())
-                .with_app_id(app_icon::window_id())
+                .with_icon(ui::app_icon::native_icon())
+                .with_app_id(ui::app_icon::window_id())
                 .with_inner_size([1040.0, 720.0])
                 .with_min_inner_size([800.0, 540.0]),
             system_titlebar,
@@ -367,7 +283,7 @@ fn main() -> eframe::Result {
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
-    let result = window_shell::run_native(
+    let result = platform::window_shell::run_native(
         "vk-fast",
         options,
         Box::new(move |cc: &eframe::CreationContext<'_>| {
@@ -397,7 +313,7 @@ fn main() -> eframe::Result {
             let app = app.with_screenshot(screenshot_path.clone());
             #[cfg(any(windows, target_os = "macos"))]
             if let Some(stage) = &update_stage {
-                updater::install::complete_restart(stage)
+                platform::updater::install::complete_restart(stage)
                     .map_err(|error| std::io::Error::other(error.message(language)))?;
             }
             Ok(app)
@@ -412,7 +328,10 @@ fn main() -> eframe::Result {
 /// links. Never reopens it through the system: that would come back here.
 fn forward_link(link: &str) -> eframe::Result {
     let web = link.starts_with("https://") || link.starts_with("http://");
-    if web && link.len() <= link_router::MAX_URL && link_router::forward(link).is_ok() {
+    if web
+        && link.len() <= platform::link_router::MAX_URL
+        && platform::link_router::forward(link).is_ok()
+    {
         return Ok(());
     }
     eprintln!("VK Fast could not pass the link to a browser.");
@@ -433,12 +352,12 @@ fn forward_link(link: &str) -> eframe::Result {
 
 fn restored_client(
     language: i18n::Language,
-) -> Result<(model::Profile, web_audio::WebAudioClient), String> {
-    let (profile, tokens) = music_session_store::restore_session()
+) -> Result<(model::Profile, vk::web_audio::WebAudioClient), String> {
+    let (profile, tokens) = vk::music_session_store::restore_session()
         .map_err(|_| "Не удалось прочитать сохранённый вход.")?
         .ok_or("Сохранённого входа нет.")?;
-    let client =
-        web_audio::WebAudioClient::new_token(tokens).map_err(|error| error.localized(language))?;
+    let client = vk::web_audio::WebAudioClient::new_token(tokens)
+        .map_err(|error| error.localized(language))?;
     Ok((profile, client))
 }
 
@@ -722,15 +641,15 @@ fn check_qr_start() -> Result<(), String> {
         sync::mpsc,
         time::{Duration, Instant},
     };
-    let control = qr_auth::Control::default();
+    let control = vk::qr_auth::Control::default();
     let worker_control = control.clone();
     let (sender, events) = mpsc::sync_channel(8);
-    let worker = std::thread::spawn(move || qr_auth::start_token(worker_control, sender));
+    let worker = std::thread::spawn(move || vk::qr_auth::start_token(worker_control, sender));
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut ready = false;
     while Instant::now() < deadline {
         match events.recv_timeout(Duration::from_millis(100)) {
-            Ok(qr_auth::Event::Ready { url, expires_in }) => {
+            Ok(vk::qr_auth::Event::Ready { url, expires_in }) => {
                 ready = expires_in > 0 && qrcode::QrCode::new(url.as_bytes()).is_ok();
                 break;
             }
@@ -754,7 +673,7 @@ fn check_qr_start() -> Result<(), String> {
 }
 
 fn check_playback() -> Result<(), String> {
-    use playback::{PlaybackState, Player};
+    use audio::playback::{PlaybackState, Player};
     use std::{
         thread,
         time::{Duration, Instant},
@@ -779,23 +698,24 @@ fn check_playback() -> Result<(), String> {
     let mut player = Player::new();
     player.set_volume(0.0);
     player.play(url, track.duration, 0.0);
-    let wait_for =
-        |player: &Player, predicate: &dyn Fn(&playback::Snapshot) -> bool| -> Result<(), String> {
-            let deadline = Instant::now() + Duration::from_secs(25);
-            loop {
-                let snapshot = player.snapshot();
-                if let PlaybackState::Failed(error) = &snapshot.state {
-                    return Err(error.localized(language));
-                }
-                if predicate(&snapshot) {
-                    return Ok(());
-                }
-                if Instant::now() >= deadline {
-                    return Err("Воспроизведение не перешло в ожидаемое состояние вовремя.".into());
-                }
-                thread::sleep(Duration::from_millis(50));
+    let wait_for = |player: &Player,
+                    predicate: &dyn Fn(&audio::playback::Snapshot) -> bool|
+     -> Result<(), String> {
+        let deadline = Instant::now() + Duration::from_secs(25);
+        loop {
+            let snapshot = player.snapshot();
+            if let PlaybackState::Failed(error) = &snapshot.state {
+                return Err(error.localized(language));
             }
-        };
+            if predicate(&snapshot) {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err("Воспроизведение не перешло в ожидаемое состояние вовремя.".into());
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    };
     wait_for(&player, &|snapshot| {
         matches!(snapshot.state, PlaybackState::Playing) && snapshot.position >= 0.4
     })?;
@@ -880,13 +800,13 @@ fn check_playback() -> Result<(), String> {
 }
 
 fn wait_audio(
-    player: &playback::Player,
-    ready: impl Fn(&playback::Snapshot) -> bool,
+    player: &audio::playback::Player,
+    ready: impl Fn(&audio::playback::Snapshot) -> bool,
 ) -> Result<(), String> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(25);
     loop {
         let snapshot = player.snapshot();
-        if let playback::PlaybackState::Failed(error) = &snapshot.state {
+        if let audio::playback::PlaybackState::Failed(error) = &snapshot.state {
             return Err(error.localized(i18n::Language::Russian));
         }
         if ready(&snapshot) {
@@ -900,8 +820,8 @@ fn wait_audio(
 }
 
 fn check_audio_cache() -> Result<(), String> {
-    use audio_cache::{AudioCache, CacheKey, DEFAULT_LIMIT_BYTES};
-    use playback::{PlaybackState, Player};
+    use audio::audio_cache::{AudioCache, CacheKey, DEFAULT_LIMIT_BYTES};
+    use audio::playback::{PlaybackState, Player};
     let language = i18n::Language::Russian;
     let (saved, client) = restored_client(language)?;
     client
@@ -1006,7 +926,7 @@ fn check_music(check_covers: bool) -> Result<(), String> {
             .iter()
             .find_map(|track| track.cover_url.as_deref())
             .ok_or("VK не вернул обложки на этой странице.")?;
-        if !cover_art::check(url) {
+        if !covers::cover_art::check(url) {
             return Err("Не удалось загрузить и декодировать обложку.".into());
         }
         println!("Обложка загружается и декодируется.");

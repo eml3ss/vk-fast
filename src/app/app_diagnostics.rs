@@ -82,7 +82,7 @@ impl MusicApp {
             crate::diagnostics::event("ui", &line);
         }
         // Space is taken out of the input before widgets see it.
-        for _ in 0..crate::keybinds::space_presses(ctx) {
+        for _ in 0..crate::ui::keybinds::space_presses(ctx) {
             crate::diagnostics::event("ui", &format!("key Space page={page}"));
         }
         ctx.input(|input| {
@@ -330,11 +330,11 @@ impl MusicApp {
                     self.language,
                     self.theme.diagnostic_code(),
                     // A picked colour is logged only as custom.
-                    if self.accent == crate::palette::THEME_ACCENT {
+                    if self.accent == crate::ui::palette::THEME_ACCENT {
                         "theme"
                     } else {
-                        crate::palette::Accent::of(self.accent)
-                            .map_or("custom", crate::palette::Accent::code)
+                        crate::ui::palette::Accent::of(self.accent)
+                            .map_or("custom", crate::ui::palette::Accent::code)
                     },
                     self.minimize_to_tray,
                     self.discord_rpc_enabled,
@@ -361,7 +361,7 @@ impl MusicApp {
                         } else {
                             "manual"
                         },
-                        crate::equalizer::Builtin::id
+                        crate::audio::equalizer::Builtin::id
                     ),
                     if self.crossfade {
                         format!("{}s", self.crossfade_seconds)

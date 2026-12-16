@@ -213,7 +213,7 @@ impl MusicApp {
 mod tests {
     use super::*;
     use crate::app::tests::{page, search_test_app};
-    use crate::web_audio::{AlbumPage, AlbumStats};
+    use crate::vk::web_audio::{AlbumPage, AlbumStats};
 
     fn open_playlist(app: &mut MusicApp, ids: &[i64]) -> AlbumRef {
         app.demo = false;

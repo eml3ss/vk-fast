@@ -1,11 +1,10 @@
 //! System transport commands use the same playback state as the UI, without
 //! borrowing its keyboard focus or replacing the currently selected source.
 use super::*;
-use crate::system_media::{Command, Snapshot, Status, SystemMedia, TrackMetadata};
+use crate::platform::system_media::{Command, Snapshot, Status, SystemMedia, TrackMetadata};
 use sha2::{Digest, Sha256};
 
 #[cfg(test)]
-#[path = "system_media_app_tests.rs"]
 mod tests;
 
 #[derive(PartialEq, Eq)]
@@ -158,9 +157,9 @@ impl MusicApp {
                     title: track.display_title().into_owned(),
                     artist,
                     album: self.player_album(track),
-                    cover_url: crate::cover_lookup::cover(track)
+                    cover_url: crate::covers::cover_lookup::cover(track)
                         .as_deref()
-                        .and_then(crate::system_media::cover_url),
+                        .and_then(crate::platform::system_media::cover_url),
                     duration: (track.duration > 0)
                         .then(|| Duration::from_secs(u64::from(track.duration))),
                 }

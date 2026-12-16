@@ -145,7 +145,7 @@ impl MusicApp {
                     audio_path: if cfg!(test) {
                         None
                     } else {
-                        crate::audio_cache::root_path().ok()
+                        crate::audio::audio_cache::root_path().ok()
                     },
                     history: history_path
                         .as_ref()

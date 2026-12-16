@@ -38,10 +38,10 @@ tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "time", "ma
 serde_urlencoded = "0.7.1"
 skrifa = "=0.44.0"
 sys-locale = "0.3.2"
-# Theme files added, edited or removed by hand show at once (src/themes.rs).
+# Theme files added, edited or removed by hand show at once (src/ui/themes.rs).
 notify = { version = "9.0.0", default-features = false }
 # The saved VK session is sealed with a key kept in the system keyring
-# (src/music_session_store.rs): Secret Service on Linux (GNOME Keyring,
+# (src/vk/music_session_store.rs): Secret Service on Linux (GNOME Keyring,
 # KWallet, KeePassXC), Credential Manager on Windows.
 keyring-core = "1.1"
 aes-gcm = "0.11.1"
@@ -64,7 +64,7 @@ zbus-secret-service-keyring-store = { version = "1.0.1", features = ["crypto-rus
 # Experimental macOS build: the folder watcher needs its FSEvents backend.
 notify = { version = "9.0.0", default-features = false, features = ["macos_fsevent"] }
 cpal = { version = "0.18.2", default-features = false }
-# The OTA updater (src/updater.rs, src/updater/macos.rs).
+# The OTA updater (src/platform/updater.rs, src/platform/updater/macos.rs).
 semver = "1"
 # The login keychain keeps the key that seals the saved session.
 apple-native-keyring-store = { version = "1.0.3", default-features = false, features = ["keychain"] }
@@ -73,7 +73,7 @@ apple-native-keyring-store = { version = "1.0.3", default-features = false, feat
 socket2 = "0.6"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-# The OTA updater (src/updater.rs) is Windows-only; its tests run everywhere.
+# The OTA updater (src/platform/updater.rs) is Windows-only; its tests run everywhere.
 semver = "1"
 zip = { version = "9.3", default-features = false, features = ["deflate-flate2"] }
 # `realtime`: the WASAPI thread joins MMCSS "Pro Audio" (time-critical as a

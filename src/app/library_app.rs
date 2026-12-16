@@ -1,6 +1,6 @@
 //! Library subscriptions and their worker lifecycle, separate from track lists.
 use super::*;
-use crate::web_audio::FollowedArtist;
+use crate::vk::web_audio::FollowedArtist;
 
 #[derive(Default)]
 pub(super) struct State {

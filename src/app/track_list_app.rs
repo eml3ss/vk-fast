@@ -67,7 +67,7 @@ impl MusicApp {
             action = Some(TrackAction::Reorder(moved));
         }
         // The queue took the dragged row over: this list lets go of it.
-        if crate::track_drag::handed_over(ui.ctx()) {
+        if crate::ui::track_drag::handed_over(ui.ctx()) {
             lane.cancel();
         }
         let dragged = lane
@@ -90,7 +90,7 @@ impl MusicApp {
         // The dragged row can also be carried away to a playlist or the
         // queue; away from the list it shrinks from where it was last drawn.
         let ctx = ui.ctx().clone();
-        let carried = crate::track_drag::carried(&ctx);
+        let carried = crate::ui::track_drag::carried(&ctx);
         match dragged {
             Some(track) => {
                 let row = ghost
@@ -101,9 +101,9 @@ impl MusicApp {
                             .map(|carried| carried.row)
                     })
                     .unwrap_or(list);
-                crate::track_drag::carry(
+                crate::ui::track_drag::carry(
                     &ctx,
-                    crate::track_drag::Carried {
+                    crate::ui::track_drag::Carried {
                         track,
                         list,
                         row,
@@ -112,7 +112,7 @@ impl MusicApp {
                 );
             }
             None if carried.is_some_and(|carried| carried.reorder) => {
-                crate::track_drag::clear(&ctx);
+                crate::ui::track_drag::clear(&ctx);
             }
             None => {}
         }
@@ -458,7 +458,7 @@ impl MusicApp {
             .map(|error| {
                 let limited = matches!(error, UiError::Music(WebAudioError::Temporary))
                     .then(|| {
-                        crate::web_audio::vk_hold_left()
+                        crate::vk::web_audio::vk_hold_left()
                             .or(self.vk_hold_seen.then_some(Duration::ZERO))
                     })
                     .flatten();
@@ -931,7 +931,7 @@ impl MusicApp {
                 language: self.language,
                 track,
                 liked: self.track_is_liked(track),
-                like_enabled: crate::local_music::is_local(track)
+                like_enabled: crate::audio::local_music::is_local(track)
                     || (connected
                         && self.like_request.is_none()
                         && self.playlist_add_request.is_none()),
@@ -970,7 +970,7 @@ impl MusicApp {
                 if let Some(folder) = track
                     .url
                     .as_deref()
-                    .and_then(crate::local_music::file_of)
+                    .and_then(crate::audio::local_music::file_of)
                     .and_then(|file| file.parent().map(std::path::Path::to_path_buf))
                 {
                     crate::diagnostics::event("local music", "show in folder");
@@ -1043,7 +1043,7 @@ impl MusicApp {
                     // VK's artist mix takes the artist's own ID as its entity.
                     self.play_catalog_mix(
                         ctx,
-                        crate::web_audio::CatalogMix::Artist {
+                        crate::vk::web_audio::CatalogMix::Artist {
                             entity_id: artist.id,
                         },
                     );
@@ -1114,10 +1114,10 @@ impl MusicApp {
         if response.drag_started_by(egui::PointerButton::Primary) {
             if self.row_drag_enabled {
                 self.row_drag_started = Some(rect);
-            } else if !self.row_drag_lane && crate::track_drag::carried(ui.ctx()).is_none() {
-                crate::track_drag::carry(
+            } else if !self.row_drag_lane && crate::ui::track_drag::carried(ui.ctx()).is_none() {
+                crate::ui::track_drag::carry(
                     ui.ctx(),
-                    crate::track_drag::Carried {
+                    crate::ui::track_drag::Carried {
                         track: track.clone(),
                         list: ui.clip_rect(),
                         row: rect,
@@ -1154,7 +1154,7 @@ impl MusicApp {
         let unavailable = self.unplayable(track);
         // A local track has only the heart: the other buttons reach VK. The
         // space stays where VK's tracks share the list, so columns line up.
-        let local = crate::local_music::is_local(track);
+        let local = crate::audio::local_music::is_local(track);
         let buttons = self.list_buttons();
         let mut action = None;
         let mut controls_contain_pointer = false;
@@ -1207,10 +1207,10 @@ impl MusicApp {
                         },
                     );
                 }
-                let cover_url = crate::cover_lookup::cover(track);
+                let cover_url = crate::covers::cover_lookup::cover(track);
                 let cover = self.covers.show(ui, cover_url.as_deref(), 40.0);
                 // "Add to queue" flies this cover to the queue button.
-                crate::queue_flight::note_cover(
+                crate::ui::queue_flight::note_cover(
                     ui.ctx(),
                     track.key(),
                     cover.rect,
@@ -1339,7 +1339,7 @@ impl MusicApp {
                 } else {
                     buttons
                 };
-                for button in crate::track_buttons::Button::ROW {
+                for button in crate::ui::track_buttons::Button::ROW {
                     if !buttons.has(button) {
                         continue;
                     }

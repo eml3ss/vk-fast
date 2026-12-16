@@ -53,7 +53,7 @@ impl MusicApp {
             })
             .zip(self.session.as_ref())
             .and_then(|(track, session)| {
-                crate::playback::bitrate(CacheKey {
+                crate::audio::playback::bitrate(CacheKey {
                     account_id: session.profile.id,
                     owner_id: track.owner_id,
                     track_id: track.id,
@@ -63,7 +63,7 @@ impl MusicApp {
             .map(|kbps| kbps.to_string());
         let has_track = track.is_some();
         // A local file has only the heart: the others reach VK.
-        let player_buttons = if track.is_some_and(crate::local_music::is_local) {
+        let player_buttons = if track.is_some_and(crate::audio::local_music::is_local) {
             local_music_app::local_buttons(self.track_buttons_player)
         } else {
             self.track_buttons_player
@@ -72,8 +72,9 @@ impl MusicApp {
         let artists = track.map_or_else(Vec::new, |track| track.artists.clone());
         let album = track.and_then(|track| track.album.clone());
         let mut metadata_action = None;
-        let cover_url = track
-            .and_then(|track| crate::cover_lookup::cover(track).map(std::borrow::Cow::into_owned));
+        let cover_url = track.and_then(|track| {
+            crate::covers::cover_lookup::cover(track).map(std::borrow::Cow::into_owned)
+        });
         let title = track.map_or_else(
             || t("Выберите трек", "Choose a track").to_owned(),
             |track| track.display_title().into_owned(),
@@ -138,7 +139,7 @@ impl MusicApp {
                 // place waits for it.
                 let artwork = if self
                     .cover_flight
-                    .hides_home_cover(crate::cover_flight::Home::Player)
+                    .hides_home_cover(crate::ui::cover_flight::Home::Player)
                 {
                     ui.allocate_exact_size(egui::vec2(artwork_size, artwork_size), Sense::hover())
                         .1
@@ -164,7 +165,7 @@ impl MusicApp {
                     if response.hovered() {
                         // The lyrics panel's own fullscreen icon, in the
                         // accent of the seek bar's played part.
-                        crate::home_ui::cover_icon_in(
+                        crate::ui::home_ui::cover_icon_in(
                             ui.painter(),
                             artwork.rect,
                             if fullscreen {
@@ -379,7 +380,7 @@ impl MusicApp {
                             .layout(Layout::left_to_right(Align::Center)),
                         |ui| {
                             ui.spacing_mut().item_spacing.x = action_gap;
-                            for button in crate::track_buttons::Button::ALL {
+                            for button in crate::ui::track_buttons::Button::ALL {
                                 if player_buttons.has(button)
                                     && self.track_button(ui, track, button).clicked()
                                 {
@@ -411,7 +412,7 @@ impl MusicApp {
             self.set_lyrics_fullscreen_from(
                 &ctx,
                 fullscreen,
-                Some(crate::cover_flight::Home::Player),
+                Some(crate::ui::cover_flight::Home::Player),
             );
         }
         ui.scope_builder(
@@ -558,7 +559,7 @@ impl MusicApp {
                     32.0,
                 );
                 release_pointer_focus(&queue);
-                crate::queue_flight::note_target(&ctx, queue.rect);
+                crate::ui::queue_flight::note_target(&ctx, queue.rect);
                 if queue.clicked() {
                     self.toggle_queue(&ctx);
                 }
