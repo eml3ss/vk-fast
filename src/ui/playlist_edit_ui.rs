@@ -109,24 +109,22 @@ pub fn show(ctx: &egui::Context, covers: &mut CoverCache, mut view: View<'_>) ->
                             );
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = COVER_BUTTON_GAP;
-                                if ui
-                                    .add_enabled(
-                                        enabled,
-                                        egui::Button::new(change).corner_radius(8).min_size(button),
-                                    )
+                                // `add_sized` centres the label in the wider button.
+                                let mut cover_button = |ui: &mut egui::Ui, text: &str| {
+                                    ui.add_enabled_ui(enabled, |ui| {
+                                        ui.add_sized(
+                                            button,
+                                            egui::Button::new(text).corner_radius(8),
+                                        )
+                                    })
+                                    .inner
                                     .clicked()
-                                {
+                                };
+                                if cover_button(ui, change) {
                                     action = Some(Action::ChangeCover);
                                 }
                                 if (view.cover_preview.is_some() || view.cover_url.is_some())
-                                    && ui
-                                        .add_enabled(
-                                            enabled,
-                                            egui::Button::new(remove)
-                                                .corner_radius(8)
-                                                .min_size(button),
-                                        )
-                                        .clicked()
+                                    && cover_button(ui, remove)
                                 {
                                     action = Some(Action::RemoveCover);
                                 }
@@ -188,6 +186,8 @@ pub fn show(ctx: &egui::Context, covers: &mut CoverCache, mut view: View<'_>) ->
                     if let Some(discoverable) = view.discoverable.as_deref_mut() {
                         ui.add_space(6.0);
                         ui.add_enabled_ui(enabled, |ui| {
+                            // The hint sits right under the checkbox's label.
+                            ui.spacing_mut().item_spacing.y = 2.0;
                             let mut private = !*discoverable;
                             if theme::check_row(
                                 ui,
@@ -198,22 +198,24 @@ pub fn show(ctx: &egui::Context, covers: &mut CoverCache, mut view: View<'_>) ->
                             {
                                 *discoverable = !private;
                             }
-                            ui.add_space(2.0);
-                            // The hint starts under the checkbox's label.
-                            ui.horizontal(|ui| {
-                                ui.add_space(theme::CHECK_LABEL_INSET);
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(language.text(
-                                            "Другие пользователи VK не увидят этот плейлист",
-                                            "Other VK users won't see this playlist",
-                                        ))
-                                        .size(12.0)
-                                        .color(theme::muted()),
-                                    )
-                                    .wrap(),
-                                );
-                            });
+                            egui::Frame::NONE
+                                .inner_margin(egui::Margin {
+                                    left: theme::CHECK_LABEL_INSET as i8,
+                                    ..Default::default()
+                                })
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(language.text(
+                                                "Другие пользователи VK не увидят этот плейлист",
+                                                "Other VK users won't see this playlist",
+                                            ))
+                                            .size(12.0)
+                                            .color(theme::muted()),
+                                        )
+                                        .wrap(),
+                                    );
+                                });
                         });
                     }
                     if let Some(error) = view.error {
@@ -720,6 +722,18 @@ mod tests {
                 (hint.left() - check.left()).abs() < 1.5,
                 "{hint:?} {check:?}"
             );
+            // Right under the checkbox row, not a whole row lower.
+            assert!(hint.top() - check.bottom() < 12.0, "{hint:?} {check:?}");
+            for (label, button) in [
+                (language.text("Изменить обложку", "Change cover"), change),
+                (language.text("Убрать обложку", "Remove cover"), remove),
+            ] {
+                let text = text_rect(&output, label).unwrap();
+                assert!(
+                    (text.center().x - button.center().x).abs() < 1.5,
+                    "{label}: {text:?} in {button:?}"
+                );
+            }
         }
     }
 }
