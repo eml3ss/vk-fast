@@ -48,6 +48,10 @@ pub enum DeleteAction {
     Confirm,
 }
 
+/// Height of «Change cover» and «Remove cover», and the gap between them.
+const COVER_BUTTON_HEIGHT: f32 = 34.0;
+const COVER_BUTTON_GAP: f32 = 8.0;
+
 pub fn show(ctx: &egui::Context, covers: &mut CoverCache, mut view: View<'_>) -> Option<Action> {
     let language = view.language;
     let width = (ctx.content_rect().width() - 80.0).clamp(216.0, 400.0);
@@ -73,24 +77,42 @@ pub fn show(ctx: &egui::Context, covers: &mut CoverCache, mut view: View<'_>) ->
                 .show(ui, |ui| {
                     ui.set_width(width);
                     ui.horizontal(|ui| {
+                        // The cover is as tall as the two buttons beside it.
+                        let cover = COVER_BUTTON_HEIGHT * 2.0 + COVER_BUTTON_GAP;
                         if let Some(texture) = view.cover_preview {
                             ui.add(
                                 egui::Image::from_texture(texture)
-                                    .fit_to_exact_size(egui::vec2(72.0, 72.0))
+                                    .fit_to_exact_size(egui::vec2(cover, cover))
                                     .corner_radius(8),
                             );
                         } else {
-                            covers.show(ui, view.cover_url, 72.0);
+                            covers.show(ui, view.cover_url, cover);
                         }
                         if view.can_change_cover {
+                            let change = language.text("Изменить обложку", "Change cover");
+                            let remove = language.text("Убрать обложку", "Remove cover");
+                            // Both buttons are as wide as the wider label needs.
+                            let font = egui::TextStyle::Button.resolve(ui.style());
+                            let text_width = [change, remove]
+                                .map(|text| {
+                                    ui.painter()
+                                        .layout_no_wrap(text.into(), font.clone(), Color32::WHITE)
+                                        .size()
+                                        .x
+                                })
+                                .into_iter()
+                                .fold(0.0, f32::max);
+                            let button = egui::vec2(
+                                (text_width + ui.spacing().button_padding.x * 2.0)
+                                    .min(ui.available_width()),
+                                COVER_BUTTON_HEIGHT,
+                            );
                             ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = COVER_BUTTON_GAP;
                                 if ui
                                     .add_enabled(
                                         enabled,
-                                        egui::Button::new(
-                                            language.text("Изменить обложку", "Change cover"),
-                                        )
-                                        .corner_radius(8),
+                                        egui::Button::new(change).corner_radius(8).min_size(button),
                                     )
                                     .clicked()
                                 {
@@ -100,10 +122,9 @@ pub fn show(ctx: &egui::Context, covers: &mut CoverCache, mut view: View<'_>) ->
                                     && ui
                                         .add_enabled(
                                             enabled,
-                                            egui::Button::new(
-                                                language.text("Убрать обложку", "Remove cover"),
-                                            )
-                                            .corner_radius(8),
+                                            egui::Button::new(remove)
+                                                .corner_radius(8)
+                                                .min_size(button),
                                         )
                                         .clicked()
                                 {
@@ -178,14 +199,21 @@ pub fn show(ctx: &egui::Context, covers: &mut CoverCache, mut view: View<'_>) ->
                                 *discoverable = !private;
                             }
                             ui.add_space(2.0);
-                            ui.label(
-                                RichText::new(language.text(
-                                    "Другие пользователи VK не увидят этот плейлист",
-                                    "Other VK users won't see this playlist",
-                                ))
-                                .size(12.0)
-                                .color(theme::muted()),
-                            );
+                            // The hint starts under the checkbox's label.
+                            ui.horizontal(|ui| {
+                                ui.add_space(theme::CHECK_LABEL_INSET);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(language.text(
+                                            "Другие пользователи VK не увидят этот плейлист",
+                                            "Other VK users won't see this playlist",
+                                        ))
+                                        .size(12.0)
+                                        .color(theme::muted()),
+                                    )
+                                    .wrap(),
+                                );
+                            });
                         });
                     }
                     if let Some(error) = view.error {
@@ -608,5 +636,90 @@ mod tests {
         assert!(text_rect(&output, "Saving…").is_none());
         h.click(text_rect(&output, "Remove cover").unwrap().center());
         assert!(h.action.is_none());
+    }
+
+    #[test]
+    fn cover_buttons_are_one_width_and_span_exactly_the_cover_height() {
+        fn flat(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::Shape> {
+            fn walk(shape: &egui::Shape, out: &mut Vec<egui::Shape>) {
+                match shape {
+                    egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, out)),
+                    shape => out.push(shape.clone()),
+                }
+            }
+            let mut out = Vec::new();
+            shapes.iter().for_each(|shape| walk(&shape.shape, &mut out));
+            out
+        }
+        for language in [Language::Russian, Language::English] {
+            let mut h = Harness::new(language);
+            h.preview = Some(h.ctx.load_texture(
+                "synthetic-cover",
+                egui::ColorImage::from_rgba_unmultiplied([1, 1], &[255, 255, 255, 255]),
+                egui::TextureOptions::LINEAR,
+            ));
+            let output = h.warm();
+            let shapes = flat(&output.shapes);
+            let texture = h.preview.as_ref().unwrap().id();
+            let cover = shapes
+                .iter()
+                .find_map(|shape| match shape {
+                    egui::Shape::Mesh(mesh) if mesh.texture_id == texture => {
+                        Some(mesh.calc_bounds())
+                    }
+                    egui::Shape::Rect(rect)
+                        if matches!(&rect.brush, Some(brush) if brush.fill_texture_id == texture) =>
+                    {
+                        Some(rect.rect)
+                    }
+                    _ => None,
+                })
+                .expect("cover preview");
+            let button = |label: &str| {
+                let text = text_rect(&output, label).unwrap().center();
+                shapes
+                    .iter()
+                    .find_map(|shape| match shape {
+                        egui::Shape::Rect(rect)
+                            if rect.rect.contains(text) && rect.rect.height() < 60.0 =>
+                        {
+                            Some(rect.rect)
+                        }
+                        _ => None,
+                    })
+                    .unwrap()
+            };
+            let change = button(language.text("Изменить обложку", "Change cover"));
+            let remove = button(language.text("Убрать обложку", "Remove cover"));
+            assert!(
+                (change.width() - remove.width()).abs() < 0.5,
+                "{change:?} {remove:?}"
+            );
+            assert!(
+                (change.top() - cover.top()).abs() < 0.5,
+                "{change:?} {cover:?}"
+            );
+            assert!(
+                (remove.bottom() - cover.bottom()).abs() < 0.5,
+                "{remove:?} {cover:?}"
+            );
+            let check = text_rect(
+                &output,
+                language.text("Приватный плейлист", "Private playlist"),
+            )
+            .unwrap();
+            let hint = text_rect(
+                &output,
+                language.text(
+                    "Другие пользователи VK не увидят этот плейлист",
+                    "Other VK users won't see this playlist",
+                ),
+            )
+            .unwrap();
+            assert!(
+                (hint.left() - check.left()).abs() < 1.5,
+                "{hint:?} {check:?}"
+            );
+        }
     }
 }

@@ -489,8 +489,10 @@ pub fn check_row(ui: &mut egui::Ui, value: &mut bool, label: &str) -> egui::Resp
         egui::vec2(CHECK_SIZE, CHECK_SIZE),
     );
     paint_check(ui, square, &response, *value);
-    let label_rect =
-        egui::Rect::from_min_max(egui::pos2(square.right() + 12.0, rect.top()), rect.max);
+    let label_rect = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + CHECK_LABEL_INSET, rect.top()),
+        rect.max,
+    );
     let color = if ui.is_enabled() {
         ui.visuals().text_color()
     } else {
@@ -515,6 +517,8 @@ pub fn check_row(ui: &mut egui::Ui, value: &mut bool, label: &str) -> egui::Resp
 }
 
 const CHECK_SIZE: f32 = 22.0;
+/// Where a `check_row` label starts, from the row's left edge.
+pub const CHECK_LABEL_INSET: f32 = CHECK_SIZE + 12.0;
 
 fn toggle_check(response: &mut egui::Response, value: &mut bool, enabled: bool, label: &str) {
     if response.clicked() {
