@@ -26,13 +26,14 @@ pub enum Output {
 }
 
 const OPTION_HEIGHT: f32 = 36.0;
-const MOOD_TILE_BOX: f32 = 80.0;
+const MOOD_TILE_BOX: f32 = 82.0;
 const MOOD_ICON_SIZE: f32 = 54.0;
 const MOOD_TILE_RADIUS: f32 = 14.0;
 const MOOD_LABEL_GAP: f32 = 6.0;
 const MOOD_LABEL_HEIGHT: f32 = 18.0;
 const MOOD_TILE_HEIGHT: f32 = MOOD_TILE_BOX + MOOD_LABEL_GAP + MOOD_LABEL_HEIGHT;
 const MOOD_TILE_GAP: f32 = 10.0;
+const MOOD_TILE_MAX_JUSTIFY_GAP: f32 = 24.0;
 const MOOD_SELECT_SECS: f32 = 0.22;
 
 /// `selection` holds one (category, option) pair per category, in the
@@ -122,15 +123,25 @@ pub fn show(ctx: &egui::Context, view: View<'_>, selection: &mut Vec<(String, St
                                 .options
                                 .iter()
                                 .any(|option| option.icon_url.is_some());
-                        let mut spans = Vec::with_capacity(category.options.len());
+                        let widths: Vec<f32> = category
+                            .options
+                            .iter()
+                            .map(|option| {
+                                if pictured {
+                                    mood_option_width(ui, &option.title)
+                                } else {
+                                    option_width(ui, &option.title)
+                                }
+                            })
+                            .collect();
+                        let gap = if pictured {
+                            mood_row_gap(&widths, ui.available_width())
+                        } else {
+                            8.0
+                        };
+                        let mut spans = Vec::with_capacity(widths.len());
                         let mut x = 0.0;
-                        let gap = if pictured { MOOD_TILE_GAP } else { 8.0 };
-                        for option in &category.options {
-                            let width = if pictured {
-                                mood_option_width(ui, &option.title)
-                            } else {
-                                option_width(ui, &option.title)
-                            };
+                        for width in widths {
                             spans.push((x, width));
                             x += width + gap;
                         }
@@ -260,6 +271,21 @@ fn mood_option_width(ui: &egui::Ui, title: &str) -> f32 {
         .size()
         .x;
     (width + 6.0).max(MOOD_TILE_BOX)
+}
+
+/// Spread pictured mood tiles flush across the modal width when they fit
+/// naturally, so left and right modal margins match symmetrically.
+fn mood_row_gap(widths: &[f32], available: f32) -> f32 {
+    if widths.len() < 2 {
+        return MOOD_TILE_GAP;
+    }
+    let sum: f32 = widths.iter().sum();
+    let justified = (available - sum) / (widths.len() - 1) as f32;
+    if (MOOD_TILE_GAP..=MOOD_TILE_MAX_JUSTIFY_GAP).contains(&justified) {
+        justified
+    } else {
+        MOOD_TILE_GAP
+    }
 }
 
 fn mood_tile(
@@ -537,5 +563,15 @@ mod tests {
         assert_eq!(outcome, Output::None);
         drop(icons);
         ctx.tex_manager().write().take_delta().clear();
+    }
+
+    #[test]
+    fn mood_row_gap_justifies_five_tiles_flush_with_modal_edges() {
+        let widths = [MOOD_TILE_BOX; 5];
+        let gap = mood_row_gap(&widths, 460.0);
+        let total = widths.iter().sum::<f32>() + gap * 4.0;
+        assert!((total - 460.0).abs() < 1e-4);
+        assert_eq!(mood_row_gap(&widths, 360.0), MOOD_TILE_GAP);
+        assert_eq!(mood_row_gap(&[MOOD_TILE_BOX; 2], 460.0), MOOD_TILE_GAP);
     }
 }
