@@ -1,0 +1,1173 @@
+use super::*;
+
+impl MusicApp {
+    pub(super) fn ensure_detail(&mut self, ctx: &egui::Context, reload: bool) {
+        let Some(key) = self.page.data_key() else {
+            self.detail_request = None;
+            self.detail_error = None;
+            return;
+        };
+        // An artist page left before its discography finished (its request
+        // dropped for the next page's) is loaded again: kept as it was, its
+        // discography would spin for ever.
+        let complete = self.details.get(&key).is_some_and(
+            |page| !matches!(page.as_ref(), DetailPage::Artist(artist) if artist.releases_pending),
+        );
+        if !reload
+            && (complete
+                || self
+                    .detail_request
+                    .as_ref()
+                    .is_some_and(|request| request.key == key))
+        {
+            return;
+        }
+        self.detail_request = None;
+        self.detail_error = None;
+        let Some(session) = &self.session else { return };
+        let Some(client) = session.music.clone() else {
+            return;
+        };
+        let owner = session.profile.id;
+        let Some(page) = self.page.data_page() else {
+            return;
+        };
+        let canceled = Arc::new(AtomicBool::new(false));
+        let worker_cancel = canceled.clone();
+        // Two slots: an artist page arrives first without its full discography.
+        let (sender, receiver) = mpsc::sync_channel(2);
+        let ctx = self.repaint_target.with_context(ctx);
+        match thread::Builder::new()
+            .name("vk-artist-album".into())
+            .spawn(move || {
+                let result = match page {
+                    MusicPage::Artist(artist) => client
+                        .artist_page_progressive(owner, &artist, &worker_cancel, |first| {
+                            let _ = sender.try_send(Ok(DetailPage::Artist(first)));
+                            ctx.request_repaint();
+                        })
+                        .map(DetailPage::Artist),
+                    MusicPage::Album(album) => client
+                        .album_page(owner, &album, &worker_cancel)
+                        .map(DetailPage::Album),
+                    MusicPage::Playlist(playlist) => client
+                        .collection_page(owner, &playlist, &worker_cancel)
+                        .map(|(page, kind)| match kind {
+                            crate::web_audio::CollectionKind::Album => DetailPage::Album(page),
+                            crate::web_audio::CollectionKind::Playlist => {
+                                DetailPage::Playlist(page)
+                            }
+                        }),
+                    MusicPage::Owner(creator) => client
+                        .owner_page(owner, &creator, 0, &worker_cancel)
+                        .map(DetailPage::Owner),
+                    MusicPage::TrackAlbum(key, _) => client
+                        .track_metadata(owner, key, &worker_cancel)
+                        .and_then(|track| track.album.ok_or(WebAudioError::NoAlbum))
+                        .and_then(|album| client.album_page(owner, &album, &worker_cancel))
+                        .map(DetailPage::Album),
+                    _ => Err(WebAudioError::Canceled),
+                };
+                let _ = sender.send(result);
+                ctx.request_repaint();
+            }) {
+            Ok(worker) => {
+                self.workers.push(worker);
+                self.detail_request = Some(DetailRequest {
+                    owner,
+                    key,
+                    canceled,
+                    receiver,
+                });
+            }
+            Err(_) => self.detail_error = Some(WebAudioError::Network),
+        }
+    }
+
+    pub(super) fn poll_detail(&mut self, ctx: &egui::Context) {
+        let Some(request) = &self.detail_request else {
+            return;
+        };
+        let result = match request.receiver.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err(WebAudioError::Network),
+        };
+        // A partial artist page keeps the request open for its discography.
+        let partial = matches!(&result, Ok(DetailPage::Artist(page)) if page.releases_pending);
+        let (owner, mut key, canceled) = (
+            request.owner,
+            request.key.clone(),
+            request.canceled.load(Ordering::Acquire),
+        );
+        if !partial {
+            self.detail_request = None;
+        }
+        if canceled
+            || self
+                .session
+                .as_ref()
+                .is_none_or(|session| session.profile.id != owner)
+        {
+            return;
+        }
+        if self.page.data_key().as_deref() != Some(key.as_str()) {
+            return;
+        }
+        // An artist opened by name becomes the artist VK matched, so its
+        // follow state, history and later reloads use the canonical ID.
+        if let (MusicPage::Artist(reference), Ok(DetailPage::Artist(found))) = (&self.page, &result)
+            && reference.id.is_empty()
+            && crate::model::valid_artist_id(&found.artist.id)
+        {
+            self.page = MusicPage::Artist(found.artist.clone());
+            key = self.page.detail_key().unwrap_or(key);
+            if let Some(request) = &mut self.detail_request {
+                request.key = key.clone();
+            }
+        }
+        // A `/music/playlist/` link can lead to an album or single: show it
+        // as VK describes it.
+        if let (MusicPage::Playlist(reference), Ok(DetailPage::Album(_))) = (&self.page, &result) {
+            self.page = MusicPage::Album(reference.clone());
+            key = self.page.detail_key().unwrap_or(key);
+        }
+        match result {
+            Ok(mut page) => {
+                if let DetailPage::Owner(batch) = &mut page {
+                    if batch.offset > 0 {
+                        if let Some(cached) = self.details.get_mut(&key)
+                            && let DetailPage::Owner(cached) = Arc::make_mut(cached)
+                        {
+                            cached.append(batch.clone());
+                        }
+                        ctx.request_repaint();
+                        return;
+                    }
+                    if batch.playlists_error.is_some()
+                        && let Some(cached) = self.details.get(&key)
+                        && let DetailPage::Owner(cached) = cached.as_ref()
+                    {
+                        batch.playlists = cached.playlists.clone();
+                        batch.total = cached.total;
+                        batch.next_offset = cached.next_offset;
+                    }
+                }
+                if let DetailPage::Artist(fresh) = &mut page
+                    && fresh.releases_error.is_some()
+                    && let Some(old) = self.details.get(&key)
+                    && let DetailPage::Artist(old) = old.as_ref()
+                {
+                    let present: HashSet<_> = fresh
+                        .discography
+                        .iter()
+                        .map(|release| (release.album.owner_id, release.album.id))
+                        .collect();
+                    fresh.discography.extend(
+                        old.discography
+                            .iter()
+                            .filter(|release| {
+                                !present.contains(&(release.album.owner_id, release.album.id))
+                            })
+                            .cloned(),
+                    );
+                }
+                if self.details.len() >= 32 && !self.details.contains_key(&key) {
+                    let retained: HashSet<_> = self
+                        .back_history
+                        .iter()
+                        .rev()
+                        .take(8)
+                        .filter_map(|location| location.page.data_key())
+                        .collect();
+                    if let Some(key) = self
+                        .details
+                        .keys()
+                        .find(|key| !retained.contains(*key))
+                        .cloned()
+                    {
+                        self.details.remove(&key);
+                    }
+                }
+                self.details.insert(key.clone(), Arc::new(page));
+                self.detail_error = None;
+                self.apply_playlist_dates();
+            }
+            Err(error @ WebAudioError::WrongAccount) => {
+                self.reset();
+                self.auth_error = Some(UiError::Music(error));
+            }
+            Err(WebAudioError::Canceled) => {}
+            Err(error) => {
+                // Failed after part of an artist page came: its discography
+                // stops loading, with the error and its Retry.
+                if let Some(cached) = self.details.get_mut(&key)
+                    && let DetailPage::Artist(artist) = Arc::make_mut(cached)
+                    && artist.releases_pending
+                {
+                    artist.releases_pending = false;
+                    artist.releases_error.get_or_insert(error.clone());
+                }
+                let query = if self.settings_open {
+                    None
+                } else {
+                    match (&self.page, &error) {
+                        (
+                            MusicPage::Artist(artist),
+                            WebAudioError::Format
+                            | WebAudioError::Rejected
+                            | WebAudioError::NoStream,
+                        ) => Some(artist.name.clone()),
+                        (
+                            MusicPage::Album(album),
+                            WebAudioError::Format
+                            | WebAudioError::Rejected
+                            | WebAudioError::NoAlbum
+                            | WebAudioError::NoStream,
+                        ) => Some(if album.title.trim().is_empty() {
+                            self.playing
+                                .iter()
+                                .chain(self.library.tracks.iter())
+                                .chain(self.recent.iter())
+                                .find(|track| {
+                                    track.album.as_ref().is_some_and(|release| {
+                                        release.owner_id == album.owner_id && release.id == album.id
+                                    })
+                                })
+                                .map(|track| track.display_title().into_owned())
+                                .unwrap_or_default()
+                        } else {
+                            album.title.clone()
+                        }),
+                        (
+                            MusicPage::TrackAlbum(_, title),
+                            WebAudioError::Format
+                            | WebAudioError::Rejected
+                            | WebAudioError::NoAlbum
+                            | WebAudioError::NoStream,
+                        ) => Some(title.clone()),
+                        _ => None,
+                    }
+                }
+                .filter(|query| {
+                    !query.trim().is_empty()
+                        || matches!(self.page, MusicPage::Album(_) | MusicPage::TrackAlbum(_, _))
+                });
+                if let Some(query) = query {
+                    self.detail_error = None;
+                    // Replace the missing detail page so Back returns to its
+                    // source rather than reopening the failed artist/release.
+                    self.submit_search(ctx, query);
+                } else {
+                    self.detail_error = Some(error);
+                }
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    pub(super) fn ensure_artist_popular(&mut self, ctx: &egui::Context, reload: bool) {
+        let MusicPage::ArtistPopular(artist) = self.page.clone() else {
+            return;
+        };
+        let key = artist_popular_key(&artist);
+        if !reload
+            && (self
+                .artist_popular
+                .get(&key)
+                .is_some_and(|cached| cached.complete)
+                || self
+                    .artist_popular_request
+                    .as_ref()
+                    .is_some_and(|request| request.key == key))
+        {
+            return;
+        }
+        let (initial, source) = MusicPage::Artist(artist.clone())
+            .detail_key()
+            .and_then(|detail| self.details.get(&detail))
+            .and_then(|page| match page.as_ref() {
+                DetailPage::Artist(page) => {
+                    Some((page.tracks.clone(), page.popular_source.clone()))
+                }
+                _ => None,
+            })
+            .unwrap_or_default();
+        if !reload && source.is_complete(initial.len()) {
+            self.artist_popular.insert(
+                key,
+                ArtistPopularCache {
+                    tracks: initial,
+                    complete: true,
+                },
+            );
+            self.artist_popular_error = None;
+            return;
+        }
+        self.artist_popular_request = None;
+        self.artist_popular_error = None;
+        let Some(session) = &self.session else { return };
+        let Some(client) = session.music.clone() else {
+            return;
+        };
+        let owner = session.profile.id;
+        let canceled = Arc::new(AtomicBool::new(false));
+        let worker_cancel = canceled.clone();
+        let (sender, receiver) = mpsc::sync_channel(4);
+        let ctx = self.repaint_target.with_context(ctx);
+        match thread::Builder::new()
+            .name("vk-artist-popular".into())
+            .spawn(move || {
+                let result = client
+                    .artist_popular_tracks_progressive(
+                        owner,
+                        &artist,
+                        &source,
+                        initial,
+                        reload,
+                        &worker_cancel,
+                        |so_far| {
+                            let _ = sender.try_send(Ok((so_far, true)));
+                            ctx.request_repaint();
+                        },
+                    )
+                    .map(|tracks| (tracks, false));
+                let _ = sender.send(result);
+                ctx.request_repaint();
+            }) {
+            Ok(worker) => {
+                self.workers.push(worker);
+                self.artist_popular_request = Some(ArtistPopularRequest {
+                    owner,
+                    key,
+                    canceled,
+                    receiver,
+                });
+            }
+            Err(_) => self.artist_popular_error = Some(WebAudioError::Network),
+        }
+    }
+
+    pub(super) fn poll_artist_popular(&mut self, ctx: &egui::Context) {
+        let Some(request) = &self.artist_popular_request else {
+            return;
+        };
+        let result = match request.receiver.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err(WebAudioError::Network),
+        };
+        let partial = matches!(&result, Ok((_, true)));
+        let (owner, key, canceled) = (
+            request.owner,
+            request.key.clone(),
+            request.canceled.load(Ordering::Acquire),
+        );
+        if !partial {
+            self.artist_popular_request = None;
+        }
+        if canceled
+            || self
+                .session
+                .as_ref()
+                .is_none_or(|session| session.profile.id != owner)
+        {
+            return;
+        }
+        match result {
+            Ok((tracks, pending)) => {
+                if self.artist_popular.len() >= 32 && !self.artist_popular.contains_key(&key) {
+                    let retained: HashSet<_> = self
+                        .back_history
+                        .iter()
+                        .rev()
+                        .take(8)
+                        .filter_map(|location| match &location.page {
+                            MusicPage::ArtistPopular(artist) => Some(artist_popular_key(artist)),
+                            _ => None,
+                        })
+                        .collect();
+                    if let Some(evict) = self
+                        .artist_popular
+                        .keys()
+                        .find(|cached| !retained.contains(*cached))
+                        .cloned()
+                    {
+                        self.artist_popular.remove(&evict);
+                    }
+                }
+                self.artist_popular.insert(
+                    key.clone(),
+                    ArtistPopularCache {
+                        tracks: tracks.clone(),
+                        complete: !pending,
+                    },
+                );
+                self.artist_popular_error = None;
+                self.track_view_cache.invalidate();
+                if let MusicPage::ArtistPopular(artist) = &self.page
+                    && artist_popular_key(artist) == key
+                {
+                    let origin = self.view_queue_origin();
+                    if self.queue_origin.as_deref() == Some(origin.as_str()) {
+                        self.prepare_view_queue();
+                    }
+                }
+            }
+            Err(
+                error @ (WebAudioError::Expired
+                | WebAudioError::NoSession
+                | WebAudioError::WrongAccount),
+            ) => {
+                self.disconnect_session("artist_popular", error);
+            }
+            Err(WebAudioError::Canceled) => {}
+            Err(error) => {
+                if let MusicPage::ArtistPopular(artist) = &self.page
+                    && artist_popular_key(artist) == key
+                {
+                    self.artist_popular_error = Some(error);
+                }
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    pub(super) fn detail_content(&mut self, ui: &mut egui::Ui) {
+        let cover_playback = self.cover_playback();
+        let ctx = ui.ctx().clone();
+        let page = self.page.clone();
+        let language = self.language;
+        ui.horizontal(|ui| {
+            if icons::compact_button(
+                ui,
+                Icon::ArrowLeft,
+                language.text("Назад", "Back"),
+                !self.back_history.is_empty(),
+                false,
+            )
+            .clicked()
+            {
+                self.go_back(&ctx);
+            }
+            ui.label(
+                RichText::new(language.text("Вернуться назад", "Go back"))
+                    .small()
+                    .color(theme::muted()),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if icons::compact_button(
+                    ui,
+                    Icon::Refresh,
+                    language.text("Обновить", "Refresh"),
+                    self.detail_request.is_none(),
+                    false,
+                )
+                .clicked()
+                {
+                    self.ensure_detail(&ctx, true);
+                }
+            });
+        });
+        if self.page != page {
+            return;
+        }
+        ui.add_space(12.0);
+        let loading = self.detail_request.is_some();
+        if let Some(error) = &self.detail_error {
+            theme::inset_heading(ui, |ui| {
+                ui.colored_label(theme::error(), error.localized(language))
+            });
+        }
+        if let MusicPage::Owner(creator) = &page {
+            self.owner_content(ui, creator);
+            return;
+        }
+        let stored = page
+            .detail_key()
+            .and_then(|key| self.details.get(&key))
+            .cloned();
+        let data = stored.as_deref();
+        // A partial artist page is shown; only its discography is loading.
+        let releases_pending =
+            matches!(data, Some(DetailPage::Artist(artist)) if artist.releases_pending);
+        let loading = loading && !releases_pending;
+        let can_edit_playlist =
+            matches!(&page, MusicPage::Playlist(reference) if self.can_edit_playlist(reference));
+        let tracks = data.map_or(&[][..], DetailPage::tracks);
+        let active = self.shows_pause();
+        // The current track (playing or paused) is one of this page's: Play
+        // resumes it instead of starting the page over.
+        let current = self
+            .playing
+            .as_ref()
+            .is_some_and(|playing| tracks.iter().any(|track| track.key() == playing.key()));
+        let playing = active && current;
+        let (artist, artist_image, albums, album, album_artists, year) = match (&page, data) {
+            (_, Some(DetailPage::Artist(data))) => (
+                Some(data.artist.clone()),
+                data.image_url.clone(),
+                data.latest_releases.clone(),
+                None,
+                Vec::new(),
+                None,
+            ),
+            (_, Some(DetailPage::Album(data) | DetailPage::Playlist(data))) => (
+                None,
+                None,
+                Vec::new(),
+                Some(data.album.clone()),
+                data.artists.clone(),
+                data.year,
+            ),
+            (MusicPage::Artist(artist), _) => (
+                Some(artist.clone()),
+                None,
+                Vec::new(),
+                None,
+                Vec::new(),
+                None,
+            ),
+            (MusicPage::Album(album) | MusicPage::Playlist(album), _) => (
+                None,
+                None,
+                Vec::new(),
+                Some(album.clone()),
+                Vec::new(),
+                None,
+            ),
+            (MusicPage::TrackAlbum(_, title), _) => (
+                None,
+                None,
+                Vec::new(),
+                Some(AlbumRef {
+                    id: 0,
+                    owner_id: 0,
+                    title: title.clone(),
+                    access_key: None,
+                    cover_url: None,
+                }),
+                Vec::new(),
+                None,
+            ),
+            _ => return,
+        };
+        let follow = album
+            .as_ref()
+            .and_then(|album| self.playlist_follow_view(album));
+        let artist_follow = artist
+            .as_ref()
+            .and_then(|artist| self.artist_follow_view(artist));
+        let library_tracks = artist
+            .as_ref()
+            .map(|artist| self.library_tracks_by(artist))
+            .filter(|tracks| !tracks.is_empty());
+        let mut action = None;
+        let mut track_action = None;
+        let mut open_library = false;
+        let mut open_popular = false;
+        let connected = !self.demo && self.search_ready();
+        theme::fade_next_scroll_bar();
+        theme::scroll_area(
+            ui,
+            egui::ScrollArea::vertical()
+                .id_salt(("music-detail", page.detail_key()))
+                .auto_shrink([false, false]),
+            |ui| {
+                if let Some(artist) = &artist {
+                    action = detail_ui::artist_header(
+                        ui,
+                        &mut self.covers,
+                        detail_ui::ArtistView {
+                            language,
+                            name: &artist.name,
+                            image_url: artist_image.as_deref(),
+                            track_count: tracks.len(),
+                            loading,
+                            playing,
+                            follow: artist_follow,
+                            mix: connected && crate::model::valid_artist_id(&artist.id),
+                        },
+                    );
+                } else if let Some(album) = &album {
+                    let subtitle = year.map_or_else(String::new, |year| year.to_string());
+                    let kind = match data {
+                        Some(DetailPage::Album(page))
+                            if page.kind != crate::artist_releases::Kind::Unknown =>
+                        {
+                            page.kind
+                        }
+                        _ => self.known_release_kind(album),
+                    };
+                    let view = detail_ui::AlbumView {
+                        cover_key: (!matches!(page, MusicPage::Playlist(_)))
+                            .then_some((album.owner_id, album.id)),
+                        language,
+                        title: if album.title.is_empty() {
+                            if matches!(page, MusicPage::Playlist(_)) {
+                                language.text("Плейлист", "Playlist")
+                            } else {
+                                language.text("Альбом", "Album")
+                            }
+                        } else {
+                            &album.title
+                        },
+                        artists: &album_artists,
+                        creator: match data {
+                            Some(DetailPage::Playlist(playlist)) => playlist.creator.as_ref(),
+                            _ => None,
+                        },
+                        image_url: album.cover_url.as_deref(),
+                        subtitle: &subtitle,
+                        track_count: tracks.len(),
+                        loading,
+                        playing,
+                        can_edit_playlist,
+                        follow,
+                        mix: connected && album.owner_id != 0 && album.id > 0,
+                    };
+                    action = if matches!(page, MusicPage::Playlist(_)) {
+                        detail_ui::playlist_header(ui, &mut self.covers, view)
+                    } else {
+                        detail_ui::album_header_of(ui, &mut self.covers, view, kind)
+                    };
+                }
+                if let Some(DetailPage::Playlist(playlist)) = data
+                    && let Some(description) = playlist.description.as_deref()
+                {
+                    detail_ui::playlist_description(ui, description);
+                }
+                ui.add_space(20.0);
+                if artist.is_some() {
+                    if detail_ui::popular_tracks_heading(ui, language, !tracks.is_empty()) {
+                        open_popular = true;
+                    }
+                } else {
+                    let total = match data {
+                        Some(DetailPage::Album(album) | DetailPage::Playlist(album)) => {
+                            album.total_tracks
+                        }
+                        _ => None,
+                    };
+                    let count = total.map_or(tracks.len(), |total| total.max(tracks.len()));
+                    detail_ui::tracks_heading(ui, language, Some(count));
+                }
+                ui.add_space(8.0);
+                if loading && tracks.is_empty() {
+                    theme::inset_heading(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(language.text("Загружаем…", "Loading…"));
+                            ui.spinner();
+                        })
+                    });
+                } else if tracks.is_empty() && self.detail_error.is_none() {
+                    let empty = matches!(data,Some(DetailPage::Album(album)|DetailPage::Playlist(album)) if album.confirmed_empty());
+                    let text = match (&page, empty) {
+                        (MusicPage::Playlist(_), true) => language.text(
+                            "В этом плейлисте пока нет треков.",
+                            "This playlist is empty.",
+                        ),
+                        (MusicPage::Album(_) | MusicPage::TrackAlbum(..), true) => {
+                            language.text("В этом альбоме пока нет треков.", "This album is empty.")
+                        }
+                        (MusicPage::Artist(_), _) => language.text(
+                            "VK не вернул популярные треки.",
+                            "VK did not return popular tracks.",
+                        ),
+                        (MusicPage::Playlist(_), _) => language.text(
+                            "VK не вернул треки плейлиста.",
+                            "VK did not return the playlist tracks.",
+                        ),
+                        _ => language.text(
+                            "VK не вернул треки альбома.",
+                            "VK did not return the album tracks.",
+                        ),
+                    };
+                    theme::inset_heading(ui, |ui| ui.label(text));
+                }
+                ui.spacing_mut().item_spacing.y = 4.0;
+                let expanded_id = ui.make_persistent_id(("artist-all-tracks", page.detail_key()));
+                let expanded = ui
+                    .ctx()
+                    .data(|data| data.get_temp::<bool>(expanded_id))
+                    .unwrap_or(false);
+                let count = if artist.is_some() && !expanded {
+                    tracks.len().min(6)
+                } else {
+                    tracks.len()
+                };
+                let columns = if artist.is_some() && ui.available_width() >= 560.0 {
+                    2
+                } else {
+                    1
+                };
+                // Albums and playlists sort from their column header; an
+                // artist's top tracks keep VK's order.
+                let show_date = track_sort::Extra {
+                    // An album page would repeat its own title on every row.
+                    album: artist.is_none() && matches!(self.page, MusicPage::Playlist(_)),
+                    date: artist.is_none() && self.show_date_column(),
+                };
+                let mut shuffle = false;
+                let sorted = if artist.is_none() && !tracks.is_empty() {
+                    let sort = self.current_sort();
+                    let index_width = track_index_width(ui, tracks.len());
+                    if let Some(column) = track_sort::header(
+                        ui,
+                        language,
+                        sort,
+                        show_date,
+                        index_width,
+                        false,
+                        download_app::controls_width(self.track_buttons_lists),
+                    ) {
+                        self.set_sort(column);
+                        ui.ctx().request_repaint();
+                    }
+                    shuffle = track_sort::shuffle_row(ui, language, index_width);
+                    let sort = self.current_sort();
+                    sort.active().then(|| {
+                        track_sort::order(tracks, 0..tracks.len(), sort)
+                            .into_iter()
+                            .map(|index| tracks[index].clone())
+                            .collect::<Vec<_>>()
+                    })
+                } else {
+                    None
+                };
+                let reorder = artist.is_none() && sorted.is_none() && self.playlist_reorderable();
+                track_action = self.clipped_track_rows(
+                    ui,
+                    &sorted.as_deref().unwrap_or(tracks)[..count],
+                    columns,
+                    active,
+                    "detail-track-rows",
+                    show_date,
+                    reorder,
+                );
+                if shuffle {
+                    track_action = Some(TrackAction::Shuffle);
+                }
+                if let Some(DetailPage::Album(release) | DetailPage::Playlist(release)) = data {
+                    release_info::show(ui, language, tracks, &release.stats);
+                }
+                if artist.is_some()
+                    && tracks.len() > 6
+                    && detail_ui::popular_expand_button(ui, language, expanded)
+                {
+                    ui.ctx()
+                        .data_mut(|data| data.insert_temp(expanded_id, !expanded));
+                    ui.ctx()
+                        .request_discard("popular tracks expanded or hidden");
+                }
+                // The artist's tracks the account keeps in My music, one entry
+                // that opens them as a list.
+                if let Some(library_tracks) = &library_tracks
+                    && self.artist_library_entry(
+                        ui,
+                        language,
+                        artist_image.as_deref(),
+                        library_tracks,
+                    )
+                {
+                    open_library = true;
+                }
+                if let Some(DetailPage::Artist(artist_page)) = data
+                    && let Some(intent) = detail_ui::artist_releases(
+                        ui,
+                        &mut self.covers,
+                        detail_ui::ReleasesView {
+                            language,
+                            artist_id: &artist_page.artist.id,
+                            latest: &albums,
+                            discography: &artist_page.discography,
+                            incomplete: artist_page.releases_error.is_some(),
+                            loading,
+                            pending: releases_pending,
+                            playback: cover_playback,
+                            related: &artist_page.related,
+                            featuring: &artist_page.featuring,
+                        },
+                    )
+                {
+                    action = Some(intent);
+                }
+            },
+        );
+        if let Some(action) = track_action {
+            self.handle_track_action(&ctx, action);
+            return;
+        }
+        if open_popular && let Some(artist) = &artist {
+            self.navigate_music(&ctx, MusicPage::ArtistPopular(artist.clone()));
+            return;
+        }
+        if action == Some(detail_ui::Action::OpenDiscography)
+            && let Some(artist) = &artist
+        {
+            self.navigate_music(&ctx, MusicPage::ArtistDiscography(artist.clone()));
+            return;
+        }
+        if open_library && let Some(artist) = &artist {
+            self.navigate_music(&ctx, MusicPage::ArtistLibrary(artist.clone()));
+            return;
+        }
+        match action {
+            Some(detail_ui::Action::ReloadReleases) => self.ensure_detail(&ctx, true),
+            Some(detail_ui::Action::ToggleLibraryLike) => {
+                if let Some(artist) = &artist {
+                    self.toggle_artist_follow(&ctx, artist.clone());
+                } else if let Some(album) = &album {
+                    self.toggle_playlist_follow(&ctx, album.clone());
+                }
+            }
+            Some(detail_ui::Action::CopyLink) => {
+                let link = if let Some(artist) = &artist {
+                    crate::model::valid_artist_id(&artist.id)
+                        .then(|| format!("https://vk.ru/artist/{}", artist.id))
+                } else {
+                    album.as_ref().and_then(|album| {
+                        playlist_actions::collection_link(
+                            album,
+                            !matches!(page, MusicPage::Playlist(_)),
+                        )
+                    })
+                };
+                if let Some(link) = link {
+                    ctx.copy_text(link);
+                    self.playlist_notice(self.language.text("Ссылка скопирована", "Link copied"));
+                }
+            }
+            Some(detail_ui::Action::ArtistMix) => {
+                if let Some(artist) = &artist
+                    && crate::model::valid_artist_id(&artist.id)
+                {
+                    self.play_catalog_mix(
+                        &ctx,
+                        crate::web_audio::CatalogMix::Artist {
+                            entity_id: artist.id.clone(),
+                        },
+                    );
+                }
+            }
+            Some(detail_ui::Action::CollectionMix) => {
+                if let MusicPage::Album(reference) | MusicPage::Playlist(reference) = page
+                    && !self.demo
+                    && self.search_ready()
+                    && reference.owner_id != 0
+                    && reference.id > 0
+                {
+                    // The same playlist mix the sidebar starts for albums.
+                    self.mix_request = None;
+                    self.track_menu_error = None;
+                    self.load_mix_from(
+                        &ctx,
+                        true,
+                        Some(MixSeed::Playlist((reference.owner_id, reference.id))),
+                    );
+                }
+            }
+            Some(detail_ui::Action::AddTracks) => {
+                if let MusicPage::Playlist(reference) = page {
+                    self.open_add_tracks(&ctx, reference);
+                }
+            }
+            Some(detail_ui::Action::EditPlaylist) => {
+                if let MusicPage::Playlist(reference) = page {
+                    self.open_playlist_editor(&ctx, reference, false);
+                }
+            }
+            Some(detail_ui::Action::OpenArtist(artist)) => {
+                self.navigate_music(&ctx, MusicPage::Artist(artist))
+            }
+            Some(detail_ui::Action::OpenAlbum(album)) => {
+                self.navigate_music(&ctx, MusicPage::Album(album))
+            }
+            Some(detail_ui::Action::PlayAlbum(album)) => {
+                self.play_cover(&ctx, album.clone(), MusicPage::Album(album));
+            }
+            Some(detail_ui::Action::OpenCreator(creator)) if creator.owner_id != 0 => {
+                self.navigate_music(&ctx, MusicPage::Owner(creator));
+            }
+            Some(detail_ui::Action::Play) if current => self.toggle_playback(&ctx),
+            Some(detail_ui::Action::Play | detail_ui::Action::Shuffle) if !tracks.is_empty() => {
+                self.leave_mix();
+                if matches!(action, Some(detail_ui::Action::Shuffle)) {
+                    let keys: Vec<_> = tracks.iter().map(Track::key).collect();
+                    self.play_order.set_shuffle(true, &keys, None);
+                    self.save_playback_modes();
+                }
+                self.start_queue(&ctx, tracks.to_vec());
+            }
+            _ => {}
+        }
+    }
+
+    /// "You liked" on an artist page: the artist's photo with a heart, and
+    /// how many of their tracks are in My music. A click opens
+    /// those tracks. Returns whether it was clicked.
+    fn artist_library_entry(
+        &mut self,
+        ui: &mut egui::Ui,
+        language: Language,
+        image_url: Option<&str>,
+        tracks: &[Track],
+    ) -> bool {
+        const PHOTO: f32 = 52.0;
+        ui.add_space(16.0);
+        let (rect, response) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 64.0), Sense::click());
+        let title = language.text("Вам понравилось", "You liked");
+        if response.hovered() || response.has_focus() {
+            ui.painter().rect_filled(rect, 8.0, theme::surface());
+        }
+        let photo = egui::Rect::from_min_size(
+            egui::pos2(rect.left() + 8.0, rect.center().y - PHOTO * 0.5),
+            egui::vec2(PHOTO, PHOTO),
+        );
+        let mut art = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(photo)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        self.covers
+            .show_rounded(&mut art, image_url, PHOTO, (PHOTO * 0.5) as u8);
+        // The heart in a ring of the page's background, at the photo's corner.
+        let badge = photo.right_bottom() - egui::vec2(7.0, 7.0);
+        ui.painter().circle_filled(badge, 12.0, theme::background());
+        icons::paint(
+            ui.painter(),
+            egui::Rect::from_center_size(badge, egui::Vec2::splat(18.0)),
+            Icon::HeartFilled,
+            theme::accent(),
+        );
+        let subtitle = crate::release_info::counted(
+            tracks.len() as u64,
+            language,
+            ["трек", "трека", "треков"],
+            ["song", "songs"],
+        );
+        let left = photo.right() + 14.0;
+        let width = (rect.right() - 8.0 - left).max(0.0);
+        let line = |text: String, font: egui::FontId, color: Color32| {
+            let mut job = egui::text::LayoutJob::simple_singleline(text, font, color);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+            ui.painter().layout_job(job)
+        };
+        let heading = line(
+            title.to_owned(),
+            egui::FontId::new(17.0, theme::semibold()),
+            ui.visuals().text_color(),
+        );
+        let details = line(subtitle, egui::FontId::proportional(13.0), theme::muted());
+        let height = heading.size().y + 3.0 + details.size().y;
+        let top = rect.center().y - height * 0.5;
+        ui.painter()
+            .galley(egui::pos2(left, top), heading, Color32::WHITE);
+        ui.painter().galley(
+            egui::pos2(left, top + height - details.size().y),
+            details,
+            Color32::WHITE,
+        );
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), title)
+        });
+        response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+    }
+
+    fn owner_content(&mut self, ui: &mut egui::Ui, creator: &crate::web_audio::PlaylistCreator) {
+        let stored = self
+            .page
+            .detail_key()
+            .and_then(|key| self.details.get(&key))
+            .cloned();
+        let page = stored.as_deref().and_then(|page| match page {
+            DetailPage::Owner(page) => Some(page),
+            _ => None,
+        });
+        let playback = self.cover_playback();
+        let language = self.language;
+        let loading = self.detail_request.is_some();
+        let tab_id = egui::Id::new(("owner-tab", creator.owner_id));
+        let mut tab: crate::owner_ui::Tab =
+            ui.data(|data| data.get_temp(tab_id)).unwrap_or_default();
+        let mut action = None;
+        let mut track_action = None;
+        theme::fade_next_scroll_bar();
+        theme::scroll_area(
+            ui,
+            egui::ScrollArea::vertical()
+                .id_salt(("playlist-owner", creator.owner_id))
+                .auto_shrink([false, false]),
+            |ui| {
+                action = crate::owner_ui::show(
+                    ui,
+                    &mut self.covers,
+                    language,
+                    creator,
+                    page,
+                    loading,
+                    playback,
+                    &mut tab,
+                );
+                if tab == crate::owner_ui::Tab::Playlists {
+                    return;
+                }
+                let Some(page) = page.filter(|page| page.closed.is_none()) else {
+                    return;
+                };
+                ui.add_space(if tab == crate::owner_ui::Tab::All {
+                    24.0
+                } else {
+                    16.0
+                });
+                let count = page
+                    .track_total
+                    .map_or(page.tracks.len(), |total| total.max(page.tracks.len()));
+                detail_ui::tracks_heading(ui, language, Some(count));
+                ui.add_space(10.0);
+                if page.tracks.is_empty() {
+                    let message = if page.tracks_error == Some(WebAudioError::Rejected) {
+                        language
+                            .text(
+                                "VK не предоставил доступ к трекам.",
+                                "VK did not grant access to these tracks.",
+                            )
+                            .into()
+                    } else if let Some(error) = &page.tracks_error {
+                        error.localized(language)
+                    } else {
+                        language
+                            .text("Нет доступных треков.", "No available tracks.")
+                            .into()
+                    };
+                    theme::inset_heading(ui, |ui| {
+                        ui.label(RichText::new(message).color(theme::muted()))
+                    });
+                    return;
+                }
+                let tracks = &page.tracks;
+                let sort = self.current_sort();
+                let index_width = track_index_width(ui, tracks.len());
+                if let Some(column) = track_sort::header(
+                    ui,
+                    language,
+                    sort,
+                    track_sort::Extra {
+                        album: true,
+                        date: false,
+                    },
+                    index_width,
+                    false,
+                    download_app::controls_width(self.track_buttons_lists),
+                ) {
+                    self.set_sort(column);
+                    ui.ctx().request_repaint();
+                }
+                let shuffle = track_sort::shuffle_row(ui, language, index_width);
+                let sort = self.current_sort();
+                let sorted = sort.active().then(|| {
+                    track_sort::order(tracks, 0..tracks.len(), sort)
+                        .into_iter()
+                        .map(|index| tracks[index].clone())
+                        .collect::<Vec<_>>()
+                });
+                let active = self.shows_pause();
+                ui.spacing_mut().item_spacing.y = 4.0;
+                track_action = self.clipped_track_rows(
+                    ui,
+                    sorted.as_deref().unwrap_or(tracks),
+                    1,
+                    active,
+                    "owner-track-rows",
+                    track_sort::Extra {
+                        album: true,
+                        date: false,
+                    },
+                    false,
+                );
+                if shuffle {
+                    track_action = Some(TrackAction::Shuffle);
+                }
+                ui.add_space(22.0);
+            },
+        );
+        ui.data_mut(|data| data.insert_temp(tab_id, tab));
+        let ctx = ui.ctx().clone();
+        if let Some(track_action) = track_action {
+            self.handle_track_action(&ctx, track_action);
+        }
+        match action {
+            Some(crate::owner_ui::Action::OpenPlaylist(playlist)) => {
+                self.navigate_music(&ctx, MusicPage::Playlist(playlist))
+            }
+            Some(crate::owner_ui::Action::PlayPlaylist(playlist)) => {
+                self.play_cover(&ctx, playlist.clone(), MusicPage::Playlist(playlist));
+            }
+            Some(crate::owner_ui::Action::More) if self.detail_error.is_none() => {
+                self.load_more_owner(&ctx)
+            }
+            Some(crate::owner_ui::Action::Retry) => {
+                if page.is_some_and(|page| {
+                    page.retry_offset
+                        .is_some_and(|offset| offset > 0 && page.next_offset == Some(offset))
+                }) {
+                    self.load_more_owner(&ctx);
+                } else {
+                    self.ensure_detail(&ctx, true);
+                }
+            }
+            Some(crate::owner_ui::Action::More) | None => {}
+        }
+    }
+
+    fn load_more_owner(&mut self, ctx: &egui::Context) {
+        if self.detail_request.is_some() || self.settings_open {
+            return;
+        }
+        let MusicPage::Owner(creator) = self.page.clone() else {
+            return;
+        };
+        let key = self.page.detail_key().expect("Owner page identity");
+        let Some(DetailPage::Owner(page)) = self.details.get(&key).map(Arc::as_ref) else {
+            return;
+        };
+        let Some(offset) = page.next_offset else {
+            return;
+        };
+        let Some(session) = &self.session else {
+            return;
+        };
+        let Some(client) = session.music.clone() else {
+            return;
+        };
+        let owner = session.profile.id;
+        let canceled = Arc::new(AtomicBool::new(false));
+        let worker_cancel = canceled.clone();
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let ctx = self.repaint_target.with_context(ctx);
+        self.detail_error = None;
+        match thread::Builder::new()
+            .name("vk-owner-playlists".into())
+            .spawn(move || {
+                let result = client
+                    .owner_page(owner, &creator, offset, &worker_cancel)
+                    .map(DetailPage::Owner);
+                let _ = sender.send(result);
+                ctx.request_repaint();
+            }) {
+            Ok(worker) => {
+                self.workers.push(worker);
+                self.detail_request = Some(DetailRequest {
+                    owner,
+                    key,
+                    canceled,
+                    receiver,
+                });
+            }
+            Err(_) => self.detail_error = Some(WebAudioError::Network),
+        }
+    }
+}
