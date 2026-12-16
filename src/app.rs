@@ -12,103 +12,57 @@ use std::{
 use eframe::egui::{self, Align, Color32, Frame, Layout, RichText, Sense};
 use zeroize::Zeroize;
 
-#[path = "album_titles.rs"]
 mod album_titles;
-#[path = "app_diagnostics.rs"]
 mod app_diagnostics;
-#[path = "appearance_app.rs"]
 mod appearance_app;
-#[path = "audio_upload_app.rs"]
 mod audio_upload_app;
-#[path = "auth_app.rs"]
 mod auth_app;
-#[path = "cache_app.rs"]
 mod cache_app;
 #[cfg(test)]
-#[path = "crossfade_tests.rs"]
 mod crossfade_tests;
 #[cfg(test)]
-#[path = "current_settings_tests.rs"]
 mod current_settings_tests;
-#[path = "detail_app.rs"]
 mod detail_app;
-#[path = "discography_app.rs"]
 mod discography_app;
-#[path = "discord_rpc_app.rs"]
 mod discord_rpc_app;
-#[path = "download_app.rs"]
 mod download_app;
-#[path = "home_app.rs"]
 mod home_app;
-#[path = "library_app.rs"]
 mod library_app;
 #[cfg(test)]
-#[path = "library_membership_tests.rs"]
 mod library_membership_tests;
-#[path = "links_app.rs"]
 mod links_app;
-#[path = "local_music_app.rs"]
 mod local_music_app;
-#[path = "lyrics_app.rs"]
 mod lyrics_app;
-#[path = "mix_app.rs"]
 mod mix_app;
-#[path = "mix_prepare.rs"]
 mod mix_prepare;
-#[path = "notice_fade.rs"]
 mod notice_fade;
 #[cfg(test)]
-#[path = "owner_page_tests.rs"]
 mod owner_page_tests;
-#[path = "playback_app.rs"]
 mod playback_app;
-#[path = "playback_retry.rs"]
 mod playback_retry;
-#[path = "player_bar_app.rs"]
 mod player_bar_app;
-#[path = "playlist_actions.rs"]
 mod playlist_actions;
-#[path = "playlist_add_app.rs"]
 mod playlist_add_app;
-#[path = "playlist_removal.rs"]
 mod playlist_removal;
-#[path = "queue_app.rs"]
 mod queue_app;
-#[path = "recommendations_app.rs"]
 mod recommendations_app;
-#[path = "row_drag.rs"]
 mod row_drag;
-#[path = "screen_cache_app.rs"]
 mod screen_cache_app;
-#[path = "search_app.rs"]
 mod search_app;
-#[path = "search_popup_app.rs"]
 mod search_popup_app;
-#[path = "settings_app.rs"]
 mod settings_app;
-#[path = "sidebar_playlists_app.rs"]
 mod sidebar_playlists_app;
-#[path = "system_media_app.rs"]
 mod system_media_app;
-#[path = "track_actions_app.rs"]
 mod track_actions_app;
-#[path = "track_list_app.rs"]
 mod track_list_app;
-#[path = "track_reorder.rs"]
 mod track_reorder;
-#[path = "track_sort.rs"]
 mod track_sort;
-#[path = "track_view_cache.rs"]
 mod track_view_cache;
-#[path = "tray_app.rs"]
 mod tray_app;
 #[cfg(test)]
-#[path = "unavailable_library_tests.rs"]
 mod unavailable_library_tests;
-#[path = "unavailable_playback.rs"]
 mod unavailable_playback;
 #[cfg(any(windows, target_os = "macos", test))]
-#[path = "update_app.rs"]
 mod update_app;
 
 use crate::{
@@ -3765,5 +3719,4 @@ fn monitor_scale(short_side: f32, native: f32) -> u16 {
 }
 
 #[cfg(test)]
-#[path = "app_tests.rs"]
 mod tests;
