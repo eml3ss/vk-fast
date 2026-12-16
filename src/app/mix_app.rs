@@ -21,6 +21,37 @@ impl MusicApp {
         self.mix_has_more = false;
         self.mix_advance = false;
         self.mix_error = None;
+        self.mix_retry = None;
+    }
+
+    /// A personal or catalog mix whose continuation VK kept repeating asks
+    /// again later, waiting longer each time (10 s, doubling up to 2 min),
+    /// instead of showing an error. Track and playlist mixes keep their own
+    /// handling. Returns whether it was handled here.
+    fn retry_mix_later(&mut self, ctx: &egui::Context, seed: Option<MixSeed>) -> bool {
+        if matches!(seed, Some(MixSeed::Track(_) | MixSeed::Playlist(_))) {
+            return false;
+        }
+        let attempt = self.mix_retry.map_or(0, |(_, attempt)| attempt + 1);
+        let delay = Duration::from_secs((10_u64 << attempt.min(4)).min(120));
+        self.mix_retry = Some((Instant::now() + delay, attempt));
+        crate::diagnostics::event(
+            "mix",
+            &format!("repeated batch; retry_in_s={}", delay.as_secs()),
+        );
+        ctx.request_repaint_after(delay);
+        true
+    }
+
+    /// Whether a continuation may be asked for now (no retry is waiting).
+    pub(super) fn mix_retry_due(&self, ctx: &egui::Context) -> bool {
+        match self.mix_retry {
+            Some((at, _)) if Instant::now() < at => {
+                ctx.request_repaint_after(at - Instant::now());
+                false
+            }
+            _ => true,
+        }
     }
 
     pub(super) fn play_mix(&mut self, ctx: &egui::Context) {
@@ -382,12 +413,13 @@ impl MusicApp {
                         ),
                     );
                     if added == 0 && self.mix_has_more {
-                        if self.reseed_track_mix(ctx) {
+                        if self.reseed_track_mix(ctx) || self.retry_mix_later(ctx, seed) {
                             return;
                         }
                         self.mix_load_failed(ctx, false, seed, WebAudioError::Pagination);
                         return;
                     }
+                    self.mix_retry = None;
                     if let Some(position) = self.playing.as_ref().and_then(|playing| {
                         queue.iter().position(|track| track.key() == playing.key())
                     }) && queue.len() > 200
@@ -413,6 +445,7 @@ impl MusicApp {
             Err(WebAudioError::Canceled) => {}
             // VK gave the same batch again: a track mix goes on from another track.
             Err(WebAudioError::Pagination) if !start && self.reseed_track_mix(ctx) => {}
+            Err(WebAudioError::Pagination) if !start && self.retry_mix_later(ctx, seed) => {}
             Err(error) => self.mix_load_failed(ctx, start, seed, error),
         }
     }
@@ -428,6 +461,7 @@ impl MusicApp {
         first: Option<(i64, i64)>,
     ) {
         self.mix_has_more = has_more;
+        self.mix_retry = None;
         self.mix_active = true;
         self.mix_seed = seed;
         self.mix_track_seeds.clear();

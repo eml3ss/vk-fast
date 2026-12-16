@@ -1618,6 +1618,9 @@ pub struct MusicApp {
     mix_has_more: bool,
     mix_advance: bool,
     mix_error: Option<WebAudioError>,
+    /// VK kept repeating its last batch: when to ask again, and how many
+    /// times in a row it has. No error is shown; the mix goes on after.
+    mix_retry: Option<(Instant, u32)>,
     library_save_pending: Option<Receiver<bool>>,
     library_save_current: Option<(i64, Arc<Vec<Track>>)>,
     library_save_queue: HashMap<i64, Arc<Vec<Track>>>,
@@ -2278,6 +2281,7 @@ impl MusicApp {
             mix_has_more: false,
             mix_advance: false,
             mix_error: None,
+            mix_retry: None,
             library_save_pending: None,
             library_save_current: None,
             library_save_queue: HashMap::new(),
@@ -3432,6 +3436,7 @@ impl MusicApp {
             && !self.unavailable_playback.active()
             && self.mix_request.is_none()
             && self.mix_error.is_none()
+            && self.mix_retry_due(ctx)
         {
             let remaining = self
                 .playing

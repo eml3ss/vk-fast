@@ -48,6 +48,13 @@ const LOGICAL_PAGE_SIZE: usize = 100;
 const MAX_QUEUED_TRACKS: usize = 50_000;
 pub const PLAYLIST_TITLE_MAX_CHARS: usize = 100;
 const LOOKUP_BUDGET: Duration = Duration::from_secs(60);
+/// How many times one mix continuation asks VK while it repeats the batch
+/// it just sent, and the pause before asking again.
+const MIX_ASKS: usize = 2;
+#[cfg(not(test))]
+const MIX_REPEAT_PAUSE: Duration = Duration::from_millis(1500);
+#[cfg(test)]
+const MIX_REPEAT_PAUSE: Duration = Duration::from_millis(1);
 pub(crate) const USER_AGENT: &str = crate::vk::client_platform::USER_AGENT;
 
 /// Sends a request to VK in its turn (`vk_pace`) and logs it.
@@ -1327,7 +1334,10 @@ impl WebAudioClient {
             |session, _| {
                 self.request_stream_mix(
                     session,
-                    vec![("mix_id", tuning.mix_id.clone()), ("options", options)],
+                    vec![
+                        ("mix_id", tuning.mix_id.clone()),
+                        ("options", options.clone()),
+                    ],
                 )
             },
         )
@@ -1502,7 +1512,7 @@ impl WebAudioClient {
         expected_owner: i64,
         source: MixSource,
         canceled: &AtomicBool,
-        request: impl FnOnce(
+        request: impl Fn(
             &MixSession,
             Vec<(&'static str, String)>,
         ) -> Result<Zeroizing<String>, WebAudioError>,
@@ -1543,27 +1553,41 @@ impl WebAudioClient {
         if session.previous_source != source {
             session.previous_batch.clear();
         }
-        let text = request(&session, source.params()).inspect_err(|error| {
-            if *error == WebAudioError::TokenExpired {
-                self.forget_mix_session(expected_owner, generation, &session);
+        // VK now and then answers a continuation with the batch it just sent;
+        // its own player simply asks again, so one more request follows.
+        let mut asked = 0;
+        let (mut tracks, streams, keys) = loop {
+            asked += 1;
+            let text = request(&session, source.params()).inspect_err(|error| {
+                if *error == WebAudioError::TokenExpired {
+                    self.forget_mix_session(expected_owner, generation, &session);
+                }
+            })?;
+            if canceled.load(Ordering::Acquire) {
+                return Err(WebAudioError::Canceled);
             }
-        })?;
-        if canceled.load(Ordering::Acquire) {
-            return Err(WebAudioError::Canceled);
-        }
-        let (mut tracks, streams) = parse_mix_page(&text).inspect_err(|error| {
-            if *error == WebAudioError::TokenExpired {
-                self.forget_mix_session(expected_owner, generation, &session);
+            let (tracks, streams) = parse_mix_page(&text).inspect_err(|error| {
+                if *error == WebAudioError::TokenExpired {
+                    self.forget_mix_session(expected_owner, generation, &session);
+                }
+            })?;
+            let keys: Vec<_> = tracks.iter().map(Track::key).collect();
+            if keys.is_empty() || keys != session.previous_batch {
+                break (tracks, streams, keys);
             }
-        })?;
+            crate::diagnostics::event("mix", &format!("repeated batch attempt={asked}"));
+            if asked >= MIX_ASKS {
+                return Err(WebAudioError::Pagination);
+            }
+            thread::sleep(MIX_REPEAT_PAUSE);
+            if canceled.load(Ordering::Acquire) {
+                return Err(WebAudioError::Canceled);
+            }
+        };
         // Only reload credentials and media URLs in `state.streams` are used for
         // playback. Public queue rows do not carry a short-lived media URL.
         for track in &mut tracks {
             track.url = None;
-        }
-        let keys: Vec<_> = tracks.iter().map(Track::key).collect();
-        if !keys.is_empty() && keys == session.previous_batch {
-            return Err(WebAudioError::Pagination);
         }
         session.previous_batch = keys;
         session.previous_source = source;
@@ -6068,6 +6092,25 @@ mod track_mix_tests {
     }
 
     #[test]
+    fn a_batch_vk_repeats_once_is_asked_again_and_the_next_one_plays() {
+        let client = client();
+        let canceled = AtomicBool::new(false);
+        client
+            .stream_mix_request(42, MixSource::Personal, &canceled, |_, _| Ok(batch(&[101])))
+            .unwrap();
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let page = client
+            .stream_mix_request(42, MixSource::Personal, &canceled, |_, _| {
+                let first = asked.fetch_add(1, Ordering::Relaxed) == 0;
+                Ok(batch(if first { &[101] } else { &[102] }))
+            })
+            .unwrap();
+        assert_eq!(asked.load(Ordering::Relaxed), 2);
+        assert_eq!(page.tracks[0].key(), (-7, 102));
+        assert!(page.has_more);
+    }
+
+    #[test]
     fn repeated_same_mix_batch_fails_without_committing_it_and_empty_mix_is_not_a_library_fallback()
     {
         let client = client();
@@ -6076,10 +6119,15 @@ mod track_mix_tests {
         client
             .stream_mix_request(42, seed, &canceled, |_, _| Ok(batch(&[101])))
             .unwrap();
+        let asked = std::sync::atomic::AtomicUsize::new(0);
         assert!(matches!(
-            client.stream_mix_request(42, seed, &canceled, |_, _| Ok(batch(&[101]))),
+            client.stream_mix_request(42, seed, &canceled, |_, _| {
+                asked.fetch_add(1, Ordering::Relaxed);
+                Ok(batch(&[101]))
+            }),
             Err(WebAudioError::Pagination)
         ));
+        assert_eq!(asked.load(Ordering::Relaxed), MIX_ASKS);
         let empty = client
             .stream_mix_request(42, seed, &canceled, |_, _| Ok(batch(&[])))
             .unwrap();

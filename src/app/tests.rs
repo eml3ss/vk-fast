@@ -405,6 +405,7 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         mix_has_more: false,
         mix_advance: false,
         mix_error: None,
+        mix_retry: None,
         library_save_pending: None,
         library_save_current: None,
         library_save_queue: HashMap::new(),
@@ -8355,4 +8356,42 @@ fn the_shuffle_row_has_as_much_room_below_as_above_on_every_list() {
         gaps.push(above);
     }
     assert!((gaps[0] - gaps[1]).abs() < 0.5, "{gaps:?}");
+}
+
+#[test]
+fn a_vk_mix_batch_vk_repeats_shows_no_error_and_asks_again_later() {
+    let ctx = egui::Context::default();
+    let mut app = search_test_app(&ctx);
+    let playing = page(1, &[1]).items.remove(0);
+    app.playing = Some(playing.clone());
+    app.play_queue = Some(vec![playing]);
+    app.queue_origin = Some("mix".into());
+    app.mix_active = true;
+    app.mix_has_more = true;
+    for attempt in 0..2 {
+        app.mix_request = Some(mix_reply(42, false, None, Err(WebAudioError::Pagination)));
+        app.poll_mix(&ctx);
+        assert!(
+            app.mix_error.is_none(),
+            "no error card for a repeated batch"
+        );
+        assert!(app.mix_active && app.mix_has_more);
+        let (at, count) = app.mix_retry.unwrap();
+        assert_eq!(count, attempt);
+        assert!(at > Instant::now() + Duration::from_secs(9 << attempt));
+        assert!(!app.mix_retry_due(&ctx));
+    }
+    app.mix_request = Some(mix_reply(
+        42,
+        false,
+        None,
+        Ok(MixPage {
+            tracks: page(2, &[10]).items,
+            has_more: true,
+        }),
+    ));
+    app.poll_mix(&ctx);
+    assert!(app.mix_retry.is_none());
+    assert!(app.mix_retry_due(&ctx));
+    assert_eq!(app.play_queue.as_ref().unwrap().len(), 2);
 }
