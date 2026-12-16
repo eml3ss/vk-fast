@@ -110,7 +110,7 @@ pub fn show(ctx: &egui::Context, covers: &mut CoverCache, mut view: View<'_>) ->
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = COVER_BUTTON_GAP;
                                 // `add_sized` centres the label in the wider button.
-                                let mut cover_button = |ui: &mut egui::Ui, text: &str| {
+                                let cover_button = |ui: &mut egui::Ui, text: &str| {
                                     ui.add_enabled_ui(enabled, |ui| {
                                         ui.add_sized(
                                             button,
