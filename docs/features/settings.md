@@ -1,6 +1,6 @@
 # Настройки, шрифты и прокрутка
 
-Настройки конкретных областей также описаны в соответствующих файлах: анимации — [animations.md](animations.md), темы — [themes.md](themes.md), кэш — [cache.md](cache.md), обновления и ссылки — [system.md](system.md), нормализация/эквалайзер/переход/битрейт/глобальная громкость — [playback.md](playback.md), Discord Rich Presence — [../discord-rpc.md](../discord-rpc.md).
+Настройки конкретных областей также описаны в соответствующих файлах: анимации — [animations.md](animations.md) и [cover-flights.md](cover-flights.md), темы — [themes.md](themes.md), кэш — [cache.md](cache.md), обновления и ссылки — [system.md](system.md), нормализация/эквалайзер/переход — [audio-effects.md](audio-effects.md), битрейт/глобальная громкость — [playback.md](playback.md), Discord Rich Presence — [../discord-rpc.md](../discord-rpc.md).
 
 ## Раздел «Настройки», масштаб и общие параметры
 
