@@ -76,7 +76,8 @@ impl MusicApp {
         }
     }
 
-    pub(super) fn poll_mix_settings(&mut self) {
+    pub(super) fn poll_mix_settings(&mut self, ctx: &egui::Context) {
+        self.mix_icons.poll(ctx);
         let Some((_, receiver)) = &self.mix_settings.request else {
             return;
         };
@@ -88,6 +89,8 @@ impl MusicApp {
         self.mix_settings.request = None;
         match result {
             Ok(settings) => {
+                let icon_urls = mix_icon_urls(&settings);
+                self.mix_icons.prefetch(ctx, &icon_urls);
                 // The current choices: this run's own, else what VK applies.
                 self.mix_settings.selection = match &self.mix_tuning {
                     Some(tuning) => tuning.choices.clone(),
@@ -116,6 +119,11 @@ impl MusicApp {
         if !self.mix_settings.open {
             return;
         }
+        self.mix_icons.poll(ctx);
+        if let Some(settings) = &self.mix_settings.settings {
+            let icon_urls = mix_icon_urls(settings);
+            self.mix_icons.prefetch(ctx, &icon_urls);
+        }
         let error = self
             .mix_settings
             .error
@@ -126,6 +134,7 @@ impl MusicApp {
             crate::ui::mix_settings_ui::View {
                 language: self.language,
                 settings: self.mix_settings.settings.as_ref(),
+                icons: &self.mix_icons,
                 loading: self.mix_settings.request.is_some(),
                 error: error.as_deref(),
             },
@@ -471,4 +480,14 @@ impl MusicApp {
         self.load_mix(ctx, false);
         true
     }
+}
+
+fn mix_icon_urls(settings: &crate::vk::web_audio::MixSettings) -> Vec<String> {
+    settings
+        .categories
+        .iter()
+        .filter(|category| category.pictured)
+        .flat_map(|category| category.options.iter())
+        .filter_map(|option| option.icon_url.clone())
+        .collect()
 }

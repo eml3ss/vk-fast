@@ -1,8 +1,9 @@
 //! The "Configure VK Mix" dialog. It shows VK's own categories and options;
 //! the application loads them and applies the chosen ones to the mix.
-use eframe::egui::{self, Color32, FontId, RichText, Sense, Stroke};
+use eframe::egui::{self, Color32, FontId, RichText, Sense, Stroke, StrokeKind};
 
 use crate::{
+    covers::mix_icons::{MixIcon, MixIconCache},
     i18n::Language,
     ui::icons::{self, Icon},
     ui::theme,
@@ -12,6 +13,7 @@ use crate::{
 pub struct View<'a> {
     pub language: Language,
     pub settings: Option<&'a MixSettings>,
+    pub icons: &'a MixIconCache,
     pub loading: bool,
     pub error: Option<&'a str>,
 }
@@ -24,6 +26,14 @@ pub enum Output {
 }
 
 const OPTION_HEIGHT: f32 = 36.0;
+const MOOD_TILE_BOX: f32 = 80.0;
+const MOOD_ICON_SIZE: f32 = 54.0;
+const MOOD_TILE_RADIUS: f32 = 14.0;
+const MOOD_LABEL_GAP: f32 = 6.0;
+const MOOD_LABEL_HEIGHT: f32 = 18.0;
+const MOOD_TILE_HEIGHT: f32 = MOOD_TILE_BOX + MOOD_LABEL_GAP + MOOD_LABEL_HEIGHT;
+const MOOD_TILE_GAP: f32 = 10.0;
+const MOOD_SELECT_SECS: f32 = 0.22;
 
 /// `selection` holds one (category, option) pair per category, in the
 /// settings' category order.
@@ -107,29 +117,55 @@ pub fn show(ctx: &egui::Context, view: View<'_>, selection: &mut Vec<(String, St
                             .iter()
                             .find(|(id, _)| *id == category.id)
                             .map(|(_, option)| option.clone());
+                        let pictured = category.pictured
+                            && category
+                                .options
+                                .iter()
+                                .any(|option| option.icon_url.is_some());
                         let mut spans = Vec::with_capacity(category.options.len());
                         let mut x = 0.0;
+                        let gap = if pictured { MOOD_TILE_GAP } else { 8.0 };
                         for option in &category.options {
-                            let width = option_width(ui, &option.title);
+                            let width = if pictured {
+                                mood_option_width(ui, &option.title)
+                            } else {
+                                option_width(ui, &option.title)
+                            };
                             spans.push((x, width));
-                            x += width + 8.0;
+                            x += width + gap;
                         }
+                        let row_height = if pictured {
+                            MOOD_TILE_HEIGHT
+                        } else {
+                            OPTION_HEIGHT
+                        };
                         let mut clicked = None;
                         crate::ui::carousel::carousel(
                             ui,
                             &format!("vk-mix-settings-{}", category.id),
                             &spans,
-                            OPTION_HEIGHT,
+                            row_height,
                             view.language,
                             |ui, index| {
                                 let option = &category.options[index];
-                                if option_chip(
-                                    ui,
-                                    &option.title,
-                                    chosen.as_deref() == Some(option.id.as_str()),
-                                )
-                                .clicked()
-                                {
+                                let selected = chosen.as_deref() == Some(option.id.as_str());
+                                let response = if pictured {
+                                    let icon = option
+                                        .icon_url
+                                        .as_deref()
+                                        .and_then(|url| view.icons.get(url));
+                                    mood_tile(
+                                        ui,
+                                        &option.id,
+                                        &option.title,
+                                        icon,
+                                        selected,
+                                        spans[index].1,
+                                    )
+                                } else {
+                                    option_chip(ui, &option.title, selected)
+                                };
+                                if response.clicked() {
                                     clicked = Some(option.id.clone());
                                 }
                             },
@@ -213,6 +249,162 @@ fn option_width(ui: &egui::Ui, title: &str) -> f32 {
     (width + 28.0).max(84.0)
 }
 
+fn mood_option_width(ui: &egui::Ui, title: &str) -> f32 {
+    let width = ui
+        .painter()
+        .layout_no_wrap(
+            title.to_owned(),
+            FontId::new(13.0, theme::semibold()),
+            Color32::WHITE,
+        )
+        .size()
+        .x;
+    (width + 6.0).max(MOOD_TILE_BOX)
+}
+
+fn mood_tile(
+    ui: &mut egui::Ui,
+    option_id: &str,
+    title: &str,
+    icon: Option<&MixIcon>,
+    selected: bool,
+    width: f32,
+) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(width, MOOD_TILE_HEIGHT), Sense::click());
+    let hovered = response.hovered() || response.has_focus();
+    let box_rect = egui::Rect::from_min_size(
+        egui::pos2(rect.center().x - MOOD_TILE_BOX * 0.5, rect.top()),
+        egui::vec2(MOOD_TILE_BOX, MOOD_TILE_BOX),
+    );
+    let select_t = ui.ctx().animate_bool_with_time(
+        ui.id().with(("vk-mix-mood-select", option_id)),
+        selected,
+        MOOD_SELECT_SECS,
+    );
+    let base_fill = if hovered {
+        theme::tone(Color32::from_rgb(45, 53, 65))
+    } else {
+        theme::tone(Color32::from_rgb(35, 41, 50))
+    };
+    if select_t <= 0.001 {
+        ui.painter()
+            .rect_filled(box_rect, MOOD_TILE_RADIUS, base_fill);
+    } else if let Some(stops) = icon.and_then(|icon| icon.gradient) {
+        let blended = stops.map(|stop| blend_color(base_fill, stop, select_t));
+        theme::vertical_gradient_stops(ui.painter(), box_rect, MOOD_TILE_RADIUS, &blended);
+        if hovered {
+            ui.painter().rect_filled(
+                box_rect,
+                MOOD_TILE_RADIUS,
+                Color32::from_white_alpha((20.0 * select_t).round() as u8),
+            );
+        }
+    } else {
+        let active_fill = if hovered {
+            theme::accent_tone(Color32::from_rgb(72, 132, 216))
+        } else {
+            theme::accent()
+        };
+        ui.painter().rect_filled(
+            box_rect,
+            MOOD_TILE_RADIUS,
+            blend_color(base_fill, active_fill, select_t),
+        );
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            box_rect,
+            MOOD_TILE_RADIUS,
+            Stroke::new(2.0, theme::accent()),
+            StrokeKind::Inside,
+        );
+    }
+    if let Some(icon) = icon {
+        let pulse = (std::f32::consts::PI * select_t).sin();
+        let scale = 1.0 - 0.12 * pulse;
+        let angle = (icon.tilt_deg * pulse).to_radians();
+        let tex_size = icon.texture.size_vec2();
+        let fit = (MOOD_ICON_SIZE * scale) / tex_size.x.max(tex_size.y).max(1.0);
+        let icon_rect = egui::Rect::from_center_size(box_rect.center(), tex_size * fit);
+        if angle.abs() > 1e-4 {
+            paint_rotated_icon(ui.painter(), &icon.texture, icon_rect, angle);
+        } else {
+            egui::Image::from_texture(&icon.texture)
+                .show_loading_spinner(false)
+                .paint_at(ui, icon_rect);
+        }
+    }
+    let label_color = if selected || hovered {
+        ui.visuals().text_color()
+    } else {
+        theme::muted()
+    };
+    let font = if selected {
+        FontId::new(13.0, theme::semibold())
+    } else {
+        FontId::proportional(13.0)
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(title.to_owned(), font, label_color);
+    let label_center_y = box_rect.bottom() + MOOD_LABEL_GAP + MOOD_LABEL_HEIGHT * 0.5;
+    ui.painter().galley(
+        egui::pos2(
+            rect.center().x - galley.size().x * 0.5,
+            label_center_y - galley.size().y * 0.5,
+        ),
+        galley,
+        Color32::WHITE,
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, selected, title)
+    });
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn blend_color(from: Color32, to: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let [r0, g0, b0, a0] = from.to_srgba_unmultiplied();
+    let [r1, g1, b1, a1] = to.to_srgba_unmultiplied();
+    let mix = |a: u8, b: u8| egui::lerp(f32::from(a)..=f32::from(b), t).round() as u8;
+    Color32::from_rgba_unmultiplied(mix(r0, r1), mix(g0, g1), mix(b0, b1), mix(a0, a1))
+}
+
+fn paint_rotated_icon(
+    painter: &egui::Painter,
+    texture: &egui::TextureHandle,
+    rect: egui::Rect,
+    angle: f32,
+) {
+    let center = rect.center();
+    let half = rect.size() * 0.5;
+    let (sin, cos) = angle.sin_cos();
+    let rotate = |dx: f32, dy: f32| {
+        egui::pos2(
+            center.x + dx * cos - dy * sin,
+            center.y + dx * sin + dy * cos,
+        )
+    };
+    let mut mesh = egui::Mesh::with_texture(texture.id());
+    let corners = [
+        ((-half.x, -half.y), egui::pos2(0.0, 0.0)),
+        ((half.x, -half.y), egui::pos2(1.0, 0.0)),
+        ((half.x, half.y), egui::pos2(1.0, 1.0)),
+        ((-half.x, half.y), egui::pos2(0.0, 1.0)),
+    ];
+    for ((dx, dy), uv) in corners {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: rotate(dx, dy),
+            uv,
+            color: Color32::WHITE,
+        });
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
 fn option_chip(ui: &mut egui::Ui, title: &str, selected: bool) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(option_width(ui, title), OPTION_HEIGHT),
@@ -241,4 +433,109 @@ fn option_chip(ui: &mut egui::Ui, title: &str, selected: bool) -> egui::Response
         egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, selected, title)
     });
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vk::web_audio::{MixCategory, MixOption};
+
+    #[test]
+    fn pictured_mood_tiles_render_with_seeded_icons_and_toggle_selection() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut icons = MixIconCache::new();
+        let url = "https://images.example.test/happy.json";
+        icons.seed_for_test(
+            &ctx,
+            url,
+            egui::ColorImage::filled([16, 16], Color32::from_rgb(255, 200, 60)),
+            Some([
+                Color32::from_rgb(244, 136, 31),
+                Color32::from_rgb(250, 176, 93),
+                Color32::from_rgb(254, 224, 170),
+            ]),
+            5.0,
+        );
+        let settings = MixSettings {
+            mix_id: "common".into(),
+            title: "Configure VK Mix".into(),
+            subtitle: String::new(),
+            categories: vec![
+                MixCategory {
+                    id: "vibes".into(),
+                    title: "Mood".into(),
+                    pictured: true,
+                    options: vec![
+                        MixOption {
+                            id: "happy".into(),
+                            title: "Happy".into(),
+                            selected: false,
+                            icon_url: Some(url.into()),
+                        },
+                        MixOption {
+                            id: "sad".into(),
+                            title: "Sad".into(),
+                            selected: false,
+                            icon_url: Some("https://images.example.test/sad.json".into()),
+                        },
+                    ],
+                },
+                MixCategory {
+                    id: "langs".into(),
+                    title: "Language".into(),
+                    pictured: false,
+                    options: vec![MixOption {
+                        id: "ru".into(),
+                        title: "Russian".into(),
+                        selected: false,
+                        icon_url: None,
+                    }],
+                },
+            ],
+        };
+        let mut selection = Vec::new();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let mut outcome = Output::None;
+        let mut first = ctx.run_ui(input.clone(), |ui| {
+            outcome = show(
+                ui.ctx(),
+                View {
+                    language: Language::English,
+                    settings: Some(&settings),
+                    icons: &icons,
+                    loading: false,
+                    error: None,
+                },
+                &mut selection,
+            );
+        });
+        first.textures_delta.clear();
+        assert_eq!(outcome, Output::None);
+        // Selected state renders cleanly with the gradient stops too.
+        selection.push(("vibes".into(), "happy".into()));
+        let mut second = ctx.run_ui(input, |ui| {
+            outcome = show(
+                ui.ctx(),
+                View {
+                    language: Language::English,
+                    settings: Some(&settings),
+                    icons: &icons,
+                    loading: false,
+                    error: None,
+                },
+                &mut selection,
+            );
+        });
+        second.textures_delta.clear();
+        assert_eq!(outcome, Output::None);
+        drop(icons);
+        ctx.tex_manager().write().take_delta().clear();
+    }
 }

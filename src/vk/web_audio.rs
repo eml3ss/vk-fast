@@ -195,6 +195,9 @@ pub struct MixSettings {
 pub struct MixCategory {
     pub id: String,
     pub title: String,
+    /// True when VK marks the group as `pictured_button_horizontal_group`
+    /// (moods), where each option has its own icon tile.
+    pub pictured: bool,
     pub options: Vec<MixOption>,
 }
 
@@ -204,6 +207,9 @@ pub struct MixOption {
     pub title: String,
     /// The option VK currently applies to this account's mix.
     pub selected: bool,
+    /// Validated HTTPS URL of VK's option icon (Lottie JSON with embedded PNG
+    /// or a direct image), populated only for pictured categories.
+    pub icon_url: Option<String>,
 }
 
 /// One tuned VK Mix: like VK's player, a random 13-digit id for this set of
@@ -4657,12 +4663,22 @@ fn parse_mix_settings(text: &str) -> Result<MixSettings, WebAudioError> {
         .iter()
         .take(16)
         .filter_map(|category| {
+            let pictured = category.get("type").and_then(Value::as_str)
+                == Some("pictured_button_horizontal_group");
             let options: Vec<MixOption> = category
                 .get("options")?
                 .as_array()?
                 .iter()
                 .take(64)
                 .filter_map(|option| {
+                    let icon_url = if pictured {
+                        option
+                            .get("icon")
+                            .and_then(Value::as_str)
+                            .and_then(valid_cover_url)
+                    } else {
+                        None
+                    };
                     Some(MixOption {
                         id: text(option, "id", 256)?,
                         title: text(option, "title", 256)?,
@@ -4670,6 +4686,7 @@ fn parse_mix_settings(text: &str) -> Result<MixSettings, WebAudioError> {
                             .get("selected")
                             .and_then(Value::as_bool)
                             .unwrap_or(false),
+                        icon_url,
                     })
                 })
                 .collect();
@@ -4679,6 +4696,7 @@ fn parse_mix_settings(text: &str) -> Result<MixSettings, WebAudioError> {
                 Some(MixCategory {
                     id: text(category, "id", 256)?,
                     title: text(category, "title", 256)?,
+                    pictured,
                     options,
                 })
             })?
@@ -5506,11 +5524,12 @@ mod tests {
             &json!({"response":{"settings":{
             "title":"Настроить VK Микс","subtitle":"","multi_select":false,
             "mix_categories":[
-                {"id":"mood","title":"Настроение","type":"default","options":[
+                {"id":"mood","title":"Настроение","type":"pictured_button_horizontal_group","options":[
                     {"id":"happy","title":"Радостно","icon":"https://images.example.test/a.json"},
-                    {"id":"sad","title":"Грустно","selected":true}]},
-                {"id":"language","title":"Язык","options":[
-                    {"id":"ru","title":"Русский"},{"id":"","title":"Broken"}]},
+                    {"id":"sad","title":"Грустно","icon":"http://insecure.example.test/b.json","selected":true}]},
+                {"id":"language","title":"Язык","type":"button_horizontal_group","options":[
+                    {"id":"ru","title":"Русский","icon":"https://images.example.test/ignored.json"},
+                    {"id":"","title":"Broken"}]},
                 {"id":"empty","title":"Empty","options":[]},
                 {"id":"activity","title":"","options":[{"id":"workout","title":"Workout"}]},
                 {"id":"other","options":[{"id":"games","title":"Games"}]}
@@ -5523,10 +5542,20 @@ mod tests {
             settings
                 .categories
                 .iter()
-                .map(|category| (category.id.as_str(), category.options.len()))
+                .map(|category| (
+                    category.id.as_str(),
+                    category.pictured,
+                    category.options.len()
+                ))
                 .collect::<Vec<_>>(),
-            [("mood", 2), ("language", 1)]
+            [("mood", true, 2), ("language", false, 1)]
         );
+        assert_eq!(
+            settings.categories[0].options[0].icon_url.as_deref(),
+            Some("https://images.example.test/a.json")
+        );
+        assert_eq!(settings.categories[0].options[1].icon_url, None);
+        assert_eq!(settings.categories[1].options[0].icon_url, None);
         assert!(settings.categories[0].options[1].selected);
         assert!(!settings.categories[0].options[0].selected);
         assert_eq!(

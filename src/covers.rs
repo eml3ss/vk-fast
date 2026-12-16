@@ -6,4 +6,5 @@ pub(crate) mod cover_art;
 pub(crate) mod cover_cache;
 pub(crate) mod cover_lookup;
 pub(crate) mod image_menu;
+pub(crate) mod mix_icons;
 pub(crate) mod playlist_cover;

@@ -1546,6 +1546,7 @@ pub struct MusicApp {
     /// The user's VK Mix settings, sent with every VK Mix batch.
     mix_tuning: Option<crate::vk::web_audio::MixTuning>,
     mix_settings: MixSettingsDialog,
+    mix_icons: crate::covers::mix_icons::MixIconCache,
     recommendations: recommendations_app::State,
     home_request: Option<HomeRequest>,
     home_requested: bool,
@@ -2221,6 +2222,7 @@ impl MusicApp {
             catalog_mix: None,
             mix_tuning: None,
             mix_settings: MixSettingsDialog::default(),
+            mix_icons: crate::covers::mix_icons::MixIconCache::new(),
             recommendations: recommendations_app::State::default(),
             home_request: None,
             home_requested: false,
@@ -2547,6 +2549,7 @@ impl MusicApp {
             crate::ui::app_icon::rebind(ctx);
             self.covers.rebind_context(ctx);
             self.avatars.rebind_context(ctx);
+            self.mix_icons.rebind_context(ctx);
             self.playlist_controls.rebind(ctx);
             self.lyrics.rebind(ctx);
             self.qr_texture = self.qr_url.as_deref().and_then(|url| qr_image(ctx, url));
@@ -3471,7 +3474,7 @@ impl MusicApp {
         }
         self.poll_qr(ctx);
         self.poll_password_login(ctx);
-        self.poll_mix_settings();
+        self.poll_mix_settings(ctx);
         self.poll_recommendation_settings(ctx);
         self.poll_cache(ctx);
         self.poll_theme_files(ctx);
