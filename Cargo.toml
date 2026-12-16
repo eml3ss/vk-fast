@@ -76,7 +76,9 @@ socket2 = "0.6"
 # The OTA updater (src/updater.rs) is Windows-only; its tests run everywhere.
 semver = "1"
 zip = { version = "9.3", default-features = false, features = ["deflate-flate2"] }
-cpal = { version = "0.18.2", default-features = false }
+# `realtime`: the WASAPI thread joins MMCSS "Pro Audio" (time-critical as a
+# fallback); at normal priority a fully loaded CPU starved it into crackles.
+cpal = { version = "0.18.2", default-features = false, features = ["realtime"] }
 tray-icon = { version = "0.26.1", default-features = false }
 interprocess = { version = "=2.4.4", default-features = false }
 winreg = "0.56"

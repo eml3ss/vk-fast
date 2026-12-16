@@ -76,6 +76,13 @@ mod windows {
     const STOP_INTERVAL: Duration = Duration::from_millis(20);
     const START_TIMEOUT: Duration = Duration::from_secs(3);
     const ROUTE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+    /// WASAPI's default shared buffer is only ~10–20 ms, and a fully loaded
+    /// CPU made the engine insert silence (crackles, stutter). 100 ms keeps
+    /// pause and volume responsive. Core Audio keeps the device's own size.
+    #[cfg(target_os = "windows")]
+    const OUTPUT_BUFFER: cpal::BufferSize = cpal::BufferSize::Fixed(SAMPLE_RATE / 10);
+    #[cfg(target_os = "macos")]
+    const OUTPUT_BUFFER: cpal::BufferSize = cpal::BufferSize::Default;
     #[cfg(target_os = "windows")]
     const LOG: &str = "wasapi";
     #[cfg(target_os = "macos")]
@@ -195,7 +202,7 @@ mod windows {
         let config = cpal::StreamConfig {
             channels,
             sample_rate: SAMPLE_RATE,
-            buffer_size: cpal::BufferSize::Default,
+            buffer_size: OUTPUT_BUFFER,
         };
         // CPAL 0.18's WASAPI output initializes shared mode with
         // AUTOCONVERTPCM | SRC_DEFAULT_QUALITY. Windows converts this 48 kHz
