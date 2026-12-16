@@ -12,6 +12,9 @@ The local changes are intentionally limited to system-media correctness:
 - Committed seeks can emit Seeked, including small or paused seeks.
 - Bus startup errors are reported through attach, instead of a detached panic.
 - Non-finite volume values cannot pollute the MPRIS state.
+- MPRIS `Shuffle` and `LoopStatus` are read-write: writes become
+  `SetShuffle`/`SetRepeat` events, and `set_shuffle`/`set_repeat` publish the
+  state the player applied (with PropertiesChanged).
 - Windows metadata clears the preceding album/artwork, and detach unregisters
   the position callback as well as the media-button callback.
 - Windows `file:///C:/...` cover addresses become real paths (drive slash

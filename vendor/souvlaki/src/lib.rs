@@ -69,8 +69,11 @@ pub enum MediaControlEvent {
     /// Publish the resulting state with `MediaControls::set_shuffle`
     /// after handling the request.
     ///
-    /// **NOTE**: currently only emitted on macOS/iOS
+    /// **NOTE**: emitted on macOS/iOS and by MPRIS (`Shuffle`)
     SetShuffle(bool),
+    /// Set the loop mode (MPRIS `LoopStatus`). Publish the resulting state
+    /// with `MediaControls::set_repeat` after handling the request.
+    SetRepeat(MediaRepeat),
     /// Open the URI in the media player.
     OpenUri(String),
 
@@ -78,6 +81,18 @@ pub enum MediaControlEvent {
     Raise,
     /// Shut down the media player.
     Quit,
+}
+
+/// The loop mode, as MPRIS `LoopStatus` names it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum MediaRepeat {
+    /// No looping.
+    #[default]
+    None,
+    /// The current track loops.
+    Track,
+    /// The whole playlist (queue) loops.
+    Playlist,
 }
 
 /// An instant in a media item.

@@ -785,3 +785,28 @@ fn queue_titles_and_artists_are_centred_on_the_cover() {
         );
     }
 }
+
+#[test]
+fn media_controls_set_shuffle_and_repeat_like_the_player_buttons_and_publish_them() {
+    let ctx = egui::Context::default();
+    let mut app = prepared(&ctx);
+    assert!(!app.play_order.shuffle());
+    app.handle_system_media_command(&ctx, Command::SetShuffle(true));
+    assert!(app.play_order.shuffle());
+    assert!(app.system_media_snapshot().shuffle);
+    // Asking for the state it already has changes nothing.
+    app.handle_system_media_command(&ctx, Command::SetShuffle(true));
+    assert!(app.play_order.shuffle());
+    for mode in [
+        RepeatMode::One,
+        RepeatMode::All,
+        RepeatMode::Off,
+        RepeatMode::One,
+    ] {
+        app.handle_system_media_command(&ctx, Command::SetRepeat(mode));
+        assert_eq!(app.play_order.repeat(), mode);
+        assert_eq!(app.system_media_snapshot().repeat, mode);
+    }
+    app.handle_system_media_command(&ctx, Command::SetShuffle(false));
+    assert!(!app.play_order.shuffle());
+}

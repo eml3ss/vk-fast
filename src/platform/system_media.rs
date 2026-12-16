@@ -10,11 +10,11 @@ use std::{
 };
 
 use souvlaki::{
-    MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig,
-    SeekDirection,
+    MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, MediaRepeat,
+    PlatformConfig, SeekDirection,
 };
 
-use crate::ui::repaint_target::RepaintTarget;
+use crate::{audio::play_order::RepeatMode, ui::repaint_target::RepaintTarget};
 
 const POSITION_INTERVAL: Duration = Duration::from_secs(1);
 const SEEK_DISCONTINUITY: f64 = 0.75;
@@ -45,6 +45,8 @@ pub struct Snapshot {
     pub status: Status,
     pub position: Duration,
     pub volume: f64,
+    pub shuffle: bool,
+    pub repeat: RepeatMode,
 }
 
 impl Default for Snapshot {
@@ -54,6 +56,8 @@ impl Default for Snapshot {
             status: Status::Stopped,
             position: Duration::ZERO,
             volume: 0.7,
+            shuffle: false,
+            repeat: RepeatMode::Off,
         }
     }
 }
@@ -72,6 +76,8 @@ pub enum Command {
         track_id: Option<String>,
     },
     SetVolume(f64),
+    SetShuffle(bool),
+    SetRepeat(RepeatMode),
     Raise,
     Quit,
 }
@@ -97,6 +103,8 @@ struct PublishCache {
     position: Duration,
     position_at: Option<Instant>,
     volume: Option<f64>,
+    shuffle: Option<bool>,
+    repeat: Option<RepeatMode>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -233,6 +241,18 @@ impl SystemMedia {
             self.controls.set_volume(snapshot.volume)?;
             self.cache.volume = Some(snapshot.volume);
         }
+        // MPRIS Shuffle/LoopStatus and macOS shuffle; SMTC is not wired.
+        if self.cache.shuffle != Some(snapshot.shuffle) {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            self.controls.set_shuffle(Some(snapshot.shuffle))?;
+            self.cache.shuffle = Some(snapshot.shuffle);
+        }
+        if self.cache.repeat != Some(snapshot.repeat) {
+            #[cfg(target_os = "linux")]
+            self.controls
+                .set_repeat(Some(media_repeat(snapshot.repeat)))?;
+            self.cache.repeat = Some(snapshot.repeat);
+        }
         Ok(())
     }
 }
@@ -292,10 +312,25 @@ fn command_from_event(event: MediaControlEvent, current_id: Option<String>) -> O
         MediaControlEvent::SetVolume(volume) if volume.is_finite() => {
             Command::SetVolume(volume.clamp(0.0, 1.0))
         }
+        MediaControlEvent::SetShuffle(shuffle) => Command::SetShuffle(shuffle),
+        MediaControlEvent::SetRepeat(repeat) => Command::SetRepeat(match repeat {
+            MediaRepeat::None => RepeatMode::Off,
+            MediaRepeat::Track => RepeatMode::One,
+            MediaRepeat::Playlist => RepeatMode::All,
+        }),
         MediaControlEvent::Raise => Command::Raise,
         MediaControlEvent::Quit => Command::Quit,
         _ => return None,
     })
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn media_repeat(repeat: RepeatMode) -> MediaRepeat {
+    match repeat {
+        RepeatMode::Off => MediaRepeat::None,
+        RepeatMode::One => MediaRepeat::Track,
+        RepeatMode::All => MediaRepeat::Playlist,
+    }
 }
 
 fn direction_sign(direction: SeekDirection) -> f64 {
@@ -364,6 +399,8 @@ mod tests {
             status: Status::Playing,
             position: Duration::from_secs(10),
             volume: 0.7,
+            shuffle: false,
+            repeat: RepeatMode::Off,
         }
     }
 
@@ -426,6 +463,8 @@ mod tests {
             position: snapshot.position,
             position_at: Some(now),
             volume: Some(0.7),
+            shuffle: None,
+            repeat: None,
         };
         let mut updated = snapshot.clone();
         updated.position += Duration::from_millis(100);
@@ -467,6 +506,8 @@ mod tests {
             position: snapshot.position,
             position_at: Some(now),
             volume: Some(0.7),
+            shuffle: None,
+            repeat: None,
         };
         assert_eq!(
             cache.plan(&snapshot, now + Duration::from_secs(60)),

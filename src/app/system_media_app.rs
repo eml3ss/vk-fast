@@ -169,6 +169,8 @@ impl MusicApp {
                 bounded_track_position(position, track.duration).min(f64::from(u32::MAX))
             })),
             volume: f64::from(playback.volume),
+            shuffle: self.play_order.shuffle(),
+            repeat: self.play_order.repeat(),
         }
     }
 
@@ -204,6 +206,21 @@ impl MusicApp {
                     self.system_media_pause();
                 } else {
                     self.toggle_playback(ctx);
+                }
+            }
+            Command::SetShuffle(shuffle) => {
+                if self.play_order.shuffle() != shuffle {
+                    crate::diagnostics::event("system_media", "shuffle_requested");
+                    self.toggle_shuffle();
+                }
+            }
+            Command::SetRepeat(repeat) => {
+                if self.play_order.repeat() != repeat {
+                    crate::diagnostics::event("system_media", "repeat_requested");
+                    while self.play_order.repeat() != repeat {
+                        self.play_order.cycle_repeat();
+                    }
+                    self.save_playback_modes();
                 }
             }
             Command::Stop => self.system_media_stop(),

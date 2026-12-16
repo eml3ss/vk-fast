@@ -12,7 +12,8 @@ use zbus::object_server::SignalEmitter;
 use zvariant::{ObjectPath, Value};
 
 use crate::{
-    MediaControlEvent, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig, SeekDirection,
+    MediaControlEvent, MediaMetadata, MediaPlayback, MediaPosition, MediaRepeat, PlatformConfig,
+    SeekDirection,
 };
 
 use super::Error;
@@ -35,6 +36,8 @@ enum InternalEvent {
     ChangePlayback(MediaPlayback),
     SeekPlayback(MediaPlayback),
     ChangeVolume(f64),
+    ChangeShuffle(bool),
+    ChangeRepeat(MediaRepeat),
     Kill,
 }
 
@@ -43,6 +46,8 @@ struct ServiceState {
     metadata: OwnedMetadata,
     playback_status: MediaPlayback,
     volume: f64,
+    shuffle: bool,
+    repeat: MediaRepeat,
     playback_updated_at: Instant,
     track_changed: bool,
 }
@@ -165,6 +170,16 @@ impl MediaControls {
     pub fn set_volume(&mut self, volume: f64) -> Result<(), Error> {
         self.send_internal_event(InternalEvent::ChangeVolume(volume))?;
         Ok(())
+    }
+
+    /// Publish the shuffle state (MPRIS `Shuffle`); `None` means off.
+    pub fn set_shuffle(&mut self, shuffle: Option<bool>) -> Result<(), Error> {
+        self.send_internal_event(InternalEvent::ChangeShuffle(shuffle == Some(true)))
+    }
+
+    /// Publish the loop mode (MPRIS `LoopStatus`); `None` means no looping.
+    pub fn set_repeat(&mut self, repeat: Option<MediaRepeat>) -> Result<(), Error> {
+        self.send_internal_event(InternalEvent::ChangeRepeat(repeat.unwrap_or_default()))
     }
 
     fn send_internal_event(&mut self, event: InternalEvent) -> Result<(), Error> {
@@ -385,6 +400,39 @@ impl PlayerInterface {
         self.send_event(MediaControlEvent::SetVolume(self.state.volume));
     }
 
+    /// Requests only: the property changes when the player publishes the
+    /// state it applied with `MediaControls::set_shuffle`.
+    #[zbus(property)]
+    fn shuffle(&self) -> bool {
+        self.state.shuffle
+    }
+
+    #[zbus(property)]
+    fn set_shuffle(&mut self, shuffle: bool) {
+        self.send_event(MediaControlEvent::SetShuffle(shuffle));
+    }
+
+    #[zbus(property)]
+    fn loop_status(&self) -> &'static str {
+        match self.state.repeat {
+            MediaRepeat::None => "None",
+            MediaRepeat::Track => "Track",
+            MediaRepeat::Playlist => "Playlist",
+        }
+    }
+
+    #[zbus(property)]
+    fn set_loop_status(&mut self, status: String) -> zbus::fdo::Result<()> {
+        let repeat = match status.as_str() {
+            "None" => MediaRepeat::None,
+            "Track" => MediaRepeat::Track,
+            "Playlist" => MediaRepeat::Playlist,
+            _ => return Err(zbus::fdo::Error::InvalidArgs("unknown LoopStatus".into())),
+        };
+        self.send_event(MediaControlEvent::SetRepeat(repeat));
+        Ok(())
+    }
+
     #[zbus(property)]
     fn position(&self) -> i64 {
         let position = match self.state.playback_status {
@@ -475,6 +523,8 @@ async fn run_service(
             metadata: OwnedMetadata::default(),
             playback_status: MediaPlayback::Stopped,
             volume: 1.0,
+            shuffle: false,
+            repeat: MediaRepeat::None,
             playback_updated_at: Instant::now(),
             track_changed: false,
         },
@@ -546,6 +596,18 @@ async fn run_service(
                 InternalEvent::ChangeVolume(volume) => {
                     interface.state.volume = volume;
                     interface.volume_changed(&ctxt).await?;
+                }
+                InternalEvent::ChangeShuffle(shuffle) => {
+                    if interface.state.shuffle != shuffle {
+                        interface.state.shuffle = shuffle;
+                        interface.shuffle_changed(&ctxt).await?;
+                    }
+                }
+                InternalEvent::ChangeRepeat(repeat) => {
+                    if interface.state.repeat != repeat {
+                        interface.state.repeat = repeat;
+                        interface.loop_status_changed(&ctxt).await?;
+                    }
                 }
                 InternalEvent::Kill => (),
             }

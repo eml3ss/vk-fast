@@ -86,6 +86,8 @@ fn isolated_mpris_roundtrip_metadata_commands_stale_seeks_and_cleanup() {
         status: Status::Playing,
         position: Duration::from_secs(12),
         volume: 0.7,
+        shuffle: false,
+        repeat: RepeatMode::Off,
     };
     media.publish(&state).unwrap();
     wait(|| property("Metadata").contains(id));
@@ -190,6 +192,63 @@ fn isolated_mpris_roundtrip_metadata_commands_stale_seeks_and_cleanup() {
     state.volume = 0.25;
     media.publish(&state).unwrap();
     wait(|| property("Volume").trim() == "d 0.25");
+
+    // Shuffle and LoopStatus are requests: they reach the app, and the
+    // properties change only when the app publishes what it applied.
+    media.publish(&state).unwrap();
+    wait(|| property("Shuffle").trim() == "b false");
+    assert_eq!(property("LoopStatus").trim(), "s \"None\"");
+    bus(&[
+        "set-property",
+        SERVICE,
+        PATH,
+        PLAYER,
+        "Shuffle",
+        "b",
+        "true",
+    ]);
+    assert_eq!(received(&mut media), [Command::SetShuffle(true)]);
+    state.shuffle = true;
+    media.publish(&state).unwrap();
+    wait(|| property("Shuffle").trim() == "b true");
+    for (status, mode) in [
+        ("Track", RepeatMode::One),
+        ("Playlist", RepeatMode::All),
+        ("None", RepeatMode::Off),
+    ] {
+        bus(&[
+            "set-property",
+            SERVICE,
+            PATH,
+            PLAYER,
+            "LoopStatus",
+            "s",
+            status,
+        ]);
+        assert_eq!(received(&mut media), [Command::SetRepeat(mode)]);
+        state.repeat = mode;
+        media.publish(&state).unwrap();
+        wait(|| property("LoopStatus").trim() == format!("s \"{status}\""));
+    }
+    let bogus = ProcessCommand::new("busctl")
+        .args(["--user", "--no-pager", "--timeout=2", "--"])
+        .args([
+            "set-property",
+            SERVICE,
+            PATH,
+            PLAYER,
+            "LoopStatus",
+            "s",
+            "Forever",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !bogus.status.success(),
+        "an unknown LoopStatus was accepted"
+    );
+    assert!(media.drain_commands().is_empty());
+
     state.position = Duration::from_millis(13200);
     media.position_changed();
     media.publish(&state).unwrap();
