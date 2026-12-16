@@ -228,6 +228,7 @@ pub fn show(ctx: &egui::Context, view: View<'_>, selection: &mut Vec<(String, St
                             .corner_radius(10)
                             .min_size(egui::vec2(120.0, 36.0)),
                     )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {
                     output = Output::Apply;
@@ -239,6 +240,7 @@ pub fn show(ctx: &egui::Context, view: View<'_>, selection: &mut Vec<(String, St
                             .frame(false)
                             .min_size(egui::vec2(90.0, 36.0)),
                     )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {
                     selection.clear();
