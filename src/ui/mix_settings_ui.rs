@@ -25,6 +25,7 @@ pub enum Output {
     Apply,
 }
 
+const MODAL_WIDTH: f32 = 460.0;
 const OPTION_HEIGHT: f32 = 36.0;
 const MOOD_TILE_BOX: f32 = 82.0;
 const MOOD_ICON_SIZE: f32 = 54.0;
@@ -33,6 +34,9 @@ const MOOD_LABEL_GAP: f32 = 6.0;
 const MOOD_LABEL_HEIGHT: f32 = 18.0;
 const MOOD_TILE_HEIGHT: f32 = MOOD_TILE_BOX + MOOD_LABEL_GAP + MOOD_LABEL_HEIGHT;
 const MOOD_TILE_GAP: f32 = 10.0;
+const MOOD_TILE_PITCH: f32 = MOOD_TILE_BOX + MOOD_TILE_GAP;
+const MOOD_PEEK_WIDTH: f32 = 40.0;
+const MODAL_OVERFLOW_WIDTH: f32 = 5.0 * MOOD_TILE_PITCH + MOOD_PEEK_WIDTH;
 const MOOD_TILE_MAX_JUSTIFY_GAP: f32 = 24.0;
 const MOOD_SELECT_SECS: f32 = 0.22;
 
@@ -40,7 +44,7 @@ const MOOD_SELECT_SECS: f32 = 0.22;
 /// settings' category order.
 pub fn show(ctx: &egui::Context, view: View<'_>, selection: &mut Vec<(String, String)>) -> Output {
     let t = |ru, en| view.language.text(ru, en);
-    let width = (ctx.content_rect().width() - 80.0).clamp(300.0, 460.0);
+    let width = modal_width(ctx.content_rect().width(), view.settings);
     let mut output = Output::None;
     let modal = egui::Modal::new(egui::Id::new("vk-mix-settings"))
         .frame(
@@ -150,12 +154,18 @@ pub fn show(ctx: &egui::Context, view: View<'_>, selection: &mut Vec<(String, St
                         } else {
                             OPTION_HEIGHT
                         };
+                        let arrow_y = if pictured {
+                            MOOD_TILE_BOX * 0.5
+                        } else {
+                            OPTION_HEIGHT * 0.5
+                        };
                         let mut clicked = None;
-                        crate::ui::carousel::carousel(
+                        crate::ui::carousel::carousel_with_arrow_y(
                             ui,
                             &format!("vk-mix-settings-{}", category.id),
                             &spans,
                             row_height,
+                            arrow_y,
                             view.language,
                             |ui, index| {
                                 let option = &category.options[index];
@@ -273,6 +283,42 @@ fn mood_option_width(ui: &egui::Ui, title: &str) -> f32 {
         .size()
         .x;
     (width + 6.0).max(MOOD_TILE_BOX)
+}
+
+fn has_overflowing_moods(settings: Option<&MixSettings>, base_width: f32) -> bool {
+    let Some(settings) = settings else {
+        return false;
+    };
+    settings.categories.iter().any(|category| {
+        let pictured = category.pictured
+            && category
+                .options
+                .iter()
+                .any(|option| option.icon_url.is_some());
+        if !pictured || category.options.len() < 2 {
+            return false;
+        }
+        let min_content = category.options.len() as f32 * MOOD_TILE_BOX
+            + (category.options.len() - 1) as f32 * MOOD_TILE_GAP;
+        min_content > base_width + 0.5
+    })
+}
+
+/// Modal inner width. Uses `MODAL_WIDTH` when all mood cards fit; when a
+/// pictured mood row overflows, snaps to whole cards plus `MOOD_PEEK_WIDTH`
+/// so a visible piece of the next card always peeks in at the edge.
+fn modal_width(content_width: f32, settings: Option<&MixSettings>) -> f32 {
+    let available = (content_width - 80.0).max(300.0);
+    let base = available.min(MODAL_WIDTH);
+    if !has_overflowing_moods(settings, base) {
+        return base;
+    }
+    let capped = available.min(MODAL_OVERFLOW_WIDTH);
+    let full_tiles = ((capped - MOOD_PEEK_WIDTH) / MOOD_TILE_PITCH)
+        .floor()
+        .max(1.0);
+    let snapped = full_tiles * MOOD_TILE_PITCH + MOOD_PEEK_WIDTH;
+    snapped.clamp(300.0, capped)
 }
 
 /// Spread pictured mood tiles flush across the modal width when they fit
@@ -570,10 +616,51 @@ mod tests {
     #[test]
     fn mood_row_gap_justifies_five_tiles_flush_with_modal_edges() {
         let widths = [MOOD_TILE_BOX; 5];
-        let gap = mood_row_gap(&widths, 460.0);
+        let gap = mood_row_gap(&widths, MODAL_WIDTH);
         let total = widths.iter().sum::<f32>() + gap * 4.0;
-        assert!((total - 460.0).abs() < 1e-4);
+        assert!((total - MODAL_WIDTH).abs() < 1e-4);
         assert_eq!(mood_row_gap(&widths, 360.0), MOOD_TILE_GAP);
-        assert_eq!(mood_row_gap(&[MOOD_TILE_BOX; 2], 460.0), MOOD_TILE_GAP);
+        assert_eq!(
+            mood_row_gap(&[MOOD_TILE_BOX; 2], MODAL_WIDTH),
+            MOOD_TILE_GAP
+        );
+    }
+
+    #[test]
+    fn modal_width_leaves_next_mood_card_peeking_when_overflowing() {
+        let make = |count: usize| MixSettings {
+            mix_id: "common".into(),
+            title: "Configure VK Mix".into(),
+            subtitle: String::new(),
+            categories: vec![MixCategory {
+                id: "vibes".into(),
+                title: "Mood".into(),
+                pictured: true,
+                options: (0..count)
+                    .map(|index| MixOption {
+                        id: format!("m{index}"),
+                        title: format!("Mood {index}"),
+                        selected: false,
+                        icon_url: Some(format!("https://images.example.test/m{index}.json")),
+                    })
+                    .collect(),
+            }],
+        };
+        let five = make(5);
+        let six = make(6);
+        assert_eq!(modal_width(1000.0, None), MODAL_WIDTH);
+        assert_eq!(modal_width(1000.0, Some(&five)), MODAL_WIDTH);
+        // Six moods widen the modal to 5 full cards + 40 pt peek of the 6th.
+        let wide = modal_width(1000.0, Some(&six));
+        assert_eq!(wide, MODAL_OVERFLOW_WIDTH);
+        let sixth_left = 5.0 * MOOD_TILE_PITCH;
+        assert_eq!(wide - sixth_left, MOOD_PEEK_WIDTH);
+        // Narrower windows snap to fewer full cards plus the same peek.
+        let narrow = modal_width(533.0, Some(&six));
+        assert_eq!(narrow, 4.0 * MOOD_TILE_PITCH + MOOD_PEEK_WIDTH);
+        assert_eq!(narrow - 4.0 * MOOD_TILE_PITCH, MOOD_PEEK_WIDTH);
+        // Five moods also keep a peek when the window is narrower than all five.
+        let narrow_five = modal_width(448.0, Some(&five));
+        assert_eq!(narrow_five, 3.0 * MOOD_TILE_PITCH + MOOD_PEEK_WIDTH);
     }
 }

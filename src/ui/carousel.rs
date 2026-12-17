@@ -40,6 +40,20 @@ pub fn carousel(
     spans: &[(f32, f32)],
     height: f32,
     language: Language,
+    item: impl FnMut(&mut egui::Ui, usize),
+) {
+    carousel_with_arrow_y(ui, key, spans, height, height * 0.5, language, item);
+}
+
+/// Like [`carousel`], with the round edge arrows centered at `arrow_y` points
+/// below the top of the row (for rows whose cards have captions underneath).
+pub fn carousel_with_arrow_y(
+    ui: &mut egui::Ui,
+    key: &str,
+    spans: &[(f32, f32)],
+    height: f32,
+    arrow_y: f32,
+    language: Language,
     mut item: impl FnMut(&mut egui::Ui, usize),
 ) {
     let visible = ui.available_width();
@@ -114,8 +128,10 @@ pub fn carousel(
         } else {
             rect.left() + 20.0
         };
-        let button =
-            egui::Rect::from_center_size(egui::pos2(x, rect.center().y), egui::vec2(28.0, 28.0));
+        let button = egui::Rect::from_center_size(
+            egui::pos2(x, rect.top() + arrow_y),
+            egui::vec2(28.0, 28.0),
+        );
         let response = ui.interact(button, id.with(("arrow", next)), Sense::click());
         let label = if next {
             language.text("Дальше", "Next")
@@ -166,4 +182,60 @@ fn arrow(ui: &egui::Ui, rect: egui::Rect, next: bool, hovered: bool) {
     );
     painter.line_segment([tip + egui::vec2(-4.5 * direction, -5.0), tip], stroke);
     painter.line_segment([tip, tip + egui::vec2(-4.5 * direction, 5.0)], stroke);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn carousel_with_arrow_y_centers_edge_arrow_on_requested_offset() {
+        let ctx = egui::Context::default();
+        let spans = [(0.0, 82.0), (92.0, 82.0), (184.0, 82.0)];
+        let mut row_top = 0.0;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(224.0, 200.0),
+            )),
+            events: vec![egui::Event::PointerMoved(egui::pos2(50.0, 40.0))],
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ui, |ui| {
+                    row_top = ui.cursor().top();
+                    carousel_with_arrow_y(
+                        ui,
+                        "arrow-y-test",
+                        &spans,
+                        106.0,
+                        41.0,
+                        Language::English,
+                        |ui, _| {
+                            ui.allocate_exact_size(egui::vec2(82.0, 106.0), Sense::hover());
+                        },
+                    );
+                });
+        });
+        output.textures_delta.clear();
+        let circles: Vec<egui::Pos2> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Circle(circle) if (circle.radius - 13.0).abs() < 0.01 => {
+                    Some(circle.center)
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !circles.is_empty(),
+            "expected hovered carousel arrow circle"
+        );
+        for center in circles {
+            assert!((center.y - (row_top + 41.0)).abs() < 0.5);
+        }
+    }
 }
