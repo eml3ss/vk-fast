@@ -29,7 +29,8 @@ const MAX_FILE_BYTES: u64 = 512 * 1024;
 const MAX_BASE64_BYTES: usize = 512 * 1024;
 const MAX_DIMENSION: u32 = 512;
 const MAX_DECODE_BYTES: u64 = 4 * 1024 * 1024;
-const OUTPUT_MAX_EDGE: u32 = 144;
+const MIN_TARGET_EDGE: u32 = 32;
+const MAX_TARGET_EDGE: u32 = 256;
 const MAX_ENTRIES: usize = 32;
 const MAX_DISK_FILES: usize = 32;
 const MAX_BATCH: usize = 16;
@@ -52,20 +53,17 @@ struct DecodedIcon {
     tilt_deg: f32,
 }
 
-enum State {
-    Pending,
-    Ready(MixIcon),
-    Failed(Instant),
-}
-
 struct Entry {
-    state: State,
+    icon: Option<MixIcon>,
+    ready_edge: u32,
+    in_flight_edge: Option<u32>,
+    failed: Option<(u32, Instant)>,
     touched: u64,
 }
 
 pub(crate) struct MixIconCache {
     entries: HashMap<String, Entry>,
-    batches: Vec<Receiver<(String, Option<DecodedIcon>)>>,
+    batches: Vec<Receiver<(String, u32, Option<DecodedIcon>)>>,
     canceled: Arc<AtomicBool>,
     repaint_target: RepaintTarget,
     root: Option<PathBuf>,
@@ -112,30 +110,41 @@ impl MixIconCache {
         for (index, receiver) in self.batches.iter().enumerate() {
             loop {
                 match receiver.try_recv() {
-                    Ok((url, decoded)) => {
+                    Ok((url, edge, decoded)) => {
                         self.clock = self.clock.wrapping_add(1);
-                        let state = match decoded {
+                        let entry = self.entries.entry(url).or_insert(Entry {
+                            icon: None,
+                            ready_edge: 0,
+                            in_flight_edge: None,
+                            failed: None,
+                            touched: self.clock,
+                        });
+                        entry.touched = self.clock;
+                        if entry.in_flight_edge == Some(edge) {
+                            entry.in_flight_edge = None;
+                        }
+                        if entry.in_flight_edge.is_some() {
+                            continue;
+                        }
+                        match decoded {
                             Some(decoded) => {
                                 let texture = ctx.load_texture(
                                     format!("vk-mix-icon-{}", self.clock),
                                     decoded.image,
                                     TextureOptions::LINEAR,
                                 );
-                                State::Ready(MixIcon {
+                                entry.icon = Some(MixIcon {
                                     texture,
                                     gradient: decoded.gradient,
                                     tilt_deg: decoded.tilt_deg,
-                                })
+                                });
+                                entry.ready_edge = edge;
+                                entry.failed = None;
                             }
-                            None => State::Failed(Instant::now()),
-                        };
-                        self.entries.insert(
-                            url,
-                            Entry {
-                                state,
-                                touched: self.clock,
-                            },
-                        );
+                            None => {
+                                entry.failed = Some((edge, Instant::now()));
+                            }
+                        }
                     }
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
@@ -156,6 +165,7 @@ impl MixIconCache {
         if !self.enabled || urls.is_empty() {
             return;
         }
+        let target_edge = target_edge_for(ctx);
         let now = Instant::now();
         let mut wanted = Vec::new();
         let mut seen = HashSet::new();
@@ -170,27 +180,27 @@ impl MixIconCache {
                 continue;
             };
             let skip = match self.entries.get(&valid) {
+                Some(entry) if entry.in_flight_edge == Some(target_edge) => true,
+                Some(entry) if entry.icon.is_some() && entry.ready_edge == target_edge => true,
                 Some(Entry {
-                    state: State::Ready(_) | State::Pending,
+                    failed: Some((edge, at)),
                     ..
-                }) => true,
-                Some(Entry {
-                    state: State::Failed(at),
-                    ..
-                }) => now.duration_since(*at) < FAILED_RETRY,
-                None => false,
+                }) if *edge == target_edge && now.duration_since(*at) < FAILED_RETRY => true,
+                _ => false,
             };
             if skip {
                 continue;
             }
             self.clock = self.clock.wrapping_add(1);
-            self.entries.insert(
-                valid.clone(),
-                Entry {
-                    state: State::Pending,
-                    touched: self.clock,
-                },
-            );
+            let entry = self.entries.entry(valid.clone()).or_insert(Entry {
+                icon: None,
+                ready_edge: 0,
+                in_flight_edge: None,
+                failed: None,
+                touched: self.clock,
+            });
+            entry.in_flight_edge = Some(target_edge);
+            entry.touched = self.clock;
             wanted.push(valid);
         }
         if wanted.is_empty() {
@@ -212,13 +222,15 @@ impl MixIconCache {
                     if canceled.load(Ordering::Acquire) {
                         break;
                     }
-                    let decoded = load_one(root.as_deref(), &mut client, &url);
+                    let decoded = load_one(root.as_deref(), &mut client, &url, target_edge);
                     if decoded.is_some() {
                         loaded += 1;
                     } else {
                         failed += 1;
                     }
-                    if canceled.load(Ordering::Acquire) || sender.send((url, decoded)).is_err() {
+                    if canceled.load(Ordering::Acquire)
+                        || sender.send((url, target_edge, decoded)).is_err()
+                    {
                         break;
                     }
                     repaint.request_repaint();
@@ -237,21 +249,16 @@ impl MixIconCache {
         } else {
             let now = Instant::now();
             for entry in self.entries.values_mut() {
-                if matches!(entry.state, State::Pending) {
-                    entry.state = State::Failed(now);
+                if entry.in_flight_edge == Some(target_edge) {
+                    entry.in_flight_edge = None;
+                    entry.failed = Some((target_edge, now));
                 }
             }
         }
     }
 
     pub fn get(&self, url: &str) -> Option<&MixIcon> {
-        match self.entries.get(url) {
-            Some(Entry {
-                state: State::Ready(icon),
-                ..
-            }) => Some(icon),
-            _ => None,
-        }
+        self.entries.get(url).and_then(|entry| entry.icon.as_ref())
     }
 
     fn trim(&mut self) {
@@ -259,7 +266,7 @@ impl MixIconCache {
             let Some(oldest) = self
                 .entries
                 .iter()
-                .filter(|(_, entry)| !matches!(entry.state, State::Pending))
+                .filter(|(_, entry)| entry.in_flight_edge.is_none())
                 .min_by_key(|(_, entry)| entry.touched)
                 .map(|(url, _)| url.clone())
             else {
@@ -279,6 +286,7 @@ impl MixIconCache {
         tilt_deg: f32,
     ) {
         self.clock = self.clock.wrapping_add(1);
+        let ready_edge = image.size[0].max(image.size[1]) as u32;
         let texture = ctx.load_texture(
             format!("synthetic-mix-icon-{}", self.clock),
             image,
@@ -287,11 +295,14 @@ impl MixIconCache {
         self.entries.insert(
             url.to_owned(),
             Entry {
-                state: State::Ready(MixIcon {
+                icon: Some(MixIcon {
                     texture,
                     gradient,
                     tilt_deg,
                 }),
+                ready_edge,
+                in_flight_edge: None,
+                failed: None,
                 touched: self.clock,
             },
         );
@@ -304,15 +315,26 @@ impl Drop for MixIconCache {
     }
 }
 
+fn target_edge_for(ctx: &egui::Context) -> u32 {
+    let ppp = ctx.pixels_per_point();
+    let pixels = if ppp.is_finite() && ppp > 0.0 {
+        crate::ui::mix_settings_ui::MOOD_ICON_SIZE * ppp
+    } else {
+        crate::ui::mix_settings_ui::MOOD_ICON_SIZE
+    };
+    (pixels.round() as u32).clamp(MIN_TARGET_EDGE, MAX_TARGET_EDGE)
+}
+
 fn load_one(
     root: Option<&Path>,
     client: &mut Option<reqwest::blocking::Client>,
     url: &str,
+    target_edge: u32,
 ) -> Option<DecodedIcon> {
     if let Some(root) = root
         && let Ok(bytes) = load_disk(root, url)
     {
-        if let Some(decoded) = parse_icon_bytes(&bytes) {
+        if let Some(decoded) = parse_icon_bytes(&bytes, target_edge) {
             return Some(decoded);
         }
         remove_disk(root, url);
@@ -325,7 +347,7 @@ fn load_one(
         }
     };
     let bytes = download_icon(http, url)?;
-    let decoded = parse_icon_bytes(&bytes)?;
+    let decoded = parse_icon_bytes(&bytes, target_edge)?;
     if let Some(root) = root {
         let _ = save_disk(root, url, &bytes);
     }
@@ -358,23 +380,23 @@ fn download_icon(client: &reqwest::blocking::Client, value: &str) -> Option<Vec<
 
 /// Parses either VK's Lottie mood JSON (embedded PNG + optional selection
 /// gradient + bounce tilt) or a direct PNG/WebP/JPEG image.
-fn parse_icon_bytes(bytes: &[u8]) -> Option<DecodedIcon> {
+fn parse_icon_bytes(bytes: &[u8], target_edge: u32) -> Option<DecodedIcon> {
     if bytes.is_empty() || bytes.len() as u64 > MAX_FILE_BYTES {
         return None;
     }
     let trimmed = bytes.iter().position(|byte| !byte.is_ascii_whitespace())?;
     if bytes[trimmed] == b'{' {
-        parse_lottie_icon(&bytes[trimmed..])
+        parse_lottie_icon(&bytes[trimmed..], target_edge)
     } else {
         Some(DecodedIcon {
-            image: decode_icon_image(bytes)?,
+            image: decode_icon_image(bytes, target_edge)?,
             gradient: None,
             tilt_deg: 0.0,
         })
     }
 }
 
-fn parse_lottie_icon(bytes: &[u8]) -> Option<DecodedIcon> {
+fn parse_lottie_icon(bytes: &[u8], target_edge: u32) -> Option<DecodedIcon> {
     let root: Value = serde_json::from_slice(bytes).ok()?;
     let layers = root.get("layers").and_then(Value::as_array);
     let image_layer = layers.and_then(|layers| {
@@ -404,7 +426,7 @@ fn parse_lottie_icon(bytes: &[u8]) -> Option<DecodedIcon> {
         })?;
     let data_uri = asset.get("p")?.as_str()?;
     let raw_image = decode_image_data_uri(data_uri)?;
-    let image = decode_icon_image(&raw_image)?;
+    let image = decode_icon_image(&raw_image, target_edge)?;
     let comp_height = root
         .get("h")
         .and_then(Value::as_f64)
@@ -438,7 +460,7 @@ fn decode_image_data_uri(uri: &str) -> Option<Vec<u8>> {
         .ok()
 }
 
-fn decode_icon_image(bytes: &[u8]) -> Option<ColorImage> {
+fn decode_icon_image(bytes: &[u8], target_edge: u32) -> Option<ColorImage> {
     if bytes.is_empty() || bytes.len() as u64 > MAX_FILE_BYTES {
         return None;
     }
@@ -456,19 +478,36 @@ fn decode_icon_image(bytes: &[u8]) -> Option<ColorImage> {
     limits.max_image_height = Some(MAX_DIMENSION);
     limits.max_alloc = Some(MAX_DECODE_BYTES);
     reader.limits(limits);
-    let image = reader.decode().ok()?;
-    if image.width() == 0 || image.height() == 0 {
+    let mut rgba = reader.decode().ok()?.into_rgba8();
+    let (width, height) = rgba.dimensions();
+    if width == 0 || height == 0 {
         return None;
     }
-    let image = if image.width().max(image.height()) > OUTPUT_MAX_EDGE {
-        image.resize(OUTPUT_MAX_EDGE, OUTPUT_MAX_EDGE, FilterType::Lanczos3)
-    } else {
-        image
+    // Premultiply in sRGBA before filtering: `image::imageops::resize` assumes
+    // premultiplied alpha, so resizing straight RGBA bleeds transparent black
+    // into bright rims. Keeping premultiplied bytes also feeds egui directly.
+    for pixel in rgba.pixels_mut() {
+        let [r, g, b, a] = pixel.0;
+        pixel.0 = Color32::from_rgba_unmultiplied(r, g, b, a).to_array();
     }
-    .into_rgba8();
-    Some(ColorImage::from_rgba_unmultiplied(
-        [image.width() as usize, image.height() as usize],
-        image.as_raw(),
+    let max_side = width.max(height);
+    let target_edge = target_edge.clamp(MIN_TARGET_EDGE, MAX_TARGET_EDGE);
+    let resized = if max_side > target_edge {
+        let scale = f64::from(target_edge) / f64::from(max_side);
+        let new_w = (f64::from(width) * scale).round().max(1.0) as u32;
+        let new_h = (f64::from(height) * scale).round().max(1.0) as u32;
+        let mut out = image::imageops::resize(&rgba, new_w, new_h, FilterType::Lanczos3);
+        for pixel in out.pixels_mut() {
+            let [r, g, b, a] = pixel.0;
+            pixel.0 = [r.min(a), g.min(a), b.min(a), a];
+        }
+        out
+    } else {
+        rgba
+    };
+    Some(ColorImage::from_rgba_premultiplied(
+        [resized.width() as usize, resized.height() as usize],
+        resized.as_raw(),
     ))
 }
 
@@ -816,7 +855,7 @@ mod tests {
                 }
             ]
         });
-        let decoded = parse_icon_bytes(lottie.to_string().as_bytes()).expect("decoded lottie");
+        let decoded = parse_icon_bytes(lottie.to_string().as_bytes(), 54).expect("decoded lottie");
         assert_eq!(decoded.image.size, [4, 4]);
         // Transparency is preserved (not flattened to JPEG).
         assert_eq!(decoded.image.pixels[0], Color32::TRANSPARENT);
@@ -835,16 +874,58 @@ mod tests {
     #[test]
     fn direct_png_and_invalid_payloads_are_handled_safely() {
         let png = synthetic_rgba_png(8, 8);
-        let decoded = parse_icon_bytes(&png).expect("direct png");
+        let decoded = parse_icon_bytes(&png, 54).expect("direct png");
         assert_eq!(decoded.image.size, [8, 8]);
         assert!(decoded.gradient.is_none());
         assert_eq!(decoded.tilt_deg, 0.0);
 
-        assert!(parse_icon_bytes(b"").is_none());
-        assert!(parse_icon_bytes(b"{not json").is_none());
+        assert!(parse_icon_bytes(b"", 54).is_none());
+        assert!(parse_icon_bytes(b"{not json", 54).is_none());
         assert!(
-            parse_icon_bytes(br#"{"assets":[{"p":"data:image/svg+xml;base64,AA=="}]}"#).is_none()
+            parse_icon_bytes(
+                br#"{"assets":[{"p":"data:image/svg+xml;base64,AA=="}]}"#,
+                54
+            )
+            .is_none()
         );
+    }
+
+    #[test]
+    fn premultiplied_downscale_keeps_bright_edges_free_of_dark_fringe() {
+        let size = 168_u32;
+        let mut raw = vec![0u8; (size * size * 4) as usize];
+        // Bright white square centered inside transparent black pixels.
+        for y in 24..144 {
+            for x in 24..144 {
+                let idx = ((y * size + x) * 4) as usize;
+                raw[idx] = 255;
+                raw[idx + 1] = 255;
+                raw[idx + 2] = 255;
+                raw[idx + 3] = 255;
+            }
+        }
+        let mut png = Vec::new();
+        PngEncoder::new(&mut png)
+            .write_image(&raw, size, size, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        let decoded = parse_icon_bytes(&png, 54).expect("downscaled png");
+        assert_eq!(decoded.image.size, [54, 54]);
+        let mut edge_pixels = 0usize;
+        for pixel in &decoded.image.pixels {
+            let [r, g, b, a] = pixel.to_array();
+            // Valid premultiplied alpha: channels never exceed alpha.
+            assert!(r <= a && g <= a && b <= a);
+            if (20..=235).contains(&a) {
+                edge_pixels += 1;
+                // Unpremultiplied white edge must stay white, not darkened toward gray.
+                let [ur, ug, ub, _] = pixel.to_srgba_unmultiplied();
+                assert!(
+                    ur >= 245 && ug >= 245 && ub >= 245,
+                    "dark halo: {ur},{ug},{ub} a={a}"
+                );
+            }
+        }
+        assert!(edge_pixels > 0);
     }
 
     #[test]

@@ -28,7 +28,7 @@ pub enum Output {
 const MODAL_WIDTH: f32 = 460.0;
 const OPTION_HEIGHT: f32 = 36.0;
 const MOOD_TILE_BOX: f32 = 82.0;
-const MOOD_ICON_SIZE: f32 = 54.0;
+pub(crate) const MOOD_ICON_SIZE: f32 = 54.0;
 const MOOD_TILE_RADIUS: f32 = 14.0;
 const MOOD_LABEL_GAP: f32 = 6.0;
 const MOOD_LABEL_HEIGHT: f32 = 18.0;
@@ -400,7 +400,22 @@ fn mood_tile(
         let angle = (icon.tilt_deg * pulse).to_radians();
         let tex_size = icon.texture.size_vec2();
         let fit = (MOOD_ICON_SIZE * scale) / tex_size.x.max(tex_size.y).max(1.0);
-        let icon_rect = egui::Rect::from_center_size(box_rect.center(), tex_size * fit);
+        let mut icon_rect = egui::Rect::from_center_size(box_rect.center(), tex_size * fit);
+        if (scale - 1.0).abs() < 1e-4 && angle.abs() <= 1e-4 {
+            let ppp = ui.ctx().pixels_per_point();
+            if ppp.is_finite() && ppp > 0.0 {
+                let size = tex_size / ppp;
+                // When the texture was rasterized for this scale, land it on exact
+                // physical pixels so resting icons sample 1:1 with zero blur.
+                if (size.x.max(size.y) - MOOD_ICON_SIZE).abs() <= 1.0 {
+                    let min = egui::pos2(
+                        ((box_rect.center().x - size.x * 0.5) * ppp).round() / ppp,
+                        ((box_rect.center().y - size.y * 0.5) * ppp).round() / ppp,
+                    );
+                    icon_rect = egui::Rect::from_min_size(min, size);
+                }
+            }
+        }
         if angle.abs() > 1e-4 {
             paint_rotated_icon(ui.painter(), &icon.texture, icon_rect, angle);
         } else {
