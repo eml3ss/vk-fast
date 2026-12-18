@@ -261,8 +261,14 @@ impl MusicApp {
         ctx.request_repaint();
     }
 
-    fn nav_item(ui: &mut egui::Ui, icon: Icon, label: &str, selected: bool) -> egui::Response {
-        Self::navigation_button(ui, icon, label, selected, 42.0, Some(SIDEBAR_PILL))
+    fn nav_item(
+        ui: &mut egui::Ui,
+        icon: Icon,
+        label: &str,
+        selected: bool,
+        compact: bool,
+    ) -> egui::Response {
+        Self::navigation_button(ui, icon, label, selected, 42.0, Some(SIDEBAR_PILL), compact)
     }
 
     /// `pill`: the list whose moving pill marks the selected item
@@ -274,6 +280,7 @@ impl MusicApp {
         selected: bool,
         height: f32,
         pill: Option<&str>,
+        compact: bool,
     ) -> egui::Response {
         let (rect, response) =
             ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::click());
@@ -302,27 +309,35 @@ impl MusicApp {
             }
             _ => {}
         }
+        let icon_center = if compact {
+            rect.center()
+        } else {
+            egui::pos2(rect.left() + 22.0, rect.center().y)
+        };
         icons::paint(
             ui.painter(),
-            egui::Rect::from_center_size(
-                egui::pos2(rect.left() + 22.0, rect.center().y),
-                egui::vec2(19.0, 19.0),
-            ),
+            egui::Rect::from_center_size(icon_center, egui::vec2(19.0, 19.0)),
             icon,
             crate::ui::nav_pill::blend(theme::muted(), theme::on_active(theme::accent()), covered),
         );
-        let text = ui.visuals().text_color();
-        ui.painter().text(
-            egui::pos2(rect.left() + 43.0, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            label,
-            egui::TextStyle::Button.resolve(ui.style()),
-            crate::ui::nav_pill::blend(text, theme::on_active(text), covered),
-        );
+        if !compact {
+            let text = ui.visuals().text_color();
+            ui.painter().text(
+                egui::pos2(rect.left() + 43.0, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                label,
+                egui::TextStyle::Button.resolve(ui.style()),
+                crate::ui::nav_pill::blend(text, theme::on_active(text), covered),
+            );
+        }
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
         });
-        response
+        if compact {
+            response.on_hover_text(label)
+        } else {
+            response
+        }
     }
 
     pub(super) fn sidebar(&mut self, ui: &mut egui::Ui) {
@@ -345,6 +360,7 @@ impl MusicApp {
     /// The page clicked, opened by the caller.
     fn sidebar_items(&mut self, ui: &mut egui::Ui) -> Option<MusicPage> {
         let language = self.language;
+        let compact = self.left_sidebar_collapsed;
         let mut open = None;
         if Self::nav_item(
             ui,
@@ -359,6 +375,7 @@ impl MusicApp {
                     | MusicPage::Artist(_)
                     | MusicPage::LocalFiles
             ),
+            compact,
         )
         .clicked()
         {
@@ -369,6 +386,7 @@ impl MusicApp {
             Icon::Search,
             language.text("Поиск", "Search"),
             matches!(self.page, MusicPage::Search(_)),
+            compact,
         )
         .clicked()
         {
@@ -379,6 +397,7 @@ impl MusicApp {
             Icon::Heart,
             language.text("Моя музыка", "My music"),
             self.page == MusicPage::Library,
+            compact,
         )
         .clicked()
         {
@@ -396,6 +415,7 @@ impl MusicApp {
                     Icon::Folder,
                     language.text("Локальные треки", "Local tracks"),
                     self.page == MusicPage::LocalFiles,
+                    compact,
                 )
                 .clicked()
             {
@@ -451,6 +471,7 @@ impl MusicApp {
                 loading: library_loading,
                 error: error.as_deref(),
                 playback,
+                compact,
             },
         ) {
             self.playlist_sidebar_action(ui.ctx(), action);

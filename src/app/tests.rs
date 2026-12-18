@@ -567,6 +567,8 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         broadcast_pending: None,
         window_reopen: false,
         panel_widths: DEFAULT_PANEL_WIDTHS,
+        left_sidebar_collapsed: false,
+        left_sidebar_drag: None,
         ui_context: ctx.clone(),
         repaint_target: RepaintTarget::new(ctx),
         instance_activation: None,

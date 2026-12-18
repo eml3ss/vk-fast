@@ -28,7 +28,12 @@ pub struct SavedWindow {
     pub position_pixels: Option<[i32; 2]>,
     /// Outer widths of the left navigation and the right lyrics/queue panel.
     pub panels: Option<[f32; 2]>,
+    pub left_panel_collapsed: bool,
     pub right_panel: Option<RightPanel>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Deserialize, Serialize)]
@@ -41,6 +46,8 @@ struct StoredWindow {
     position_pixels: Option<[i32; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     panels: Option<[f32; 2]>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    left_panel_collapsed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     right_panel: Option<RightPanel>,
 }
@@ -161,6 +168,7 @@ fn load_from(path: &Path) -> io::Result<Option<SavedWindow>> {
         maximized: stored.maximized,
         position_pixels: stored.position_pixels,
         panels: stored.panels,
+        left_panel_collapsed: stored.left_panel_collapsed,
         right_panel: stored.right_panel,
     };
     if stored.format_version != 1 || !valid(window) {
@@ -191,6 +199,7 @@ fn save_to(path: &Path, window: SavedWindow) -> io::Result<()> {
         maximized: window.maximized,
         position_pixels: window.position_pixels,
         panels: window.panels,
+        left_panel_collapsed: window.left_panel_collapsed,
         right_panel: window.right_panel,
     })
     .map_err(|_| invalid())?;
@@ -262,6 +271,7 @@ mod tests {
                 maximized,
                 position_pixels: Some([-1680, 120]),
                 panels: Some([300.5, 420.0]),
+                left_panel_collapsed: maximized,
                 right_panel: Some(RightPanel {
                     lyrics_open: true,
                     queue_open: maximized,
@@ -273,7 +283,8 @@ mod tests {
         }
         let value: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(value["format_version"], 1);
-        assert_eq!(value.as_object().unwrap().len(), 6);
+        assert_eq!(value["left_panel_collapsed"], true);
+        assert_eq!(value.as_object().unwrap().len(), 7);
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
     }
 
@@ -286,12 +297,14 @@ mod tests {
             maximized: true,
             position_pixels: None,
             panels: None,
+            left_panel_collapsed: false,
             right_panel: None,
         };
         save_to(&path, old).unwrap();
         let before = fs::read(&path).unwrap();
         assert!(!String::from_utf8_lossy(&before).contains("position_pixels"));
         assert!(!String::from_utf8_lossy(&before).contains("panels"));
+        assert!(!String::from_utf8_lossy(&before).contains("left_panel_collapsed"));
         assert!(!String::from_utf8_lossy(&before).contains("right_panel"));
         assert_eq!(load_from(&path).unwrap(), Some(old));
         for position in [[i32::MIN, 0], [0, i32::MAX], [1_000_001, 0]] {
@@ -348,6 +361,7 @@ mod tests {
             maximized: false,
             position_pixels: None,
             panels: None,
+            left_panel_collapsed: false,
             right_panel: None,
         };
         save_to(&path, saved).unwrap();
@@ -368,6 +382,7 @@ mod tests {
                         maximized: true,
                         position_pixels: None,
                         panels: None,
+                        left_panel_collapsed: false,
                         right_panel: None,
                     }
                 )
@@ -389,6 +404,7 @@ mod tests {
                 maximized: true,
                 position_pixels: None,
                 panels: None,
+                left_panel_collapsed: false,
                 right_panel: None,
             },
         )
@@ -417,6 +433,7 @@ mod tests {
             maximized: false,
             position_pixels: None,
             panels: None,
+            left_panel_collapsed: false,
             right_panel: None,
         };
         save_to(&path, saved).unwrap();

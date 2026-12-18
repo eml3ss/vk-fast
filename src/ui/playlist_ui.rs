@@ -81,6 +81,8 @@ pub enum Action {
     },
     /// A track carried from a list was let go over this own playlist.
     AddCarriedTrack(AlbumRef),
+    /// The compact icon-only sidebar asked to expand back to full width.
+    Expand,
 }
 
 /// Library tags under the header, like VK's own sections.
@@ -166,6 +168,8 @@ pub struct SidebarView<'a> {
     pub error: Option<&'a str>,
     /// Which collection plays, for the covers' play buttons.
     pub playback: crate::ui::cover_play::Playback,
+    /// Icon-only rail mode when the left sidebar is collapsed past its minimum.
+    pub compact: bool,
 }
 
 pub fn show_sidebar(
@@ -183,98 +187,109 @@ pub fn show_sidebar(
         loading,
         error,
         playback,
+        compact,
     } = view;
     let mut action = None;
     let mut focus_search = false;
     let drag_id = ui.id().with("sidebar-playlist-drag");
-    ui.scope(|ui| {
-        ui.spacing_mut().interact_size.y = 24.0;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            ui.add_space(4.0);
-            icons::show(ui, Icon::Library, theme::muted(), 16.0);
-            ui.add_space(3.0);
-            ui.add(
-                egui::Label::new(
-                    RichText::new(language.text("Библиотека", "Library"))
-                        .family(theme::semibold())
-                        .color(theme::muted()),
-                )
-                .truncate()
-                .selectable(false),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if header_button(
-                    ui,
-                    Icon::Refresh,
-                    language.text("Обновить библиотеку", "Refresh library"),
-                    !loading,
-                )
-                .clicked()
-                {
-                    action = Some(Action::Refresh);
-                }
-                if header_button(
-                    ui,
-                    Icon::Plus,
-                    language.text("Создать плейлист", "Create playlist"),
-                    true,
-                )
-                .clicked()
-                {
-                    action = Some(Action::Create);
-                }
-                if header_button(
-                    ui,
-                    Icon::Search,
-                    language.text("Поиск в библиотеке", "Search in library"),
-                    true,
-                )
-                .clicked()
-                {
-                    search.open = !search.open;
-                    if search.open {
-                        focus_search = true;
-                    } else {
-                        search.query.clear();
-                        if let Some(id) = search.input_id {
-                            ui.ctx().memory_mut(|memory| memory.surrender_focus(id));
-                        }
+    if compact {
+        if compact_expand_button(ui, language.text("Развернуть библиотеку", "Expand library"))
+            .clicked()
+        {
+            action = Some(Action::Expand);
+        }
+    } else {
+        ui.scope(|ui| {
+            ui.spacing_mut().interact_size.y = 24.0;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.add_space(4.0);
+                icons::show(ui, Icon::Library, theme::muted(), 16.0);
+                ui.add_space(3.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(language.text("Библиотека", "Library"))
+                            .family(theme::semibold())
+                            .color(theme::muted()),
+                    )
+                    .truncate()
+                    .selectable(false),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if header_button(
+                        ui,
+                        Icon::Refresh,
+                        language.text("Обновить библиотеку", "Refresh library"),
+                        !loading,
+                    )
+                    .clicked()
+                    {
+                        action = Some(Action::Refresh);
                     }
-                }
-            });
-        });
-    });
-    ui.add_space(4.0);
-    if search.open {
-        egui::Frame::new()
-            .fill(theme::tone(Color32::from_rgb(37, 42, 50)))
-            .corner_radius(8)
-            .inner_margin(egui::Margin::symmetric(10, 8))
-            .show(ui, |ui| {
-                ui.spacing_mut().interact_size.y = 22.0;
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    icons::show(ui, Icon::Search, theme::muted(), 16.0);
-                    let input = ui.add(
-                        egui::TextEdit::singleline(&mut search.query)
-                            .id_salt("library-search-input")
-                            .frame(egui::Frame::NONE)
-                            .desired_width(ui.available_width())
-                            .char_limit(256)
-                            .hint_text(language.text("Поиск в библиотеке", "Search in library")),
-                    );
-                    search.input_id = Some(input.id);
-                    if focus_search {
-                        input.request_focus();
+                    if header_button(
+                        ui,
+                        Icon::Plus,
+                        language.text("Создать плейлист", "Create playlist"),
+                        true,
+                    )
+                    .clicked()
+                    {
+                        action = Some(Action::Create);
+                    }
+                    if header_button(
+                        ui,
+                        Icon::Search,
+                        language.text("Поиск в библиотеке", "Search in library"),
+                        true,
+                    )
+                    .clicked()
+                    {
+                        search.open = !search.open;
+                        if search.open {
+                            focus_search = true;
+                        } else {
+                            search.query.clear();
+                            if let Some(id) = search.input_id {
+                                ui.ctx().memory_mut(|memory| memory.surrender_focus(id));
+                            }
+                        }
                     }
                 });
             });
+        });
         ui.add_space(4.0);
+        if search.open {
+            egui::Frame::new()
+                .fill(theme::tone(Color32::from_rgb(37, 42, 50)))
+                .corner_radius(8)
+                .inner_margin(egui::Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.spacing_mut().interact_size.y = 22.0;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        icons::show(ui, Icon::Search, theme::muted(), 16.0);
+                        let input = ui.add(
+                            egui::TextEdit::singleline(&mut search.query)
+                                .id_salt("library-search-input")
+                                .frame(egui::Frame::NONE)
+                                .desired_width(ui.available_width())
+                                .char_limit(256)
+                                .hint_text(
+                                    language.text("Поиск в библиотеке", "Search in library"),
+                                ),
+                        );
+                        search.input_id = Some(input.id);
+                        if focus_search {
+                            input.request_focus();
+                        }
+                    });
+                });
+            ui.add_space(4.0);
+        }
+        filter_chips(ui, language, search, items, artists);
     }
-    filter_chips(ui, language, search, items, artists);
-    let searching = search.open && !search.query.trim().is_empty();
-    let filtering = searching || search.filter.is_some();
+    let searching = !compact && search.open && !search.query.trim().is_empty();
+    let filtering = !compact && (searching || search.filter.is_some());
     let query = if searching {
         search.query.trim().to_lowercase()
     } else {
@@ -290,7 +305,7 @@ pub fn show_sidebar(
     } else {
         (items, artists)
     };
-    if let Some(error) = error {
+    if !compact && let Some(error) = error {
         ui.add(
             egui::Label::new(RichText::new(error).small().color(theme::error()))
                 .wrap()
@@ -300,6 +315,33 @@ pub fn show_sidebar(
     }
     if items.is_empty() && artists.is_empty() {
         ui.ctx().data_mut(|data| data.remove::<DragMemory>(drag_id));
+        if compact {
+            if loading {
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(ui.available_width(), 36.0), Sense::hover());
+                ui.put(rect, egui::Spinner::new().size(16.0));
+            } else if let Some(error) = error {
+                let (rect, response) =
+                    ui.allocate_exact_size(egui::vec2(ui.available_width(), 36.0), Sense::click());
+                if response.hovered() || response.has_focus() {
+                    ui.painter().rect_filled(rect, 8.0, theme::panel_hover());
+                }
+                icons::paint(
+                    ui.painter(),
+                    egui::Rect::from_center_size(rect.center(), egui::vec2(17.0, 17.0)),
+                    Icon::Refresh,
+                    theme::error(),
+                );
+                if response
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(error)
+                    .clicked()
+                {
+                    action = Some(Action::Refresh);
+                }
+            }
+            return action;
+        }
         if filtering {
             ui.label(
                 RichText::new(language.text("Ничего не найдено", "No results"))
@@ -372,6 +414,7 @@ pub fn show_sidebar(
                         },
                         allow_reorder: !filtering,
                         playback,
+                        compact,
                     },
                     range.clone(),
                 ) {
@@ -384,6 +427,7 @@ pub fn show_sidebar(
                     artists,
                     items.len(),
                     selected_artist,
+                    compact,
                     range,
                 ) {
                     action = Some(intent);
@@ -428,6 +472,7 @@ struct RowView<'a> {
     drag_id: egui::Id,
     allow_reorder: bool,
     playback: crate::ui::cover_play::Playback,
+    compact: bool,
 }
 
 #[derive(Default)]
@@ -436,6 +481,7 @@ struct RowPaint {
     hovered: bool,
     focused: bool,
     ghost: bool,
+    compact: bool,
 }
 
 fn playlist_key(item: &PlaylistItem) -> PlaylistKey {
@@ -634,9 +680,10 @@ fn playlist_rows(
             crate::ui::track_drag::Target::None => {}
         }
         let mut title_cut = false;
-        // The cover plays the collection, as a cover in the queue does.
-        let art = art_rect(rect);
-        let play = (!dragging && !was_dragging).then(|| {
+        // The cover plays the collection in full width; in compact mode the
+        // cover is the whole tile, so clicking it opens the collection instead.
+        let art = art_rect(rect, view.compact);
+        let play = (!view.compact && !dragging && !was_dragging).then(|| {
             ui.interact(
                 art.intersect(clip),
                 view.drag_id.with(("playlist-play", key)),
@@ -657,12 +704,16 @@ fn playlist_rows(
                     hovered: row_hovered || drop == crate::ui::track_drag::Target::Hovered,
                     focused: response.has_focus() && !dragging,
                     ghost: false,
+                    compact: view.compact,
                 },
             );
             let state = view.playback.state(key);
-            if (row_hovered || state == crate::ui::cover_play::PlayState::Pending)
-                && ui.is_rect_visible(art)
-            {
+            let show_overlay = if view.compact {
+                state == crate::ui::cover_play::PlayState::Pending
+            } else {
+                row_hovered || state == crate::ui::cover_play::PlayState::Pending
+            };
+            if show_overlay && ui.is_rect_visible(art) {
                 let painter = ui.painter().with_clip_rect(clip);
                 painter.rect_filled(art, 6.0, Color32::from_black_alpha(165));
                 crate::ui::cover_play::state_icon(
@@ -718,8 +769,11 @@ fn playlist_rows(
         }
         if !dragging {
             let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-            // The whole title only when the row cuts it short.
-            if title_cut {
+            if view.compact {
+                let (title, subtitle) = playlist_labels(item, view.language);
+                compact_tooltip(response, title, &subtitle);
+            } else if title_cut {
+                // The whole title only when the row cuts it short.
                 response.on_hover_text(&item.reference.title);
             }
         }
@@ -757,6 +811,7 @@ fn playlist_rows(
             RowPaint {
                 selected: view.selected == Some(drag.key),
                 ghost: true,
+                compact: view.compact,
                 ..Default::default()
             },
         );
@@ -1106,6 +1161,41 @@ fn reset_chip(ui: &mut egui::Ui, label: &str) -> egui::Response {
         .on_hover_text(label)
 }
 
+fn compact_expand_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 36.0), Sense::click());
+    let hovered = response.hovered() || response.has_focus();
+    if hovered {
+        ui.painter().rect_filled(rect, 8.0, theme::panel_hover());
+    }
+    icons::paint(
+        ui.painter(),
+        egui::Rect::from_center_size(rect.center(), egui::vec2(19.0, 19.0)),
+        Icon::Library,
+        if hovered {
+            ui.visuals().text_color()
+        } else {
+            theme::muted()
+        },
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+    });
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(label)
+}
+
+fn compact_tooltip(response: egui::Response, title: &str, subtitle: &str) {
+    response.on_hover_ui(|ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.label(RichText::new(title).family(theme::semibold()));
+        if !subtitle.is_empty() {
+            ui.label(RichText::new(subtitle).small().color(theme::muted()));
+        }
+    });
+}
+
 fn header_button(ui: &mut egui::Ui, icon: Icon, label: &str, enabled: bool) -> egui::Response {
     ui.add_enabled_ui(enabled, |ui| {
         let (rect, response) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), Sense::click());
@@ -1147,6 +1237,21 @@ fn kind_label(item: &PlaylistItem, language: Language) -> &'static str {
     }
 }
 
+fn playlist_labels(item: &PlaylistItem, language: Language) -> (&str, String) {
+    let kind = kind_label(item, language);
+    let title = if item.reference.title.is_empty() {
+        kind
+    } else {
+        &item.reference.title
+    };
+    let subtitle = if item.subtitle.is_empty() {
+        kind.to_owned()
+    } else {
+        format!("{kind} · {}", item.subtitle)
+    };
+    (title, subtitle)
+}
+
 fn paint_playlist_row(
     ui: &mut egui::Ui,
     covers: &mut CoverCache,
@@ -1155,12 +1260,7 @@ fn paint_playlist_row(
     rect: egui::Rect,
     state: RowPaint,
 ) -> bool {
-    let kind = kind_label(item, language);
-    let subtitle = if item.subtitle.is_empty() {
-        kind.to_owned()
-    } else {
-        format!("{kind} · {}", item.subtitle)
-    };
+    let (title, subtitle) = playlist_labels(item, language);
     paint_entry(
         ui,
         covers,
@@ -1168,11 +1268,7 @@ fn paint_playlist_row(
         state,
         Entry {
             id: ui.id().with((item.reference.owner_id, item.reference.id)),
-            title: if item.reference.title.is_empty() {
-                kind
-            } else {
-                &item.reference.title
-            },
+            title,
             subtitle: &subtitle,
             image: item.reference.cover_url.as_deref(),
             artist: false,
@@ -1183,8 +1279,13 @@ fn paint_playlist_row(
 }
 
 /// Where a row's cover sits.
-fn art_rect(rect: egui::Rect) -> egui::Rect {
-    egui::Rect::from_min_size(rect.min + egui::vec2(6.0, 8.0), egui::vec2(32.0, 32.0))
+fn art_rect(rect: egui::Rect, compact: bool) -> egui::Rect {
+    if compact {
+        let size = 36.0_f32.min((rect.width() - 4.0).max(16.0));
+        egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(size))
+    } else {
+        egui::Rect::from_min_size(rect.min + egui::vec2(6.0, 8.0), egui::vec2(32.0, 32.0))
+    }
 }
 
 fn paint_entry(
@@ -1220,20 +1321,26 @@ fn paint_entry(
     if !ui.is_rect_visible(rect) {
         return false;
     }
-    let art = art_rect(rect);
+    let art = art_rect(rect, state.compact);
+    let art_size = art.width();
     if entry.folder && entry.image.is_none() {
         let radius = 6.0;
         ui.painter().rect_filled(art, radius, theme::selected());
         icons::paint(
             ui.painter(),
-            art.shrink(32.0 * 0.27),
+            art.shrink(art_size * 0.27),
             Icon::Folder,
             theme::muted(),
         );
     } else if entry.artist && entry.image.is_none() {
         ui.painter()
-            .circle_filled(art.center(), 16.0, theme::selected());
-        icons::paint(ui.painter(), art.shrink(7.0), Icon::Account, theme::muted());
+            .circle_filled(art.center(), art_size * 0.5, theme::selected());
+        icons::paint(
+            ui.painter(),
+            art.shrink(art_size * 0.22),
+            Icon::Account,
+            theme::muted(),
+        );
     } else {
         let mut image = ui.new_child(
             egui::UiBuilder::new()
@@ -1245,9 +1352,16 @@ fn paint_entry(
         covers.show_rounded(
             &mut image,
             entry.image,
-            32.0,
-            if entry.artist { 16 } else { 6 },
+            art_size,
+            if entry.artist {
+                (art_size * 0.5).round() as u8
+            } else {
+                6
+            },
         );
+    }
+    if state.compact {
+        return true;
     }
     let text = egui::Rect::from_min_max(
         rect.min + egui::vec2(44.0, 6.0),
@@ -1287,6 +1401,7 @@ fn paint_entry(
     title_cut
 }
 
+#[allow(clippy::too_many_arguments)]
 fn artist_rows(
     ui: &mut egui::Ui,
     covers: &mut CoverCache,
@@ -1294,6 +1409,7 @@ fn artist_rows(
     artists: &[FollowedArtist],
     offset: usize,
     selected: Option<&str>,
+    compact: bool,
     range: std::ops::Range<usize>,
 ) -> Option<Action> {
     let origin_y = ui.max_rect().top() - range.start as f32 * ROW_STRIDE;
@@ -1316,6 +1432,7 @@ fn artist_rows(
             ui.id().with(("library-artist", &item.artist.id)),
             Sense::click(),
         );
+        let subtitle = language.text("Исполнитель", "Artist");
         let title_cut = paint_entry(
             ui,
             covers,
@@ -1325,11 +1442,12 @@ fn artist_rows(
                 hovered: response.hovered(),
                 focused: response.has_focus(),
                 ghost: false,
+                compact,
             },
             Entry {
                 id: response.id,
                 title: &item.artist.name,
-                subtitle: language.text("Исполнитель", "Artist"),
+                subtitle,
                 image: item.image_url.as_deref(),
                 artist: true,
                 pinned: false,
@@ -1366,7 +1484,9 @@ fn artist_rows(
             action = Some(intent);
         }
         let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-        if title_cut {
+        if compact {
+            compact_tooltip(response, &item.artist.name, subtitle);
+        } else if title_cut {
             response.on_hover_text(&item.artist.name);
         }
     }
@@ -1457,6 +1577,7 @@ mod tests {
                                 loading: false,
                                 error: None,
                                 playback: Default::default(),
+                                compact: false,
                             },
                         );
                     },
@@ -1603,6 +1724,7 @@ mod tests {
                             loading: false,
                             error: None,
                             playback: Default::default(),
+                            compact: false,
                         },
                     );
                 },
@@ -1762,6 +1884,7 @@ mod tests {
                         loading: view.loading,
                         error: view.error,
                         playback: Default::default(),
+                        compact: false,
                     },
                 );
             },
@@ -1977,6 +2100,7 @@ mod tests {
                         loading: false,
                         error: None,
                         playback: Default::default(),
+                        compact: false,
                     },
                 );
             },
@@ -2037,6 +2161,7 @@ mod tests {
                             loading: false,
                             error: None,
                             playback: Default::default(),
+                            compact: false,
                         },
                     );
                 },
@@ -2730,5 +2855,116 @@ mod tests {
                 .is_none()
             );
         }
+    }
+
+    #[test]
+    fn compact_sidebar_shows_icons_only_opens_collections_on_cover_click_and_expands() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut covers = CoverCache::new();
+        let mut search = SearchState::default();
+        let items = [item(1), item(2)];
+        let artists = [FollowedArtist {
+            artist: ArtistRef {
+                id: "artist-1".into(),
+                name: "Synthetic Artist".into(),
+            },
+            image_url: None,
+        }];
+        let mut tick = 0_u32;
+        let mut step = |events: Vec<egui::Event>| {
+            tick += 1;
+            let mut action = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(f64::from(tick) * 0.05),
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(72.0, 540.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::Panel::left("compact-sidebar-test")
+                        .exact_size(72.0)
+                        .frame(
+                            egui::Frame::new()
+                                .fill(theme::panel())
+                                .inner_margin(egui::Margin::symmetric(12, 12)),
+                        )
+                        .show(ui, |ui| {
+                            action = show_sidebar(
+                                ui,
+                                &mut covers,
+                                &mut search,
+                                SidebarView {
+                                    language: Language::English,
+                                    items: &items,
+                                    artists: &artists,
+                                    selected: Some((-42, 1)),
+                                    selected_artist: None,
+                                    loading: false,
+                                    error: None,
+                                    playback: Default::default(),
+                                    compact: true,
+                                },
+                            );
+                        });
+                },
+            );
+            output.textures_delta.clear();
+            (output, action)
+        };
+        let click = |pos: egui::Pos2| {
+            [
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            ]
+        };
+
+        let (output, _) = step(Vec::new());
+        // No text labels or filter chips are painted inline in compact mode.
+        assert!(text_rect(&output, "Library").is_none());
+        assert!(text_rect(&output, "Playlists").is_none());
+        assert!(text_rect(&output, "Playlist 1").is_none());
+        assert!(text_rect(&output, "Synthetic Artist").is_none());
+
+        // Clicking the centered library icon asks to expand the sidebar.
+        let expand_pos = egui::pos2(36.0, 30.0);
+        let [down, up] = click(expand_pos);
+        step(down);
+        let (_, action) = step(up);
+        assert_eq!(action, Some(Action::Expand));
+
+        // Clicking a playlist's cover in compact mode opens it (instead of PlayPause).
+        let first_row_center = egui::pos2(36.0, 12.0 + 36.0 + 8.0 + 24.0);
+        let [down, up] = click(first_row_center);
+        step(down);
+        let (_, action) = step(up);
+        assert_eq!(action, Some(Action::Open(items[0].reference.clone())));
+
+        // Clicking the artist avatar row opens the artist.
+        let artist_center = egui::pos2(36.0, 12.0 + 36.0 + 8.0 + ROW_STRIDE * 2.0 + 24.0);
+        let [down, up] = click(artist_center);
+        step(down);
+        let (_, action) = step(up);
+        assert_eq!(action, Some(Action::OpenArtist(artists[0].artist.clone())));
     }
 }

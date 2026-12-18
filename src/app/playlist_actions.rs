@@ -593,6 +593,10 @@ impl MusicApp {
         action: playlist_ui::Action,
     ) {
         match action {
+            playlist_ui::Action::Expand => {
+                self.left_sidebar_collapsed = false;
+                ctx.request_repaint();
+            }
             playlist_ui::Action::AddCarriedTrack(reference) => {
                 if let Some(carried) = crate::ui::track_drag::carried(ctx) {
                     crate::ui::track_drag::clear(ctx);

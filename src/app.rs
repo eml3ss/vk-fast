@@ -105,6 +105,16 @@ pub(crate) const DEFAULT_PANEL_WIDTHS: [f32; 2] = [252.0, 340.0];
 /// Allowed outer widths; the central page always keeps `MIN_CONTENT_WIDTH`.
 /// The minimum keeps the Russian "Библиотека" heading clear of its buttons.
 pub(crate) const LEFT_PANEL_WIDTHS: (f32, f32) = (238.0, 420.0);
+/// Outer width of the left sidebar when collapsed to icons only.
+pub(crate) const LEFT_PANEL_COLLAPSED_WIDTH: f32 = 72.0;
+/// Dragging an expanded left sidebar past its minimum width snaps it to icons;
+/// pulling back right during the same drag re-expands with hysteresis.
+const LEFT_PANEL_COLLAPSE_THRESHOLD: f32 = 168.0;
+const LEFT_PANEL_REEXPAND_THRESHOLD: f32 = 195.0;
+/// Dragging a collapsed left sidebar outward expands it; pulling back left
+/// during the same drag re-collapses with hysteresis.
+const LEFT_PANEL_EXPAND_THRESHOLD: f32 = 125.0;
+const LEFT_PANEL_RECOLLAPSE_THRESHOLD: f32 = 100.0;
 pub(crate) const RIGHT_PANEL_WIDTHS: (f32, f32) = (260.0, 560.0);
 const MIN_CONTENT_WIDTH: f32 = 380.0;
 /// A save is several changes to the themes folder in a row: read it once
@@ -1862,6 +1872,11 @@ pub struct MusicApp {
     /// Outer widths of the navigation and the lyrics/queue panels, as the
     /// user last dragged them. Saved with the window geometry.
     panel_widths: [f32; 2],
+    /// Whether the left sidebar is collapsed to its icon-only rail.
+    left_sidebar_collapsed: bool,
+    /// `(started_collapsed, pre_drag_expanded_width)` while dragging the left
+    /// sidebar edge, so collapsing preserves the remembered expanded width.
+    left_sidebar_drag: Option<(bool, f32)>,
     ui_context: egui::Context,
     repaint_target: RepaintTarget,
     instance_activation: Option<crate::platform::single_instance::Activation>,
@@ -2455,6 +2470,8 @@ impl MusicApp {
             broadcast_pending: None,
             window_reopen: false,
             panel_widths: DEFAULT_PANEL_WIDTHS,
+            left_sidebar_collapsed: false,
+            left_sidebar_drag: None,
             ui_context: ctx.clone(),
             repaint_target: RepaintTarget::new(ctx),
             instance_activation: None,
@@ -2805,9 +2822,70 @@ impl MusicApp {
         ];
     }
 
+    pub fn left_panel_collapsed(&self) -> bool {
+        self.left_sidebar_collapsed
+    }
+
+    pub fn restore_left_panel_collapsed(&mut self, collapsed: bool) {
+        self.left_sidebar_collapsed = collapsed;
+    }
+
+    /// Flip the left sidebar between its full layout and the icon-only rail
+    /// when the user drags its edge past the minimum width (or double-clicks
+    /// the edge). Hysteresis avoids flickering mid-drag, and collapsing keeps
+    /// the pre-drag expanded width so re-expanding restores it.
+    fn update_left_sidebar_collapse(&mut self, ui: &egui::Ui) {
+        let resize_id = egui::Id::new(LEFT_PANEL_ID).with("__resize");
+        let Some(response) = ui.ctx().read_response(resize_id) else {
+            self.left_sidebar_drag = None;
+            return;
+        };
+        if response.double_clicked() {
+            self.left_sidebar_collapsed = !self.left_sidebar_collapsed;
+            self.left_sidebar_drag = None;
+            return;
+        }
+        if response.dragged() || response.drag_stopped() {
+            let (started_collapsed, pre_drag_width) = *self
+                .left_sidebar_drag
+                .get_or_insert((self.left_sidebar_collapsed, self.panel_widths[0]));
+            if let Some(pointer) = response.interact_pointer_pos() {
+                let raw_width = pointer.x - ui.available_rect_before_wrap().left();
+                if self.left_sidebar_collapsed {
+                    let threshold = if started_collapsed {
+                        LEFT_PANEL_EXPAND_THRESHOLD
+                    } else {
+                        LEFT_PANEL_REEXPAND_THRESHOLD
+                    };
+                    if raw_width > threshold {
+                        self.left_sidebar_collapsed = false;
+                    }
+                } else {
+                    let threshold = if started_collapsed {
+                        LEFT_PANEL_RECOLLAPSE_THRESHOLD
+                    } else {
+                        LEFT_PANEL_COLLAPSE_THRESHOLD
+                    };
+                    if raw_width < threshold {
+                        self.left_sidebar_collapsed = true;
+                        self.panel_widths[0] = pre_drag_width;
+                    }
+                }
+            }
+        }
+        if !response.dragged() {
+            self.left_sidebar_drag = None;
+        }
+    }
+
     /// Start each frame from the chosen width, unless the user is dragging
     /// the edge right now: egui then owns the size until the drag ends.
     pub(super) fn seed_panel_width(&self, ctx: &egui::Context, index: usize, id: &str) {
+        let width = if index == 0 && self.left_sidebar_collapsed {
+            LEFT_PANEL_COLLAPSED_WIDTH
+        } else {
+            self.panel_widths[index]
+        };
         let id = egui::Id::new(id);
         if ctx
             .read_response(id.with("__resize"))
@@ -2816,10 +2894,7 @@ impl MusicApp {
             return;
         }
         let state = egui::containers::panel::PanelState {
-            outer_rect: egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(self.panel_widths[index], 1.0),
-            ),
+            outer_rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 1.0)),
         };
         ctx.data_mut(|data| data.insert_persisted(id, state));
     }
@@ -3021,19 +3096,31 @@ impl MusicApp {
         }
         self.lyrics.reset_player_reveal();
         let left_max = (ui.available_width() * 0.4).clamp(LEFT_PANEL_WIDTHS.0, LEFT_PANEL_WIDTHS.1);
+        self.update_left_sidebar_collapse(ui);
+        let left_collapsed = self.left_sidebar_collapsed;
         self.seed_panel_width(ui.ctx(), 0, LEFT_PANEL_ID);
+        let left_margin_x = if left_collapsed { 12 } else { 18 };
+        let left_size_range = if left_collapsed {
+            LEFT_PANEL_COLLAPSED_WIDTH..=LEFT_PANEL_COLLAPSED_WIDTH
+        } else {
+            LEFT_PANEL_WIDTHS.0..=left_max
+        };
         let left = egui::Panel::left(LEFT_PANEL_ID)
             .resizable(true)
-            .default_size(self.panel_widths[0])
-            .size_range(LEFT_PANEL_WIDTHS.0..=left_max)
+            .default_size(if left_collapsed {
+                LEFT_PANEL_COLLAPSED_WIDTH
+            } else {
+                self.panel_widths[0]
+            })
+            .size_range(left_size_range)
             // Panels as dark as the page are set apart by a line.
             .show_separator_line(theme::panel_line().is_some())
             .frame(
                 Frame::new()
                     .fill(theme::panel())
                     .inner_margin(egui::Margin {
-                        left: 18,
-                        right: 18,
+                        left: left_margin_x,
+                        right: left_margin_x,
                         top: 18
                             + if self.system_titlebar {
                                 0
@@ -3050,7 +3137,19 @@ impl MusicApp {
                     self.sidebar(ui);
                 }
             });
-        self.remember_panel_width(ui.ctx(), 0, LEFT_PANEL_ID, left.response.rect.width());
+        if !left_collapsed {
+            self.remember_panel_width(ui.ctx(), 0, LEFT_PANEL_ID, left.response.rect.width());
+            // At the expanded minimum, the panel can still be dragged further
+            // left into its icon-only mode, so keep the bidirectional cursor.
+            if left.response.rect.width() <= LEFT_PANEL_WIDTHS.0 + 0.5
+                && ui
+                    .ctx()
+                    .read_response(egui::Id::new(LEFT_PANEL_ID).with("__resize"))
+                    .is_some_and(|response| response.hovered() || response.dragged())
+            {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+        }
         egui::Panel::top("header")
             .resizable(false)
             .show_separator_line(false)

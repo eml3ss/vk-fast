@@ -256,33 +256,35 @@ fn the_button_left_of_volume_toggles_the_right_drawer_and_clear_only_removes_man
     }
 }
 
+fn drag_panel_edge(
+    ctx: &egui::Context,
+    app: &mut MusicApp,
+    size: egui::Vec2,
+    frame: &mut u32,
+    from: egui::Pos2,
+    to: egui::Pos2,
+) {
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    account_ui_frame(ctx, app, size, frame, vec![egui::Event::PointerMoved(from)]);
+    account_ui_frame(ctx, app, size, frame, vec![button(from, true)]);
+    for step in 1..=4 {
+        let at = from.lerp(to, step as f32 / 4.0);
+        account_ui_frame(ctx, app, size, frame, vec![egui::Event::PointerMoved(at)]);
+    }
+    account_ui_frame(ctx, app, size, frame, vec![button(to, false)]);
+    for _ in 0..3 {
+        account_ui_frame(ctx, app, size, frame, Vec::new());
+    }
+}
+
 #[test]
 fn navigation_and_queue_panels_resize_by_dragging_their_edges_and_stay_open() {
-    fn drag(
-        ctx: &egui::Context,
-        app: &mut MusicApp,
-        size: egui::Vec2,
-        frame: &mut u32,
-        from: egui::Pos2,
-        to: egui::Pos2,
-    ) {
-        let button = |pos, pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        account_ui_frame(ctx, app, size, frame, vec![egui::Event::PointerMoved(from)]);
-        account_ui_frame(ctx, app, size, frame, vec![button(from, true)]);
-        for step in 1..=4 {
-            let at = from.lerp(to, step as f32 / 4.0);
-            account_ui_frame(ctx, app, size, frame, vec![egui::Event::PointerMoved(at)]);
-        }
-        account_ui_frame(ctx, app, size, frame, vec![button(to, false)]);
-        for _ in 0..3 {
-            account_ui_frame(ctx, app, size, frame, Vec::new());
-        }
-    }
+    let drag = drag_panel_edge;
     fn queue_left(output: &egui::FullOutput) -> f32 {
         account_ui_text_rect(output, "Queue").unwrap().left()
     }
@@ -392,6 +394,170 @@ fn navigation_and_queue_panels_resize_by_dragging_their_edges_and_stay_open() {
             crate::app::RIGHT_PANEL_WIDTHS.0
         ]
     );
+}
+
+#[test]
+fn left_sidebar_collapses_to_icons_past_minimum_and_restores_width_when_expanded() {
+    let ctx = egui::Context::default();
+    let mut app = prepared(&ctx);
+    app.language = Language::English;
+    app.page = MusicPage::Library;
+    let size = egui::vec2(1280.0, 820.0);
+    let mut frame = 0;
+    let header_left = |output: &egui::FullOutput| {
+        account_ui_shapes(output)
+            .into_iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Rect(rect)
+                    if rect.fill == theme::background()
+                        && rect.rect.top() == 0.0
+                        && rect.rect.width() > 300.0 =>
+                {
+                    Some(rect.rect.left())
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+
+    for _ in 0..3 {
+        account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    }
+    // Widen first so we can verify collapsing remembers the expanded width.
+    let edge = app.panel_widths()[0];
+    drag_panel_edge(
+        &ctx,
+        &mut app,
+        size,
+        &mut frame,
+        egui::pos2(edge, 400.0),
+        egui::pos2(320.0, 400.0),
+    );
+    account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    assert!((app.panel_widths()[0] - 320.0).abs() < 2.0);
+    assert!(!app.left_panel_collapsed());
+
+    // Dragging slightly past the minimum stays expanded at the minimum width.
+    let edge = app.panel_widths()[0];
+    drag_panel_edge(
+        &ctx,
+        &mut app,
+        size,
+        &mut frame,
+        egui::pos2(edge, 400.0),
+        egui::pos2(205.0, 400.0),
+    );
+    let output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    assert!(!app.left_panel_collapsed());
+    assert_eq!(app.panel_widths()[0], crate::app::LEFT_PANEL_WIDTHS.0);
+    assert!(account_ui_text_rect(&output, "Home").is_some());
+
+    // Widen back to 310, then drag past the collapse threshold into icon-only mode.
+    let edge = app.panel_widths()[0];
+    drag_panel_edge(
+        &ctx,
+        &mut app,
+        size,
+        &mut frame,
+        egui::pos2(edge, 400.0),
+        egui::pos2(310.0, 400.0),
+    );
+    account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    assert!((app.panel_widths()[0] - 310.0).abs() < 2.0);
+
+    let edge = app.panel_widths()[0];
+    drag_panel_edge(
+        &ctx,
+        &mut app,
+        size,
+        &mut frame,
+        egui::pos2(edge, 400.0),
+        egui::pos2(120.0, 400.0),
+    );
+    let output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    assert!(app.left_panel_collapsed());
+    assert!(
+        (header_left(&output) - crate::app::LEFT_PANEL_COLLAPSED_WIDTH).abs() < 1.5,
+        "header_left={}",
+        header_left(&output)
+    );
+    assert!(account_ui_text_rect(&output, "Home").is_none());
+    assert!(account_ui_text_rect(&output, "Search").is_none());
+    assert!(
+        account_ui_text_rect(&output, "My music")
+            .is_none_or(|rect| rect.left() >= crate::app::LEFT_PANEL_COLLAPSED_WIDTH),
+        "sidebar must not paint the My music label while collapsed"
+    );
+    // The pre-drag expanded width is preserved while collapsed.
+    assert!(
+        (app.panel_widths()[0] - 310.0).abs() < 2.0,
+        "{:?}",
+        app.panel_widths()
+    );
+
+    // Settings sidebar also adapts to icon-only mode without drawing section labels.
+    app.settings_open = true;
+    let output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    assert!((header_left(&output) - crate::app::LEFT_PANEL_COLLAPSED_WIDTH).abs() < 1.5);
+    assert!(account_ui_text_rect(&output, "SETTINGS").is_none());
+    app.settings_open = false;
+    account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+
+    // Dragging the collapsed edge outward expands the sidebar again.
+    drag_panel_edge(
+        &ctx,
+        &mut app,
+        size,
+        &mut frame,
+        egui::pos2(crate::app::LEFT_PANEL_COLLAPSED_WIDTH, 400.0),
+        egui::pos2(150.0, 400.0),
+    );
+    let output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    assert!(!app.left_panel_collapsed());
+    assert!((header_left(&output) - crate::app::LEFT_PANEL_WIDTHS.0).abs() < 1.5);
+    assert!(account_ui_text_rect(&output, "Home").is_some());
+
+    // Double-clicking the resize edge toggles collapsed mode and restores width.
+    let edge = egui::pos2(app.panel_widths()[0], 400.0);
+    let click_edge = |ctx: &egui::Context, app: &mut MusicApp, frame: &mut u32, pos: egui::Pos2| {
+        for pressed in [true, false] {
+            account_ui_frame(
+                ctx,
+                app,
+                size,
+                frame,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+    };
+    click_edge(&ctx, &mut app, &mut frame, edge);
+    click_edge(&ctx, &mut app, &mut frame, edge);
+    account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    assert!(app.left_panel_collapsed());
+    // Wait past egui's multi-click window before a second independent double-click.
+    for _ in 0..6 {
+        account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    }
+    let collapsed_edge = egui::pos2(crate::app::LEFT_PANEL_COLLAPSED_WIDTH, 400.0);
+    click_edge(&ctx, &mut app, &mut frame, collapsed_edge);
+    click_edge(&ctx, &mut app, &mut frame, collapsed_edge);
+    account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    assert!(!app.left_panel_collapsed());
+
+    // Restoring a persisted collapsed state keeps the remembered expanded width.
+    let mut restored = prepared(&ctx);
+    restored.restore_panel_widths([310.0, 340.0]);
+    restored.restore_left_panel_collapsed(true);
+    assert!(restored.left_panel_collapsed());
+    assert_eq!(restored.panel_widths()[0], 310.0);
 }
 
 #[test]

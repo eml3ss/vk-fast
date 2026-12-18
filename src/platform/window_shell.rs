@@ -49,6 +49,10 @@ pub trait ResidentApp: eframe::App {
         None
     }
     fn restore_panel_widths(&mut self, _widths: [f32; 2]) {}
+    fn left_panel_collapsed(&self) -> Option<bool> {
+        None
+    }
+    fn restore_left_panel_collapsed(&mut self, _collapsed: bool) {}
     fn right_panel_state(&self) -> Option<crate::platform::window_state::RightPanel> {
         None
     }
@@ -85,6 +89,12 @@ impl ResidentApp for MusicApp {
     fn restore_panel_widths(&mut self, widths: [f32; 2]) {
         MusicApp::restore_panel_widths(self, widths);
     }
+    fn left_panel_collapsed(&self) -> Option<bool> {
+        Some(MusicApp::left_panel_collapsed(self))
+    }
+    fn restore_left_panel_collapsed(&mut self, collapsed: bool) {
+        MusicApp::restore_left_panel_collapsed(self, collapsed);
+    }
     fn right_panel_state(&self) -> Option<crate::platform::window_state::RightPanel> {
         Some(MusicApp::right_panel_state(self))
     }
@@ -101,6 +111,7 @@ struct WindowGeometry {
     maximized: bool,
     fullscreen: bool,
     panels: Option<[f32; 2]>,
+    left_panel_collapsed: bool,
     right_panel: Option<crate::platform::window_state::RightPanel>,
 }
 
@@ -116,6 +127,7 @@ impl WindowGeometry {
             maximized: viewport.maximized.unwrap_or(false),
             fullscreen: viewport.fullscreen.unwrap_or(false),
             panels: None,
+            left_panel_collapsed: false,
             right_panel: None,
         }
     }
@@ -201,6 +213,7 @@ impl WindowGeometry {
                 .map(|[x, y]| egui::pos2(x as f32, y as f32));
         }
         self.panels = saved.panels;
+        self.left_panel_collapsed = saved.left_panel_collapsed;
         self.right_panel = saved.right_panel;
     }
 
@@ -210,6 +223,7 @@ impl WindowGeometry {
             maximized: self.maximized,
             position_pixels: self.position_pixels,
             panels: self.panels,
+            left_panel_collapsed: self.left_panel_collapsed,
             right_panel: self.right_panel,
         }
     }
@@ -267,6 +281,9 @@ impl<A: ResidentApp> eframe::App for WindowApp<A> {
         if let Some(app) = &mut self.app {
             app.ui(ui, frame);
             self.geometry.panels = app.panel_widths().or(self.geometry.panels);
+            if let Some(collapsed) = app.left_panel_collapsed() {
+                self.geometry.left_panel_collapsed = collapsed;
+            }
             self.geometry.right_panel = app.right_panel_state().or(self.geometry.right_panel);
         }
         let zoom = ui.ctx().zoom_factor();
@@ -276,6 +293,9 @@ impl<A: ResidentApp> eframe::App for WindowApp<A> {
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
         if let Some(app) = &self.app {
             self.geometry.panels = app.panel_widths().or(self.geometry.panels);
+            if let Some(collapsed) = app.left_panel_collapsed() {
+                self.geometry.left_panel_collapsed = collapsed;
+            }
             self.geometry.right_panel = app.right_panel_state().or(self.geometry.right_panel);
         }
         save_geometry(self.geometry);
@@ -381,6 +401,7 @@ pub fn run_native<A: ResidentApp + 'static>(
                     if let Some(panels) = geometry.panels {
                         app.restore_panel_widths(panels);
                     }
+                    app.restore_left_panel_collapsed(geometry.left_panel_collapsed);
                     if let Some(state) = geometry.right_panel {
                         app.restore_right_panel_state(state);
                     }
