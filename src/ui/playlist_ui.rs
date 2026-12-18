@@ -9,7 +9,7 @@ use crate::{
     model::{AlbumRef, ArtistRef},
     ui::icons::{self, Icon},
     ui::theme,
-    vk::web_audio::{CollectionKind, FollowedArtist},
+    vk::api::{CollectionKind, FollowedArtist},
 };
 
 use crate::vk::artist_releases::Kind;

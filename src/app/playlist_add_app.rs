@@ -26,7 +26,7 @@ enum Added {
     Failed,
 }
 
-type Reply = ((i64, i64), Result<(i64, i64), WebAudioError>);
+type Reply = ((i64, i64), Result<(i64, i64), ApiError>);
 
 pub(super) struct AddTracks {
     playlist: AlbumRef,
@@ -34,9 +34,9 @@ pub(super) struct AddTracks {
     /// The query VK was asked for, and when to ask for the typed one.
     searched: String,
     search_due: Option<Instant>,
-    search: Option<SearchRequest<crate::vk::web_audio::SearchResults>>,
+    search: Option<SearchRequest<crate::vk::api::SearchResults>>,
     found: Vec<Track>,
-    search_error: Option<WebAudioError>,
+    search_error: Option<ApiError>,
     /// Tracks already in the playlist when the window opened.
     present: HashSet<(i64, i64)>,
     states: HashMap<(i64, i64), Added>,
@@ -155,7 +155,7 @@ impl MusicApp {
                 }
             });
         let Ok(worker) = started else {
-            self.track_menu_error = Some(WebAudioError::Network);
+            self.track_menu_error = Some(ApiError::Network);
             return;
         };
         self.workers.push(worker);
@@ -236,7 +236,7 @@ impl MusicApp {
         {
             match result {
                 Ok(results) => dialog.found = results.tracks,
-                Err(WebAudioError::Canceled) => {}
+                Err(ApiError::Canceled) => {}
                 Err(error) => {
                     dialog.found.clear();
                     dialog.search_error = Some(error);

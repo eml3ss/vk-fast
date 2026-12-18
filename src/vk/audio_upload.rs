@@ -7,7 +7,7 @@ use std::{
     sync::Arc,
 };
 
-use crate::{i18n::Language, vk::web_audio::WebAudioError};
+use crate::{i18n::Language, vk::api::ApiError};
 
 pub const MAX_BYTES: u64 = 200 * 1024 * 1024;
 pub const MAX_TEXT: usize = 256;
@@ -28,12 +28,12 @@ pub enum Error {
     Format,
     Metadata,
     Changed,
-    Web(WebAudioError),
+    Web(ApiError),
     Uncertain,
 }
 
-impl From<WebAudioError> for Error {
-    fn from(error: WebAudioError) -> Self {
+impl From<ApiError> for Error {
+    fn from(error: ApiError) -> Self {
         Self::Web(error)
     }
 }
@@ -47,7 +47,7 @@ impl Error {
             Self::Metadata => language.text("Укажите название трека и исполнителя.", "Enter the track title and artist."),
             Self::Changed => language.text("Файл изменился. Выберите его заново.", "The file changed. Select it again."),
             Self::Uncertain => language.text("Не удалось подтвердить сохранение. Трек уже мог попасть в вашу музыку — обновите библиотеку перед повторной загрузкой.", "Could not confirm saving. The track may already be in your music. Refresh your library before uploading it again."),
-            Self::Web(WebAudioError::Rejected) => language.text("VK отклонил загрузку. Проверьте, подходит ли этот MP3 для загрузки на сайте VK.", "VK rejected the upload. Check whether this MP3 can be uploaded on the VK website."),
+            Self::Web(ApiError::Rejected) => language.text("VK отклонил загрузку. Проверьте, подходит ли этот MP3 для загрузки на сайте VK.", "VK rejected the upload. Check whether this MP3 can be uploaded on the VK website."),
             Self::Web(error) => return error.localized(language),
         }.into()
     }

@@ -18,7 +18,7 @@ pub(super) struct Removal {
 pub(super) struct Request {
     removal: Removal,
     canceled: Arc<AtomicBool>,
-    receiver: Receiver<Result<(), WebAudioError>>,
+    receiver: Receiver<Result<(), ApiError>>,
 }
 
 #[derive(Default)]
@@ -103,7 +103,7 @@ impl MusicApp {
             let result = match request.receiver.try_recv() {
                 Ok(result) => Some(result),
                 Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => Some(Err(WebAudioError::Network)),
+                Err(TryRecvError::Disconnected) => Some(Err(ApiError::Network)),
             };
             if let Some(result) = result {
                 let request = self.playlist_removal.request.take().unwrap();
@@ -112,7 +112,7 @@ impl MusicApp {
                 if current && !request.canceled.load(Ordering::Acquire) {
                     match result {
                         Ok(()) => self.load_playlists(ctx, true),
-                        Err(WebAudioError::Canceled) => {}
+                        Err(ApiError::Canceled) => {}
                         Err(error) => {
                             self.restore_playlist_row(&request.removal);
                             self.track_menu_error = Some(error);
@@ -172,7 +172,7 @@ impl MusicApp {
             }
             Err(_) => {
                 self.restore_playlist_row(&removal);
-                self.track_menu_error = Some(WebAudioError::Network);
+                self.track_menu_error = Some(ApiError::Network);
             }
         }
     }
@@ -213,7 +213,7 @@ impl MusicApp {
 mod tests {
     use super::*;
     use crate::app::tests::{page, search_test_app};
-    use crate::vk::web_audio::{AlbumPage, AlbumStats};
+    use crate::vk::api::{AlbumPage, AlbumStats};
 
     fn open_playlist(app: &mut MusicApp, ids: &[i64]) -> AlbumRef {
         app.demo = false;
@@ -300,7 +300,7 @@ mod tests {
         app.remove_from_playlist(&ctx, &track, album.clone());
         let removal = app.playlist_removal.pending.take().unwrap();
         let (sender, receiver) = mpsc::sync_channel(1);
-        sender.send(Err(WebAudioError::Network)).ok().unwrap();
+        sender.send(Err(ApiError::Network)).ok().unwrap();
         app.playlist_removal.request = Some(Request {
             removal: removal.clone(),
             canceled: Arc::new(AtomicBool::new(false)),
@@ -308,7 +308,7 @@ mod tests {
         });
         app.poll_playlist_removal(&ctx);
         assert_eq!(rows(&app), (vec![1, 2, 3], Some(3)));
-        assert_eq!(app.track_menu_error, Some(WebAudioError::Network));
+        assert_eq!(app.track_menu_error, Some(ApiError::Network));
         // The test session has no VK client: sending restores the row.
         app.remove_from_playlist(&ctx, &track, album);
         app.playlist_removal.pending.as_mut().unwrap().until = Instant::now();

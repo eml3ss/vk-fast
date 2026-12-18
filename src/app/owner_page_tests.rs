@@ -1,5 +1,5 @@
 use super::*;
-use crate::vk::web_audio::{AlbumPage, AlbumStats, OwnerPage, PlaylistCreator, UserPlaylist};
+use crate::vk::api::{AlbumPage, AlbumStats, OwnerPage, PlaylistCreator, UserPlaylist};
 
 fn creator(id: i64) -> PlaylistCreator {
     PlaylistCreator {
@@ -21,7 +21,7 @@ fn page(id: i64, offset: usize, items: &[i64]) -> OwnerPage {
             .iter()
             .map(|item| UserPlaylist {
                 release: Default::default(),
-                kind: crate::vk::web_audio::CollectionKind::Playlist,
+                kind: crate::vk::api::CollectionKind::Playlist,
                 byline: String::new(),
                 original: None,
                 album: AlbumRef {
@@ -156,7 +156,7 @@ fn owner_page_continuations_preserve_headers_and_errors_and_reject_stale_destina
     app.detail_request = Some(reply(page(-71, 0, &[1, 2])));
     app.poll_detail(&ctx);
     let mut failed = page(-71, 100, &[]);
-    failed.playlists_error = Some(WebAudioError::Network);
+    failed.playlists_error = Some(ApiError::Network);
     failed.retry_offset = Some(100);
     app.detail_request = Some(reply(failed));
     app.poll_detail(&ctx);

@@ -569,7 +569,7 @@ impl MusicApp {
         if !cfg!(test) {
             self.language_save_failed = preferences::save_language(self.language).is_err();
         }
-        crate::vk::vk_tokens::set_language(self.language);
+        crate::vk::tokens::set_language(self.language);
         self.home_requested = false;
         self.home_request = None;
         self.catalog_request = None;

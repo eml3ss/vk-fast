@@ -186,7 +186,7 @@ fn collection(id: i64) -> crate::ui::playlist_ui::PlaylistItem {
             access_key: None,
             cover_url: None,
         },
-        kind: crate::vk::web_audio::CollectionKind::Playlist,
+        kind: crate::vk::api::CollectionKind::Playlist,
         release: Default::default(),
         subtitle: String::new(),
         can_edit: true,

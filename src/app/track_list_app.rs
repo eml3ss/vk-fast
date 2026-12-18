@@ -380,7 +380,7 @@ impl MusicApp {
             if let Some(error) = self.auth_error.as_ref() {
                 let heading = if matches!(
                     error,
-                    UiError::Music(WebAudioError::Expired | WebAudioError::WrongAccount)
+                    UiError::Music(ApiError::Expired | ApiError::WrongAccount)
                 ) {
                     t("Сессия VK завершена", "Signed out of VK")
                 } else {
@@ -456,9 +456,9 @@ impl MusicApp {
             .as_ref()
             .filter(|_| is_library)
             .map(|error| {
-                let limited = matches!(error, UiError::Music(WebAudioError::Temporary))
+                let limited = matches!(error, UiError::Music(ApiError::Temporary))
                     .then(|| {
-                        crate::vk::web_audio::vk_hold_left()
+                        crate::vk::api::vk_hold_left()
                             .or(self.vk_hold_seen.then_some(Duration::ZERO))
                     })
                     .flatten();
@@ -1043,7 +1043,7 @@ impl MusicApp {
                     // VK's artist mix takes the artist's own ID as its entity.
                     self.play_catalog_mix(
                         ctx,
-                        crate::vk::web_audio::CatalogMix::Artist {
+                        crate::vk::api::CatalogMix::Artist {
                             entity_id: artist.id,
                         },
                     );

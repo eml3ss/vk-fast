@@ -8,7 +8,7 @@ use crate::{
     i18n::Language,
     ui::icons::{self, Icon},
     ui::theme,
-    vk::web_audio::FollowedArtist,
+    vk::api::FollowedArtist,
 };
 
 pub struct View<'a> {

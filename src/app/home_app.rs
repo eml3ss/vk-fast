@@ -46,7 +46,7 @@ impl MusicApp {
                     receiver,
                 });
             }
-            Err(_) => self.home_error = Some(WebAudioError::Network),
+            Err(_) => self.home_error = Some(ApiError::Network),
         }
     }
 
@@ -185,14 +185,14 @@ impl MusicApp {
                     receiver,
                 });
             }
-            Err(_) => self.home_error = Some(WebAudioError::Network),
+            Err(_) => self.home_error = Some(ApiError::Network),
         }
     }
 
     fn load_home_catalog(
         &mut self,
         ctx: &egui::Context,
-        client: crate::vk::web_audio::WebAudioClient,
+        client: crate::vk::api::ApiClient,
         owner: i64,
     ) {
         if self.catalog_request.is_some() {
@@ -227,7 +227,7 @@ impl MusicApp {
         let result = match request.receiver.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err(WebAudioError::Network),
+            Err(TryRecvError::Disconnected) => Err(ApiError::Network),
         };
         self.catalog_request = None;
         if self
@@ -284,7 +284,7 @@ impl MusicApp {
         let result = match request.receiver.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err(WebAudioError::Network),
+            Err(TryRecvError::Disconnected) => Err(ApiError::Network),
         };
         self.home_request = None;
         if self
@@ -321,14 +321,10 @@ impl MusicApp {
                     self.start_queue_from(ctx, tracks, format!("collection:{id}"));
                 }
             }
-            Err(
-                error @ (WebAudioError::Expired
-                | WebAudioError::NoSession
-                | WebAudioError::WrongAccount),
-            ) => {
+            Err(error @ (ApiError::Expired | ApiError::NoSession | ApiError::WrongAccount)) => {
                 self.disconnect_session("home", error);
             }
-            Err(WebAudioError::Canceled) => {}
+            Err(ApiError::Canceled) => {}
             Err(error) => {
                 self.home_autoplay = None;
                 self.home_error = Some(error);

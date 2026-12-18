@@ -8,7 +8,7 @@ use crate::{
     ui::icons::{self, Icon},
     ui::search_ui,
     ui::theme,
-    vk::web_audio::{OwnerClosed, OwnerPage, PlaylistCreator, UserPlaylist, WebAudioError},
+    vk::api::{ApiError, OwnerClosed, OwnerPage, PlaylistCreator, UserPlaylist},
 };
 use eframe::egui::{self, Align, FontId, Layout, RichText, Sense};
 
@@ -120,7 +120,7 @@ pub fn show(
                 if !page.playlists.is_empty() {
                     ui.add_space(12.0);
                 }
-                let text = if *error == WebAudioError::Rejected {
+                let text = if *error == ApiError::Rejected {
                     language
                         .text(
                             "VK не предоставил доступ к плейлистам.",
@@ -530,7 +530,7 @@ mod tests {
             playlists: (0..count)
                 .map(|index| UserPlaylist {
                     release: Default::default(),
-                    kind: crate::vk::web_audio::CollectionKind::Playlist,
+                    kind: crate::vk::api::CollectionKind::Playlist,
                     byline: String::new(),
                     original: None,
                     album: AlbumRef {
@@ -929,7 +929,7 @@ mod tests {
         let mut empty = page(0);
         empty.total = Some(0);
         let mut refused = page(0);
-        refused.playlists_error = Some(WebAudioError::Rejected);
+        refused.playlists_error = Some(ApiError::Rejected);
         for (page, text) in [
             (&empty, "No available playlists."),
             (&refused, "VK did not grant access to these playlists."),
@@ -1007,7 +1007,7 @@ mod tests {
         page.next_offset = Some(100);
         for (error, private, expected) in [
             (None, false, true),
-            (Some(WebAudioError::Network), false, false),
+            (Some(ApiError::Network), false, false),
             (None, true, false),
         ] {
             page.playlists_error = error;

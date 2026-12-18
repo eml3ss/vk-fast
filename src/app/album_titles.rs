@@ -10,7 +10,7 @@ pub(super) type AlbumKey = (i64, i64);
 pub(super) struct Request {
     owner: i64,
     canceled: Arc<AtomicBool>,
-    receiver: Receiver<Result<Vec<Track>, WebAudioError>>,
+    receiver: Receiver<Result<Vec<Track>, ApiError>>,
 }
 
 impl Drop for Request {
@@ -212,7 +212,7 @@ impl MusicApp {
         if let Ok(worker) = thread::Builder::new()
             .name("vk-album-titles".into())
             .spawn(move || {
-                let names = crate::vk::vk_pace::background(|| {
+                let names = crate::vk::pace::background(|| {
                     client.tracks_metadata(owner, &keys, &worker_cancel)
                 });
                 let _ = sender.send(names);
@@ -350,7 +350,7 @@ impl MusicApp {
             .name("vk-album-names".into())
             .spawn(move || {
                 let mut titles = Vec::with_capacity(albums.len());
-                crate::vk::vk_pace::background(|| {
+                crate::vk::pace::background(|| {
                     for album in &albums {
                         if worker_cancel.load(Ordering::Acquire) {
                             break;
@@ -437,7 +437,7 @@ impl MusicApp {
         let result = match request.receiver.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err(WebAudioError::Network),
+            Err(TryRecvError::Disconnected) => Err(ApiError::Network),
         };
         let request = self.album_titles.request.take().unwrap();
         if self.session.as_ref().map(|session| session.profile.id) != Some(request.owner) {
@@ -640,7 +640,7 @@ mod tests {
             Some("BANANATEKK - Slowed")
         );
         app.demo = false;
-        app.session.as_mut().unwrap().music = Some(WebAudioClient::synthetic());
+        app.session.as_mut().unwrap().music = Some(ApiClient::synthetic());
         assert_eq!(app.player_album(&track), None, "not asked yet");
         let (_sender, receiver) = mpsc::sync_channel(1);
         app.album_titles.releases_attempted.insert((-9, 5));
@@ -683,7 +683,7 @@ mod tests {
             .collect();
         app.details.insert(
             app.page.detail_key().unwrap(),
-            Arc::new(DetailPage::Playlist(crate::vk::web_audio::AlbumPage {
+            Arc::new(DetailPage::Playlist(crate::vk::api::AlbumPage {
                 kind: Default::default(),
                 album,
                 artists: Vec::new(),
@@ -692,7 +692,7 @@ mod tests {
                 creator: None,
                 tracks: tracks.clone(),
                 total_tracks: Some(150),
-                stats: crate::vk::web_audio::AlbumStats::default(),
+                stats: crate::vk::api::AlbumStats::default(),
             })),
         );
         app.fill_own_playlist_albums();

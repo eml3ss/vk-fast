@@ -103,7 +103,7 @@ impl MusicApp {
                 self.workers.push(worker);
                 self.mix_settings.request = Some((canceled, receiver));
             }
-            Err(_) => self.mix_settings.error = Some(WebAudioError::Network),
+            Err(_) => self.mix_settings.error = Some(ApiError::Network),
         }
     }
 
@@ -115,7 +115,7 @@ impl MusicApp {
         let result = match receiver.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err(WebAudioError::Network),
+            Err(TryRecvError::Disconnected) => Err(ApiError::Network),
         };
         self.mix_settings.request = None;
         match result {
@@ -183,7 +183,7 @@ impl MusicApp {
                     .map(|settings| settings.mix_id.clone())
                     .unwrap_or_else(|| "common".into());
                 self.mix_settings.close();
-                self.mix_tuning = (!choices.is_empty()).then(|| crate::vk::web_audio::MixTuning {
+                self.mix_tuning = (!choices.is_empty()).then(|| crate::vk::api::MixTuning {
                     mix_id,
                     id: random_mix_session(),
                     choices,
@@ -199,7 +199,7 @@ impl MusicApp {
     pub(super) fn play_catalog_mix(
         &mut self,
         ctx: &egui::Context,
-        mix: crate::vk::web_audio::CatalogMix,
+        mix: crate::vk::api::CatalogMix,
     ) {
         if self.demo || !self.search_ready() {
             return;
@@ -254,9 +254,9 @@ impl MusicApp {
         };
         let Some(client) = session.music.clone() else {
             if matches!(seed, Some(MixSeed::Playlist(_))) {
-                self.mix_load_failed(ctx, start, seed, WebAudioError::NoSession);
+                self.mix_load_failed(ctx, start, seed, ApiError::NoSession);
             } else {
-                self.mix_error = Some(WebAudioError::NoSession);
+                self.mix_error = Some(ApiError::NoSession);
             }
             return;
         };
@@ -271,7 +271,7 @@ impl MusicApp {
                     .as_ref()
                     .filter(|(current, _)| *current == session)
                 else {
-                    self.mix_load_failed(ctx, start, seed, WebAudioError::NoStream);
+                    self.mix_load_failed(ctx, start, seed, ApiError::NoStream);
                     return;
                 };
                 Some(mix.clone())
@@ -288,7 +288,7 @@ impl MusicApp {
                 (Some(MixSeed::Catalog(session)), Some(mix)) => {
                     client.catalog_mix(owner, &mix, session, &worker_cancel)
                 }
-                (Some(MixSeed::Catalog(_)), None) => Err(WebAudioError::NoStream),
+                (Some(MixSeed::Catalog(_)), None) => Err(ApiError::NoStream),
                 (Some(MixSeed::Track(key)), _) => client.track_mix(owner, key, &worker_cancel),
                 (Some(MixSeed::Playlist((owner_id, id))), _) => client.playlist_mix(
                     owner,
@@ -321,9 +321,9 @@ impl MusicApp {
             }
             Err(_) => {
                 if matches!(seed, Some(MixSeed::Playlist(_))) {
-                    self.mix_load_failed(ctx, start, seed, WebAudioError::Network);
+                    self.mix_load_failed(ctx, start, seed, ApiError::Network);
                 } else {
-                    self.mix_error = Some(WebAudioError::Network);
+                    self.mix_error = Some(ApiError::Network);
                 }
             }
         }
@@ -334,7 +334,7 @@ impl MusicApp {
         ctx: &egui::Context,
         start: bool,
         seed: Option<MixSeed>,
-        error: WebAudioError,
+        error: ApiError,
     ) {
         if matches!(seed, Some(MixSeed::Playlist(_))) {
             self.playlist_mix_unavailable(ctx);
@@ -360,7 +360,7 @@ impl MusicApp {
         let result = match request.receiver.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err(WebAudioError::Network),
+            Err(TryRecvError::Disconnected) => Err(ApiError::Network),
         };
         self.mix_request = None;
         if canceled
@@ -384,13 +384,13 @@ impl MusicApp {
                         self.begin_mix(ctx, seed, page.tracks, page.has_more, None);
                     } else {
                         if matches!(seed, Some(MixSeed::Playlist(_))) {
-                            self.mix_load_failed(ctx, true, seed, WebAudioError::NoStream);
+                            self.mix_load_failed(ctx, true, seed, ApiError::NoStream);
                         } else {
                             if seed.is_some() {
-                                self.track_menu_error = Some(WebAudioError::NoStream);
+                                self.track_menu_error = Some(ApiError::NoStream);
                             }
                             if !self.mix_active {
-                                self.mix_error = Some(WebAudioError::NoStream);
+                                self.mix_error = Some(ApiError::NoStream);
                             }
                         }
                     }
@@ -416,7 +416,7 @@ impl MusicApp {
                         if self.reseed_track_mix(ctx) || self.retry_mix_later(ctx, seed) {
                             return;
                         }
-                        self.mix_load_failed(ctx, false, seed, WebAudioError::Pagination);
+                        self.mix_load_failed(ctx, false, seed, ApiError::Pagination);
                         return;
                     }
                     self.mix_retry = None;
@@ -435,17 +435,13 @@ impl MusicApp {
                     }
                 }
             }
-            Err(
-                error @ (WebAudioError::Expired
-                | WebAudioError::NoSession
-                | WebAudioError::WrongAccount),
-            ) => {
+            Err(error @ (ApiError::Expired | ApiError::NoSession | ApiError::WrongAccount)) => {
                 self.disconnect_session("mix", error);
             }
-            Err(WebAudioError::Canceled) => {}
+            Err(ApiError::Canceled) => {}
             // VK gave the same batch again: a track mix goes on from another track.
-            Err(WebAudioError::Pagination) if !start && self.reseed_track_mix(ctx) => {}
-            Err(WebAudioError::Pagination) if !start && self.retry_mix_later(ctx, seed) => {}
+            Err(ApiError::Pagination) if !start && self.reseed_track_mix(ctx) => {}
+            Err(ApiError::Pagination) if !start && self.retry_mix_later(ctx, seed) => {}
             Err(error) => self.mix_load_failed(ctx, start, seed, error),
         }
     }
@@ -516,7 +512,7 @@ impl MusicApp {
     }
 }
 
-fn mix_icon_urls(settings: &crate::vk::web_audio::MixSettings) -> Vec<String> {
+fn mix_icon_urls(settings: &crate::vk::api::MixSettings) -> Vec<String> {
     settings
         .categories
         .iter()

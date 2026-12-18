@@ -7,7 +7,7 @@ use crate::{
     i18n::Language,
     ui::icons::{self, Icon},
     ui::theme,
-    vk::web_audio::MixSettings,
+    vk::api::MixSettings,
 };
 
 pub struct View<'a> {
@@ -527,7 +527,7 @@ fn option_chip(ui: &mut egui::Ui, title: &str, selected: bool) -> egui::Response
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vk::web_audio::{MixCategory, MixOption};
+    use crate::vk::api::{MixCategory, MixOption};
 
     #[test]
     fn pictured_mood_tiles_render_with_seeded_icons_and_toggle_selection() {

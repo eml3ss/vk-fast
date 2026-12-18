@@ -62,7 +62,7 @@ impl MusicApp {
             .map(String::from)
             .to_vec();
         self.search.hints_for = query.into();
-        self.search.results = Some(Arc::new(crate::vk::web_audio::SearchResults {
+        self.search.results = Some(Arc::new(crate::vk::api::SearchResults {
             album_kinds: Default::default(),
             tracks: self
                 .library
@@ -112,7 +112,7 @@ impl MusicApp {
     fn search_popup_results(
         &self,
         query: &str,
-    ) -> Option<(Arc<crate::vk::web_audio::SearchResults>, bool)> {
+    ) -> Option<(Arc<crate::vk::api::SearchResults>, bool)> {
         if self.search.results_query == query
             && let Some(results) = &self.search.results
         {
@@ -366,7 +366,7 @@ impl MusicApp {
     fn search_popup_results_list(
         &mut self,
         ui: &mut egui::Ui,
-        results: &crate::vk::web_audio::SearchResults,
+        results: &crate::vk::api::SearchResults,
         complete: bool,
     ) -> Option<Click> {
         let language = self.language;

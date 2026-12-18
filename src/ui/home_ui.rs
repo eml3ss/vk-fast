@@ -10,7 +10,7 @@ use crate::{
     ui::cover_play::{self, PlayState, state_icon},
     ui::icons::{self, Icon},
     ui::theme,
-    vk::web_audio::{ArtistMix, CatalogMix, FriendPlaylist, HomeCatalog},
+    vk::api::{ArtistMix, CatalogMix, FriendPlaylist, HomeCatalog},
 };
 
 #[derive(Clone)]
@@ -378,7 +378,7 @@ fn shade_stops(color: Option<Color32>, keep: impl Fn(f32) -> f32) -> Vec<Color32
 fn mix_tile(
     ui: &mut egui::Ui,
     covers: &mut CoverCache,
-    tile: &crate::vk::web_audio::MixTile,
+    tile: &crate::vk::api::MixTile,
     width: f32,
     state: PlayState,
 ) -> Response {
@@ -2322,7 +2322,7 @@ mod tests {
         let context = egui::Context::default();
         theme::install(&context);
         let mut covers = CoverCache::new();
-        let tile = |id: &str, title: &str| crate::vk::web_audio::MixTile {
+        let tile = |id: &str, title: &str| crate::vk::api::MixTile {
             id: id.into(),
             title: title.into(),
             image_url: Some(format!("https://example.com/{id}.png")),
@@ -2452,13 +2452,13 @@ mod tests {
             cover_url: None,
         };
         let catalog = HomeCatalog {
-            genres: vec![crate::vk::web_audio::MixTile {
+            genres: vec![crate::vk::api::MixTile {
                 id: "pop_genre".into(),
                 title: "Поп".into(),
                 image_url: None,
                 mix: genre.clone(),
             }],
-            moods: vec![crate::vk::web_audio::MixTile {
+            moods: vec![crate::vk::api::MixTile {
                 id: "happy_vibe".into(),
                 title: "Радостно".into(),
                 image_url: None,

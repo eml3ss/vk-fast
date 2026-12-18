@@ -164,7 +164,7 @@ impl MusicApp {
     /// The visible state, as names of kinds and counts: no titles, names or
     /// identifiers.
     fn diagnostic_state(&self, ctx: &egui::Context) -> Vec<(&'static str, String)> {
-        let error = |error: Option<&WebAudioError>| {
+        let error = |error: Option<&ApiError>| {
             error.map_or_else(|| "none".into(), |error| format!("{error:?}"))
         };
         let ui_error = |error: Option<&UiError>| {

@@ -2,7 +2,7 @@
 //! regular VK requests replace them. Reads and writes stay off the UI thread.
 use super::*;
 use crate::storage::screen_cache::{self, Card, Friend, SidebarArtist, SidebarItem, Tile};
-use crate::vk::web_audio::{CatalogMix, CollectionKind, FollowedArtist, FriendPlaylist, MixTile};
+use crate::vk::api::{CatalogMix, CollectionKind, FollowedArtist, FriendPlaylist, MixTile};
 
 pub(super) type Snapshot = (
     Option<screen_cache::Home>,
@@ -136,7 +136,7 @@ impl MusicApp {
                 self.home_sources = home
                     .cards
                     .into_iter()
-                    .map(|card| crate::vk::web_audio::HomeCollection {
+                    .map(|card| crate::vk::api::HomeCollection {
                         id: card.id,
                         owner_id: card.owner_id,
                         playlist_id: card.playlist_id,
@@ -159,7 +159,7 @@ impl MusicApp {
                 catalog.artist_mixes = home
                     .artist_mixes
                     .into_iter()
-                    .map(|mix| crate::vk::web_audio::ArtistMix {
+                    .map(|mix| crate::vk::api::ArtistMix {
                         title: mix.title,
                         description: mix.description,
                         photo_url: mix.photo_url,

@@ -1,12 +1,12 @@
 use super::*;
 use crate::app::tests::{page, search_test_app};
-use crate::vk::web_audio::MixPage;
+use crate::vk::api::MixPage;
 
 fn reply(
     owner: i64,
     start: bool,
     seed: Option<MixSeed>,
-    result: Result<MixPage, WebAudioError>,
+    result: Result<MixPage, ApiError>,
 ) -> MixRequest {
     let (sender, receiver) = mpsc::sync_channel(1);
     sender.send(result).ok().unwrap();
@@ -62,9 +62,9 @@ fn text_rect(output: &egui::FullOutput, caption: &str) -> Option<egui::Rect> {
 #[test]
 fn failed_or_empty_playlist_mix_start_uses_a_three_second_notice_and_keeps_current_music() {
     for result in [
-        Err(WebAudioError::Network),
-        Err(WebAudioError::Format),
-        Err(WebAudioError::Rejected),
+        Err(ApiError::Network),
+        Err(ApiError::Format),
+        Err(ApiError::Rejected),
         Ok(MixPage {
             tracks: Vec::new(),
             has_more: false,
@@ -117,14 +117,14 @@ fn playlist_continuation_errors_stop_retries_and_show_only_the_simple_notice_on_
                 has_more: true,
             })
         } else {
-            Err(WebAudioError::Format)
+            Err(ApiError::Format)
         };
         app.mix_request = Some(reply(42, false, app.mix_seed, result));
         app.poll_mix(&ctx);
         let expected = if repeated_batch {
-            WebAudioError::Pagination
+            ApiError::Pagination
         } else {
-            WebAudioError::Format
+            ApiError::Format
         };
         assert_eq!(app.mix_error.as_ref(), Some(&expected));
         assert!(app.track_menu_error.is_none());
@@ -200,9 +200,9 @@ fn stale_or_canceled_mix_replies_are_silent_and_track_mix_failures_keep_their_ex
     let ctx = egui::Context::default();
     let mut app = search_test_app(&ctx);
     for (owner, canceled, error) in [
-        (43, false, WebAudioError::Network),
-        (42, true, WebAudioError::Network),
-        (42, false, WebAudioError::Canceled),
+        (43, false, ApiError::Network),
+        (42, true, ApiError::Network),
+        (42, false, ApiError::Canceled),
     ] {
         let request = reply(owner, true, Some(MixSeed::Playlist((42, 5))), Err(error));
         request.canceled.store(canceled, Ordering::Release);
@@ -215,12 +215,12 @@ fn stale_or_canceled_mix_replies_are_silent_and_track_mix_failures_keep_their_ex
         42,
         true,
         Some(MixSeed::Track((-8, 91))),
-        Err(WebAudioError::Network),
+        Err(ApiError::Network),
     ));
     app.poll_mix(&ctx);
     assert!(app.playlist_controls.mix_notice.is_none());
-    assert_eq!(app.track_menu_error, Some(WebAudioError::Network));
-    assert_eq!(app.mix_error, Some(WebAudioError::Network));
+    assert_eq!(app.track_menu_error, Some(ApiError::Network));
+    assert_eq!(app.mix_error, Some(ApiError::Network));
 }
 
 #[test]
@@ -231,7 +231,7 @@ fn a_track_mix_with_nothing_new_goes_on_from_the_newest_track_and_keeps_a_presse
             tracks: page(3, &[91, 92, 93]).items,
             has_more: true,
         }),
-        Err(WebAudioError::Pagination),
+        Err(ApiError::Pagination),
     ] {
         let ctx = egui::Context::default();
         let mut app = search_test_app(&ctx);
@@ -255,7 +255,7 @@ fn a_track_mix_with_nothing_new_goes_on_from_the_newest_track_and_keeps_a_presse
         assert!(app.mix_active && app.mix_has_more);
         assert_eq!(app.queue_origin.as_deref(), Some("track-mix:-8_91"));
         // This test session has no VK client: the request stops there.
-        assert_eq!(app.mix_error, Some(WebAudioError::NoSession));
+        assert_eq!(app.mix_error, Some(ApiError::NoSession));
         assert!(app.mix_request.is_none() && app.workers.is_empty());
     }
 }
@@ -271,15 +271,10 @@ fn a_track_mix_stops_once_every_queued_track_was_a_source() {
     app.mix_active = true;
     app.mix_seed = Some(MixSeed::Track((-8, 91)));
     app.mix_has_more = true;
-    app.mix_request = Some(reply(
-        42,
-        false,
-        app.mix_seed,
-        Err(WebAudioError::Pagination),
-    ));
+    app.mix_request = Some(reply(42, false, app.mix_seed, Err(ApiError::Pagination)));
     app.poll_mix(&ctx);
     assert_eq!(app.mix_seed, Some(MixSeed::Track((-8, 91))));
-    assert_eq!(app.mix_error, Some(WebAudioError::Pagination));
+    assert_eq!(app.mix_error, Some(ApiError::Pagination));
 }
 
 #[test]
@@ -288,7 +283,7 @@ fn next_on_the_last_queued_track_starts_the_mix_when_the_setting_is_on() {
     let mut app = search_test_app(&ctx);
     app.demo = false;
     // A synthetic client: nothing here asks VK, the check only reads state.
-    app.session.as_mut().unwrap().music = Some(WebAudioClient::synthetic());
+    app.session.as_mut().unwrap().music = Some(ApiClient::synthetic());
     app.library.exhausted = true;
     let queue = page(2, &[91, 92]).items;
     app.playing = Some(queue[1].clone());

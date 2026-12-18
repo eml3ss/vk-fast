@@ -92,11 +92,11 @@ use crate::{
     ui::theme,
     ui::titlebar,
     ui::track_menu,
+    vk::api::{ApiClient, ApiError},
     vk::music_session_store,
     vk::password_auth,
     vk::qr_auth,
     vk::release_info,
-    vk::web_audio::{WebAudioClient, WebAudioError},
 };
 
 const PLAYER_PADDING_Y: i8 = 8;
@@ -379,7 +379,7 @@ fn write_playback_resume(owner: i64, snapshot: &playback_resume::Snapshot) -> bo
 struct Session {
     profile: Profile,
     cache_warning: bool,
-    music: Option<WebAudioClient>,
+    music: Option<ApiClient>,
 }
 
 struct RefreshedProfile {
@@ -437,7 +437,7 @@ enum MusicPage {
     Artist(ArtistRef),
     Album(AlbumRef),
     Playlist(AlbumRef),
-    Owner(crate::vk::web_audio::PlaylistCreator),
+    Owner(crate::vk::api::PlaylistCreator),
     TrackAlbum((i64, i64), String),
     /// An artist's tracks in My music, opened from the artist's page.
     ArtistLibrary(ArtistRef),
@@ -494,10 +494,10 @@ impl MusicPage {
 
 #[derive(Clone)]
 enum DetailPage {
-    Artist(crate::vk::web_audio::ArtistPage),
-    Album(crate::vk::web_audio::AlbumPage),
-    Playlist(crate::vk::web_audio::AlbumPage),
-    Owner(crate::vk::web_audio::OwnerPage),
+    Artist(crate::vk::api::ArtistPage),
+    Album(crate::vk::api::AlbumPage),
+    Playlist(crate::vk::api::AlbumPage),
+    Owner(crate::vk::api::OwnerPage),
 }
 
 impl DetailPage {
@@ -510,20 +510,20 @@ impl DetailPage {
     }
 }
 
-type LibraryTailReceiver = Receiver<Result<(usize, Vec<Track>), WebAudioError>>;
+type LibraryTailReceiver = Receiver<Result<(usize, Vec<Track>), ApiError>>;
 
 struct DetailRequest {
     owner: i64,
     key: String,
     canceled: Arc<AtomicBool>,
-    receiver: Receiver<Result<DetailPage, WebAudioError>>,
+    receiver: Receiver<Result<DetailPage, ApiError>>,
 }
 
 struct ArtistPopularRequest {
     owner: i64,
     key: String,
     canceled: Arc<AtomicBool>,
-    receiver: Receiver<Result<(Vec<Track>, bool), WebAudioError>>,
+    receiver: Receiver<Result<(Vec<Track>, bool), ApiError>>,
 }
 
 impl Drop for ArtistPopularRequest {
@@ -548,7 +548,7 @@ fn artist_popular_key(artist: &ArtistRef) -> String {
 struct MetadataRequest {
     owner: i64,
     canceled: Arc<AtomicBool>,
-    receiver: Receiver<Result<Vec<Track>, WebAudioError>>,
+    receiver: Receiver<Result<Vec<Track>, ApiError>>,
 }
 
 struct SearchRequest<T> {
@@ -557,7 +557,7 @@ struct SearchRequest<T> {
     offset: usize,
     generation: u64,
     canceled: Arc<AtomicBool>,
-    receiver: Receiver<Result<T, WebAudioError>>,
+    receiver: Receiver<Result<T, ApiError>>,
 }
 
 impl<T> Drop for SearchRequest<T> {
@@ -571,7 +571,7 @@ struct SearchState {
     input: String,
     popular: Vec<String>,
     popular_requested: bool,
-    popular_error: Option<WebAudioError>,
+    popular_error: Option<ApiError>,
     popular_request: Option<SearchRequest<Vec<String>>>,
     /// The account's recent searches, newest first, and whose they are.
     history: Vec<String>,
@@ -579,7 +579,7 @@ struct SearchState {
     history_load: Option<(i64, mpsc::Receiver<Vec<String>>)>,
     hints: Vec<String>,
     hints_for: String,
-    hints_error: Option<WebAudioError>,
+    hints_error: Option<ApiError>,
     hints_request: Option<SearchRequest<Vec<String>>>,
     hints_due: Option<Instant>,
     /// The last suggestions shown, kept in the popup while those for the
@@ -592,31 +592,26 @@ struct SearchState {
     popup_anchor: Option<egui::Rect>,
     popup_rect: Option<egui::Rect>,
     generation: u64,
-    results: Option<Arc<crate::vk::web_audio::SearchResults>>,
+    results: Option<Arc<crate::vk::api::SearchResults>>,
     results_query: String,
-    results_error: Option<WebAudioError>,
+    results_error: Option<ApiError>,
     failed_offset: usize,
     category: SearchCategory,
     swipe: search_swipe::Swipe,
-    results_request: Option<SearchRequest<crate::vk::web_audio::SearchResults>>,
+    results_request: Option<SearchRequest<crate::vk::api::SearchResults>>,
     /// The next page of the artist, album or playlist tab, and the tab whose
     /// last page failed (it waits for "Retry" instead of asking again).
-    more_request: Option<
-        SearchRequest<(
-            crate::vk::web_audio::SearchKind,
-            crate::vk::web_audio::SearchMore,
-        )>,
-    >,
-    more_failed: Option<crate::vk::web_audio::SearchKind>,
-    more_kind: Option<crate::vk::web_audio::SearchKind>,
+    more_request: Option<SearchRequest<(crate::vk::api::SearchKind, crate::vk::api::SearchMore)>>,
+    more_failed: Option<crate::vk::api::SearchKind>,
+    more_kind: Option<crate::vk::api::SearchKind>,
     /// The tracks and artists of the search on its way, which arrive before
     /// its albums and playlists: the popup shows them at once.
-    preview: Option<(String, Arc<crate::vk::web_audio::SearchResults>)>,
-    preview_receiver: Option<mpsc::Receiver<crate::vk::web_audio::SearchResults>>,
+    preview: Option<(String, Arc<crate::vk::api::SearchResults>)>,
+    preview_receiver: Option<mpsc::Receiver<crate::vk::api::SearchResults>>,
     /// The last complete first page and when it came: Enter on the same
     /// query soon after shows it without asking VK again.
     fetched: Option<(String, Instant)>,
-    cache: HashMap<String, Arc<crate::vk::web_audio::SearchResults>>,
+    cache: HashMap<String, Arc<crate::vk::api::SearchResults>>,
 }
 
 /// How long a search's first page counts as fresh for Enter.
@@ -634,11 +629,11 @@ enum SearchCategory {
 
 impl SearchCategory {
     /// The tab VK continues with "Show all", if this is one.
-    fn kind(self) -> Option<crate::vk::web_audio::SearchKind> {
+    fn kind(self) -> Option<crate::vk::api::SearchKind> {
         match self {
-            Self::Artists => Some(crate::vk::web_audio::SearchKind::Artists),
-            Self::Albums => Some(crate::vk::web_audio::SearchKind::Albums),
-            Self::Playlists => Some(crate::vk::web_audio::SearchKind::Playlists),
+            Self::Artists => Some(crate::vk::api::SearchKind::Artists),
+            Self::Albums => Some(crate::vk::api::SearchKind::Albums),
+            Self::Playlists => Some(crate::vk::api::SearchKind::Playlists),
             Self::All | Self::Tracks => None,
         }
     }
@@ -683,12 +678,12 @@ impl SearchState {
 
 fn search_reply<T>(
     request: &mut Option<SearchRequest<T>>,
-) -> Option<(SearchRequest<T>, Result<T, WebAudioError>)> {
+) -> Option<(SearchRequest<T>, Result<T, ApiError>)> {
     let pending = request.as_ref()?;
     let result = match pending.receiver.try_recv() {
         Ok(result) => result,
         Err(TryRecvError::Empty) => return None,
-        Err(TryRecvError::Disconnected) => Err(WebAudioError::Network),
+        Err(TryRecvError::Disconnected) => Err(ApiError::Network),
     };
     Some((request.take()?, result))
 }
@@ -719,7 +714,7 @@ fn link_page(target: crate::platform::link_router::Target) -> MusicPage {
 
 struct LinkTrackRequest {
     canceled: Arc<AtomicBool>,
-    receiver: Receiver<Result<Track, WebAudioError>>,
+    receiver: Receiver<Result<Track, ApiError>>,
 }
 
 type LinkHandlerReply = (
@@ -760,14 +755,14 @@ struct LikeRequest {
     /// Where an undone removal returns in the visible library.
     restore_index: Option<usize>,
     canceled: Arc<AtomicBool>,
-    receiver: Receiver<Result<LibraryChange, WebAudioError>>,
+    receiver: Receiver<Result<LibraryChange, ApiError>>,
 }
 
 struct DislikeRequest {
     owner: i64,
     key: (i64, i64),
     dislike: bool,
-    receiver: Receiver<Result<(), WebAudioError>>,
+    receiver: Receiver<Result<(), ApiError>>,
 }
 
 struct PlaylistAddRequest {
@@ -775,19 +770,19 @@ struct PlaylistAddRequest {
     source: Track,
     target: AlbumRef,
     canceled: Arc<AtomicBool>,
-    receiver: Receiver<Result<(i64, i64), WebAudioError>>,
+    receiver: Receiver<Result<(i64, i64), ApiError>>,
 }
 
 struct PlaylistCreateForm {
     name: String,
     focus_name: bool,
-    error: Option<WebAudioError>,
+    error: Option<ApiError>,
 }
 
 struct PlaylistCreateRequest {
     owner: i64,
     canceled: Arc<AtomicBool>,
-    receiver: Receiver<Result<crate::vk::web_audio::UserPlaylist, WebAudioError>>,
+    receiver: Receiver<Result<crate::vk::api::UserPlaylist, ApiError>>,
 }
 
 impl Drop for PlaylistCreateRequest {
@@ -809,7 +804,7 @@ impl Drop for LikeRequest {
 }
 
 enum HomeReply {
-    Catalog(Vec<crate::vk::web_audio::HomeCollection>),
+    Catalog(Vec<crate::vk::api::HomeCollection>),
     Tracks(String, Vec<Track>),
 }
 
@@ -817,7 +812,7 @@ struct HomeRequest {
     owner: i64,
     collection: Option<String>,
     canceled: Arc<AtomicBool>,
-    receiver: Receiver<Result<HomeReply, WebAudioError>>,
+    receiver: Receiver<Result<HomeReply, ApiError>>,
 }
 
 /// VK's catalog Home blocks load beside the legacy Home, so neither waits
@@ -825,7 +820,7 @@ struct HomeRequest {
 struct CatalogRequest {
     owner: i64,
     canceled: Arc<AtomicBool>,
-    receiver: Receiver<Result<crate::vk::web_audio::HomeCatalog, WebAudioError>>,
+    receiver: Receiver<Result<crate::vk::api::HomeCatalog, ApiError>>,
 }
 
 impl Drop for CatalogRequest {
@@ -837,7 +832,7 @@ impl Drop for CatalogRequest {
 struct PlaylistRequest {
     owner: i64,
     canceled: Arc<AtomicBool>,
-    receiver: Receiver<Result<Vec<crate::vk::web_audio::UserPlaylist>, WebAudioError>>,
+    receiver: Receiver<Result<Vec<crate::vk::api::UserPlaylist>, ApiError>>,
 }
 
 impl Drop for PlaylistRequest {
@@ -865,7 +860,7 @@ struct MixRequest {
     start: bool,
     seed: Option<MixSeed>,
     canceled: Arc<AtomicBool>,
-    receiver: Receiver<Result<crate::vk::web_audio::MixPage, WebAudioError>>,
+    receiver: Receiver<Result<crate::vk::api::MixPage, ApiError>>,
 }
 
 impl Drop for MixRequest {
@@ -874,16 +869,16 @@ impl Drop for MixRequest {
     }
 }
 
-type MixSettingsReceiver = Receiver<Result<crate::vk::web_audio::MixSettings, WebAudioError>>;
+type MixSettingsReceiver = Receiver<Result<crate::vk::api::MixSettings, ApiError>>;
 
 /// The "Configure VK Mix" dialog: VK's options load in the background.
 #[derive(Default)]
 struct MixSettingsDialog {
     open: bool,
     request: Option<(Arc<AtomicBool>, MixSettingsReceiver)>,
-    settings: Option<crate::vk::web_audio::MixSettings>,
+    settings: Option<crate::vk::api::MixSettings>,
     selection: Vec<(String, String)>,
-    error: Option<WebAudioError>,
+    error: Option<ApiError>,
 }
 
 impl MixSettingsDialog {
@@ -1014,7 +1009,7 @@ impl SettingsSection {
 
 #[derive(Debug)]
 enum UiError {
-    Music(WebAudioError),
+    Music(ApiError),
     MusicStorage,
     SessionLocked,
     Qr(qr_auth::Error),
@@ -1130,8 +1125,8 @@ struct CrossfadePreload {
 
 struct QrConnected {
     profile: Profile,
-    tokens: crate::vk::vk_tokens::TokenSession,
-    music: WebAudioClient,
+    tokens: crate::vk::tokens::TokenSession,
+    music: ApiClient,
     page: AudioPage,
     cached: Vec<Track>,
     recent: Vec<Track>,
@@ -1142,7 +1137,7 @@ fn finish_token_connection(signed_in: qr_auth::SignedInTokens) -> Result<QrConne
     // The UI thread saves the session with this key, from memory: the keyring
     // is D-Bus and may ask to be unlocked.
     music_session_store::prepare_key();
-    let music = WebAudioClient::new_token(signed_in.tokens.clone()).map_err(UiError::Music)?;
+    let music = ApiClient::new_token(signed_in.tokens.clone()).map_err(UiError::Music)?;
     music
         .verify_owner(signed_in.profile.id)
         .map_err(UiError::Music)?;
@@ -1539,18 +1534,18 @@ pub struct MusicApp {
     lyrics: lyrics_app::State,
     queue_origin: Option<String>,
     home_collections: Vec<home_ui::Collection>,
-    home_sources: Vec<crate::vk::web_audio::HomeCollection>,
-    home_catalog: crate::vk::web_audio::HomeCatalog,
+    home_sources: Vec<crate::vk::api::HomeCollection>,
+    home_catalog: crate::vk::api::HomeCatalog,
     catalog_request: Option<CatalogRequest>,
-    catalog_mix: Option<(u64, crate::vk::web_audio::CatalogMix)>,
+    catalog_mix: Option<(u64, crate::vk::api::CatalogMix)>,
     /// The user's VK Mix settings, sent with every VK Mix batch.
-    mix_tuning: Option<crate::vk::web_audio::MixTuning>,
+    mix_tuning: Option<crate::vk::api::MixTuning>,
     mix_settings: MixSettingsDialog,
     mix_icons: crate::covers::mix_icons::MixIconCache,
     recommendations: recommendations_app::State,
     home_request: Option<HomeRequest>,
     home_requested: bool,
-    home_error: Option<WebAudioError>,
+    home_error: Option<ApiError>,
     home_autoplay: Option<String>,
     playlist_items: Vec<playlist_ui::PlaylistItem>,
     editable_playlists: Vec<AlbumRef>,
@@ -1560,14 +1555,14 @@ pub struct MusicApp {
     playlist_controls: playlist_actions::State,
     library_browser: library_app::State,
     audio_upload: audio_upload_app::State,
-    track_menu_error: Option<WebAudioError>,
+    track_menu_error: Option<ApiError>,
     track_menu_notice: Option<(String, Instant)>,
     /// Undo for the notice whose deadline it shares.
     library_undo: Option<LibraryUndo>,
     /// When the shown error notice hides, and which errors it shows: a
     /// new error starts its own time.
     error_closing: Option<Instant>,
-    error_shown: Option<(Option<WebAudioError>, Option<WebAudioError>)>,
+    error_shown: Option<(Option<ApiError>, Option<ApiError>)>,
     playlist_removal: playlist_removal::State,
     /// Set while a reorderable list draws its rows: rows may then be dragged.
     row_drag_enabled: bool,
@@ -1579,10 +1574,10 @@ pub struct MusicApp {
     album_titles: album_titles::State,
     playlist_request: Option<PlaylistRequest>,
     playlists_requested: bool,
-    playlist_error: Option<WebAudioError>,
+    playlist_error: Option<ApiError>,
     details: HashMap<String, Arc<DetailPage>>,
     detail_request: Option<DetailRequest>,
-    detail_error: Option<WebAudioError>,
+    detail_error: Option<ApiError>,
     metadata_request: Option<MetadataRequest>,
     metadata_attempted: HashSet<(i64, i64)>,
     /// The playing track whose metadata fullscreen lyrics fetched afresh:
@@ -1594,7 +1589,7 @@ pub struct MusicApp {
     disliked: HashSet<(i64, i64)>,
     like_aliases: HashMap<(i64, i64), (i64, i64)>,
     removed_from_library: HashSet<(i64, i64)>,
-    like_error: Option<WebAudioError>,
+    like_error: Option<ApiError>,
     library_refresh_due: bool,
     search: SearchState,
     mix_request: Option<MixRequest>,
@@ -1610,14 +1605,14 @@ pub struct MusicApp {
     /// Full popular tracks loaded on demand for `MusicPage::ArtistPopular`.
     artist_popular: HashMap<String, ArtistPopularCache>,
     artist_popular_request: Option<ArtistPopularRequest>,
-    artist_popular_error: Option<WebAudioError>,
+    artist_popular_error: Option<ApiError>,
     /// `MusicPage::ArtistDiscography`: its releases' tracks and layout.
     discography: discography_app::State,
     /// What the diagnostic log last wrote about the interface.
     frame_log: app_diagnostics::FrameLog,
     mix_has_more: bool,
     mix_advance: bool,
-    mix_error: Option<WebAudioError>,
+    mix_error: Option<ApiError>,
     /// VK kept repeating its last batch: when to ask again, and how many
     /// times in a row it has. No error is shown; the mix goes on after.
     mix_retry: Option<(Instant, u32)>,
@@ -2109,7 +2104,7 @@ impl MusicApp {
         crate::ui::palette::set_active(appearance);
         crate::ui::palette::set_accent(accent);
         theme::install(ctx);
-        crate::vk::vk_tokens::set_language(language);
+        crate::vk::tokens::set_language(language);
         // The animations as chosen; tests keep the defaults.
         if !cfg!(test) {
             crate::ui::animations::apply(prefs.animations());
@@ -2638,8 +2633,8 @@ impl MusicApp {
         }
         if has("--anti-bot") {
             self.page = MusicPage::Library;
-            self.audio_error = Some(UiError::Music(WebAudioError::Temporary));
-            crate::vk::web_audio::hold_vk_for(Some(Duration::from_secs(4 * 60 + 52)));
+            self.audio_error = Some(UiError::Music(ApiError::Temporary));
+            crate::vk::api::hold_vk_for(Some(Duration::from_secs(4 * 60 + 52)));
         }
         if has("--toast") {
             self.track_menu_notice = Some((
@@ -3157,7 +3152,7 @@ impl MusicApp {
         if !self.render_track_unavailable_notice(ui.ctx()) && !self.playlist_mix_notice(ui.ctx()) {
             let menu_error = self.track_menu_error.is_some();
             if let Some(error) = self.track_menu_error.as_ref().or(self.like_error.as_ref()) {
-                let message = if menu_error && *error == WebAudioError::Rejected {
+                let message = if menu_error && *error == ApiError::Rejected {
                     self.language
                         .text(
                             "VK не разрешил выполнить это действие.",
@@ -3566,18 +3561,16 @@ impl MusicApp {
 
 impl MusicApp {
     /// VK limited the app's requests (its anti-bot check): the app sends VK
-    /// nothing for a while (`web_audio::vk_hold_left`) and, once the pause is
+    /// nothing for a while (`api::vk_hold_left`) and, once the pause is
     /// over, loads music again by itself, with or without the window.
     fn follow_vk_hold(&mut self, ctx: &egui::Context) {
-        if let Some(left) = crate::vk::web_audio::vk_hold_left() {
+        if let Some(left) = crate::vk::api::vk_hold_left() {
             self.vk_hold_seen = true;
             ctx.request_repaint_after(left + Duration::from_millis(50));
         } else if self.vk_hold_seen && self.pending.is_none() {
             self.vk_hold_seen = false;
-            if matches!(
-                self.audio_error,
-                Some(UiError::Music(WebAudioError::Temporary))
-            ) && self.session.is_some()
+            if matches!(self.audio_error, Some(UiError::Music(ApiError::Temporary)))
+                && self.session.is_some()
             {
                 crate::diagnostics::event("session", "VK pause over; loading music again");
                 self.load_page(ctx, true);

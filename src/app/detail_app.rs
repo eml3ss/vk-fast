@@ -53,20 +53,18 @@ impl MusicApp {
                     MusicPage::Playlist(playlist) => client
                         .collection_page(owner, &playlist, &worker_cancel)
                         .map(|(page, kind)| match kind {
-                            crate::vk::web_audio::CollectionKind::Album => DetailPage::Album(page),
-                            crate::vk::web_audio::CollectionKind::Playlist => {
-                                DetailPage::Playlist(page)
-                            }
+                            crate::vk::api::CollectionKind::Album => DetailPage::Album(page),
+                            crate::vk::api::CollectionKind::Playlist => DetailPage::Playlist(page),
                         }),
                     MusicPage::Owner(creator) => client
                         .owner_page(owner, &creator, 0, &worker_cancel)
                         .map(DetailPage::Owner),
                     MusicPage::TrackAlbum(key, _) => client
                         .track_metadata(owner, key, &worker_cancel)
-                        .and_then(|track| track.album.ok_or(WebAudioError::NoAlbum))
+                        .and_then(|track| track.album.ok_or(ApiError::NoAlbum))
                         .and_then(|album| client.album_page(owner, &album, &worker_cancel))
                         .map(DetailPage::Album),
-                    _ => Err(WebAudioError::Canceled),
+                    _ => Err(ApiError::Canceled),
                 };
                 let _ = sender.send(result);
                 ctx.request_repaint();
@@ -80,7 +78,7 @@ impl MusicApp {
                     receiver,
                 });
             }
-            Err(_) => self.detail_error = Some(WebAudioError::Network),
+            Err(_) => self.detail_error = Some(ApiError::Network),
         }
     }
 
@@ -91,7 +89,7 @@ impl MusicApp {
         let result = match request.receiver.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err(WebAudioError::Network),
+            Err(TryRecvError::Disconnected) => Err(ApiError::Network),
         };
         // A partial artist page keeps the request open for its discography.
         let partial = matches!(&result, Ok(DetailPage::Artist(page)) if page.releases_pending);
@@ -193,11 +191,11 @@ impl MusicApp {
                 self.detail_error = None;
                 self.apply_playlist_dates();
             }
-            Err(error @ WebAudioError::WrongAccount) => {
+            Err(error @ ApiError::WrongAccount) => {
                 self.reset();
                 self.auth_error = Some(UiError::Music(error));
             }
-            Err(WebAudioError::Canceled) => {}
+            Err(ApiError::Canceled) => {}
             Err(error) => {
                 // Failed after part of an artist page came: its discography
                 // stops loading, with the error and its Retry.
@@ -214,16 +212,14 @@ impl MusicApp {
                     match (&self.page, &error) {
                         (
                             MusicPage::Artist(artist),
-                            WebAudioError::Format
-                            | WebAudioError::Rejected
-                            | WebAudioError::NoStream,
+                            ApiError::Format | ApiError::Rejected | ApiError::NoStream,
                         ) => Some(artist.name.clone()),
                         (
                             MusicPage::Album(album),
-                            WebAudioError::Format
-                            | WebAudioError::Rejected
-                            | WebAudioError::NoAlbum
-                            | WebAudioError::NoStream,
+                            ApiError::Format
+                            | ApiError::Rejected
+                            | ApiError::NoAlbum
+                            | ApiError::NoStream,
                         ) => Some(if album.title.trim().is_empty() {
                             self.playing
                                 .iter()
@@ -241,10 +237,10 @@ impl MusicApp {
                         }),
                         (
                             MusicPage::TrackAlbum(_, title),
-                            WebAudioError::Format
-                            | WebAudioError::Rejected
-                            | WebAudioError::NoAlbum
-                            | WebAudioError::NoStream,
+                            ApiError::Format
+                            | ApiError::Rejected
+                            | ApiError::NoAlbum
+                            | ApiError::NoStream,
                         ) => Some(title.clone()),
                         _ => None,
                     }
@@ -344,7 +340,7 @@ impl MusicApp {
                     receiver,
                 });
             }
-            Err(_) => self.artist_popular_error = Some(WebAudioError::Network),
+            Err(_) => self.artist_popular_error = Some(ApiError::Network),
         }
     }
 
@@ -355,7 +351,7 @@ impl MusicApp {
         let result = match request.receiver.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err(WebAudioError::Network),
+            Err(TryRecvError::Disconnected) => Err(ApiError::Network),
         };
         let partial = matches!(&result, Ok((_, true)));
         let (owner, key, canceled) = (
@@ -414,14 +410,10 @@ impl MusicApp {
                     }
                 }
             }
-            Err(
-                error @ (WebAudioError::Expired
-                | WebAudioError::NoSession
-                | WebAudioError::WrongAccount),
-            ) => {
+            Err(error @ (ApiError::Expired | ApiError::NoSession | ApiError::WrongAccount)) => {
                 self.disconnect_session("artist_popular", error);
             }
-            Err(WebAudioError::Canceled) => {}
+            Err(ApiError::Canceled) => {}
             Err(error) => {
                 if let MusicPage::ArtistPopular(artist) = &self.page
                     && artist_popular_key(artist) == key
@@ -844,7 +836,7 @@ impl MusicApp {
                 {
                     self.play_catalog_mix(
                         &ctx,
-                        crate::vk::web_audio::CatalogMix::Artist {
+                        crate::vk::api::CatalogMix::Artist {
                             entity_id: artist.id.clone(),
                         },
                     );
@@ -977,11 +969,7 @@ impl MusicApp {
             .clicked()
     }
 
-    fn owner_content(
-        &mut self,
-        ui: &mut egui::Ui,
-        creator: &crate::vk::web_audio::PlaylistCreator,
-    ) {
+    fn owner_content(&mut self, ui: &mut egui::Ui, creator: &crate::vk::api::PlaylistCreator) {
         let stored = self
             .page
             .detail_key()
@@ -1033,7 +1021,7 @@ impl MusicApp {
                 detail_ui::tracks_heading(ui, language, Some(count));
                 ui.add_space(10.0);
                 if page.tracks.is_empty() {
-                    let message = if page.tracks_error == Some(WebAudioError::Rejected) {
+                    let message = if page.tracks_error == Some(ApiError::Rejected) {
                         language
                             .text(
                                 "VK не предоставил доступ к трекам.",
@@ -1171,7 +1159,7 @@ impl MusicApp {
                     receiver,
                 });
             }
-            Err(_) => self.detail_error = Some(WebAudioError::Network),
+            Err(_) => self.detail_error = Some(ApiError::Network),
         }
     }
 }

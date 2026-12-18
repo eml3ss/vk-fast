@@ -29,13 +29,13 @@ pub struct OwnerPage {
     /// Zero is a complete header plus the first batch; later batches append.
     pub offset: usize,
     pub next_offset: Option<usize>,
-    pub playlists_error: Option<WebAudioError>,
+    pub playlists_error: Option<ApiError>,
     pub retry_offset: Option<usize>,
     /// The owner's first tracks, read with the first playlist batch.
     pub tracks: Vec<Track>,
     /// How many tracks the owner has in all, as VK counts them.
     pub track_total: Option<usize>,
-    pub tracks_error: Option<WebAudioError>,
+    pub tracks_error: Option<ApiError>,
 }
 
 impl OwnerPage {
@@ -65,7 +65,7 @@ impl OwnerPage {
                 .filter(|playlist| known.insert((playlist.album.owner_id, playlist.album.id))),
         );
         if self.playlists.len() == before && batch.next_offset.is_some() {
-            self.playlists_error = Some(WebAudioError::Pagination);
+            self.playlists_error = Some(ApiError::Pagination);
             self.retry_offset = Some(batch.offset);
             return true;
         }
@@ -77,14 +77,14 @@ impl OwnerPage {
     }
 }
 
-impl WebAudioClient {
+impl ApiClient {
     pub fn owner_page(
         &self,
         viewer: i64,
         creator: &PlaylistCreator,
         offset: usize,
         canceled: &AtomicBool,
-    ) -> Result<OwnerPage, WebAudioError> {
+    ) -> Result<OwnerPage, ApiError> {
         self.owner_page_request(
             viewer,
             creator,
@@ -106,15 +106,15 @@ impl WebAudioClient {
             u64,
             &'static str,
             Vec<(&'static str, String)>,
-        ) -> Result<Value, WebAudioError>,
-    ) -> Result<OwnerPage, WebAudioError> {
+        ) -> Result<Value, ApiError>,
+    ) -> Result<OwnerPage, ApiError> {
         let id = creator.owner_id;
         if id == 0
             || id.checked_abs().is_none()
             || offset >= MAX_PLAYLISTS
             || !offset.is_multiple_of(100)
         {
-            return Err(WebAudioError::Format);
+            return Err(ApiError::Format);
         }
         let generation = self.home_owner(viewer, canceled)?;
         let mut page = OwnerPage {
@@ -155,8 +155,8 @@ impl WebAudioClient {
             };
             let value = request(generation, method, params)?;
             self.commit_home_streams(viewer, generation, HashMap::new(), canceled)?;
-            let record = owner_record(&value, id).ok_or(WebAudioError::Format)?;
-            page.creator = playlist_creator_from_lookup(&value, id).ok_or(WebAudioError::Format)?;
+            let record = owner_record(&value, id).ok_or(ApiError::Format)?;
+            page.creator = playlist_creator_from_lookup(&value, id).ok_or(ApiError::Format)?;
             page.image_url = profile_avatar_from_object(record);
             page.description =
                 playlist_description(record.get(if id > 0 { "status" } else { "description" }));
@@ -182,15 +182,15 @@ impl WebAudioClient {
                 page.playlists = batch.items;
                 if page.next_offset.is_some_and(|next| next >= MAX_PLAYLISTS) {
                     page.next_offset = None;
-                    page.playlists_error = Some(WebAudioError::TooLarge);
+                    page.playlists_error = Some(ApiError::TooLarge);
                 }
             }
             Err(
-                error @ (WebAudioError::WrongAccount
-                | WebAudioError::Canceled
-                | WebAudioError::Unverified
-                | WebAudioError::NoSession
-                | WebAudioError::Expired),
+                error @ (ApiError::WrongAccount
+                | ApiError::Canceled
+                | ApiError::Unverified
+                | ApiError::NoSession
+                | ApiError::Expired),
             ) => return Err(error),
             Err(error) => {
                 page.playlists_error = Some(error);
@@ -214,7 +214,7 @@ impl WebAudioClient {
                 let rows = value
                     .get("items")
                     .and_then(Value::as_array)
-                    .ok_or(WebAudioError::Format)?;
+                    .ok_or(ApiError::Format)?;
                 let total = value
                     .get("count")
                     .and_then(Value::as_u64)
@@ -230,11 +230,11 @@ impl WebAudioClient {
                     page.tracks = tracks;
                 }
                 Err(
-                    error @ (WebAudioError::WrongAccount
-                    | WebAudioError::Canceled
-                    | WebAudioError::Unverified
-                    | WebAudioError::NoSession
-                    | WebAudioError::Expired),
+                    error @ (ApiError::WrongAccount
+                    | ApiError::Canceled
+                    | ApiError::Unverified
+                    | ApiError::NoSession
+                    | ApiError::Expired),
                 ) => return Err(error),
                 Err(error) => page.tracks_error = Some(error),
             }
@@ -297,8 +297,8 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn client() -> WebAudioClient {
-        let client = WebAudioClient::synthetic();
+    fn client() -> ApiClient {
+        let client = ApiClient::synthetic();
         client.accept_profile(42).unwrap();
         client
     }
@@ -398,7 +398,7 @@ mod tests {
             client.owner_page_request(99, &creator(71), 0, &canceled, |_, _, _| panic!(
                 "wrong viewer"
             )),
-            Err(WebAudioError::WrongAccount)
+            Err(ApiError::WrongAccount)
         ));
         assert!(matches!(
             client.owner_page_request(
@@ -408,13 +408,13 @@ mod tests {
                 &AtomicBool::new(true),
                 |_, _, _| panic!("canceled")
             ),
-            Err(WebAudioError::Canceled)
+            Err(ApiError::Canceled)
         ));
         assert!(matches!(
             client.owner_page_request(42, &creator(71), 0, &canceled, |_, _, _| Ok(
                 json!([{"id":42,"first_name":"Viewer"}])
             )),
-            Err(WebAudioError::Format)
+            Err(ApiError::Format)
         ));
         let private = client.owner_page_request(42, &creator(71), 0, &canceled, |_,method,_| {
             assert_eq!(method, "users.get");
@@ -477,7 +477,7 @@ mod tests {
                 canceled.store(true, Ordering::Release);
                 Ok(json!([{"id":71,"first_name":"Canceled"}]))
             }),
-            Err(WebAudioError::Canceled)
+            Err(ApiError::Canceled)
         ));
     }
 }

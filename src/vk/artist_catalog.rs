@@ -1,8 +1,8 @@
 //! Artist release navigation follows opaque section/block references returned by VK.
 use crate::{
     model::Track,
+    vk::api::{ApiError, ArtistPage},
     vk::artist_releases::{self, Kind, Release},
-    vk::web_audio::{ArtistPage, WebAudioError},
 };
 use serde_json::Value;
 use std::{
@@ -130,7 +130,7 @@ fn unrelated(block: &Value) -> bool {
 }
 
 impl Reader {
-    fn pool(&mut self, value: &Value) -> Result<(), WebAudioError> {
+    fn pool(&mut self, value: &Value) -> Result<(), ApiError> {
         for release in [value.get("playlists"), value.get("albums")]
             .into_iter()
             .flatten()
@@ -145,7 +145,7 @@ impl Reader {
                 self.pool.insert(key, release);
             }
             if self.pool.len() > MAX_RELEASES {
-                return Err(WebAudioError::TooLarge);
+                return Err(ApiError::TooLarge);
             }
         }
         Ok(())
@@ -276,7 +276,7 @@ impl Reader {
         dedicated: bool,
         section: Option<&str>,
         page: &mut ArtistPage,
-    ) -> Result<(), WebAudioError> {
+    ) -> Result<(), ApiError> {
         if unrelated(block) {
             return Ok(());
         }
@@ -293,8 +293,8 @@ impl Reader {
             if let Some(ids) = ids {
                 let mut batch = Vec::new();
                 for key in ids {
-                    let key = key.as_str().ok_or(WebAudioError::Format)?;
-                    let mut release = self.pool.get(key).cloned().ok_or(WebAudioError::Format)?;
+                    let key = key.as_str().ok_or(ApiError::Format)?;
+                    let mut release = self.pool.get(key).cloned().ok_or(ApiError::Format)?;
                     if release.kind == Kind::Unknown {
                         release.kind = category.kind();
                     }
@@ -303,7 +303,7 @@ impl Reader {
                 artist_releases::merge(&mut page.discography, batch);
             }
             if let Some(cursor) = opaque(block.get("next_from")) {
-                let id = opaque(block.get("id")).ok_or(WebAudioError::Format)?;
+                let id = opaque(block.get("id")).ok_or(ApiError::Format)?;
                 self.enqueue(
                     "catalog.getBlockItems",
                     "block_id",
@@ -326,7 +326,7 @@ impl Reader {
         context: Group,
         dedicated: bool,
         page: &mut ArtistPage,
-    ) -> Result<(), WebAudioError> {
+    ) -> Result<(), ApiError> {
         let category = inherited_group(section, context);
         let selected = section
             .get("blocks")
@@ -389,7 +389,7 @@ impl Reader {
             );
         }
         if dedicated && let Some(cursor) = opaque(section.get("next_from")) {
-            let id = opaque(section.get("id")).ok_or(WebAudioError::Format)?;
+            let id = opaque(section.get("id")).ok_or(ApiError::Format)?;
             self.enqueue(
                 "catalog.getSection",
                 "section_id",
@@ -408,7 +408,7 @@ impl Reader {
         context: Group,
         section: Option<&str>,
         page: &mut ArtistPage,
-    ) -> Result<(), WebAudioError> {
+    ) -> Result<(), ApiError> {
         self.pool(value)?;
         if let Some(section) = value.get("section") {
             return self.section(section, context, true, page);
@@ -448,7 +448,7 @@ impl Reader {
         let sections = value
             .pointer("/catalog/sections")
             .and_then(Value::as_array)
-            .ok_or(WebAudioError::Format)?;
+            .ok_or(ApiError::Format)?;
         let default = value
             .pointer("/catalog/default_section")
             .and_then(Value::as_str);
@@ -473,8 +473,8 @@ pub fn load(
     page: &mut ArtistPage,
     initial: &Value,
     canceled: &AtomicBool,
-    request: impl FnMut(&'static str, Vec<(&'static str, String)>) -> Result<Value, WebAudioError>,
-) -> Result<(), WebAudioError> {
+    request: impl FnMut(&'static str, Vec<(&'static str, String)>) -> Result<Value, ApiError>,
+) -> Result<(), ApiError> {
     load_progressive(page, initial, canceled, request, |_| {})
 }
 
@@ -484,13 +484,13 @@ pub fn load_progressive(
     page: &mut ArtistPage,
     initial: &Value,
     canceled: &AtomicBool,
-    mut request: impl FnMut(&'static str, Vec<(&'static str, String)>) -> Result<Value, WebAudioError>,
+    mut request: impl FnMut(&'static str, Vec<(&'static str, String)>) -> Result<Value, ApiError>,
     mut progress: impl FnMut(&ArtistPage),
-) -> Result<(), WebAudioError> {
+) -> Result<(), ApiError> {
     let mut reader = Reader::default();
     reader.pool(initial)?;
     if canceled.load(Ordering::Acquire) {
-        return Err(WebAudioError::Canceled);
+        return Err(ApiError::Canceled);
     }
     // Prefer the artist page's own Show all and continuation references.
     if initial.get("catalog").is_some() || initial.get("section").is_some() {
@@ -524,7 +524,7 @@ pub fn load_progressive(
             ],
         )?;
         if canceled.load(Ordering::Acquire) {
-            return Err(WebAudioError::Canceled);
+            return Err(ApiError::Canceled);
         }
         reader.seen.clear();
         reader.payload(&root, Group::All, None, page)?;
@@ -536,10 +536,10 @@ pub fn load_progressive(
     let mut failed = None;
     while let Some(next) = reader.pending.pop_front() {
         if canceled.load(Ordering::Acquire) {
-            return Err(WebAudioError::Canceled);
+            return Err(ApiError::Canceled);
         }
         if count >= MAX_REQUESTS || reader.cursor_loop {
-            return Err(WebAudioError::Pagination);
+            return Err(ApiError::Pagination);
         }
         let continuation = next
             .params
@@ -549,11 +549,11 @@ pub fn load_progressive(
         let payload = match request(next.method, next.params) {
             Ok(payload) => payload,
             Err(
-                error @ (WebAudioError::Canceled
-                | WebAudioError::WrongAccount
-                | WebAudioError::Unverified
-                | WebAudioError::Expired
-                | WebAudioError::NoSession),
+                error @ (ApiError::Canceled
+                | ApiError::WrongAccount
+                | ApiError::Unverified
+                | ApiError::Expired
+                | ApiError::NoSession),
             ) => return Err(error),
             Err(error) => {
                 failed.get_or_insert(error);
@@ -562,7 +562,7 @@ pub fn load_progressive(
             }
         };
         if canceled.load(Ordering::Acquire) {
-            return Err(WebAudioError::Canceled);
+            return Err(ApiError::Canceled);
         }
         reader.active_continuation = continuation;
         let before = page.discography.len();
@@ -583,7 +583,7 @@ pub fn load_progressive(
         page.latest_releases = page.discography.iter().take(10).cloned().collect();
     }
     if reader.cursor_loop {
-        return Err(WebAudioError::Pagination);
+        return Err(ApiError::Pagination);
     }
     failed.map_or(Ok(()), Err)
 }
@@ -669,8 +669,8 @@ pub fn load_featuring(
     page: &mut ArtistPage,
     initial: &Value,
     canceled: &AtomicBool,
-    mut request: impl FnMut(&'static str, Vec<(&'static str, String)>) -> Result<Value, WebAudioError>,
-) -> Result<(), WebAudioError> {
+    mut request: impl FnMut(&'static str, Vec<(&'static str, String)>) -> Result<Value, ApiError>,
+) -> Result<(), ApiError> {
     const MAX_FEATURING_REQUESTS: usize = 16;
     let default = initial
         .pointer("/catalog/default_section")
@@ -726,15 +726,15 @@ pub fn load_featuring(
     let mut requests = 0;
     while let Some((method, params)) = pending.pop_front() {
         if canceled.load(Ordering::Acquire) {
-            return Err(WebAudioError::Canceled);
+            return Err(ApiError::Canceled);
         }
         if requests >= MAX_FEATURING_REQUESTS {
-            return Err(WebAudioError::Pagination);
+            return Err(ApiError::Pagination);
         }
         requests += 1;
         let value = request(method, params)?;
         if canceled.load(Ordering::Acquire) {
-            return Err(WebAudioError::Canceled);
+            return Err(ApiError::Canceled);
         }
         let pool: HashMap<String, Release> = value
             .get("playlists")
@@ -778,7 +778,7 @@ pub fn load_featuring(
                 .collect();
             artist_releases::merge(&mut page.featuring, batch);
             if page.featuring.len() > MAX_RELEASES {
-                return Err(WebAudioError::TooLarge);
+                return Err(ApiError::TooLarge);
             }
             if let (Some(id), Some(cursor)) =
                 (opaque(block.get("id")), opaque(block.get("next_from")))
@@ -929,10 +929,10 @@ pub fn load_popular_tracks_progressive(
     initial: Vec<Track>,
     force_reload: bool,
     canceled: &AtomicBool,
-    mut request: impl FnMut(&'static str, Vec<(&'static str, String)>) -> Result<Value, WebAudioError>,
-    mut parse_audios: impl FnMut(&[Value]) -> Result<Vec<Track>, WebAudioError>,
+    mut request: impl FnMut(&'static str, Vec<(&'static str, String)>) -> Result<Value, ApiError>,
+    mut parse_audios: impl FnMut(&[Value]) -> Result<Vec<Track>, ApiError>,
     mut progress: impl FnMut(&[Track]),
-) -> Result<Vec<Track>, WebAudioError> {
+) -> Result<Vec<Track>, ApiError> {
     const MAX_TRACKS: usize = 10_000;
     let mut tracks = if force_reload { Vec::new() } else { initial };
     if !force_reload && source.is_complete(tracks.len()) {
@@ -985,15 +985,15 @@ pub fn load_popular_tracks_progressive(
     let mut requests = 0;
     while let Some((method, params)) = pending.pop_front() {
         if canceled.load(Ordering::Acquire) {
-            return Err(WebAudioError::Canceled);
+            return Err(ApiError::Canceled);
         }
         if requests >= MAX_REQUESTS {
-            return Err(WebAudioError::Pagination);
+            return Err(ApiError::Pagination);
         }
         requests += 1;
         let value = request(method, params)?;
         if canceled.load(Ordering::Acquire) {
-            return Err(WebAudioError::Canceled);
+            return Err(ApiError::Canceled);
         }
         let audio_pool: HashMap<String, &Value> = value
             .get("audios")
@@ -1045,7 +1045,7 @@ pub fn load_popular_tracks_progressive(
                     .any(|block| block.get("data_type").and_then(Value::as_str) == Some("artist"));
                 (blocks, section, overview)
             } else {
-                return Err(WebAudioError::Format);
+                return Err(ApiError::Format);
             };
         let before = tracks.len();
         let mut raw_batch = Vec::new();
@@ -1086,7 +1086,7 @@ pub fn load_popular_tracks_progressive(
                 if known.insert(track.key()) {
                     tracks.push(track);
                     if tracks.len() > MAX_TRACKS {
-                        return Err(WebAudioError::TooLarge);
+                        return Err(ApiError::TooLarge);
                     }
                 }
             }
@@ -1261,7 +1261,7 @@ mod tests {
                 })
             },
         );
-        assert_eq!(result, Err(WebAudioError::Pagination));
+        assert_eq!(result, Err(ApiError::Pagination));
         assert_eq!(calls, 2);
         assert_eq!(page.discography.len(), 1);
         assert_eq!(page.discography[0].kind, Kind::Single);
@@ -1272,7 +1272,7 @@ mod tests {
                 &AtomicBool::new(true),
                 |_, _| panic!("canceled")
             ),
-            Err(WebAudioError::Canceled)
+            Err(ApiError::Canceled)
         );
     }
     #[test]
@@ -1420,7 +1420,7 @@ mod tests {
         }
     }
 
-    fn parse_test_audios(raw: &[Value]) -> Result<Vec<Track>, WebAudioError> {
+    fn parse_test_audios(raw: &[Value]) -> Result<Vec<Track>, ApiError> {
         Ok(raw
             .iter()
             .filter_map(|v| v.get("id").and_then(Value::as_i64).map(test_track))

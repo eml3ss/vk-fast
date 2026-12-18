@@ -20,18 +20,14 @@ fn release(id: i64, title: &str, kind: Kind, year: u32) -> Release {
     }
 }
 
-fn album_page(
-    release: &Release,
-    titles: &[&str],
-    first_id: i64,
-) -> crate::vk::web_audio::AlbumPage {
+fn album_page(release: &Release, titles: &[&str], first_id: i64) -> crate::vk::api::AlbumPage {
     let ids: Vec<i64> = (first_id..first_id + titles.len() as i64).collect();
     let mut tracks = page(titles.len(), &ids).items;
     for (track, title) in tracks.iter_mut().zip(titles) {
         track.title = (*title).into();
         track.album = Some(release.album.clone());
     }
-    crate::vk::web_audio::AlbumPage {
+    crate::vk::api::AlbumPage {
         kind: Default::default(),
         album: release.album.clone(),
         artists: Vec::new(),
@@ -76,7 +72,7 @@ fn open_list_sits_like_show_all_and_opens_every_release_with_its_tracks() {
     }
     app.details.insert(
         MusicPage::Artist(artist.clone()).detail_key().unwrap(),
-        Arc::new(DetailPage::Artist(crate::vk::web_audio::ArtistPage {
+        Arc::new(DetailPage::Artist(crate::vk::api::ArtistPage {
             artist: artist.clone(),
             image_url: None,
             tracks: popular,
@@ -246,7 +242,7 @@ fn a_release_growing_above_the_view_moves_the_view_with_it() {
     state.offset = waiting + 10.0;
     state.header = header;
     // Above the view: the view follows by the rows it gained.
-    let page = crate::vk::web_audio::AlbumPage {
+    let page = crate::vk::api::AlbumPage {
         kind: Default::default(),
         album: AlbumRef {
             id: 1,

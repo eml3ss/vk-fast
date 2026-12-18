@@ -1,6 +1,6 @@
 use super::*;
 use crate::app::tests::{page, search_test_app, search_test_playlist};
-use crate::vk::web_audio::{AlbumPage, AlbumStats};
+use crate::vk::api::{AlbumPage, AlbumStats};
 
 fn reference(id: i64) -> AlbumRef {
     let mut reference = search_test_playlist(id).album;
@@ -12,7 +12,7 @@ fn reference(id: i64) -> AlbumRef {
 fn item(id: i64) -> playlist_ui::PlaylistItem {
     playlist_ui::PlaylistItem {
         release: Default::default(),
-        kind: crate::vk::web_audio::CollectionKind::Playlist,
+        kind: crate::vk::api::CollectionKind::Playlist,
         reference: reference(id),
         subtitle: String::new(),
         can_edit: true,
@@ -54,7 +54,7 @@ fn managed_reply(
     owner: i64,
     target: Key,
     job: Job,
-    result: Result<Managed, WebAudioError>,
+    result: Result<Managed, ApiError>,
 ) -> ManageRequest {
     let (sender, receiver) = mpsc::sync_channel(1);
     sender.send(result).ok().unwrap();
@@ -112,7 +112,7 @@ fn saved_albums_open_as_albums_and_keep_the_album_queue_identity() {
     let mut app = search_test_app(&ctx);
     let reference = reference(77);
     app.playlist_items = vec![playlist_ui::PlaylistItem {
-        kind: crate::vk::web_audio::CollectionKind::Album,
+        kind: crate::vk::api::CollectionKind::Album,
         ..item(77)
     }];
     let route = MusicPage::Album(reference.clone());
@@ -157,7 +157,7 @@ fn unfollowing_an_open_saved_copy_keeps_its_tracks_visible_and_refreshes_after_a
     });
     let (sender, receiver) = mpsc::sync_channel(1);
     sender
-        .send(Ok(crate::vk::web_audio::PlaylistFollowChange {
+        .send(Ok(crate::vk::api::PlaylistFollowChange {
             original: original.clone(),
             saved: None,
             removed: Some((42, 77)),
@@ -165,7 +165,7 @@ fn unfollowing_an_open_saved_copy_keeps_its_tracks_visible_and_refreshes_after_a
         .ok()
         .unwrap();
     app.playlist_controls.follow = Some(FollowRequest {
-        kind: crate::vk::web_audio::CollectionKind::Playlist,
+        kind: crate::vk::api::CollectionKind::Playlist,
         byline: String::new(),
         owner: 42,
         canceled: Arc::new(AtomicBool::new(false)),
@@ -196,7 +196,7 @@ fn playlist_radio_has_its_own_source_and_only_accepts_matching_continuations() {
     let reply = |start, seed, tracks: &[i64], has_more| {
         let (sender, receiver) = mpsc::sync_channel(1);
         sender
-            .send(Ok(crate::vk::web_audio::MixPage {
+            .send(Ok(crate::vk::api::MixPage {
                 tracks: page(tracks.len(), tracks).items,
                 has_more,
             }))
@@ -512,7 +512,7 @@ fn management_replies_require_the_current_owner_target_and_uncanceled_request() 
         42,
         (42, 5),
         Job::Save,
-        Err(WebAudioError::Rejected),
+        Err(ApiError::Rejected),
     ));
     app.poll_playlist_manage(&ctx);
     assert!(app.playlist_controls.form.as_ref().unwrap().error.is_some());

@@ -27,7 +27,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
     model::{Profile, valid_cover_url},
-    vk::vk_tokens::{self, TokenSession},
+    vk::tokens::{self, TokenSession},
 };
 
 const MAX_BYTES: u64 = 128 * 1024;
@@ -76,11 +76,11 @@ impl StoredTokens {
     }
 
     fn is_valid(&self) -> bool {
-        vk_tokens::valid_token(&self.access_token)
+        tokens::valid_token(&self.access_token)
             && self
                 .exchange_token
                 .as_deref()
-                .is_none_or(vk_tokens::valid_token)
+                .is_none_or(tokens::valid_token)
     }
 }
 

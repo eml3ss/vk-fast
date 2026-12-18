@@ -6,22 +6,22 @@ use std::io::{self, Cursor};
 /// The upload server's answer as text, at most `MAX_RESPONSE` long.
 fn upload_body_text(response: reqwest::blocking::Response) -> Result<Zeroizing<String>, Error> {
     if !response.status().is_success() {
-        return Err(Error::Web(WebAudioError::Http(response.status().as_u16())));
+        return Err(Error::Web(ApiError::Http(response.status().as_u16())));
     }
     let mut bytes = Zeroizing::new(Vec::new());
     response
         .take(MAX_RESPONSE + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| Error::Web(WebAudioError::Network))?;
+        .map_err(|_| Error::Web(ApiError::Network))?;
     if bytes.len() as u64 > MAX_RESPONSE {
-        return Err(Error::Web(WebAudioError::TooLarge));
+        return Err(Error::Web(ApiError::TooLarge));
     }
     String::from_utf8(bytes.to_vec())
         .map(Zeroizing::new)
-        .map_err(|_| Error::Web(WebAudioError::Format))
+        .map_err(|_| Error::Web(ApiError::Format))
 }
 
-impl WebAudioClient {
+impl ApiClient {
     pub fn upload_audio(
         &self,
         owner: i64,
@@ -35,7 +35,7 @@ impl WebAudioClient {
         self.upload_audio_with(owner, title, artist, canceled,
             |generation,method,params| self.detail_request(owner,generation,method,params,canceled),
             |generation,url| {
-                if !playlist_manage::valid_upload_url(url) { return Err(Error::Web(WebAudioError::Format)); }
+                if !playlist_manage::valid_upload_url(url) { return Err(Error::Web(ApiError::Format)); }
                 self.commit_home_streams(owner,generation,HashMap::new(),canceled)?;
                 let mut random=[0;16]; getrandom::fill(&mut random).map_err(|_| Error::Read)?;
                 let boundary=format!("vk-fast-audio-{}",random.iter().map(|byte| format!("{byte:02x}")).collect::<String>());
@@ -50,15 +50,15 @@ impl WebAudioClient {
                     .redirect(reqwest::redirect::Policy::none())
                     .user_agent(USER_AGENT)
                     .build()
-                    .map_err(|_| Error::Web(WebAudioError::Network))?;
+                    .map_err(|_| Error::Web(ApiError::Network))?;
                 let response=client.post(url).timeout(Duration::from_secs(600))
                     .header(CONTENT_TYPE,format!("multipart/form-data; boundary={boundary}"))
                     .body(reqwest::blocking::Body::sized(upload_body,length)).send_vk("audio upload")
-                    .map_err(|error| Error::Web(if error.is_timeout() { WebAudioError::Timeout } else { WebAudioError::Network }))?;
+                    .map_err(|error| Error::Web(if error.is_timeout() { ApiError::Timeout } else { ApiError::Network }))?;
                 let text=upload_body_text(response)?;
                 self.commit_home_streams(owner,generation,HashMap::new(),canceled)?;
                 source.unchanged()?;
-                serde_json::from_str(&text).map_err(|_| Error::Web(WebAudioError::Format))
+                serde_json::from_str(&text).map_err(|_| Error::Web(ApiError::Format))
             })
     }
 
@@ -72,7 +72,7 @@ impl WebAudioClient {
             u64,
             &'static str,
             Vec<(&'static str, String)>,
-        ) -> Result<Value, WebAudioError>,
+        ) -> Result<Value, ApiError>,
         upload: impl FnOnce(u64, &str) -> Result<Value, Error>,
     ) -> Result<Track, Error> {
         if !audio_upload::valid_text(title) || !audio_upload::valid_text(artist) {
@@ -85,7 +85,7 @@ impl WebAudioClient {
             .get("upload_url")
             .and_then(Value::as_str)
             .filter(|url| playlist_manage::valid_upload_url(url))
-            .ok_or(WebAudioError::Format)?;
+            .ok_or(ApiError::Format)?;
         let uploaded = upload(generation, url)?;
         self.commit_home_streams(owner, generation, HashMap::new(), canceled)?;
         if uploaded.get("error").is_some()
@@ -94,7 +94,7 @@ impl WebAudioClient {
                 .get("code")
                 .is_some_and(|code| code.as_i64() != Some(0))
         {
-            return Err(WebAudioError::Rejected.into());
+            return Err(ApiError::Rejected.into());
         }
         let mut params = Vec::new();
         for key in ["server", "audio", "hash"] {
@@ -107,7 +107,7 @@ impl WebAudioClient {
                     }
                     _ => None,
                 })
-                .ok_or(WebAudioError::Format)?;
+                .ok_or(ApiError::Format)?;
             params.push((key, value));
         }
         params.extend([
@@ -117,10 +117,9 @@ impl WebAudioClient {
         // A failed save response is never automatically retried: the request
         // may already have committed on VK and repeating it could add a copy.
         let saved = request(generation, "audio.save", params).map_err(|error| match error {
-            WebAudioError::Network
-            | WebAudioError::Timeout
-            | WebAudioError::Format
-            | WebAudioError::Http(_) => Error::Uncertain,
+            ApiError::Network | ApiError::Timeout | ApiError::Format | ApiError::Http(_) => {
+                Error::Uncertain
+            }
             other => Error::Web(other),
         })?;
         self.commit_home_streams(owner, generation, HashMap::new(), canceled)?;

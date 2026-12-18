@@ -4,7 +4,7 @@ use crate::app::tests::{account_ui_click, account_ui_shapes};
 
 fn connected(ctx: &egui::Context, language: Language) -> MusicApp {
     let mut app = account_ui_app(ctx, language);
-    let client = WebAudioClient::synthetic();
+    let client = ApiClient::synthetic();
     app.session = Some(Session {
         profile: Profile {
             id: 42,

@@ -1,6 +1,6 @@
 //! Native VK Android OAuth sign-in by login and password over HTTP/2.
 //!
-//! Uses the same `client_id=2274003` and `vk_tokens::mobile_user_agent()` as QR
+//! Uses the same `client_id=2274003` and `tokens::mobile_user_agent()` as QR
 //! sign-in (`POST https://oauth.vk.ru/token` with `grant_type=password` and
 //! `2fa_supported=1`), handles 2FA code challenges (`need_validation` and
 //! `force_sms=1`), fetches the profile (`users.get`) and offline
@@ -11,9 +11,9 @@
 //! are never written to disk or diagnostics logs.
 use crate::{
     i18n::Language,
+    vk::http::{Client, Response},
     vk::qr_auth::{self, SignedInTokens},
-    vk::vk_http::{Client, Response},
-    vk::vk_tokens,
+    vk::tokens,
 };
 use serde_json::Value;
 use std::{
@@ -335,7 +335,7 @@ fn parse_oauth_response(status: u16, text: &str, code_submitted: bool) -> OAuthO
             .and_then(|id| id.as_i64().or_else(|| id.as_str()?.parse().ok()))
             .filter(|id| *id > 0);
         if let Some(user_id) = user_id
-            && vk_tokens::valid_token(access_token)
+            && tokens::valid_token(access_token)
         {
             return OAuthOutcome::Authorized {
                 user_id,
@@ -424,13 +424,13 @@ fn post_oauth(
 ) -> Result<OAuthOutcome, Error> {
     let mut form = vec![
         ("grant_type", "password"),
-        ("client_id", vk_tokens::OAUTH_CLIENT_ID),
-        ("client_secret", vk_tokens::OAUTH_CLIENT_SECRET),
+        ("client_id", tokens::OAUTH_CLIENT_ID),
+        ("client_secret", tokens::OAUTH_CLIENT_SECRET),
         ("username", login),
         ("password", password),
         ("device_id", device_id),
         ("2fa_supported", "1"),
-        ("lang", vk_tokens::api_lang()),
+        ("lang", tokens::api_lang()),
         ("v", API_VERSION),
     ];
     if force_sms {
@@ -439,10 +439,10 @@ fn post_oauth(
     if let Some(code) = code {
         form.push(("code", code));
     }
-    crate::vk::vk_pace::wait();
+    crate::vk::pace::wait();
     let response = client
         .post(OAUTH_TOKEN_URL)
-        .header(reqwest::header::USER_AGENT, vk_tokens::mobile_user_agent())
+        .header(reqwest::header::USER_AGENT, tokens::mobile_user_agent())
         .form(&form)
         .send_logged("password-login", "oauth token")
         .map_err(|error| Error::from(qr_auth::network(error)))?;
@@ -586,8 +586,8 @@ pub fn start_token(
 
     control.check()?;
     emit(&events, &control, Event::Status(Stage::Finishing))?;
-    let profile = vk_tokens::fetch_profile(&access_token, user_id)?;
-    let exchange_token = vk_tokens::fetch_exchange_token(&access_token, user_id)
+    let profile = tokens::fetch_profile(&access_token, user_id)?;
+    let exchange_token = tokens::fetch_exchange_token(&access_token, user_id)
         .ok()
         .flatten();
     log(&format!(
@@ -596,7 +596,7 @@ pub fn start_token(
     ));
     Ok(SignedInTokens {
         profile,
-        tokens: vk_tokens::TokenSession {
+        tokens: tokens::TokenSession {
             access_token,
             exchange_token,
         },

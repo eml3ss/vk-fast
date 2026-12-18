@@ -1,8 +1,8 @@
 use super::*;
 use serde_json::json;
 
-fn client() -> WebAudioClient {
-    let client = WebAudioClient::synthetic();
+fn client() -> ApiClient {
+    let client = ApiClient::synthetic();
     client.accept_profile(42).unwrap();
     client
 }
@@ -120,7 +120,7 @@ fn ambiguous_save_never_retries_a_possible_committed_mutation() {
                 Ok(json!({"upload_url":"https://pu.vk.ru/upload"}))
             } else {
                 saves += 1;
-                Err(WebAudioError::Timeout)
+                Err(ApiError::Timeout)
             }
         },
         |_, _| Ok(upload_response()),

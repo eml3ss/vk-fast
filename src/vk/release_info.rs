@@ -3,7 +3,7 @@
 use chrono::{DateTime, Datelike, Local, TimeZone, Timelike};
 use eframe::egui::{self, RichText};
 
-use crate::{i18n::Language, model::Track, ui::theme, vk::web_audio::AlbumStats};
+use crate::{i18n::Language, model::Track, ui::theme, vk::api::AlbumStats};
 
 #[derive(Clone, PartialEq)]
 struct Key {

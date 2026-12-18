@@ -8,7 +8,7 @@ use super::*;
 #[cfg(test)]
 mod tests;
 
-type MixReceiver = Receiver<Result<crate::vk::web_audio::MixPage, WebAudioError>>;
+type MixReceiver = Receiver<Result<crate::vk::api::MixPage, ApiError>>;
 
 pub(super) struct PreparedMix {
     owner: i64,
@@ -62,7 +62,7 @@ impl MusicApp {
             let result = match receiver.try_recv() {
                 Ok(result) => result,
                 Err(TryRecvError::Empty) => return,
-                Err(TryRecvError::Disconnected) => Err(WebAudioError::Network),
+                Err(TryRecvError::Disconnected) => Err(ApiError::Network),
             };
             prepared.request = None;
             let owner = self.session.as_ref().map(|session| session.profile.id);

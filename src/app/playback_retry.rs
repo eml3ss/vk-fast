@@ -59,10 +59,7 @@ fn transient(error: &UiError) -> bool {
     matches!(
         error,
         UiError::Music(
-            WebAudioError::Network
-                | WebAudioError::Timeout
-                | WebAudioError::Temporary
-                | WebAudioError::Http(500..=599)
+            ApiError::Network | ApiError::Timeout | ApiError::Temporary | ApiError::Http(500..=599)
         )
     )
 }

@@ -43,7 +43,7 @@ fn main() -> eframe::Result {
     // reach a well-known site. 0.9.2 shipped a Windows build that could not
     // verify any certificate.
     if args.iter().any(|arg| arg == "--check-tls") {
-        match vk::vk_http::check_tls() {
+        match vk::http::check_tls() {
             Ok(status) => {
                 println!("tls ok status={status}");
                 return Ok(());
@@ -352,12 +352,12 @@ fn forward_link(link: &str) -> eframe::Result {
 
 fn restored_client(
     language: i18n::Language,
-) -> Result<(model::Profile, vk::web_audio::WebAudioClient), String> {
+) -> Result<(model::Profile, vk::api::ApiClient), String> {
     let (profile, tokens) = vk::music_session_store::restore_session()
         .map_err(|_| "Не удалось прочитать сохранённый вход.")?
         .ok_or("Сохранённого входа нет.")?;
-    let client = vk::web_audio::WebAudioClient::new_token(tokens)
-        .map_err(|error| error.localized(language))?;
+    let client =
+        vk::api::ApiClient::new_token(tokens).map_err(|error| error.localized(language))?;
     Ok((profile, client))
 }
 

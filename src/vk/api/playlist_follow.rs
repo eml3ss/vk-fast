@@ -29,21 +29,21 @@ pub struct PlaylistFollowChange {
 pub(super) fn original_reference(
     value: &Value,
     fallback: &AlbumRef,
-) -> Result<Option<AlbumRef>, WebAudioError> {
+) -> Result<Option<AlbumRef>, ApiError> {
     let Some(original) = value.get("original").filter(|value| !value.is_null()) else {
         return Ok(None);
     };
     let owner = original
         .get("owner_id")
         .and_then(number)
-        .ok_or(WebAudioError::Format)?;
+        .ok_or(ApiError::Format)?;
     let id = original
         .get("playlist_id")
         .or_else(|| original.get("id"))
         .and_then(number)
-        .ok_or(WebAudioError::Format)?;
+        .ok_or(ApiError::Format)?;
     if owner == 0 || owner.checked_abs().is_none() || id <= 0 {
-        return Err(WebAudioError::Format);
+        return Err(ApiError::Format);
     }
     Ok(Some(AlbumRef {
         owner_id: owner,
@@ -63,17 +63,17 @@ fn current(
     owner: i64,
     generation: u64,
     canceled: &AtomicBool,
-) -> Result<(), WebAudioError> {
+) -> Result<(), ApiError> {
     if canceled.load(Ordering::Acquire) {
-        Err(WebAudioError::Canceled)
+        Err(ApiError::Canceled)
     } else if state.verified_owner != Some(owner) || state.generation != generation {
-        Err(WebAudioError::WrongAccount)
+        Err(ApiError::WrongAccount)
     } else {
         Ok(())
     }
 }
 
-impl WebAudioClient {
+impl ApiClient {
     pub fn playlist_followed(&self, owner: i64, target: &AlbumRef) -> Option<bool> {
         let state = self.state.lock().ok()?;
         let cache = &state.followed_playlists;
@@ -86,8 +86,8 @@ impl WebAudioClient {
         owner: i64,
         generation: u64,
         canceled: &AtomicBool,
-    ) -> Result<u64, WebAudioError> {
-        let mut state = self.state.lock().map_err(|_| WebAudioError::Unverified)?;
+    ) -> Result<u64, ApiError> {
+        let mut state = self.state.lock().map_err(|_| ApiError::Unverified)?;
         current(&state, owner, generation, canceled)?;
         if state.followed_playlists.generation != generation {
             state.followed_playlists = FollowState {
@@ -105,7 +105,7 @@ impl WebAudioClient {
         revision: u64,
         playlists: &[UserPlaylist],
         canceled: &AtomicBool,
-    ) -> Result<(), WebAudioError> {
+    ) -> Result<(), ApiError> {
         let mut items = HashMap::new();
         for playlist in playlists.iter().filter(|playlist| {
             !playlist.can_add_tracks
@@ -122,7 +122,7 @@ impl WebAudioClient {
             items.insert(key(&followed.original), followed.clone());
             items.insert(key(&followed.saved), followed);
         }
-        let mut state = self.state.lock().map_err(|_| WebAudioError::Unverified)?;
+        let mut state = self.state.lock().map_err(|_| ApiError::Unverified)?;
         current(&state, owner, generation, canceled)?;
         let cache = &mut state.followed_playlists;
         // A fetch started before a mutation must not undo its confirmed state.
@@ -139,7 +139,7 @@ impl WebAudioClient {
         target: &AlbumRef,
         follow: bool,
         canceled: &AtomicBool,
-    ) -> Result<PlaylistFollowChange, WebAudioError> {
+    ) -> Result<PlaylistFollowChange, ApiError> {
         self.set_playlist_follow_request(
             owner,
             target,
@@ -161,19 +161,19 @@ impl WebAudioClient {
             u64,
             &'static str,
             Vec<(&'static str, String)>,
-        ) -> Result<Value, WebAudioError>,
-    ) -> Result<PlaylistFollowChange, WebAudioError> {
+        ) -> Result<Value, ApiError>,
+    ) -> Result<PlaylistFollowChange, ApiError> {
         let (generation, details) =
             self.playlist_manage_metadata(owner, target, canceled, &mut request)?;
         if details.can_edit {
-            return Err(WebAudioError::Rejected);
+            return Err(ApiError::Rejected);
         }
         let record = {
-            let state = self.state.lock().map_err(|_| WebAudioError::Unverified)?;
+            let state = self.state.lock().map_err(|_| ApiError::Unverified)?;
             current(&state, owner, generation, canceled)?;
             let cache = &state.followed_playlists;
             if !cache.ready || cache.generation != generation {
-                return Err(WebAudioError::Unverified);
+                return Err(ApiError::Unverified);
             }
             cache.items.get(&key(target)).cloned()
         };
@@ -196,7 +196,7 @@ impl WebAudioClient {
         let (saved, removed) = if follow {
             // An own non-editable identity is not proof of an original playlist.
             if original.owner_id == owner {
-                return Err(WebAudioError::Rejected);
+                return Err(ApiError::Rejected);
             }
             let mut params = vec![
                 ("owner_id", original.owner_id.to_string()),
@@ -211,13 +211,13 @@ impl WebAudioClient {
                 .get("playlist_id")
                 .or_else(|| response.get("id"))
                 .and_then(number)
-                .ok_or(WebAudioError::Format)?;
+                .ok_or(ApiError::Format)?;
             saved.owner_id = response
                 .get("owner_id")
                 .and_then(number)
-                .ok_or(WebAudioError::Format)?;
+                .ok_or(ApiError::Format)?;
             if saved.id <= 0 || (saved.owner_id != owner && key(&saved) != key(&original)) {
-                return Err(WebAudioError::Format);
+                return Err(ApiError::Format);
             }
             saved.access_key = response
                 .get("access_key")
@@ -230,7 +230,7 @@ impl WebAudioClient {
                 });
             (Some(saved), None)
         } else {
-            let saved = &record.as_ref().ok_or(WebAudioError::Unverified)?.saved;
+            let saved = &record.as_ref().ok_or(ApiError::Unverified)?.saved;
             // Delete only the identity returned in this account's saved list,
             // never substitute the creator's original for a followed copy.
             let response = request(
@@ -244,11 +244,11 @@ impl WebAudioClient {
             playlist_manage::mutation_succeeded(&response)?;
             (None, Some(key(saved)))
         };
-        let mut state = self.state.lock().map_err(|_| WebAudioError::Unverified)?;
+        let mut state = self.state.lock().map_err(|_| ApiError::Unverified)?;
         current(&state, owner, generation, canceled)?;
         let cache = &mut state.followed_playlists;
         if cache.generation != generation || !cache.ready {
-            return Err(WebAudioError::Unverified);
+            return Err(ApiError::Unverified);
         }
         cache.revision = cache.revision.wrapping_add(1);
         cache
@@ -275,13 +275,13 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn client() -> WebAudioClient {
-        let client = WebAudioClient::synthetic();
+    fn client() -> ApiClient {
+        let client = ApiClient::synthetic();
         client.accept_profile(42).unwrap();
         seed(&client, &json!({"count":0,"items":[]}));
         client
     }
-    fn seed(client: &WebAudioClient, response: &Value) {
+    fn seed(client: &ApiClient, response: &Value) {
         let canceled = AtomicBool::new(false);
         let generation = client.home_owner(42, &canceled).unwrap();
         let revision = client
@@ -394,11 +394,11 @@ mod tests {
                 if method == "audio.getPlaylistById" {
                     Ok(metadata(&saved, false))
                 } else {
-                    Err(WebAudioError::Network)
+                    Err(ApiError::Network)
                 }
             },
         );
-        assert!(matches!(result, Err(WebAudioError::Network)));
+        assert!(matches!(result, Err(ApiError::Network)));
         assert_eq!(client.playlist_followed(42, &original), Some(true));
         assert_eq!(client.playlist_followed(43, &original), None);
         client.accept_profile(43).unwrap();
@@ -422,7 +422,7 @@ mod tests {
                 });
             assert!(matches!(
                 result,
-                Err(WebAudioError::Rejected | WebAudioError::Canceled)
+                Err(ApiError::Rejected | ApiError::Canceled)
             ));
             assert_eq!(calls, 1);
         }
@@ -436,7 +436,7 @@ mod tests {
                     Ok(json!({"owner_id":42,"playlist_id":77}))
                 }
             });
-        assert!(matches!(result, Err(WebAudioError::WrongAccount)));
+        assert!(matches!(result, Err(ApiError::WrongAccount)));
         assert_eq!(client.playlist_followed(43, &original), None);
     }
 

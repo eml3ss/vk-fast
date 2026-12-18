@@ -10,7 +10,7 @@ use crate::{
     model::{AlbumRef, ArtistRef},
     ui::icons::{self, Icon},
     ui::theme,
-    vk::web_audio::UserPlaylist,
+    vk::api::UserPlaylist,
 };
 
 pub const MAX_HINTS: usize = 10;
@@ -960,7 +960,7 @@ mod tests {
     fn playlist(id: i64) -> UserPlaylist {
         UserPlaylist {
             release: Default::default(),
-            kind: crate::vk::web_audio::CollectionKind::Playlist,
+            kind: crate::vk::api::CollectionKind::Playlist,
             byline: String::new(),
             original: None,
             album: AlbumRef {

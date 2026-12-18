@@ -398,7 +398,7 @@ fn track_list_empty_notices_follow_vk_counts_and_align_with_heading_but_not_foot
                 } else {
                     MusicPage::Album(reference.clone())
                 };
-                let data = crate::vk::web_audio::AlbumPage {
+                let data = crate::vk::api::AlbumPage {
                     kind: Default::default(),
                     album: reference,
                     artists: Vec::new(),
@@ -407,7 +407,7 @@ fn track_list_empty_notices_follow_vk_counts_and_align_with_heading_but_not_foot
                     creator: None,
                     tracks: Vec::new(),
                     total_tracks: count,
-                    stats: crate::vk::web_audio::AlbumStats::default(),
+                    stats: crate::vk::api::AlbumStats::default(),
                 };
                 app.details.insert(
                     page.detail_key().unwrap(),
@@ -1410,28 +1410,28 @@ fn an_anti_bot_check_shows_the_pause_and_when_the_app_tries_again() {
     let ctx = egui::Context::default();
     let mut app = account_ui_app(&ctx, Language::English);
     app.page = MusicPage::Library;
-    app.audio_error = Some(UiError::Music(WebAudioError::Temporary));
+    app.audio_error = Some(UiError::Music(ApiError::Temporary));
     let size = egui::vec2(1120.0, 850.0);
     let mut tick = 0;
-    crate::vk::web_audio::hold_vk_for(None);
+    crate::vk::api::hold_vk_for(None);
     let output = warm(&ctx, &mut app, size, &mut tick);
     assert!(account_ui_text_rect(&output, "Could not load music").is_some());
     assert!(account_ui_text_rect(&output, "VK is limiting requests for now").is_none());
 
     // VK sent the app to its check: the card says VK limits requests and
     // when the app tries again; there is nothing to click.
-    crate::vk::web_audio::hold_vk_for(Some(Duration::from_secs(4 * 60 + 52)));
+    crate::vk::api::hold_vk_for(Some(Duration::from_secs(4 * 60 + 52)));
     let output = warm(&ctx, &mut app, size, &mut tick);
     assert!(account_ui_text_rect(&output, "VK is limiting requests for now").is_some());
     assert!(account_ui_text_rect(&output, "Next try in 4:52").is_some());
     assert!(account_ui_text_rect(&output, "Could not load music").is_none());
 
     // Any other error keeps the usual card.
-    app.audio_error = Some(UiError::Music(WebAudioError::Rejected));
+    app.audio_error = Some(UiError::Music(ApiError::Rejected));
     let output = warm(&ctx, &mut app, size, &mut tick);
     assert!(account_ui_text_rect(&output, "Could not load music").is_some());
     assert!(account_ui_text_rect(&output, "VK is limiting requests for now").is_none());
-    crate::vk::web_audio::hold_vk_for(None);
+    crate::vk::api::hold_vk_for(None);
     app.vk_hold_seen = false;
 }
 
@@ -1595,22 +1595,22 @@ fn the_page_at_start_sits_under_the_interface_language_and_opens_that_page() {
 fn changing_interface_language_updates_vk_user_agent_and_invalidates_vk_cached_views() {
     let ctx = egui::Context::default();
     let mut app = account_ui_app(&ctx, Language::Russian);
-    assert_eq!(crate::vk::vk_tokens::api_lang(), "ru");
-    assert!(crate::vk::vk_tokens::mobile_user_agent().ends_with("; VK; ru)"));
+    assert_eq!(crate::vk::tokens::api_lang(), "ru");
+    assert!(crate::vk::tokens::mobile_user_agent().ends_with("; VK; ru)"));
 
     app.home_requested = true;
     app.search.popular_requested = true;
     app.language = Language::English;
     app.apply_language();
 
-    assert_eq!(crate::vk::vk_tokens::api_lang(), "en");
-    assert!(crate::vk::vk_tokens::mobile_user_agent().ends_with("; VK; en)"));
+    assert_eq!(crate::vk::tokens::api_lang(), "en");
+    assert!(crate::vk::tokens::mobile_user_agent().ends_with("; VK; en)"));
     assert!(!app.home_requested);
     assert!(!app.search.popular_requested);
     assert!(app.details.is_empty());
 
     // Startup with English sets the English VK language before any requests.
     let _en_app = account_ui_app(&ctx, Language::English);
-    assert_eq!(crate::vk::vk_tokens::api_lang(), "en");
-    assert!(crate::vk::vk_tokens::mobile_user_agent().ends_with("; VK; en)"));
+    assert_eq!(crate::vk::tokens::api_lang(), "en");
+    assert!(crate::vk::tokens::mobile_user_agent().ends_with("; VK; en)"));
 }

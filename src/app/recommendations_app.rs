@@ -1,17 +1,17 @@
 //! "Configure recommendations": loads VK's artist suggestions and searches,
 //! keeps the picks local and applies them as follows/unfollows on Save.
 use super::*;
-use crate::vk::web_audio::{ArtistPicks, FollowedArtist};
+use crate::vk::api::{ArtistPicks, FollowedArtist};
 
 /// Search waits for typing to pause this long.
 const SEARCH_DELAY: Duration = Duration::from_millis(350);
 
-type Pending<T> = Option<(Arc<AtomicBool>, Receiver<Result<T, WebAudioError>>)>;
+type Pending<T> = Option<(Arc<AtomicBool>, Receiver<Result<T, ApiError>>)>;
 /// A search in flight: its query, cancellation and reply.
 type Search = (
     String,
     Arc<AtomicBool>,
-    Receiver<Result<Vec<FollowedArtist>, WebAudioError>>,
+    Receiver<Result<Vec<FollowedArtist>, ApiError>>,
 );
 
 #[derive(Default)]
@@ -32,7 +32,7 @@ pub(super) struct State {
     picked: Vec<FollowedArtist>,
     initial: Option<Vec<FollowedArtist>>,
     save_request: Pending<()>,
-    error: Option<WebAudioError>,
+    error: Option<ApiError>,
 }
 
 impl State {
@@ -156,7 +156,7 @@ impl MusicApp {
                 self.recommendations.started = true;
                 self.recommendations.picks_request = Some((canceled, receiver));
             }
-            Err(_) => self.recommendations.error = Some(WebAudioError::Network),
+            Err(_) => self.recommendations.error = Some(ApiError::Network),
         }
     }
 
@@ -187,7 +187,7 @@ impl MusicApp {
                 self.workers.push(worker);
                 self.recommendations.search_request = Some((query, canceled, receiver));
             }
-            Err(_) => self.recommendations.error = Some(WebAudioError::Network),
+            Err(_) => self.recommendations.error = Some(ApiError::Network),
         }
     }
 
@@ -251,7 +251,7 @@ impl MusicApp {
                 self.recommendations.error = None;
                 self.recommendations.save_request = Some((canceled, receiver));
             }
-            Err(_) => self.recommendations.error = Some(WebAudioError::Network),
+            Err(_) => self.recommendations.error = Some(ApiError::Network),
         }
     }
 
@@ -296,7 +296,7 @@ impl MusicApp {
                 Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => {
                     self.recommendations.picks_request = None;
-                    self.recommendations.error = Some(WebAudioError::Network);
+                    self.recommendations.error = Some(ApiError::Network);
                 }
             }
         }
@@ -358,7 +358,7 @@ impl MusicApp {
                 Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => {
                     self.recommendations.save_request = None;
-                    self.recommendations.error = Some(WebAudioError::Network);
+                    self.recommendations.error = Some(ApiError::Network);
                 }
             }
         }
@@ -419,7 +419,7 @@ impl MusicApp {
 #[cfg(test)]
 mod tests {
     use super::State;
-    use crate::{model::ArtistRef, vk::web_audio::FollowedArtist};
+    use crate::{model::ArtistRef, vk::api::FollowedArtist};
 
     fn artist(id: &str) -> FollowedArtist {
         FollowedArtist {

@@ -222,7 +222,7 @@ impl MusicApp {
         let result = match receiver.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err(WebAudioError::Network),
+            Err(TryRecvError::Disconnected) => Err(ApiError::Network),
         };
         self.library_tail_request = None;
         if self
@@ -242,12 +242,8 @@ impl MusicApp {
                 self.track_view_cache.invalidate();
                 self.sort_cache = None;
             }
-            Err(WebAudioError::Canceled) => {}
-            Err(
-                error @ (WebAudioError::Expired
-                | WebAudioError::NoSession
-                | WebAudioError::WrongAccount),
-            ) => {
+            Err(ApiError::Canceled) => {}
+            Err(error @ (ApiError::Expired | ApiError::NoSession | ApiError::WrongAccount)) => {
                 self.disconnect_session("library_tail", error);
             }
             Err(error) => self.audio_error = Some(UiError::Music(error)),
@@ -498,7 +494,7 @@ impl MusicApp {
                     receiver,
                 });
             }
-            Err(_) => self.track_menu_error = Some(WebAudioError::Network),
+            Err(_) => self.track_menu_error = Some(ApiError::Network),
         }
     }
 
@@ -509,7 +505,7 @@ impl MusicApp {
         let result = match request.receiver.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err(WebAudioError::Network),
+            Err(TryRecvError::Disconnected) => Err(ApiError::Network),
         };
         let DislikeRequest {
             owner,
@@ -619,7 +615,7 @@ impl MusicApp {
                     receiver,
                 });
             }
-            Err(_) => self.like_error = Some(WebAudioError::Network),
+            Err(_) => self.like_error = Some(ApiError::Network),
         }
     }
 
@@ -805,7 +801,7 @@ impl MusicApp {
         let result = match request.receiver.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err(WebAudioError::Network),
+            Err(TryRecvError::Disconnected) => Err(ApiError::Network),
         };
         let request = self.like_request.take().expect("Active library action");
         if self
@@ -840,12 +836,8 @@ impl MusicApp {
                     self.library_undo = Some(undo);
                 }
             }
-            Err(WebAudioError::Canceled) => {}
-            Err(
-                error @ (WebAudioError::Expired
-                | WebAudioError::NoSession
-                | WebAudioError::WrongAccount),
-            ) => {
+            Err(ApiError::Canceled) => {}
+            Err(error @ (ApiError::Expired | ApiError::NoSession | ApiError::WrongAccount)) => {
                 self.disconnect_session("like", error);
             }
             Err(error) => self.like_error = Some(error),
@@ -957,7 +949,7 @@ impl MusicApp {
                     receiver,
                 });
             }
-            Err(_) => self.like_error = Some(WebAudioError::Network),
+            Err(_) => self.like_error = Some(ApiError::Network),
         }
     }
 
@@ -979,7 +971,7 @@ impl MusicApp {
     }
 
     /// `background`: a fill for rows on screen or dates, paced behind what
-    /// the user is waiting for (`vk_pace`); the playing track's own is not.
+    /// the user is waiting for (`pace`); the playing track's own is not.
     pub(super) fn hydrate_metadata(
         &mut self,
         ctx: &egui::Context,
@@ -1018,7 +1010,7 @@ impl MusicApp {
             .spawn(move || {
                 let fetch = || client.tracks_metadata(owner, &keys, &worker_cancel);
                 let result = if background {
-                    crate::vk::vk_pace::background(fetch)
+                    crate::vk::pace::background(fetch)
                 } else {
                     fetch()
                 };
@@ -1075,7 +1067,7 @@ impl MusicApp {
         let result = match request.receiver.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err(WebAudioError::Network),
+            Err(TryRecvError::Disconnected) => Err(ApiError::Network),
         };
         let request = self
             .metadata_request
@@ -1090,7 +1082,7 @@ impl MusicApp {
         }
         let fresh = match result {
             Ok(tracks) => tracks,
-            Err(error @ WebAudioError::WrongAccount) => {
+            Err(error @ ApiError::WrongAccount) => {
                 self.reset();
                 self.auth_error = Some(UiError::Music(error));
                 return;

@@ -17,7 +17,7 @@ fn playing_wakes_only_for_visible_changes_and_the_track_end() {
     // An unknown length is checked often.
     assert!(secs(playing_wake(5.5, 0.0, 750.0)) <= 0.25);
 }
-use crate::vk::web_audio::MixPage;
+use crate::vk::api::MixPage;
 
 struct SeekIntentHarness {
     context: egui::Context,
@@ -1027,7 +1027,7 @@ fn a_late_catalog_hides_duplicate_genre_cards_and_keeps_loaded_tracks() {
         music: None,
         cache_warning: false,
     });
-    let source = |id: &str, title: &str| crate::vk::web_audio::HomeCollection {
+    let source = |id: &str, title: &str| crate::vk::api::HomeCollection {
         id: id.into(),
         owner_id: 42,
         playlist_id: 5,
@@ -1042,12 +1042,12 @@ fn a_late_catalog_hides_duplicate_genre_cards_and_keeps_loaded_tracks() {
     assert_eq!(app.home_collections.len(), 2, "legacy Home shows first");
     app.home_collections[0].tracks = page(2, &[7, 8]).items;
 
-    let mut catalog = crate::vk::web_audio::HomeCatalog::default();
-    catalog.genres.push(crate::vk::web_audio::MixTile {
+    let mut catalog = crate::vk::api::HomeCatalog::default();
+    catalog.genres.push(crate::vk::api::MixTile {
         id: "pop_genre".into(),
         title: "Поп".into(),
         image_url: None,
-        mix: crate::vk::web_audio::CatalogMix::Common {
+        mix: crate::vk::api::CatalogMix::Common {
             options: vec![("additionals".into(), "pop".into())],
         },
     });
@@ -1076,7 +1076,7 @@ fn home_play_button_starts_a_collection_without_opening_its_page() {
     let ctx = egui::Context::default();
     let mut app = account_ui_app(&ctx, Language::English);
     app.page = MusicPage::Home;
-    app.home_sources.push(crate::vk::web_audio::HomeCollection {
+    app.home_sources.push(crate::vk::api::HomeCollection {
         id: "unloaded".into(),
         owner_id: 42,
         playlist_id: 5,
@@ -1275,7 +1275,7 @@ fn pausing_mix_cancels_delayed_advance_but_keeps_the_next_batch() {
     assert!(!app.mix_advance);
     assert!(
         sender
-            .send(Ok(crate::vk::web_audio::MixPage {
+            .send(Ok(crate::vk::api::MixPage {
                 tracks: page(1, &[3]).items,
                 has_more: true
             }))
@@ -2563,7 +2563,7 @@ fn profile_refresh_replaces_numeric_fallback_and_keeps_known_metadata_on_partial
         if foreign {
             assert!(matches!(
                 app.audio_error,
-                Some(UiError::Music(WebAudioError::WrongAccount))
+                Some(UiError::Music(ApiError::WrongAccount))
             ));
         }
     }
@@ -3044,7 +3044,7 @@ fn playback_resume_is_applied_only_after_accepting_the_saved_account_reply() {
         sender
             .send(Ok(Reply::Connected(
                 Box::new(session),
-                Some(UiError::Music(WebAudioError::Network)),
+                Some(UiError::Music(ApiError::Network)),
                 false,
                 Vec::new(),
                 Vec::new(),
@@ -3058,7 +3058,7 @@ fn playback_resume_is_applied_only_after_accepting_the_saved_account_reply() {
     assert_eq!(app.playback_snapshot().position, 42.75);
     assert!(matches!(
         app.audio_error,
-        Some(UiError::Music(WebAudioError::Network))
+        Some(UiError::Music(ApiError::Network))
     ));
     assert!(app.workers.is_empty() && app.playback_pending.is_none());
 }
@@ -3179,14 +3179,14 @@ fn playback_resume_play_keeps_the_offset_through_transient_resolution_failure_an
     }
     let (sender, receiver) = mpsc::sync_channel(1);
     sender
-        .send(Err(UiError::Music(WebAudioError::Network)))
+        .send(Err(UiError::Music(ApiError::Network)))
         .ok()
         .unwrap();
     app.playback_pending = Some(receiver);
     app.poll_playback(&ctx);
     assert!(matches!(
         app.playback_error,
-        Some(UiError::Music(WebAudioError::Network))
+        Some(UiError::Music(ApiError::Network))
     ));
     assert_eq!(app.resume_position, Some(76.25));
     assert_eq!(app.playback_snapshot().state, PlaybackState::Paused);
@@ -3445,7 +3445,7 @@ fn track_buttons_work_before_my_music_has_loaded() {
     let mut app = search_test_app(&ctx);
     app.demo = false;
     // Unverified, so nothing reaches VK: requests wait for verification.
-    app.session.as_mut().unwrap().music = Some(WebAudioClient::synthetic());
+    app.session.as_mut().unwrap().music = Some(ApiClient::synthetic());
     assert!(!app.search_ready(), "My music's first page has not come");
     assert!(app.vk_connected());
     let track = page(1, &[7]).items.remove(0);
@@ -3549,9 +3549,9 @@ fn a_linked_track_plays_as_its_own_queue_instead_of_opening_its_release() {
         canceled: Arc::new(AtomicBool::new(false)),
         receiver,
     });
-    sender.send(Err(WebAudioError::NoStream)).unwrap();
+    sender.send(Err(ApiError::NoStream)).unwrap();
     app.poll_link_track(&ctx);
-    assert_eq!(app.track_menu_error, Some(WebAudioError::NoStream));
+    assert_eq!(app.track_menu_error, Some(ApiError::NoStream));
     assert_eq!(app.playing.as_ref().map(Track::key), Some(linked.key()));
 }
 
@@ -3661,12 +3661,12 @@ fn expired_music_key_keeps_profile_and_cached_tracks_across_library_home_and_pla
     let (sender, receiver) = mpsc::sync_channel(1);
     app.pending = Some(receiver);
     sender
-        .send(Err(UiError::Music(WebAudioError::TokenExpired)))
+        .send(Err(UiError::Music(ApiError::TokenExpired)))
         .unwrap();
     app.poll(&ctx);
     assert!(matches!(
         app.audio_error,
-        Some(UiError::Music(WebAudioError::TokenExpired))
+        Some(UiError::Music(ApiError::TokenExpired))
     ));
 
     let (sender, receiver) = mpsc::sync_channel(1);
@@ -3676,9 +3676,9 @@ fn expired_music_key_keeps_profile_and_cached_tracks_across_library_home_and_pla
         canceled: Arc::new(AtomicBool::new(false)),
         receiver,
     });
-    sender.send(Err(WebAudioError::TokenExpired)).unwrap();
+    sender.send(Err(ApiError::TokenExpired)).unwrap();
     app.poll_home(&ctx);
-    assert_eq!(app.home_error, Some(WebAudioError::TokenExpired));
+    assert_eq!(app.home_error, Some(ApiError::TokenExpired));
 
     let (sender, receiver) = mpsc::sync_channel(1);
     app.playlist_request = Some(PlaylistRequest {
@@ -3686,9 +3686,9 @@ fn expired_music_key_keeps_profile_and_cached_tracks_across_library_home_and_pla
         canceled: Arc::new(AtomicBool::new(false)),
         receiver,
     });
-    sender.send(Err(WebAudioError::TokenExpired)).unwrap();
+    sender.send(Err(ApiError::TokenExpired)).unwrap();
     app.poll_playlists(&ctx);
-    assert_eq!(app.playlist_error, Some(WebAudioError::TokenExpired));
+    assert_eq!(app.playlist_error, Some(ApiError::TokenExpired));
     assert_eq!(app.session.as_ref().unwrap().profile.id, 42);
     assert_eq!(app.library.tracks.len(), 2);
     assert_eq!(app.recent.len(), 1);
@@ -3703,11 +3703,7 @@ fn like_test_page(count: usize, ids: &[i64]) -> AudioPage {
     result
 }
 
-fn like_reply(
-    owner: i64,
-    source: Track,
-    result: Result<LibraryChange, WebAudioError>,
-) -> LikeRequest {
+fn like_reply(owner: i64, source: Track, result: Result<LibraryChange, ApiError>) -> LikeRequest {
     let (sender, receiver) = mpsc::sync_channel(1);
     sender.send(result).ok().unwrap();
     LikeRequest {
@@ -3840,7 +3836,7 @@ fn error_notices_hide_by_themselves_and_short_notices_fit_their_text() {
     let mut app = search_test_app(&ctx);
     let size = egui::vec2(1100.0, 760.0);
     let mut frame = 0;
-    app.track_menu_error = Some(WebAudioError::Network);
+    app.track_menu_error = Some(ApiError::Network);
     let mut output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
     for _ in 0..2 {
         output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
@@ -3858,7 +3854,7 @@ fn error_notices_hide_by_themselves_and_short_notices_fit_their_text() {
             })
     };
     let title = color("Could not complete the action").unwrap();
-    let body = color(&WebAudioError::Network.localized(Language::English)).unwrap();
+    let body = color(&ApiError::Network.localized(Language::English)).unwrap();
     assert_eq!((title, body), (Color32::WHITE, theme::muted()));
     // The same error keeps its time; it ends with a fade.
     account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
@@ -3949,7 +3945,7 @@ fn my_music_dates_are_when_the_copy_was_added_not_the_sources() {
     in_playlist.added = Some(1_450_000_000);
     app.details.insert(
         MusicPage::Playlist(album.clone()).detail_key().unwrap(),
-        Arc::new(DetailPage::Playlist(crate::vk::web_audio::AlbumPage {
+        Arc::new(DetailPage::Playlist(crate::vk::api::AlbumPage {
             kind: Default::default(),
             album,
             artists: Vec::new(),
@@ -3958,7 +3954,7 @@ fn my_music_dates_are_when_the_copy_was_added_not_the_sources() {
             creator: None,
             tracks: vec![in_playlist],
             total_tracks: Some(1),
-            stats: crate::vk::web_audio::AlbumStats::default(),
+            stats: crate::vk::api::AlbumStats::default(),
         })),
     );
     let mut fresh = wrong.clone();
@@ -3990,9 +3986,9 @@ fn library_like_errors_and_previous_account_replies_leave_membership_unchanged()
     let mut app = search_test_app(&ctx);
     app.library.refresh(like_test_page(1, &[1]));
     let track = app.library.tracks[0].clone();
-    app.like_request = Some(like_reply(42, track.clone(), Err(WebAudioError::Network)));
+    app.like_request = Some(like_reply(42, track.clone(), Err(ApiError::Network)));
     app.poll_like(&ctx);
-    assert_eq!(app.like_error, Some(WebAudioError::Network));
+    assert_eq!(app.like_error, Some(ApiError::Network));
     assert!(app.track_is_liked(&track));
     app.like_request = Some(like_reply(
         99,
@@ -4115,7 +4111,7 @@ fn row_hearts_are_left_of_duration_and_do_not_trigger_the_row_play_action() {
     // through to starting the row when clicked in that state.
     assert!(action.is_none());
     assert!(app.playing.is_none());
-    app.session.as_mut().unwrap().music = Some(WebAudioClient::synthetic());
+    app.session.as_mut().unwrap().music = Some(ApiClient::synthetic());
     // A new closure avoids holding the previous frame's action borrow.
     let mut enabled_action = None;
     for (tick, events) in [
@@ -4268,7 +4264,7 @@ fn track_menus_open_on_child_controls_in_rows_and_player_and_copy_the_clicked_li
 fn copy_track_link_appends_known_access_key_for_matching_key_only() {
     let ctx = egui::Context::default();
     let mut app = search_test_app(&ctx);
-    let music = WebAudioClient::synthetic();
+    let music = ApiClient::synthetic();
     music.set_test_access_key((42, 777), "a1b2c3d4e5f6070809");
     app.session.as_mut().unwrap().music = Some(music);
 
@@ -4433,7 +4429,7 @@ fn playlist_add_reply(
     owner: i64,
     source: Track,
     target: AlbumRef,
-    result: Result<(i64, i64), WebAudioError>,
+    result: Result<(i64, i64), ApiError>,
 ) -> PlaylistAddRequest {
     let (sender, receiver) = mpsc::sync_channel(1);
     sender.send(result).ok().unwrap();
@@ -4461,7 +4457,7 @@ fn playlist_addition_accepts_only_current_account_results_and_preserves_playback
     for (owner, canceled, result) in [
         (43, false, Ok((43, 999))),
         (42, true, Ok((42, 999))),
-        (42, false, Err(WebAudioError::Rejected)),
+        (42, false, Err(ApiError::Rejected)),
     ] {
         let request = playlist_add_reply(owner, source.clone(), target.clone(), result);
         request.canceled.store(canceled, Ordering::Release);
@@ -4471,10 +4467,7 @@ fn playlist_addition_accepts_only_current_account_results_and_preserves_playback
         assert_eq!(app.library.tracks[0].id, 1);
         assert!(!app.track_is_liked(&source));
     }
-    assert!(matches!(
-        app.track_menu_error,
-        Some(WebAudioError::Rejected)
-    ));
+    assert!(matches!(app.track_menu_error, Some(ApiError::Rejected)));
     app.track_menu_error = None;
     app.playlist_add_request = Some(playlist_add_reply(
         42,
@@ -4503,7 +4496,7 @@ fn mix_reply(
     owner: i64,
     start: bool,
     seed: Option<MixSeed>,
-    result: Result<MixPage, WebAudioError>,
+    result: Result<MixPage, ApiError>,
 ) -> MixRequest {
     let (sender, receiver) = mpsc::sync_channel(1);
     sender.send(result).ok().unwrap();
@@ -4528,7 +4521,7 @@ fn track_mix_switches_source_only_after_success_and_rejects_unrelated_continuati
     app.mix_has_more = true;
     let seed = Some(MixSeed::Track((-7, 71)));
     for result in [
-        Err(WebAudioError::Network),
+        Err(ApiError::Network),
         Ok(MixPage {
             tracks: Vec::new(),
             has_more: false,
@@ -4733,7 +4726,7 @@ fn double_click_preference_is_an_interface_switch_and_settings_search_finds_it()
 
 fn playlist_create_reply(
     owner: i64,
-    result: Result<crate::vk::web_audio::UserPlaylist, WebAudioError>,
+    result: Result<crate::vk::api::UserPlaylist, ApiError>,
 ) -> PlaylistCreateRequest {
     let (sender, receiver) = mpsc::sync_channel(1);
     sender.send(result).ok().unwrap();
@@ -4762,11 +4755,11 @@ fn playlist_creation_keeps_errors_editable_then_inserts_the_confirmed_playlist_w
     app.playing = Some(track.clone());
     app.play_queue = Some(vec![track.clone()]);
     app.queue_origin = Some("library".into());
-    app.playlist_create_request = Some(playlist_create_reply(42, Err(WebAudioError::Network)));
+    app.playlist_create_request = Some(playlist_create_reply(42, Err(ApiError::Network)));
     app.poll_playlist_create(&ctx);
     let form = app.playlist_create_form.as_ref().unwrap();
     assert_eq!(form.name, "New playlist");
-    assert!(matches!(form.error, Some(WebAudioError::Network)));
+    assert!(matches!(form.error, Some(ApiError::Network)));
     assert!(app.playlist_items.is_empty() && app.playlist_create_request.is_none());
     for (owner, canceled) in [(43, false), (42, true)] {
         let request = playlist_create_reply(owner, Ok(created.clone()));
@@ -4806,7 +4799,7 @@ fn playlist_creation_keeps_errors_editable_then_inserts_the_confirmed_playlist_w
 fn playlist_dialog_blocks_player_shortcuts_and_background_history() {
     let ctx = egui::Context::default();
     let mut app = search_test_app(&ctx);
-    app.session.as_mut().unwrap().music = Some(WebAudioClient::synthetic());
+    app.session.as_mut().unwrap().music = Some(ApiClient::synthetic());
     app.library.exhausted = true;
     app.playlists_requested = true;
     app.back_history.push(NavigationLocation {
@@ -4862,10 +4855,10 @@ fn playlist_dialog_blocks_player_shortcuts_and_background_history() {
     assert_eq!(app.playlist_create_form.as_ref().unwrap().name, "Draft");
 }
 
-pub(super) fn search_test_playlist(id: i64) -> crate::vk::web_audio::UserPlaylist {
-    crate::vk::web_audio::UserPlaylist {
+pub(super) fn search_test_playlist(id: i64) -> crate::vk::api::UserPlaylist {
+    crate::vk::api::UserPlaylist {
         release: Default::default(),
-        kind: crate::vk::web_audio::CollectionKind::Playlist,
+        kind: crate::vk::api::CollectionKind::Playlist,
         byline: String::new(),
         original: None,
         album: AlbumRef {
@@ -4881,8 +4874,8 @@ pub(super) fn search_test_playlist(id: i64) -> crate::vk::web_audio::UserPlaylis
     }
 }
 
-fn search_test_results(ids: &[i64], next_offset: usize) -> crate::vk::web_audio::SearchResults {
-    crate::vk::web_audio::SearchResults {
+fn search_test_results(ids: &[i64], next_offset: usize) -> crate::vk::api::SearchResults {
+    crate::vk::api::SearchResults {
         album_kinds: Default::default(),
         tracks: page(ids.len(), ids).items,
         artists: Vec::new(),
@@ -4899,7 +4892,7 @@ fn search_test_reply<T>(
     query: &str,
     offset: usize,
     generation: u64,
-    result: Result<T, WebAudioError>,
+    result: Result<T, ApiError>,
 ) -> SearchRequest<T> {
     let (sender, receiver) = mpsc::sync_channel(1);
     sender.send(result).ok().unwrap();
@@ -5771,17 +5764,17 @@ fn search_tabs_show_every_result_and_page_on_like_vks_show_all() {
     assert!(account_ui_text_rect(&output, "Release 9").is_some());
     assert!(account_ui_text_rect(&output, "Could not load more.").is_none());
     // A page that fails waits for Retry instead of asking again.
-    app.search.more_kind = Some(crate::vk::web_audio::SearchKind::Albums);
+    app.search.more_kind = Some(crate::vk::api::SearchKind::Albums);
     app.search.more_request = Some(search_test_reply(
         "query",
         0,
         app.search.generation,
-        Err(WebAudioError::Network),
+        Err(ApiError::Network),
     ));
     app.poll_search(&ctx);
     assert_eq!(
         app.search.more_failed,
-        Some(crate::vk::web_audio::SearchKind::Albums)
+        Some(crate::vk::api::SearchKind::Albums)
     );
     output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
     assert!(account_ui_text_rect(&output, "Could not load more.").is_some());
@@ -5794,8 +5787,8 @@ fn search_tabs_show_every_result_and_page_on_like_vks_show_all() {
         0,
         app.search.generation,
         Ok((
-            crate::vk::web_audio::SearchKind::Albums,
-            crate::vk::web_audio::SearchMore {
+            crate::vk::api::SearchKind::Albums,
+            crate::vk::api::SearchMore {
                 albums: vec![album(9), album(10), album(11)],
                 next: None,
                 ..Default::default()
@@ -5807,10 +5800,8 @@ fn search_tabs_show_every_result_and_page_on_like_vks_show_all() {
     let results = app.search.results.as_ref().unwrap();
     assert_eq!(results.albums.len(), 11);
     assert_eq!(
-        *results
-            .more
-            .cursor(crate::vk::web_audio::SearchKind::Albums),
-        crate::vk::web_audio::SearchCursor::Done
+        *results.more.cursor(crate::vk::api::SearchKind::Albums),
+        crate::vk::api::SearchCursor::Done
     );
     assert!(account_ui_text_rect(&output, "Release 11").is_some());
     // Nothing more to ask for: no request and no failure.
@@ -5866,7 +5857,7 @@ fn singles_and_eps_are_named_so_on_their_page_and_in_search() {
         let key = app.page.detail_key().unwrap();
         app.details.insert(
             key,
-            Arc::new(DetailPage::Album(crate::vk::web_audio::AlbumPage {
+            Arc::new(DetailPage::Album(crate::vk::api::AlbumPage {
                 kind: data,
                 album: album(id),
                 artists: Vec::new(),
@@ -6229,15 +6220,10 @@ fn search_pagination_keeps_the_library_and_playing_queue_and_rejects_stale_repli
     ));
     app.poll_search(&ctx);
     assert!(!app.search.results.as_ref().unwrap().has_more);
-    app.search.results_request = Some(search_test_reply("test", 0, 0, Err(WebAudioError::Network)));
+    app.search.results_request = Some(search_test_reply("test", 0, 0, Err(ApiError::Network)));
     app.poll_search(&ctx);
     assert_eq!(app.search.failed_offset, 0);
-    app.search.results_request = Some(search_test_reply(
-        "test",
-        100,
-        0,
-        Err(WebAudioError::Timeout),
-    ));
+    app.search.results_request = Some(search_test_reply("test", 100, 0, Err(ApiError::Timeout)));
     app.poll_search(&ctx);
     assert_eq!(app.search.failed_offset, 100);
     app.search.generation = 1;
@@ -6289,7 +6275,7 @@ fn search_waits_for_verified_bootstrap_and_debounces_typing_without_a_poll_loop(
     app.search.input = "nor".into();
     app.drive_search(&ctx);
     assert!(app.search.hints_due.is_none());
-    let client = WebAudioClient::synthetic();
+    let client = ApiClient::synthetic();
     app.session.as_mut().unwrap().music = Some(client);
     app.library.offset = 100;
     let before = Instant::now();
@@ -6310,7 +6296,7 @@ fn search_waits_for_verified_bootstrap_and_debounces_typing_without_a_poll_loop(
 fn playlists_open_their_own_page_without_replacing_the_playing_queue() {
     let ctx = egui::Context::default();
     let mut app = search_test_app(&ctx);
-    app.session.as_mut().unwrap().music = Some(WebAudioClient::synthetic());
+    app.session.as_mut().unwrap().music = Some(ApiClient::synthetic());
     let reference = AlbumRef {
         owner_id: -99,
         id: 7,
@@ -6325,13 +6311,13 @@ fn playlists_open_their_own_page_without_replacing_the_playing_queue() {
     );
     app.details.insert(
         key.clone(),
-        Arc::new(DetailPage::Playlist(crate::vk::web_audio::AlbumPage {
+        Arc::new(DetailPage::Playlist(crate::vk::api::AlbumPage {
             kind: Default::default(),
             album: reference.clone(),
             artists: Vec::new(),
             year: None,
             description: Some("Hand picked tracks".into()),
-            creator: Some(crate::vk::web_audio::PlaylistCreator {
+            creator: Some(crate::vk::api::PlaylistCreator {
                 owner_id: -99,
                 name: "Creator group".into(),
             }),
@@ -6344,7 +6330,7 @@ fn playlists_open_their_own_page_without_replacing_the_playing_queue() {
                 })
                 .collect(),
             total_tracks: None,
-            stats: crate::vk::web_audio::AlbumStats {
+            stats: crate::vk::api::AlbumStats {
                 plays: Some(861),
                 created_at: Some(1785426660),
                 updated_at: Some(1785426660),
@@ -6353,7 +6339,7 @@ fn playlists_open_their_own_page_without_replacing_the_playing_queue() {
     );
     app.playlist_items = vec![playlist_ui::PlaylistItem {
         release: Default::default(),
-        kind: crate::vk::web_audio::CollectionKind::Playlist,
+        kind: crate::vk::api::CollectionKind::Playlist,
         reference: reference.clone(),
         subtitle: "Personal selection".into(),
         can_edit: false,
@@ -6434,13 +6420,13 @@ fn playlists_open_their_own_page_without_replacing_the_playing_queue() {
     let creator = account_ui_text_rect(&output, "Creator group")
         .unwrap()
         .center();
-    let publisher = crate::vk::web_audio::PlaylistCreator {
+    let publisher = crate::vk::api::PlaylistCreator {
         owner_id: -99,
         name: "Creator group".into(),
     };
     app.details.insert(
         MusicPage::Owner(publisher.clone()).detail_key().unwrap(),
-        Arc::new(DetailPage::Owner(crate::vk::web_audio::OwnerPage {
+        Arc::new(DetailPage::Owner(crate::vk::api::OwnerPage {
             creator: publisher.clone(),
             image_url: None,
             description: None,
@@ -6504,9 +6490,9 @@ fn playlist_replies_are_account_bound_cancelable_and_not_retried_every_frame() {
         cover_url: None,
     };
     let response = || {
-        vec![crate::vk::web_audio::UserPlaylist {
+        vec![crate::vk::api::UserPlaylist {
             release: Default::default(),
-            kind: crate::vk::web_audio::CollectionKind::Playlist,
+            kind: crate::vk::api::CollectionKind::Playlist,
             byline: String::new(),
             original: None,
             album: reference.clone(),
@@ -6547,7 +6533,7 @@ fn playlist_replies_are_account_bound_cancelable_and_not_retried_every_frame() {
         canceled: canceled.clone(),
         receiver,
     });
-    app.playlist_error = Some(WebAudioError::Network);
+    app.playlist_error = Some(ApiError::Network);
     app.reset();
     assert!(canceled.load(Ordering::Acquire));
     assert!(sender.send(Ok(response())).is_err());
@@ -6560,7 +6546,7 @@ fn playlist_replies_are_account_bound_cancelable_and_not_retried_every_frame() {
 fn playlists_wait_for_the_verified_library_before_starting_a_request() {
     let ctx = egui::Context::default();
     let mut app = search_test_app(&ctx);
-    app.session.as_mut().unwrap().music = Some(WebAudioClient::synthetic());
+    app.session.as_mut().unwrap().music = Some(ApiClient::synthetic());
     app.library.tracks = page(1, &[1]).items;
     assert!(
         !app.playlist_ready(),
@@ -6605,7 +6591,7 @@ fn release_information_is_below_tracks_and_only_on_release_pages() {
     }
     app.details.insert(
         MusicPage::Album(album.clone()).detail_key().unwrap(),
-        Arc::new(DetailPage::Album(crate::vk::web_audio::AlbumPage {
+        Arc::new(DetailPage::Album(crate::vk::api::AlbumPage {
             kind: Default::default(),
             album: album.clone(),
             artists: vec![artist.clone()],
@@ -6614,7 +6600,7 @@ fn release_information_is_below_tracks_and_only_on_release_pages() {
             creator: None,
             tracks: tracks.clone(),
             total_tracks: None,
-            stats: crate::vk::web_audio::AlbumStats {
+            stats: crate::vk::api::AlbumStats {
                 plays: Some(861),
                 created_at: Some(1785426660),
                 updated_at: Some(1785426660),
@@ -6623,7 +6609,7 @@ fn release_information_is_below_tracks_and_only_on_release_pages() {
     );
     app.details.insert(
         MusicPage::Artist(artist.clone()).detail_key().unwrap(),
-        Arc::new(DetailPage::Artist(crate::vk::web_audio::ArtistPage {
+        Arc::new(DetailPage::Artist(crate::vk::api::ArtistPage {
             artist: artist.clone(),
             image_url: None,
             tracks: tracks.clone(),
@@ -6679,7 +6665,7 @@ fn an_artist_page_opens_its_tracks_from_my_music_from_a_you_liked_entry() {
     popular[0].title = "Popular one".into();
     app.details.insert(
         MusicPage::Artist(artist.clone()).detail_key().unwrap(),
-        Arc::new(DetailPage::Artist(crate::vk::web_audio::ArtistPage {
+        Arc::new(DetailPage::Artist(crate::vk::api::ArtistPage {
             artist: artist.clone(),
             image_url: None,
             tracks: popular,
@@ -6782,7 +6768,7 @@ fn an_artist_page_shows_all_popular_in_heading_and_expands_on_the_left() {
     }
     app.details.insert(
         MusicPage::Artist(artist.clone()).detail_key().unwrap(),
-        Arc::new(DetailPage::Artist(crate::vk::web_audio::ArtistPage {
+        Arc::new(DetailPage::Artist(crate::vk::api::ArtistPage {
             artist: artist.clone(),
             image_url: None,
             tracks: popular.clone(),
@@ -7098,7 +7084,7 @@ fn player_title_opens_the_exact_release_and_old_cached_titles_resolve_by_track_i
     }
 }
 
-fn detail_test_error(app: &mut MusicApp, owner: i64, key: String, error: WebAudioError) {
+fn detail_test_error(app: &mut MusicApp, owner: i64, key: String, error: ApiError) {
     let (sender, receiver) = mpsc::sync_channel(1);
     sender.send(Err(error)).ok().unwrap();
     app.detail_request = Some(DetailRequest {
@@ -7112,9 +7098,9 @@ fn detail_test_error(app: &mut MusicApp, owner: i64, key: String, error: WebAudi
 #[test]
 fn unavailable_artist_opens_name_search_and_back_skips_the_failed_page() {
     for (id, error) in [
-        ("canonical", WebAudioError::Format),
-        ("canonical", WebAudioError::Rejected),
-        ("artist-with-hyphens", WebAudioError::NoStream),
+        ("canonical", ApiError::Format),
+        ("canonical", ApiError::Rejected),
+        ("artist-with-hyphens", ApiError::NoStream),
     ] {
         let ctx = egui::Context::default();
         let mut app = search_test_app(&ctx);
@@ -7151,26 +7137,26 @@ fn artist_network_errors_and_playlist_or_stale_replies_never_redirect_to_search(
     };
     app.navigate_music(&ctx, MusicPage::Artist(artist.clone()));
     let key = app.page.detail_key().unwrap();
-    detail_test_error(&mut app, 42, key.clone(), WebAudioError::Network);
+    detail_test_error(&mut app, 42, key.clone(), ApiError::Network);
     app.poll_detail(&ctx);
     assert!(app.page == MusicPage::Artist(artist.clone()));
-    assert_eq!(app.detail_error, Some(WebAudioError::Network));
+    assert_eq!(app.detail_error, Some(ApiError::Network));
     app.detail_error = None;
-    detail_test_error(&mut app, 42, "artist:another".into(), WebAudioError::Format);
+    detail_test_error(&mut app, 42, "artist:another".into(), ApiError::Format);
     app.poll_detail(&ctx);
     assert!(app.page == MusicPage::Artist(artist));
     assert!(app.detail_error.is_none());
     let album = search_test_playlist(7).album;
     app.navigate_music(&ctx, MusicPage::Playlist(album.clone()));
     let key = app.page.detail_key().unwrap();
-    detail_test_error(&mut app, 42, key, WebAudioError::Format);
+    detail_test_error(&mut app, 42, key, ApiError::Format);
     app.poll_detail(&ctx);
     assert!(app.page == MusicPage::Playlist(album));
-    assert_eq!(app.detail_error, Some(WebAudioError::Format));
+    assert_eq!(app.detail_error, Some(ApiError::Format));
 }
 
 fn artist_test_page(artist: ArtistRef, releases_pending: bool) -> DetailPage {
-    DetailPage::Artist(crate::vk::web_audio::ArtistPage {
+    DetailPage::Artist(crate::vk::api::ArtistPage {
         artist,
         image_url: None,
         tracks: Vec::new(),
@@ -7201,7 +7187,7 @@ fn an_artist_page_left_before_its_discography_finished_loads_again() {
         );
         app.detail_request = None;
         // Stands for a request under way: only a new one clears it.
-        app.detail_error = Some(WebAudioError::Network);
+        app.detail_error = Some(ApiError::Network);
         app.ensure_detail(&ctx, false);
         assert_eq!(app.detail_error.is_none(), loads, "pending {pending}");
     }
@@ -7211,12 +7197,12 @@ fn an_artist_page_left_before_its_discography_finished_loads_again() {
         Arc::new(artist_test_page(artist.clone(), true)),
     );
     let detail = app.page.detail_key().unwrap();
-    detail_test_error(&mut app, 42, detail, WebAudioError::Network);
+    detail_test_error(&mut app, 42, detail, ApiError::Network);
     app.poll_detail(&ctx);
     assert!(matches!(
         app.details.get(&key).map(|page| page.as_ref()),
         Some(DetailPage::Artist(page))
-            if !page.releases_pending && page.releases_error == Some(WebAudioError::Network)
+            if !page.releases_pending && page.releases_error == Some(ApiError::Network)
     ));
 }
 
@@ -7287,9 +7273,9 @@ fn display_only_artist_names_open_the_exactly_named_artist_by_vk_id() {
 #[test]
 fn display_only_artist_names_without_an_exact_match_search_the_whole_name() {
     for (name, error) in [
-        ("Artist With Spaces", WebAudioError::NoStream),
-        ("  Artist - With Hyphens  ", WebAudioError::Format),
-        ("A, B & C", WebAudioError::Rejected),
+        ("Artist With Spaces", ApiError::NoStream),
+        ("  Artist - With Hyphens  ", ApiError::Format),
+        ("A, B & C", ApiError::Rejected),
     ] {
         let ctx = egui::Context::default();
         let mut app = search_test_app(&ctx);
@@ -7328,10 +7314,10 @@ fn missing_releases_and_tracks_without_albums_search_the_title_and_skip_failed_h
         ),
     ] {
         for error in [
-            WebAudioError::Format,
-            WebAudioError::Rejected,
-            WebAudioError::NoAlbum,
-            WebAudioError::NoStream,
+            ApiError::Format,
+            ApiError::Rejected,
+            ApiError::NoAlbum,
+            ApiError::NoStream,
         ] {
             let ctx = egui::Context::default();
             let mut app = search_test_app(&ctx);
@@ -7369,7 +7355,7 @@ fn missing_unnamed_release_uses_its_source_track_or_opens_empty_search() {
         }
         app.navigate_music(&ctx, MusicPage::Album(album));
         let key = app.page.detail_key().unwrap();
-        detail_test_error(&mut app, 42, key, WebAudioError::NoAlbum);
+        detail_test_error(&mut app, 42, key, ApiError::NoAlbum);
         app.poll_detail(&ctx);
         let expected = if has_source { "Single - Slowed" } else { "" };
         assert!(matches!(&app.page, MusicPage::Search(query) if query == expected));
@@ -7393,7 +7379,7 @@ fn valid_empty_release_and_playlist_pages_remain_open() {
         };
         app.navigate_music(&ctx, target.clone());
         let key = app.page.detail_key().unwrap();
-        let data = crate::vk::web_audio::AlbumPage {
+        let data = crate::vk::api::AlbumPage {
             kind: Default::default(),
             album,
             artists: Vec::new(),
@@ -7402,7 +7388,7 @@ fn valid_empty_release_and_playlist_pages_remain_open() {
             creator: None,
             tracks: Vec::new(),
             total_tracks: None,
-            stats: crate::vk::web_audio::AlbumStats::default(),
+            stats: crate::vk::api::AlbumStats::default(),
         };
         let (sender, receiver) = mpsc::sync_channel(1);
         sender
@@ -7438,14 +7424,14 @@ fn release_network_authentication_and_stale_errors_do_not_become_missing_page_se
         MusicPage::TrackAlbum((42, 9), "Track - Single".into()),
     ] {
         for error in [
-            WebAudioError::Network,
-            WebAudioError::Timeout,
-            WebAudioError::Http(404),
-            WebAudioError::Expired,
-            WebAudioError::NoSession,
-            WebAudioError::Unverified,
-            WebAudioError::TooLarge,
-            WebAudioError::Pagination,
+            ApiError::Network,
+            ApiError::Timeout,
+            ApiError::Http(404),
+            ApiError::Expired,
+            ApiError::NoSession,
+            ApiError::Unverified,
+            ApiError::TooLarge,
+            ApiError::Pagination,
         ] {
             let ctx = egui::Context::default();
             let mut app = search_test_app(&ctx);
@@ -7464,7 +7450,7 @@ fn release_network_authentication_and_stale_errors_do_not_become_missing_page_se
             app.navigate_music(&ctx, target.clone());
             let key = app.page.detail_key().unwrap();
             app.settings_open = settings;
-            detail_test_error(&mut app, owner, key, WebAudioError::Format);
+            detail_test_error(&mut app, owner, key, ApiError::Format);
             app.detail_request
                 .as_ref()
                 .unwrap()
@@ -7566,7 +7552,7 @@ fn detail_history_keeps_queue_and_cancels_a_different_pending_page_even_when_tar
     app.filter = "saved search".into();
     app.details.insert(
         MusicPage::Album(album.clone()).detail_key().unwrap(),
-        Arc::new(DetailPage::Album(crate::vk::web_audio::AlbumPage {
+        Arc::new(DetailPage::Album(crate::vk::api::AlbumPage {
             kind: Default::default(),
             album: album.clone(),
             artists: vec![artist.clone()],
@@ -7587,7 +7573,7 @@ fn detail_history_keeps_queue_and_cancels_a_different_pending_page_even_when_tar
         canceled: canceled.clone(),
         receiver,
     });
-    app.detail_error = Some(WebAudioError::Network);
+    app.detail_error = Some(ApiError::Network);
     app.navigate_music(&ctx, MusicPage::Album(album));
     assert!(canceled.load(Ordering::Acquire));
     assert!(app.detail_request.is_none());
@@ -7642,7 +7628,7 @@ fn reset_discards_detail_metadata_and_cancels_both_types_of_request() {
     assert!(detail_cancel.load(Ordering::Acquire));
     assert!(metadata_cancel.load(Ordering::Acquire));
     assert!(app.metadata_attempted.is_empty());
-    assert!(detail_sender.send(Err(WebAudioError::Network)).is_err());
+    assert!(detail_sender.send(Err(ApiError::Network)).is_err());
     assert!(metadata_sender.send(Ok(page(1, &[1]).items)).is_err());
     app.poll_detail(&ctx);
     app.poll_metadata(&ctx);
@@ -7865,11 +7851,11 @@ fn cancel_qr_discards_a_late_signed_in_session() {
     app.qr_pending = Some(receiver);
     app.qr_control = Some(qr_auth::Control::default());
     app.qr_open = true;
-    let tokens = crate::vk::vk_tokens::TokenSession {
+    let tokens = crate::vk::tokens::TokenSession {
         access_token: zeroize::Zeroizing::new("vk1.a.synthetic".into()),
         exchange_token: None,
     };
-    let music = WebAudioClient::new_token(tokens.clone()).unwrap();
+    let music = ApiClient::new_token(tokens.clone()).unwrap();
     app.cancel_qr();
     assert!(
         sender
@@ -8286,7 +8272,7 @@ fn the_shuffle_row_has_as_much_room_below_as_above_on_every_list() {
     };
     app.details.insert(
         MusicPage::Playlist(reference.clone()).detail_key().unwrap(),
-        Arc::new(DetailPage::Playlist(crate::vk::web_audio::AlbumPage {
+        Arc::new(DetailPage::Playlist(crate::vk::api::AlbumPage {
             kind: Default::default(),
             album: reference.clone(),
             artists: Vec::new(),
@@ -8369,7 +8355,7 @@ fn a_vk_mix_batch_vk_repeats_shows_no_error_and_asks_again_later() {
     app.mix_active = true;
     app.mix_has_more = true;
     for attempt in 0..2 {
-        app.mix_request = Some(mix_reply(42, false, None, Err(WebAudioError::Pagination)));
+        app.mix_request = Some(mix_reply(42, false, None, Err(ApiError::Pagination)));
         app.poll_mix(&ctx);
         assert!(
             app.mix_error.is_none(),

@@ -6,10 +6,10 @@ impl MusicApp {
         ctx: &egui::Context,
         query: String,
         offset: usize,
-        job: impl FnOnce(WebAudioClient, i64, &AtomicBool) -> Result<T, WebAudioError> + Send + 'static,
-    ) -> Result<SearchRequest<T>, WebAudioError> {
-        let session = self.session.as_ref().ok_or(WebAudioError::NoSession)?;
-        let client = session.music.clone().ok_or(WebAudioError::NoSession)?;
+        job: impl FnOnce(ApiClient, i64, &AtomicBool) -> Result<T, ApiError> + Send + 'static,
+    ) -> Result<SearchRequest<T>, ApiError> {
+        let session = self.session.as_ref().ok_or(ApiError::NoSession)?;
+        let client = session.music.clone().ok_or(ApiError::NoSession)?;
         let owner = session.profile.id;
         let generation = self.search.generation;
         let canceled = Arc::new(AtomicBool::new(false));
@@ -24,7 +24,7 @@ impl MusicApp {
                 let _ = sender.send(result);
                 ctx.request_repaint();
             })
-            .map_err(|_| WebAudioError::Network)?;
+            .map_err(|_| ApiError::Network)?;
         self.workers.push(worker);
         Ok(SearchRequest {
             owner,
@@ -270,16 +270,16 @@ impl MusicApp {
                 return;
             }
             // Suggestions go out first: with VK's three requests a second
-            // (`vk_pace`) they share the first second with the search's
+            // (`pace`) they share the first second with the search's
             // tracks and artists, ahead of its albums and playlists, and
             // they take the first free slot ahead of every other request
-            // (`vk_pace::urgent`), a previous search's included.
+            // (`pace::urgent`), a previous search's included.
             self.search.hints_for = query.clone();
             let worker_query = query.clone();
             match self.spawn_search(ctx, query.clone(), 0, move |client, owner, cancel| {
                 // Watched while typing: ahead of every other request to VK,
                 // the search's own included.
-                crate::vk::vk_pace::urgent(|| client.search_hints(owner, &worker_query, cancel))
+                crate::vk::pace::urgent(|| client.search_hints(owner, &worker_query, cancel))
             }) {
                 Ok(request) => self.search.hints_request = Some(request),
                 Err(error) => self.search.hints_error = Some(error),
@@ -311,12 +311,12 @@ impl MusicApp {
                     self.search.popular = queries;
                     self.search.popular_error = None;
                 }
-                Err(error @ WebAudioError::WrongAccount) => {
+                Err(error @ ApiError::WrongAccount) => {
                     self.reset();
                     self.auth_error = Some(UiError::Music(error));
                     return;
                 }
-                Err(WebAudioError::Canceled) => {}
+                Err(ApiError::Canceled) => {}
                 Err(error) => self.search.popular_error = Some(error),
             }
         }
@@ -333,12 +333,12 @@ impl MusicApp {
                     self.search.hints = queries;
                     self.search.hints_error = None;
                 }
-                Err(error @ WebAudioError::WrongAccount) => {
+                Err(error @ ApiError::WrongAccount) => {
                     self.reset();
                     self.auth_error = Some(UiError::Music(error));
                     return;
                 }
-                Err(WebAudioError::Canceled) => {}
+                Err(ApiError::Canceled) => {}
                 Err(error) => self.search.hints_error = Some(error),
             }
         }
@@ -368,7 +368,7 @@ impl MusicApp {
                     } else {
                         self.search.cache.remove(&request.query);
                         let mut page = self.search.results.take().unwrap_or_else(|| {
-                            Arc::new(crate::vk::web_audio::SearchResults {
+                            Arc::new(crate::vk::api::SearchResults {
                                 album_kinds: Default::default(),
                                 tracks: Vec::new(),
                                 artists: Vec::new(),
@@ -417,11 +417,11 @@ impl MusicApp {
                         self.search.fetched = Some((request.query.clone(), Instant::now()));
                     }
                 }
-                Err(error @ WebAudioError::WrongAccount) => {
+                Err(error @ ApiError::WrongAccount) => {
                     self.reset();
                     self.auth_error = Some(UiError::Music(error));
                 }
-                Err(WebAudioError::Canceled) => {}
+                Err(ApiError::Canceled) => {}
                 Err(error) => {
                     self.search.failed_offset = request.offset;
                     self.search.results_error = Some(error);
@@ -451,11 +451,11 @@ impl MusicApp {
                             .insert(request.query.clone(), results.clone());
                     }
                 }
-                Err(error @ WebAudioError::WrongAccount) => {
+                Err(error @ ApiError::WrongAccount) => {
                     self.reset();
                     self.auth_error = Some(UiError::Music(error));
                 }
-                Err(WebAudioError::Canceled) => {}
+                Err(ApiError::Canceled) => {}
                 Err(error) => {
                     crate::diagnostics::event("search", &format!("show_all failed {error:?}"));
                     self.search.more_failed = self.search.more_kind;
@@ -511,7 +511,7 @@ impl MusicApp {
     }
 
     /// The next page of the open artist, album or playlist tab.
-    fn start_search_more(&mut self, ctx: &egui::Context, kind: crate::vk::web_audio::SearchKind) {
+    fn start_search_more(&mut self, ctx: &egui::Context, kind: crate::vk::api::SearchKind) {
         if self.search.more_request.is_some() || !self.search_ready() {
             return;
         }
@@ -519,9 +519,9 @@ impl MusicApp {
             return;
         };
         let cursor = match results.more.cursor(kind) {
-            crate::vk::web_audio::SearchCursor::Start => None,
-            crate::vk::web_audio::SearchCursor::Next(cursor) => Some(cursor.clone()),
-            crate::vk::web_audio::SearchCursor::Done => return,
+            crate::vk::api::SearchCursor::Start => None,
+            crate::vk::api::SearchCursor::Next(cursor) => Some(cursor.clone()),
+            crate::vk::api::SearchCursor::Done => return,
         };
         let sections = results.more.sections.clone();
         let query = self.search.results_query.clone();
@@ -863,7 +863,7 @@ impl MusicApp {
             && self.search.results_request.is_none()
             && self.search.more_request.is_none()
             && self.search.more_failed.is_none()
-            && *results.more.cursor(kind) != crate::vk::web_audio::SearchCursor::Done
+            && *results.more.cursor(kind) != crate::vk::api::SearchCursor::Done
             && !self.search.swipe.active()
             && matches!(&self.page, MusicPage::Search(current) if current == &query)
             && scroll.state.offset.y + scroll.inner_rect.height() * 1.5 + 116.0
@@ -904,7 +904,7 @@ impl MusicApp {
     fn render_search_categories(
         &mut self,
         ui: &mut egui::Ui,
-        results: &crate::vk::web_audio::SearchResults,
+        results: &crate::vk::api::SearchResults,
     ) -> (Option<search_ui::Action>, Option<TrackAction>) {
         let available = ui.available_rect_before_wrap();
         let width = available.width().max(1.0);
@@ -966,7 +966,7 @@ impl MusicApp {
     fn render_search_category(
         &mut self,
         ui: &mut egui::Ui,
-        results: &crate::vk::web_audio::SearchResults,
+        results: &crate::vk::api::SearchResults,
         category: SearchCategory,
     ) -> (Option<search_ui::Action>, Option<TrackAction>) {
         let language = self.language;

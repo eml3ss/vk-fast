@@ -5,8 +5,8 @@
 use crate::{
     i18n::Language,
     model::{Profile, profile_avatar_from_object},
+    vk::http::Client,
     vk::qr_auth::{self, Error},
-    vk::vk_http::Client,
 };
 use serde_json::Value;
 #[cfg(not(test))]
@@ -125,7 +125,7 @@ fn call_raw(
     parameters: &[(&str, &str)],
 ) -> Result<Value, Error> {
     let client = client()?;
-    crate::vk::vk_pace::wait();
+    crate::vk::pace::wait();
     let mut form = Vec::with_capacity(parameters.len() + 3);
     if let Some(token) = access_token {
         form.push(("access_token", token));

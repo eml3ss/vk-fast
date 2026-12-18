@@ -120,7 +120,7 @@ impl MusicApp {
                 self.workers.push(worker);
                 self.link_track = Some(LinkTrackRequest { canceled, receiver });
             }
-            Err(_) => self.track_menu_error = Some(WebAudioError::Network),
+            Err(_) => self.track_menu_error = Some(ApiError::Network),
         }
     }
 
@@ -131,7 +131,7 @@ impl MusicApp {
         let result = match request.receiver.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => Err(WebAudioError::Network),
+            Err(mpsc::TryRecvError::Disconnected) => Err(ApiError::Network),
         };
         self.link_track = None;
         match result {
@@ -140,7 +140,7 @@ impl MusicApp {
                 self.leave_mix();
                 self.start_queue_from(ctx, vec![track], origin);
             }
-            Err(WebAudioError::Canceled) => {}
+            Err(ApiError::Canceled) => {}
             Err(error) => self.track_menu_error = Some(error),
         }
     }

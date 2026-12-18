@@ -5,7 +5,7 @@ mod mix_notice_tests;
 mod tests;
 
 use super::*;
-use crate::vk::web_audio::{PlaylistCoverChange, PlaylistEditDetails, PlaylistEditUpdate};
+use crate::vk::api::{PlaylistCoverChange, PlaylistEditDetails, PlaylistEditUpdate};
 use crate::{covers::playlist_cover, storage::playlist_pins, ui::playlist_edit_ui};
 
 type Key = (i64, i64);
@@ -29,10 +29,10 @@ pub(super) struct State {
 
 struct FollowRequest {
     owner: i64,
-    kind: crate::vk::web_audio::CollectionKind,
+    kind: crate::vk::api::CollectionKind,
     byline: String,
     canceled: Arc<AtomicBool>,
-    receiver: Receiver<Result<crate::vk::web_audio::PlaylistFollowChange, WebAudioError>>,
+    receiver: Receiver<Result<crate::vk::api::PlaylistFollowChange, ApiError>>,
 }
 impl Drop for FollowRequest {
     fn drop(&mut self) {
@@ -73,7 +73,7 @@ struct ManageRequest {
     target: Key,
     job: Job,
     canceled: Arc<AtomicBool>,
-    receiver: Receiver<Result<Managed, WebAudioError>>,
+    receiver: Receiver<Result<Managed, ApiError>>,
 }
 impl Drop for ManageRequest {
     fn drop(&mut self) {
@@ -87,7 +87,7 @@ struct PlayRequest {
     page: MusicPage,
     shuffle: bool,
     canceled: Arc<AtomicBool>,
-    receiver: Receiver<Result<Vec<Track>, WebAudioError>>,
+    receiver: Receiver<Result<Vec<Track>, ApiError>>,
 }
 impl Drop for PlayRequest {
     fn drop(&mut self) {
@@ -196,9 +196,9 @@ impl MusicApp {
 
     pub(super) fn toggle_playlist_follow(&mut self, ctx: &egui::Context, target: AlbumRef) {
         let kind = if matches!(self.page, MusicPage::Album(_) | MusicPage::TrackAlbum(_, _)) {
-            crate::vk::web_audio::CollectionKind::Album
+            crate::vk::api::CollectionKind::Album
         } else {
-            crate::vk::web_audio::CollectionKind::Playlist
+            crate::vk::api::CollectionKind::Playlist
         };
         let byline = self
             .page
@@ -227,7 +227,7 @@ impl MusicApp {
         &mut self,
         ctx: &egui::Context,
         target: AlbumRef,
-        kind: crate::vk::web_audio::CollectionKind,
+        kind: crate::vk::api::CollectionKind,
         byline: String,
     ) {
         let Some(view) = self.playlist_follow_view(&target).filter(|view| !view.busy) else {
@@ -261,7 +261,7 @@ impl MusicApp {
                     receiver,
                 });
             }
-            Err(_) => self.track_menu_error = Some(WebAudioError::Network),
+            Err(_) => self.track_menu_error = Some(ApiError::Network),
         }
     }
 
@@ -270,7 +270,7 @@ impl MusicApp {
             match request.receiver.try_recv() {
                 Ok(result) => Some(result),
                 Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => Some(Err(WebAudioError::Network)),
+                Err(TryRecvError::Disconnected) => Some(Err(ApiError::Network)),
             }
         });
         if let Some(result) = result {
@@ -310,7 +310,7 @@ impl MusicApp {
                         }
                         self.playlist_controls.refresh_followed = true;
                     }
-                    Err(WebAudioError::Canceled) => {}
+                    Err(ApiError::Canceled) => {}
                     Err(error) => self.track_menu_error = Some(error),
                 }
                 ctx.request_repaint();
@@ -372,7 +372,7 @@ impl MusicApp {
     fn sidebar_collection_page(&self, reference: AlbumRef) -> MusicPage {
         if self.playlist_items.iter().any(|item| {
             key(&item.reference) == key(&reference)
-                && item.kind == crate::vk::web_audio::CollectionKind::Album
+                && item.kind == crate::vk::api::CollectionKind::Album
         }) {
             MusicPage::Album(reference)
         } else {
@@ -825,7 +825,7 @@ impl MusicApp {
                     receiver,
                 });
             }
-            Err(_) => self.track_menu_error = Some(WebAudioError::Network),
+            Err(_) => self.track_menu_error = Some(ApiError::Network),
         }
     }
 
@@ -897,11 +897,10 @@ impl MusicApp {
         }
         if job == Job::Save
             && (form.name.trim().is_empty()
-                || form.name.trim().chars().count()
-                    > crate::vk::web_audio::PLAYLIST_TITLE_MAX_CHARS
+                || form.name.trim().chars().count() > crate::vk::api::PLAYLIST_TITLE_MAX_CHARS
                 || form.name.chars().any(char::is_control)
                 || form.description.chars().count()
-                    > crate::vk::web_audio::PLAYLIST_DESCRIPTION_MAX_CHARS)
+                    > crate::vk::api::PLAYLIST_DESCRIPTION_MAX_CHARS)
         {
             return;
         }
@@ -912,7 +911,7 @@ impl MusicApp {
                 .map(|client| (session.profile.id, client))
         }) else {
             form.loading = false;
-            form.error = Some(WebAudioError::NoSession.localized(self.language));
+            form.error = Some(ApiError::NoSession.localized(self.language));
             return;
         };
         let reference = form.reference.clone();
@@ -972,7 +971,7 @@ impl MusicApp {
             Err(_) => {
                 let form = self.playlist_controls.form.as_mut().unwrap();
                 form.loading = false;
-                form.error = Some(WebAudioError::Network.localized(self.language));
+                form.error = Some(ApiError::Network.localized(self.language));
             }
         }
     }
@@ -1124,7 +1123,7 @@ impl MusicApp {
         let result = match request.receiver.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err(WebAudioError::Network),
+            Err(TryRecvError::Disconnected) => Err(ApiError::Network),
         };
         let request = self.playlist_controls.autoplay.take().unwrap();
         if request.canceled.load(Ordering::Acquire)
@@ -1139,7 +1138,7 @@ impl MusicApp {
             Ok(tracks) => {
                 self.start_sidebar_playlist(ctx, request.page.clone(), tracks, request.shuffle)
             }
-            Err(WebAudioError::Canceled) => {}
+            Err(ApiError::Canceled) => {}
             Err(error) => self.track_menu_error = Some(error),
         }
     }
@@ -1151,7 +1150,7 @@ impl MusicApp {
         let result = match request.receiver.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err(WebAudioError::Network),
+            Err(TryRecvError::Disconnected) => Err(ApiError::Network),
         };
         let request = self.playlist_controls.request.take().unwrap();
         if request.canceled.load(Ordering::Acquire)
@@ -1265,15 +1264,15 @@ impl MusicApp {
                     "Playlist removed from your library",
                 ));
             }
-            Err(WebAudioError::WrongAccount) => {
+            Err(ApiError::WrongAccount) => {
                 self.reset();
-                self.auth_error = Some(UiError::Music(WebAudioError::WrongAccount));
+                self.auth_error = Some(UiError::Music(ApiError::WrongAccount));
             }
-            Err(WebAudioError::Canceled) => {}
+            Err(ApiError::Canceled) => {}
             Err(error) => {
                 if let Some(form) = &mut self.playlist_controls.form {
                     form.loading = false;
-                    form.error = Some(if error == WebAudioError::Rejected {
+                    form.error = Some(if error == ApiError::Rejected {
                         self.language
                             .text(
                                 "VK не разрешил выполнить это действие.",

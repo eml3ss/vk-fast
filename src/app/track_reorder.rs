@@ -11,7 +11,7 @@ pub(super) struct Request {
     /// Where the row was, to put it back if VK refuses.
     undo: Neighbour<(i64, i64)>,
     canceled: Arc<AtomicBool>,
-    receiver: Receiver<Result<(), WebAudioError>>,
+    receiver: Receiver<Result<(), ApiError>>,
 }
 
 impl Drop for Request {
@@ -133,8 +133,8 @@ impl MusicApp {
         let repaint = self.repaint_target.with_context(ctx);
         let worker_playlist = playlist.clone();
         let vk_neighbour = match neighbour {
-            Neighbour::After(other) => crate::vk::web_audio::Neighbour::After(other),
-            Neighbour::Before(other) => crate::vk::web_audio::Neighbour::Before(other),
+            Neighbour::After(other) => crate::vk::api::Neighbour::After(other),
+            Neighbour::Before(other) => crate::vk::api::Neighbour::Before(other),
         };
         self.workers.retain(|worker| !worker.is_finished());
         match thread::Builder::new()
@@ -169,7 +169,7 @@ impl MusicApp {
             }
             Err(_) => {
                 self.move_row(playlist.as_ref(), key, undo);
-                self.track_menu_error = Some(WebAudioError::Network);
+                self.track_menu_error = Some(ApiError::Network);
             }
         }
     }
@@ -181,7 +181,7 @@ impl MusicApp {
         let result = match request.receiver.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err(WebAudioError::Network),
+            Err(TryRecvError::Disconnected) => Err(ApiError::Network),
         };
         let request = self.reorder_request.take().unwrap();
         if self.session.as_ref().map(|session| session.profile.id) != Some(request.owner) {
@@ -189,7 +189,7 @@ impl MusicApp {
         }
         match result {
             Ok(()) => {}
-            Err(WebAudioError::Canceled) => {}
+            Err(ApiError::Canceled) => {}
             Err(error) => {
                 self.move_row(request.playlist.as_ref(), request.key, request.undo);
                 if request.playlist.is_none() {
@@ -239,7 +239,7 @@ mod tests {
         app: &mut MusicApp,
         key: (i64, i64),
         undo: Neighbour<(i64, i64)>,
-        result: Result<(), WebAudioError>,
+        result: Result<(), ApiError>,
     ) {
         let (sender, receiver) = mpsc::sync_channel(1);
         sender.send(result).ok().unwrap();
@@ -272,10 +272,10 @@ mod tests {
             .unwrap();
         assert_eq!(library_ids(&app), [2, 3, 1, 4]);
         assert_eq!(undo, Neighbour::Before((42, 2)));
-        reply(&mut app, (42, 1), undo, Err(WebAudioError::Rejected));
+        reply(&mut app, (42, 1), undo, Err(ApiError::Rejected));
         app.poll_reorder(&ctx);
         assert_eq!(library_ids(&app), [1, 2, 3, 4]);
-        assert_eq!(app.track_menu_error, Some(WebAudioError::Rejected));
+        assert_eq!(app.track_menu_error, Some(ApiError::Rejected));
         app.move_row(None, (42, 4), Neighbour::Before((42, 1)));
         reply(&mut app, (42, 4), Neighbour::After((42, 3)), Ok(()));
         app.poll_reorder(&ctx);
@@ -317,7 +317,7 @@ mod drag_tests {
     fn a_row_carried_out_of_my_music_joins_the_queue_or_an_own_playlist() {
         let ctx = egui::Context::default();
         let mut app = account_ui_app(&ctx, Language::English);
-        let client = WebAudioClient::synthetic();
+        let client = ApiClient::synthetic();
         app.session = Some(Session {
             profile: Profile {
                 id: 42,
@@ -356,7 +356,7 @@ mod drag_tests {
                 access_key: None,
                 cover_url: None,
             },
-            kind: crate::vk::web_audio::CollectionKind::Playlist,
+            kind: crate::vk::api::CollectionKind::Playlist,
             subtitle: String::new(),
             can_edit: true,
             pinned: false,
@@ -539,7 +539,7 @@ mod drag_tests {
         let from = in_list(&output, "Carried 1");
         let (_, settled) = carry(&mut app, &mut frame, from, &[list.center()]);
         output = settled;
-        assert_eq!(app.track_menu_error, Some(WebAudioError::Rejected));
+        assert_eq!(app.track_menu_error, Some(ApiError::Rejected));
 
         // A filtered list cannot be reordered, but its rows still carry.
         app.filter = "Carried".into();
@@ -567,7 +567,7 @@ mod drag_tests {
     fn the_wheel_scrolls_the_list_while_a_row_is_dragged() {
         let ctx = egui::Context::default();
         let mut app = account_ui_app(&ctx, Language::English);
-        let client = WebAudioClient::synthetic();
+        let client = ApiClient::synthetic();
         app.session = Some(Session {
             profile: Profile {
                 id: 42,
@@ -794,7 +794,7 @@ mod drag_tests {
     fn my_music_rows_lift_and_slide_and_escape_cancels_without_vk() {
         let ctx = egui::Context::default();
         let mut app = account_ui_app(&ctx, Language::English);
-        let client = WebAudioClient::synthetic();
+        let client = ApiClient::synthetic();
         app.session = Some(Session {
             profile: Profile {
                 id: 42,

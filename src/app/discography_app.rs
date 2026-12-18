@@ -9,8 +9,8 @@ mod tests;
 
 use super::*;
 use crate::ui::discography_ui::{self, Filter};
+use crate::vk::api::AlbumPage;
 use crate::vk::artist_releases::Release;
-use crate::vk::web_audio::AlbumPage;
 
 type Key = (i64, i64);
 
@@ -55,7 +55,7 @@ struct Request {
     owner: i64,
     artist: String,
     canceled: Arc<AtomicBool>,
-    receiver: Receiver<(Key, Result<AlbumPage, WebAudioError>)>,
+    receiver: Receiver<(Key, Result<AlbumPage, ApiError>)>,
 }
 
 impl Drop for Request {
@@ -464,7 +464,7 @@ impl MusicApp {
                 self.toggle_collection_follow(
                     ctx,
                     album,
-                    crate::vk::web_audio::CollectionKind::Album,
+                    crate::vk::api::CollectionKind::Album,
                     byline,
                 );
             }
@@ -607,7 +607,7 @@ impl MusicApp {
                     receiver,
                 });
             }
-            Err(_) => self.detail_error = Some(WebAudioError::Network),
+            Err(_) => self.detail_error = Some(ApiError::Network),
         }
     }
 
@@ -640,12 +640,12 @@ impl MusicApp {
             }
             match result {
                 Ok(page) => self.release_page_arrived(key, page),
-                Err(error @ WebAudioError::WrongAccount) => {
+                Err(error @ ApiError::WrongAccount) => {
                     self.reset();
                     self.auth_error = Some(UiError::Music(error));
                     return;
                 }
-                Err(WebAudioError::Canceled) => {}
+                Err(ApiError::Canceled) => {}
                 Err(_) => {
                     self.discography.failed.insert(key);
                 }
@@ -714,7 +714,7 @@ impl MusicApp {
                 MusicPage::Album(album.clone())
                     .detail_key()
                     .unwrap_or_default(),
-                Arc::new(DetailPage::Album(crate::vk::web_audio::AlbumPage {
+                Arc::new(DetailPage::Album(crate::vk::api::AlbumPage {
                     kind: Default::default(),
                     album: album.clone(),
                     artists: vec![artist.clone()],
@@ -737,7 +737,7 @@ impl MusicApp {
             MusicPage::Artist(artist.clone())
                 .detail_key()
                 .unwrap_or_default(),
-            Arc::new(DetailPage::Artist(crate::vk::web_audio::ArtistPage {
+            Arc::new(DetailPage::Artist(crate::vk::api::ArtistPage {
                 artist: artist.clone(),
                 image_url: None,
                 tracks: Vec::new(),

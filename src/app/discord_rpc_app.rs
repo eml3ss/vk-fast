@@ -66,15 +66,15 @@ impl LinkTarget {
 }
 
 struct Verification {
-    track: Option<Result<bool, WebAudioError>>,
-    album: Option<Result<bool, WebAudioError>>,
+    track: Option<Result<bool, ApiError>>,
+    album: Option<Result<bool, ApiError>>,
 }
 
 impl Verification {
     fn unknown(target: LinkTarget) -> Self {
         Self {
-            track: target.track.map(|_| Err(WebAudioError::Network)),
-            album: target.album.map(|_| Err(WebAudioError::Network)),
+            track: target.track.map(|_| Err(ApiError::Network)),
+            album: target.album.map(|_| Err(ApiError::Network)),
         }
     }
 }
@@ -189,7 +189,7 @@ impl LinkChecks {
 
 #[cfg(not(test))]
 fn start_verification(
-    client: WebAudioClient,
+    client: ApiClient,
     target: LinkTarget,
     cancel: Arc<AtomicBool>,
     sender: SyncSender<Verification>,
@@ -405,8 +405,8 @@ mod tests {
         let (_, retry) = fake_job(&mut checks, target, now + Duration::from_secs(302));
         retry
             .send(Verification {
-                track: Some(Err(WebAudioError::Network)),
-                album: Some(Err(WebAudioError::Timeout)),
+                track: Some(Err(ApiError::Network)),
+                album: Some(Err(ApiError::Timeout)),
             })
             .unwrap();
         poll_only(&mut checks, target, now + Duration::from_secs(303));
@@ -462,7 +462,7 @@ mod tests {
         current
             .send(Verification {
                 track: Some(Ok(false)),
-                album: Some(Err(WebAudioError::Format)),
+                album: Some(Err(ApiError::Format)),
             })
             .unwrap();
         poll_only(&mut checks, second, now);
@@ -511,7 +511,7 @@ mod tests {
             cover_url: None,
         });
         let account = app.session.as_ref().unwrap().profile.id;
-        app.session.as_mut().unwrap().music = Some(WebAudioClient::synthetic());
+        app.session.as_mut().unwrap().music = Some(ApiClient::synthetic());
         let now = Instant::now();
         let target = LinkTarget::new(account, &track);
         let (_, sender) = fake_job(&mut app.discord_rpc.links, target, now);

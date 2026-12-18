@@ -408,9 +408,9 @@ impl MusicApp {
                             // VK may want the sign-in renewed first: the
                             // viewer page renews it as a browser would, and
                             // a session confirmed alive gets one more try.
-                            Err(WebAudioError::Expired) => {
-                                match music.confirm_expired(owner, WebAudioError::Expired) {
-                                    WebAudioError::Temporary => {
+                            Err(ApiError::Expired) => {
+                                match music.confirm_expired(owner, ApiError::Expired) {
+                                    ApiError::Temporary => {
                                         crate::diagnostics::event(
                                             "playback",
                                             "resolve: session_confirmed; retry",
@@ -1182,18 +1182,16 @@ impl MusicApp {
                         self.crossfade_until = None;
                         self.playing = Some(resolved.track);
                     }
-                    Err(UiError::NoStream | UiError::Music(WebAudioError::NoStream)) => {
+                    Err(UiError::NoStream | UiError::Music(ApiError::NoStream)) => {
                         self.pause_after_resolve = false;
                         crate::diagnostics::event(
                             "playback",
                             "resolve_failed: no_stream; availability_unchanged",
                         );
-                        self.playback_error = Some(UiError::Music(WebAudioError::NoStream));
+                        self.playback_error = Some(UiError::Music(ApiError::NoStream));
                     }
                     Err(UiError::Music(
-                        error @ (WebAudioError::Expired
-                        | WebAudioError::NoSession
-                        | WebAudioError::WrongAccount),
+                        error @ (ApiError::Expired | ApiError::NoSession | ApiError::WrongAccount),
                     )) => {
                         self.pause_after_resolve = false;
                         self.disconnect_session("playback", error);

@@ -47,7 +47,7 @@ fn album(id: i64, title: &str) -> AlbumRef {
 
 /// Twenty-five tracks ("Result one", "Result two", "Result three", then
 /// "Result 4" and on), six artists and three albums and playlists.
-fn results() -> Arc<crate::vk::web_audio::SearchResults> {
+fn results() -> Arc<crate::vk::api::SearchResults> {
     let ids: Vec<i64> = (11..36).collect();
     let mut tracks = page(ids.len(), &ids).items;
     for (index, track) in tracks.iter_mut().enumerate() {
@@ -57,7 +57,7 @@ fn results() -> Arc<crate::vk::web_audio::SearchResults> {
         };
     }
     let artist_names = ["First", "Second", "Third", "Fourth", "Fifth", "Sixth"];
-    Arc::new(crate::vk::web_audio::SearchResults {
+    Arc::new(crate::vk::api::SearchResults {
         album_kinds: Default::default(),
         tracks,
         artists: artist_names
@@ -73,13 +73,13 @@ fn results() -> Arc<crate::vk::web_audio::SearchResults> {
             .map(|index| album(100 + index, &format!("Album {}", ORDINALS[index as usize])))
             .collect(),
         playlists: (0..3)
-            .map(|index| crate::vk::web_audio::UserPlaylist {
+            .map(|index| crate::vk::api::UserPlaylist {
                 release: Default::default(),
                 album: album(
                     200 + index,
                     &format!("Playlist {}", ORDINALS[index as usize]),
                 ),
-                kind: crate::vk::web_audio::CollectionKind::Playlist,
+                kind: crate::vk::api::CollectionKind::Playlist,
                 byline: String::new(),
                 original: None,
                 subtitle: String::new(),
@@ -432,8 +432,8 @@ fn pending(
     app: &MusicApp,
     query: &str,
 ) -> (
-    SearchRequest<crate::vk::web_audio::SearchResults>,
-    mpsc::SyncSender<Result<crate::vk::web_audio::SearchResults, WebAudioError>>,
+    SearchRequest<crate::vk::api::SearchResults>,
+    mpsc::SyncSender<Result<crate::vk::api::SearchResults, ApiError>>,
 ) {
     let (sender, receiver) = mpsc::sync_channel(1);
     let request = SearchRequest {
@@ -522,7 +522,7 @@ fn enter_shows_a_fresh_first_page_without_asking_vk_again() {
     let mut app = library_app(&ctx);
     app.demo = false;
     // Unverified, so nothing reaches VK.
-    app.session.as_mut().unwrap().music = Some(WebAudioClient::synthetic());
+    app.session.as_mut().unwrap().music = Some(ApiClient::synthetic());
     app.library.offset = 100;
     assert!(app.search_ready());
     let found = results();

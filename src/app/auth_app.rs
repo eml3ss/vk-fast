@@ -380,7 +380,7 @@ impl MusicApp {
                 }
             })? {
                 Some((profile, tokens)) => {
-                    let music = WebAudioClient::new_token(tokens).map_err(UiError::Music)?;
+                    let music = ApiClient::new_token(tokens).map_err(UiError::Music)?;
                     let cached = library_cache::load(profile.id)
                         .ok()
                         .flatten()
@@ -414,7 +414,7 @@ impl MusicApp {
         let Some(tokens) = session
             .music
             .as_ref()
-            .and_then(WebAudioClient::take_token_update)
+            .and_then(ApiClient::take_token_update)
         else {
             return;
         };
@@ -438,12 +438,12 @@ impl MusicApp {
         }
     }
 
-    pub(super) fn disconnect_session(&mut self, stage: &str, error: WebAudioError) {
+    pub(super) fn disconnect_session(&mut self, stage: &str, error: ApiError) {
         crate::diagnostics::event(
             "session",
             &format!("account_disconnected stage={stage} reason={error:?}"),
         );
-        let clear_saved = matches!(error, WebAudioError::Expired | WebAudioError::WrongAccount);
+        let clear_saved = matches!(error, ApiError::Expired | ApiError::WrongAccount);
         self.reset();
         self.auth_error = Some(UiError::Music(error));
         if clear_saved && !cfg!(test) {
@@ -631,7 +631,7 @@ impl MusicApp {
                     if refresh {
                         let profile = music.refresh_profile(owner_id)?;
                         if profile.id != owner_id {
-                            return Err(WebAudioError::WrongAccount);
+                            return Err(ApiError::WrongAccount);
                         }
                         let cache_warning = !write_profile_metadata(&profile);
                         refreshed = Some(RefreshedProfile {
@@ -700,7 +700,7 @@ impl MusicApp {
                         .as_ref()
                         .is_some_and(|session| session.profile.id != refreshed.profile.id)
                 {
-                    self.audio_error = Some(UiError::Music(WebAudioError::WrongAccount));
+                    self.audio_error = Some(UiError::Music(ApiError::WrongAccount));
                     return;
                 }
                 if refresh && !self.avatar_refresh_ready {
@@ -767,9 +767,8 @@ impl MusicApp {
                 // A later library refresh must not consume a stale stored URL.
                 self.avatar_refresh_ready = true;
                 if let UiError::Music(
-                    music_error @ (WebAudioError::Expired
-                    | WebAudioError::NoSession
-                    | WebAudioError::WrongAccount),
+                    music_error
+                    @ (ApiError::Expired | ApiError::NoSession | ApiError::WrongAccount),
                 ) = error
                 {
                     self.disconnect_session("library", music_error);

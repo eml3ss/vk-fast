@@ -42,7 +42,7 @@ pub enum Event {
 }
 pub struct VkSession {
     pub owner: i64,
-    pub client: crate::vk::web_audio::WebAudioClient,
+    pub client: crate::vk::api::ApiClient,
 }
 
 struct Fetch {

@@ -31,7 +31,7 @@ pub struct AlbumView<'a> {
     pub language: Language,
     pub title: &'a str,
     pub artists: &'a [ArtistRef],
-    pub creator: Option<&'a crate::vk::web_audio::PlaylistCreator>,
+    pub creator: Option<&'a crate::vk::api::PlaylistCreator>,
     pub image_url: Option<&'a str>,
     pub subtitle: &'a str,
     pub track_count: usize,
@@ -65,7 +65,7 @@ pub enum Action {
     /// Start a release from its card without opening it.
     PlayAlbum(AlbumRef),
     OpenArtist(ArtistRef),
-    OpenCreator(crate::vk::web_audio::PlaylistCreator),
+    OpenCreator(crate::vk::api::PlaylistCreator),
     EditPlaylist,
     ToggleLibraryLike,
     CopyLink,
@@ -432,7 +432,7 @@ pub fn playlist_description(ui: &mut egui::Ui, description: &str) {
 fn playlist_creator(
     ui: &mut egui::Ui,
     language: Language,
-    creator: &crate::vk::web_audio::PlaylistCreator,
+    creator: &crate::vk::api::PlaylistCreator,
 ) -> Option<Action> {
     if creator.owner_id == 0 || creator.name.trim().is_empty() {
         return None;
@@ -737,7 +737,7 @@ pub struct ReleasesView<'a> {
     /// The full discography is still loading behind the latest releases.
     pub pending: bool,
     pub playback: Playback,
-    pub related: &'a [crate::vk::web_audio::RelatedArtist],
+    pub related: &'a [crate::vk::api::RelatedArtist],
     /// Others' releases the artist appears on; their tab shows only when
     /// VK gave some.
     pub featuring: &'a [Release],
@@ -1071,7 +1071,7 @@ fn related_artists(
     covers: &mut CoverCache,
     language: Language,
     artist_id: &str,
-    related: &[crate::vk::web_audio::RelatedArtist],
+    related: &[crate::vk::api::RelatedArtist],
     top_gap: f32,
 ) -> Option<Action> {
     if related.is_empty() {
@@ -1120,7 +1120,7 @@ fn related_artists(
 fn related_card(
     ui: &mut egui::Ui,
     covers: &mut CoverCache,
-    item: &crate::vk::web_audio::RelatedArtist,
+    item: &crate::vk::api::RelatedArtist,
     width: f32,
 ) -> bool {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 64.0), Sense::click());
@@ -2063,7 +2063,7 @@ mod tests {
                 let context = egui::Context::default();
                 theme::install(&context);
                 let mut covers = CoverCache::new();
-                let creator = crate::vk::web_audio::PlaylistCreator {
+                let creator = crate::vk::api::PlaylistCreator {
                     owner_id: owner,
                     name: "Cynthoni".into(),
                 };
@@ -2142,7 +2142,7 @@ mod tests {
                     let (_, action) = render(tick + 1, pointer(target, false));
                     assert_eq!(
                         action,
-                        Some(Action::OpenCreator(crate::vk::web_audio::PlaylistCreator {
+                        Some(Action::OpenCreator(crate::vk::api::PlaylistCreator {
                             owner_id: owner,
                             name: "Cynthoni".into()
                         }))
@@ -3133,7 +3133,7 @@ mod tests {
             artists: None,
         };
         let discography: Vec<_> = (1..=12).map(release).collect();
-        let related = [crate::vk::web_audio::RelatedArtist {
+        let related = [crate::vk::api::RelatedArtist {
             artist: ArtistRef {
                 id: "related_one".into(),
                 name: "Related One".into(),
@@ -3267,7 +3267,7 @@ mod tests {
             year: Some(2026),
             artists: None,
         };
-        let related = [crate::vk::web_audio::RelatedArtist {
+        let related = [crate::vk::api::RelatedArtist {
             artist: ArtistRef {
                 id: "related_one".into(),
                 name: "Related One".into(),

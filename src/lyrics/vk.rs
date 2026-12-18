@@ -1,19 +1,18 @@
 //! VK lyrics returned for the exact audio id, using the connected music session.
 use super::{Error, Line, Lyrics, MAX_LINES, parse_plain, validate_lines};
-use crate::vk::web_audio::WebAudioError;
+use crate::vk::api::ApiError;
 use serde_json::{Value, json};
 
-pub(super) fn error(error: WebAudioError) -> Error {
+pub(super) fn error(error: ApiError) -> Error {
     match error {
-        WebAudioError::Canceled => Error::Canceled,
-        WebAudioError::NoSession
-        | WebAudioError::Expired
-        | WebAudioError::WrongAccount
-        | WebAudioError::Unverified => Error::NoSession,
-        WebAudioError::Network | WebAudioError::Timeout => Error::Network,
-        WebAudioError::Http(429) => Error::RateLimited(300),
-        WebAudioError::Http(403) | WebAudioError::Rejected => Error::Restricted,
-        WebAudioError::Http(404) | WebAudioError::NoStream => Error::NotFound,
+        ApiError::Canceled => Error::Canceled,
+        ApiError::NoSession | ApiError::Expired | ApiError::WrongAccount | ApiError::Unverified => {
+            Error::NoSession
+        }
+        ApiError::Network | ApiError::Timeout => Error::Network,
+        ApiError::Http(429) => Error::RateLimited(300),
+        ApiError::Http(403) | ApiError::Rejected => Error::Restricted,
+        ApiError::Http(404) | ApiError::NoStream => Error::NotFound,
         _ => Error::Format,
     }
 }

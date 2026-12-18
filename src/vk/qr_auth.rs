@@ -3,8 +3,8 @@
 //! `auth.getAuthCode` -> `auth.checkAuthCode` with `web_auth=0`) plus an
 //! optional offline `exchange_token` (`auth.getExchangeToken`).
 
-use crate::vk::vk_http::{Client, Redirects, Response};
-use crate::{i18n::Language, model::Profile, vk::vk_tokens};
+use crate::vk::http::{Client, Redirects, Response};
+use crate::{i18n::Language, model::Profile, vk::tokens};
 use reqwest::Url;
 use serde_json::Value;
 use std::{
@@ -73,7 +73,7 @@ pub enum Event {
 /// No `Debug`: carries live tokens.
 pub struct SignedInTokens {
     pub profile: Profile,
-    pub tokens: vk_tokens::TokenSession,
+    pub tokens: tokens::TokenSession,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -242,7 +242,7 @@ fn valid_qr_url(value: &str) -> bool {
         })
 }
 
-pub(crate) fn network(error: crate::vk::vk_http::Error) -> Error {
+pub(crate) fn network(error: crate::vk::http::Error) -> Error {
     if error.is_timeout() {
         Error::Timeout
     } else {
@@ -340,7 +340,7 @@ fn parse_token_approval(response: &Value) -> Result<(i64, Zeroizing<String>), Er
     let access_token = response
         .get("access_token")
         .and_then(Value::as_str)
-        .filter(|value| vk_tokens::valid_token(value))
+        .filter(|value| tokens::valid_token(value))
         .map(|value| Zeroizing::new(value.to_owned()))
         .ok_or(Error::Finish)?;
     Ok((user_id, access_token))
@@ -363,10 +363,10 @@ pub fn start_token(control: Control, events: SyncSender<Event>) -> Result<Signed
             .post(format!("{API}{method}"))
             .query(&[
                 ("v", version),
-                ("lang", vk_tokens::api_lang()),
-                ("client_id", vk_tokens::OAUTH_CLIENT_ID),
+                ("lang", tokens::api_lang()),
+                ("client_id", tokens::OAUTH_CLIENT_ID),
             ])
-            .header(reqwest::header::USER_AGENT, vk_tokens::mobile_user_agent())
+            .header(reqwest::header::USER_AGENT, tokens::mobile_user_agent())
             .form(params)
             .send_logged("qr-tokens", &format!("api {method}"))
             .map_err(network)?;
@@ -376,8 +376,8 @@ pub fn start_token(control: Control, events: SyncSender<Event>) -> Result<Signed
         "auth.getAnonymToken",
         "5.199",
         &[
-            ("client_id", vk_tokens::OAUTH_CLIENT_ID),
-            ("client_secret", vk_tokens::OAUTH_CLIENT_SECRET),
+            ("client_id", tokens::OAUTH_CLIENT_ID),
+            ("client_secret", tokens::OAUTH_CLIENT_SECRET),
         ],
     )?;
     let anonymous = Zeroizing::new(string(&anonymous, "/token")?.to_owned());
@@ -447,9 +447,9 @@ pub fn start_token(control: Control, events: SyncSender<Event>) -> Result<Signed
                 let _ = events.try_send(Event::Status(Stage::Finishing));
                 let (user_id, access_token) = parse_token_approval(&response)?;
                 control.check()?;
-                let profile = vk_tokens::fetch_profile(&access_token, user_id)?;
+                let profile = tokens::fetch_profile(&access_token, user_id)?;
                 control.check()?;
-                let exchange_token = vk_tokens::fetch_exchange_token(&access_token, user_id)
+                let exchange_token = tokens::fetch_exchange_token(&access_token, user_id)
                     .ok()
                     .flatten();
                 crate::diagnostics::event(
@@ -458,7 +458,7 @@ pub fn start_token(control: Control, events: SyncSender<Event>) -> Result<Signed
                 );
                 return Ok(SignedInTokens {
                     profile,
-                    tokens: vk_tokens::TokenSession {
+                    tokens: tokens::TokenSession {
                         access_token,
                         exchange_token,
                     },

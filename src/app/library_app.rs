@@ -1,12 +1,12 @@
 //! Library subscriptions and their worker lifecycle, separate from track lists.
 use super::*;
-use crate::vk::web_audio::FollowedArtist;
+use crate::vk::api::FollowedArtist;
 
 #[derive(Default)]
 pub(super) struct State {
     pub(super) sidebar: playlist_ui::SearchState,
     pub(super) artists: Vec<FollowedArtist>,
-    pub(super) error: Option<WebAudioError>,
+    pub(super) error: Option<ApiError>,
     requested: bool,
     pending: Option<Request>,
     follow: Option<FollowRequest>,
@@ -15,7 +15,7 @@ pub(super) struct State {
 struct Request {
     owner: i64,
     canceled: Arc<AtomicBool>,
-    receiver: Receiver<Result<Vec<FollowedArtist>, WebAudioError>>,
+    receiver: Receiver<Result<Vec<FollowedArtist>, ApiError>>,
 }
 impl Drop for Request {
     fn drop(&mut self) {
@@ -27,7 +27,7 @@ struct FollowRequest {
     item: FollowedArtist,
     follow: bool,
     canceled: Arc<AtomicBool>,
-    receiver: Receiver<Result<(), WebAudioError>>,
+    receiver: Receiver<Result<(), ApiError>>,
 }
 impl Drop for FollowRequest {
     fn drop(&mut self) {
@@ -83,7 +83,7 @@ impl MusicApp {
                     receiver,
                 });
             }
-            Err(_) => self.library_browser.error = Some(WebAudioError::Network),
+            Err(_) => self.library_browser.error = Some(ApiError::Network),
         }
     }
 
@@ -136,7 +136,7 @@ impl MusicApp {
                     receiver,
                 });
             }
-            Err(_) => self.track_menu_error = Some(WebAudioError::Network),
+            Err(_) => self.track_menu_error = Some(ApiError::Network),
         }
     }
 
@@ -145,7 +145,7 @@ impl MusicApp {
             match request.receiver.try_recv() {
                 Ok(result) => Some(result),
                 Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => Some(Err(WebAudioError::Network)),
+                Err(TryRecvError::Disconnected) => Some(Err(ApiError::Network)),
             }
         });
         if let Some(result) = result {
@@ -178,7 +178,7 @@ impl MusicApp {
                         self.library_browser.error = None;
                         self.save_library_cache();
                     }
-                    Err(WebAudioError::Canceled) => {}
+                    Err(ApiError::Canceled) => {}
                     Err(error) => self.library_browser.error = Some(error),
                 }
                 ctx.request_repaint();
@@ -188,7 +188,7 @@ impl MusicApp {
             match request.receiver.try_recv() {
                 Ok(result) => Some(result),
                 Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => Some(Err(WebAudioError::Network)),
+                Err(TryRecvError::Disconnected) => Some(Err(ApiError::Network)),
             }
         });
         if let Some(result) = result {
@@ -209,7 +209,7 @@ impl MusicApp {
                         }
                         self.library_browser.refresh_due = true;
                     }
-                    Err(WebAudioError::Canceled) => {}
+                    Err(ApiError::Canceled) => {}
                     Err(error) => self.track_menu_error = Some(error),
                 }
                 ctx.request_repaint();
@@ -239,7 +239,7 @@ mod tests {
             image_url: Some("https://images.example.test/artist.jpg".into()),
         }
     }
-    fn reply(owner: i64, result: Result<Vec<FollowedArtist>, WebAudioError>) -> Request {
+    fn reply(owner: i64, result: Result<Vec<FollowedArtist>, ApiError>) -> Request {
         let (sender, receiver) = mpsc::sync_channel(1);
         sender.send(result).ok().unwrap();
         Request {
@@ -257,13 +257,10 @@ mod tests {
         app.library_browser.pending = Some(reply(42, Ok(vec![artist()])));
         app.poll_library_artists(&ctx);
         assert_eq!(app.library_browser.artists.len(), 1);
-        app.library_browser.pending = Some(reply(42, Err(WebAudioError::Network)));
+        app.library_browser.pending = Some(reply(42, Err(ApiError::Network)));
         app.poll_library_artists(&ctx);
         assert_eq!(app.library_browser.artists[0].artist.id, "subscribed");
-        assert!(matches!(
-            app.library_browser.error,
-            Some(WebAudioError::Network)
-        ));
+        assert!(matches!(app.library_browser.error, Some(ApiError::Network)));
         let mut updated = artist();
         updated.image_url = None;
         app.library_browser.pending = Some(reply(42, Ok(vec![updated])));

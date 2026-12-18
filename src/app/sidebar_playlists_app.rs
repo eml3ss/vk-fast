@@ -45,7 +45,7 @@ impl MusicApp {
                     receiver,
                 });
             }
-            Err(_) => self.playlist_error = Some(WebAudioError::Network),
+            Err(_) => self.playlist_error = Some(ApiError::Network),
         }
     }
 
@@ -56,7 +56,7 @@ impl MusicApp {
         let result = match request.receiver.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err(WebAudioError::Network),
+            Err(TryRecvError::Disconnected) => Err(ApiError::Network),
         };
         let request = self
             .playlist_request
@@ -93,14 +93,10 @@ impl MusicApp {
                 self.playlist_error = None;
                 self.save_library_cache();
             }
-            Err(
-                error @ (WebAudioError::Expired
-                | WebAudioError::NoSession
-                | WebAudioError::WrongAccount),
-            ) => {
+            Err(error @ (ApiError::Expired | ApiError::NoSession | ApiError::WrongAccount)) => {
                 self.disconnect_session("playlists", error);
             }
-            Err(WebAudioError::Canceled) => {}
+            Err(ApiError::Canceled) => {}
             Err(error) => self.playlist_error = Some(error),
         }
         ctx.request_repaint();
@@ -111,7 +107,7 @@ impl MusicApp {
             return;
         };
         let error = form.error.as_ref().map(|error| {
-            if *error == WebAudioError::Rejected {
+            if *error == ApiError::Rejected {
                 self.language
                     .text(
                         "VK не разрешил создать плейлист.",
@@ -149,7 +145,7 @@ impl MusicApp {
         };
         let title = form.name.trim().to_owned();
         if title.is_empty()
-            || title.chars().count() > crate::vk::web_audio::PLAYLIST_TITLE_MAX_CHARS
+            || title.chars().count() > crate::vk::api::PLAYLIST_TITLE_MAX_CHARS
             || title.chars().any(char::is_control)
         {
             return;
@@ -165,7 +161,7 @@ impl MusicApp {
             })
             .filter(|_| !self.demo)
         else {
-            form.error = Some(WebAudioError::NoSession);
+            form.error = Some(ApiError::NoSession);
             return;
         };
         form.error = None;
@@ -188,7 +184,7 @@ impl MusicApp {
                     receiver,
                 });
             }
-            Err(_) => form.error = Some(WebAudioError::Network),
+            Err(_) => form.error = Some(ApiError::Network),
         }
     }
 
@@ -199,7 +195,7 @@ impl MusicApp {
         let result = match request.receiver.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err(WebAudioError::Network),
+            Err(TryRecvError::Disconnected) => Err(ApiError::Network),
         };
         let request = self
             .playlist_create_request
@@ -252,12 +248,8 @@ impl MusicApp {
                     Instant::now() + Duration::from_secs(3),
                 ));
             }
-            Err(WebAudioError::Canceled) => {}
-            Err(
-                error @ (WebAudioError::Expired
-                | WebAudioError::NoSession
-                | WebAudioError::WrongAccount),
-            ) => {
+            Err(ApiError::Canceled) => {}
+            Err(error @ (ApiError::Expired | ApiError::NoSession | ApiError::WrongAccount)) => {
                 self.disconnect_session("playlist_create", error);
             }
             Err(error) => {
@@ -485,7 +477,7 @@ impl MusicApp {
             .iter()
             .any(|playlist| playlist.owner_id == target.owner_id && playlist.id == target.id)
         {
-            self.track_menu_error = Some(WebAudioError::Rejected);
+            self.track_menu_error = Some(ApiError::Rejected);
             return;
         }
         let Some(session) = &self.session else { return };
@@ -518,7 +510,7 @@ impl MusicApp {
                     receiver,
                 });
             }
-            Err(_) => self.track_menu_error = Some(WebAudioError::Network),
+            Err(_) => self.track_menu_error = Some(ApiError::Network),
         }
     }
 
@@ -529,7 +521,7 @@ impl MusicApp {
         let result = match request.receiver.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err(WebAudioError::Network),
+            Err(TryRecvError::Disconnected) => Err(ApiError::Network),
         };
         let request = self
             .playlist_add_request
@@ -573,12 +565,8 @@ impl MusicApp {
                     Instant::now() + Duration::from_secs(3),
                 ));
             }
-            Err(WebAudioError::Canceled) => {}
-            Err(
-                error @ (WebAudioError::Expired
-                | WebAudioError::NoSession
-                | WebAudioError::WrongAccount),
-            ) => {
+            Err(ApiError::Canceled) => {}
+            Err(error @ (ApiError::Expired | ApiError::NoSession | ApiError::WrongAccount)) => {
                 self.disconnect_session("track_menu", error);
             }
             Err(error) => self.track_menu_error = Some(error),

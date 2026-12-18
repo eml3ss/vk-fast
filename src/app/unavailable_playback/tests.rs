@@ -39,9 +39,9 @@ fn an_unresolved_stream_does_not_mark_the_library_or_scan_other_tracks() {
         let (sender, receiver) = mpsc::sync_channel(1);
         sender
             .send(Err(UiError::Music(if permanent {
-                WebAudioError::NoStream
+                ApiError::NoStream
             } else {
-                WebAudioError::Network
+                ApiError::Network
             })))
             .ok()
             .unwrap();
@@ -54,12 +54,12 @@ fn an_unresolved_stream_does_not_mark_the_library_or_scan_other_tracks() {
         if permanent {
             assert!(matches!(
                 app.playback_error,
-                Some(UiError::Music(WebAudioError::NoStream))
+                Some(UiError::Music(ApiError::NoStream))
             ));
         } else {
             assert!(matches!(
                 app.playback_error,
-                Some(UiError::Music(WebAudioError::Network))
+                Some(UiError::Music(ApiError::Network))
             ));
         }
         assert_eq!(app.player.decoder_starts(), 0);

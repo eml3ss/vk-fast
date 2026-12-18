@@ -52,6 +52,6 @@ mod tests {
         assert_eq!(USER_AGENT, identity.user_agent);
         assert_eq!(DEVICE_NAME, identity.device_name);
         // The website music client sends this same identity.
-        assert_eq!(crate::vk::web_audio::USER_AGENT, USER_AGENT);
+        assert_eq!(crate::vk::api::USER_AGENT, USER_AGENT);
     }
 }

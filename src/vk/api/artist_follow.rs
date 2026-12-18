@@ -19,25 +19,25 @@ fn current(
     owner: i64,
     generation: u64,
     canceled: &AtomicBool,
-) -> Result<(), WebAudioError> {
+) -> Result<(), ApiError> {
     if canceled.load(Ordering::Acquire) {
-        Err(WebAudioError::Canceled)
+        Err(ApiError::Canceled)
     } else if state.verified_owner != Some(owner) || state.generation != generation {
-        Err(WebAudioError::WrongAccount)
+        Err(ApiError::WrongAccount)
     } else {
         Ok(())
     }
 }
 
-fn parse(value: &Value) -> Result<(Vec<FollowedArtist>, usize, Option<usize>), WebAudioError> {
+fn parse(value: &Value) -> Result<(Vec<FollowedArtist>, usize, Option<usize>), ApiError> {
     let rows = value
         .get("items")
         .or_else(|| value.get("artists"))
         .unwrap_or(value)
         .as_array()
-        .ok_or(WebAudioError::Format)?;
+        .ok_or(ApiError::Format)?;
     if rows.len() > 100 {
-        return Err(WebAudioError::TooLarge);
+        return Err(ApiError::TooLarge);
     }
     let total = value
         .get("count")
@@ -46,7 +46,7 @@ fn parse(value: &Value) -> Result<(Vec<FollowedArtist>, usize, Option<usize>), W
             value
                 .as_u64()
                 .and_then(|count| usize::try_from(count).ok())
-                .ok_or(WebAudioError::Format)
+                .ok_or(ApiError::Format)
         })
         .transpose()?;
     let mut artists = Vec::new();
@@ -55,7 +55,7 @@ fn parse(value: &Value) -> Result<(Vec<FollowedArtist>, usize, Option<usize>), W
         let artist = artists_from_object(&serde_json::json!({"artists":[row]}))
             .pop()
             .filter(|artist| valid_artist_id(&artist.id))
-            .ok_or(WebAudioError::Format)?;
+            .ok_or(ApiError::Format)?;
         if seen.insert(artist.id.clone()) {
             artists.push(FollowedArtist {
                 artist,
@@ -66,12 +66,12 @@ fn parse(value: &Value) -> Result<(Vec<FollowedArtist>, usize, Option<usize>), W
     Ok((artists, rows.len(), total))
 }
 
-impl WebAudioClient {
+impl ApiClient {
     pub fn followed_artists(
         &self,
         owner: i64,
         canceled: &AtomicBool,
-    ) -> Result<Vec<FollowedArtist>, WebAudioError> {
+    ) -> Result<Vec<FollowedArtist>, ApiError> {
         self.followed_artists_request(owner, canceled, |generation, method, params| {
             self.detail_request(owner, generation, method, params, canceled)
         })
@@ -85,11 +85,11 @@ impl WebAudioClient {
             u64,
             &'static str,
             Vec<(&'static str, String)>,
-        ) -> Result<Value, WebAudioError>,
-    ) -> Result<Vec<FollowedArtist>, WebAudioError> {
+        ) -> Result<Value, ApiError>,
+    ) -> Result<Vec<FollowedArtist>, ApiError> {
         let generation = self.home_owner(owner, canceled)?;
         let revision = {
-            let mut state = self.state.lock().map_err(|_| WebAudioError::Unverified)?;
+            let mut state = self.state.lock().map_err(|_| ApiError::Unverified)?;
             current(&state, owner, generation, canceled)?;
             if state.followed_artists.generation != generation {
                 state.followed_artists = FollowState {
@@ -104,7 +104,7 @@ impl WebAudioClient {
         let mut offset = 0usize;
         loop {
             if offset >= 10_000 {
-                return Err(WebAudioError::TooLarge);
+                return Err(ApiError::TooLarge);
             }
             let value = request(
                 generation,
@@ -129,14 +129,14 @@ impl WebAudioClient {
                 break;
             }
             if received == 0 || before == all.len() {
-                return Err(WebAudioError::Pagination);
+                return Err(ApiError::Pagination);
             }
         }
-        let mut state = self.state.lock().map_err(|_| WebAudioError::Unverified)?;
+        let mut state = self.state.lock().map_err(|_| ApiError::Unverified)?;
         current(&state, owner, generation, canceled)?;
         let cache = &mut state.followed_artists;
         if cache.generation != generation || cache.revision != revision {
-            return Err(WebAudioError::Canceled);
+            return Err(ApiError::Canceled);
         }
         cache.items = Some(
             all.iter()
@@ -165,7 +165,7 @@ impl WebAudioClient {
         artist: &ArtistRef,
         follow: bool,
         canceled: &AtomicBool,
-    ) -> Result<(), WebAudioError> {
+    ) -> Result<(), ApiError> {
         self.set_artist_follow_request(
             owner,
             artist,
@@ -187,15 +187,15 @@ impl WebAudioClient {
             u64,
             &'static str,
             Vec<(&'static str, String)>,
-        ) -> Result<Value, WebAudioError>,
-    ) -> Result<(), WebAudioError> {
+        ) -> Result<Value, ApiError>,
+    ) -> Result<(), ApiError> {
         if !valid_artist_id(&artist.id) {
-            return Err(WebAudioError::Format);
+            return Err(ApiError::Format);
         }
         let generation = self.home_owner(owner, canceled)?;
         if self
             .artist_followed(owner, artist)
-            .ok_or(WebAudioError::Unverified)?
+            .ok_or(ApiError::Unverified)?
             == follow
         {
             return Ok(());
@@ -210,13 +210,13 @@ impl WebAudioClient {
             vec![("artist_id", artist.id.clone()), ("ref", "artist".into())],
         )?;
         playlist_manage::mutation_succeeded(&result)?;
-        let mut state = self.state.lock().map_err(|_| WebAudioError::Unverified)?;
+        let mut state = self.state.lock().map_err(|_| ApiError::Unverified)?;
         current(&state, owner, generation, canceled)?;
         let cache = &mut state.followed_artists;
         if cache.generation != generation {
-            return Err(WebAudioError::WrongAccount);
+            return Err(ApiError::WrongAccount);
         }
-        let items = cache.items.as_mut().ok_or(WebAudioError::Unverified)?;
+        let items = cache.items.as_mut().ok_or(ApiError::Unverified)?;
         if follow {
             items.insert(
                 artist.id.clone(),
@@ -240,7 +240,7 @@ pub struct ArtistPicks {
     pub next_from: Option<String>,
 }
 
-fn next_cursor(value: &Value) -> Result<Option<String>, WebAudioError> {
+fn next_cursor(value: &Value) -> Result<Option<String>, ApiError> {
     match value.get("next_from") {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(cursor)) if cursor.is_empty() => Ok(None),
@@ -249,11 +249,11 @@ fn next_cursor(value: &Value) -> Result<Option<String>, WebAudioError> {
         {
             Ok(Some(cursor.clone()))
         }
-        Some(_) => Err(WebAudioError::Format),
+        Some(_) => Err(ApiError::Format),
     }
 }
 
-impl WebAudioClient {
+impl ApiClient {
     /// The artists VK's recommendation settings offer to pick from, a page
     /// at a time (`audio.getOnboardingArtists`, as on vk.ru/music/profile).
     pub fn artist_picks(
@@ -261,7 +261,7 @@ impl WebAudioClient {
         owner: i64,
         start_from: Option<&str>,
         canceled: &AtomicBool,
-    ) -> Result<ArtistPicks, WebAudioError> {
+    ) -> Result<ArtistPicks, ApiError> {
         self.artist_picks_request(owner, start_from, canceled, |generation, method, params| {
             self.detail_request(owner, generation, method, params, canceled)
         })
@@ -272,12 +272,8 @@ impl WebAudioClient {
         owner: i64,
         start_from: Option<&str>,
         canceled: &AtomicBool,
-        request: impl FnOnce(
-            u64,
-            &'static str,
-            Vec<(&'static str, String)>,
-        ) -> Result<Value, WebAudioError>,
-    ) -> Result<ArtistPicks, WebAudioError> {
+        request: impl FnOnce(u64, &'static str, Vec<(&'static str, String)>) -> Result<Value, ApiError>,
+    ) -> Result<ArtistPicks, ApiError> {
         let generation = self.home_owner(owner, canceled)?;
         let params = start_from
             .map(|cursor| vec![("start_from", cursor.to_owned())])
@@ -297,7 +293,7 @@ impl WebAudioClient {
         owner: i64,
         query: &str,
         canceled: &AtomicBool,
-    ) -> Result<Vec<FollowedArtist>, WebAudioError> {
+    ) -> Result<Vec<FollowedArtist>, ApiError> {
         self.search_artist_picks_request(owner, query, canceled, |generation, method, params| {
             self.detail_request(owner, generation, method, params, canceled)
         })
@@ -308,12 +304,8 @@ impl WebAudioClient {
         owner: i64,
         query: &str,
         canceled: &AtomicBool,
-        request: impl FnOnce(
-            u64,
-            &'static str,
-            Vec<(&'static str, String)>,
-        ) -> Result<Value, WebAudioError>,
-    ) -> Result<Vec<FollowedArtist>, WebAudioError> {
+        request: impl FnOnce(u64, &'static str, Vec<(&'static str, String)>) -> Result<Value, ApiError>,
+    ) -> Result<Vec<FollowedArtist>, ApiError> {
         let query = search_query(query)?;
         let generation = self.home_owner(owner, canceled)?;
         let value = request(
@@ -333,7 +325,7 @@ impl WebAudioClient {
         follow: &[ArtistRef],
         unfollow: &[ArtistRef],
         canceled: &AtomicBool,
-    ) -> Result<(), WebAudioError> {
+    ) -> Result<(), ApiError> {
         for (artists, state) in [(follow, true), (unfollow, false)] {
             for artist in artists {
                 self.set_artist_follow(owner, artist, state, canceled)?;
@@ -343,7 +335,7 @@ impl WebAudioClient {
     }
 }
 
-impl WebAudioClient {
+impl ApiClient {
     /// VK's "Не нравится" for one track, the signal its recommendations and
     /// mixes learn from. VK's web player sends `audio_ids=<owner>_<id>`.
     pub fn set_dislike(
@@ -352,7 +344,7 @@ impl WebAudioClient {
         track: (i64, i64),
         dislike: bool,
         canceled: &AtomicBool,
-    ) -> Result<(), WebAudioError> {
+    ) -> Result<(), ApiError> {
         self.set_dislike_request(
             owner,
             track,
@@ -370,14 +362,10 @@ impl WebAudioClient {
         track: (i64, i64),
         dislike: bool,
         canceled: &AtomicBool,
-        request: impl FnOnce(
-            u64,
-            &'static str,
-            Vec<(&'static str, String)>,
-        ) -> Result<Value, WebAudioError>,
-    ) -> Result<(), WebAudioError> {
+        request: impl FnOnce(u64, &'static str, Vec<(&'static str, String)>) -> Result<Value, ApiError>,
+    ) -> Result<(), ApiError> {
         if track.0 == 0 || track.1 <= 0 {
-            return Err(WebAudioError::Format);
+            return Err(ApiError::Format);
         }
         let generation = self.home_owner(owner, canceled)?;
         let result = request(
@@ -397,8 +385,8 @@ impl WebAudioClient {
 mod tests {
     use super::*;
     use serde_json::json;
-    fn client() -> WebAudioClient {
-        let client = WebAudioClient::synthetic();
+    fn client() -> ApiClient {
+        let client = ApiClient::synthetic();
         client.accept_profile(42).unwrap();
         client
             .followed_artists_request(42, &AtomicBool::new(false), |_, _, _| {
@@ -432,7 +420,7 @@ mod tests {
         assert_eq!(client.artist_followed(42, &items[100].artist), Some(true));
         let failed = client
             .followed_artists_request(42, &canceled, |_, _, _| Ok(json!({"count":12,"items":[]})));
-        assert!(matches!(failed, Err(WebAudioError::Pagination)));
+        assert!(matches!(failed, Err(ApiError::Pagination)));
         assert_eq!(client.artist_followed(42, &items[100].artist), Some(true));
     }
 
@@ -456,13 +444,13 @@ mod tests {
             )?;
             Ok(json!({"count":0,"items":[]}))
         });
-        assert!(matches!(stale, Err(WebAudioError::Canceled)));
+        assert!(matches!(stale, Err(ApiError::Canceled)));
         assert_eq!(methods, ["audio.followArtist"]);
         assert_eq!(client.artist_followed(42, &target), Some(true));
         let failure = client.set_artist_follow_request(42, &target, false, &canceled, |_, _, _| {
-            Err(WebAudioError::Network)
+            Err(ApiError::Network)
         });
-        assert!(matches!(failure, Err(WebAudioError::Network)));
+        assert!(matches!(failure, Err(ApiError::Network)));
         assert_eq!(client.artist_followed(42, &target), Some(true));
         client
             .set_artist_follow_request(42, &target, false, &canceled, |_, method, _| {
@@ -488,11 +476,11 @@ mod tests {
         }
         assert!(matches!(
             client.set_dislike_request(42, (-7, 91), true, &canceled, |_, _, _| Ok(json!(0))),
-            Err(WebAudioError::Rejected)
+            Err(ApiError::Rejected)
         ));
         assert!(matches!(
             client.set_dislike_request(42, (0, 91), true, &canceled, |_, _, _| unreachable!()),
-            Err(WebAudioError::Format)
+            Err(ApiError::Format)
         ));
     }
 
@@ -525,7 +513,7 @@ mod tests {
             client.artist_picks_request(42, None, &canceled, |_, _, _| {
                 Ok(json!({"items":[],"next_from":7}))
             }),
-            Err(WebAudioError::Format)
+            Err(ApiError::Format)
         ));
         let found = client
             .search_artist_picks_request(42, "  One ", &canceled, |_, method, params| {
@@ -551,14 +539,14 @@ mod tests {
             canceled.store(true, Ordering::Release);
             Ok(json!(1))
         });
-        assert!(matches!(result, Err(WebAudioError::Canceled)));
+        assert!(matches!(result, Err(ApiError::Canceled)));
         assert_eq!(client.artist_followed(42, &target), Some(false));
         canceled.store(false, Ordering::Release);
         let result = client.followed_artists_request(42, &canceled, |_, _, _| {
             client.accept_profile(43).unwrap();
             Ok(json!({"count":0,"items":[]}))
         });
-        assert!(matches!(result, Err(WebAudioError::Unverified)));
+        assert!(matches!(result, Err(ApiError::Unverified)));
         assert_eq!(client.artist_followed(43, &target), None);
     }
 }
