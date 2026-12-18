@@ -129,7 +129,7 @@ fn step(ui: &mut egui::Ui, rect: Rect, number: &str, title: &str, detail: &str) 
         ),
         title,
         15.0,
-        TEXT,
+        theme::tone(TEXT),
         false,
     );
     label(
@@ -186,7 +186,7 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Output {
                 Align2::CENTER_CENTER,
                 t("Вход через QR", "Sign in via QR"),
                 FontId::new(24.0, theme::semibold()),
-                TEXT,
+                theme::tone(TEXT),
             );
             let close = Rect::from_center_size(
                 header.right_center() - egui::vec2(14.0, 0.0),
@@ -251,7 +251,7 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Output {
                     Rect::from_center_size(egui::pos2(center, top + 71.0), egui::vec2(width, 24.0)),
                     t("Введите код", "Enter your code"),
                     18.0,
-                    TEXT,
+                    theme::tone(TEXT),
                     true,
                 );
                 label(
@@ -384,7 +384,7 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Output {
                     Rect::from_center_size(center, egui::vec2(width, 28.0)),
                     t("Вход подтверждён", "Sign-in approved"),
                     20.0,
-                    TEXT,
+                    theme::tone(TEXT),
                     true,
                 );
                 label(
@@ -507,7 +507,7 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Output {
                             t("Не удалось войти", "Could not sign in")
                         },
                         18.0,
-                        TEXT,
+                        theme::tone(TEXT),
                         false,
                     );
                     label(

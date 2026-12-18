@@ -1383,7 +1383,10 @@ fn background(painter: &egui::Painter, rect: Rect, color: Option<Color32>) {
     };
     let mut mesh = egui::Mesh::default();
     for (pos, color) in [
-        (rect.left_top(), mix(Color32::from_rgb(43, 49, 61), 0.22)),
+        (
+            rect.left_top(),
+            mix(theme::tone(Color32::from_rgb(43, 49, 61)), 0.22),
+        ),
         (rect.right_top(), mix(theme::background(), 0.24)),
         (rect.right_bottom(), mix(theme::background(), 0.07)),
         (rect.left_bottom(), mix(theme::background(), 0.18)),

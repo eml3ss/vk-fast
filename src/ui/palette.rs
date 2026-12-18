@@ -685,6 +685,55 @@ impl Palette {
         let [r, g, b, a] = color.to_srgba_unmultiplied();
         let channels = [f32::from(r), f32::from(g), f32::from(b)];
         let level = luma(channels);
+        let toned = self.toned(channels);
+        // Pull the result onto this theme's own colours: each named grey of
+        // the dark theme lands on this theme's colour exactly, and greys
+        // between two of them take their colour by the same share as their
+        // brightness. A green theme gets green greys, not grey ones.
+        let anchors = [
+            (dark.background, self.background),
+            (dark.surface, self.surface),
+            (dark.control, self.control),
+            (dark.control_stroke, self.control_stroke),
+            (dark.scroll_active, self.scroll_active),
+            (dark.muted, self.muted),
+            (dark.text, self.text),
+        ]
+        .map(|(dark, own)| {
+            let dark = dark.to_array();
+            let dark = [f32::from(dark[0]), f32::from(dark[1]), f32::from(dark[2])];
+            let own = own.to_array();
+            let toned = self.toned(dark);
+            (
+                luma(dark),
+                std::array::from_fn::<_, 3, _>(|index| f32::from(own[index]) - toned[index]),
+            )
+        });
+        let correction = match anchors.iter().position(|(at, _)| level <= *at) {
+            Some(0) => anchors[0].1,
+            Some(above) => {
+                let ((low, below), (high, over)) = (anchors[above - 1], anchors[above]);
+                let fraction = if high > low {
+                    (level - low) / (high - low)
+                } else {
+                    1.0
+                };
+                std::array::from_fn(|index| below[index] + (over[index] - below[index]) * fraction)
+            }
+            None => anchors[anchors.len() - 1].1,
+        };
+        let mapped = std::array::from_fn::<_, 3, _>(|index| {
+            (toned[index] + correction[index]).round().clamp(0.0, 255.0) as u8
+        });
+        Color32::from_rgba_unmultiplied(mapped[0], mapped[1], mapped[2], a)
+    }
+
+    /// `channels`, a grey of the dark theme, at this theme's brightness with
+    /// its chroma, tint and text cast, before it is pulled onto the theme's
+    /// own colours.
+    fn toned(&self, channels: [f32; 3]) -> [f32; 3] {
+        let dark = original_dark();
+        let level = luma(channels);
         let target = self.level(level);
         // Darkest greys carry the full tint; it fades out towards white.
         let tint_weight = (1.0 - target / 160.0).clamp(0.0, 1.0);
@@ -699,20 +748,18 @@ impl Palette {
         let dark_text = dark.text.to_array();
         let dark_text_level = self.level_of(dark.text);
         let own_text = self.text.to_array();
-        let mapped = std::array::from_fn::<_, 3, _>(|index| {
+        std::array::from_fn(|index| {
             let text_cast = (f32::from(own_text[index]) - text_level)
                 - (f32::from(dark_text[index]) - dark_text_level) * self.chroma;
-            let value = if target <= 0.0 {
+            if target <= 0.0 {
                 0.0
             } else {
                 target
                     + (channels[index] - level) * self.chroma
                     + self.tint[index] * tint_weight
                     + text_cast * text_weight
-            };
-            value.round().clamp(0.0, 255.0) as u8
-        });
-        Color32::from_rgba_unmultiplied(mapped[0], mapped[1], mapped[2], a)
+            }
+        })
     }
 
     /// This theme's brightness for a brightness of the dark theme, through
@@ -969,12 +1016,49 @@ mod tests {
                 let own = own.to_array();
                 for channel in 0..3 {
                     assert!(
-                        toned[channel].abs_diff(own[channel]) <= 12,
+                        toned[channel].abs_diff(own[channel]) <= 1,
                         "{theme:?}: {toned:?} vs {own:?}"
                     );
                 }
             }
             assert_eq!(palette.tone(Color32::TRANSPARENT).a(), 0);
+        }
+    }
+
+    #[test]
+    fn greys_take_the_colour_of_a_theme_made_of_one_colour() {
+        // A theme whose every colour is a shade of green, light or dark,
+        // with no chroma or tint of its own: the greys drawn in the dark
+        // theme's shades (the seek bar, egui's buttons, lyrics) come out
+        // green too, not grey.
+        for light in [false, true] {
+            let mut green = *original_dark();
+            green.light = light;
+            green.chroma = 0.0;
+            green.tint = [0.0; 3];
+            let shade = |level: u8| rgb(level / 4, level, level / 5);
+            green.background = shade(if light { 230 } else { 20 });
+            green.surface = shade(if light { 215 } else { 30 });
+            green.control = shade(if light { 200 } else { 40 });
+            green.control_stroke = shade(if light { 185 } else { 55 });
+            green.scroll_active = shade(if light { 150 } else { 110 });
+            green.muted = shade(if light { 110 } else { 170 });
+            green.text = shade(if light { 40 } else { 235 });
+            for grey in [
+                rgb(43, 49, 59),
+                rgb(238, 241, 247),
+                Color32::from_gray(60),
+                Color32::from_gray(124),
+                original_dark().control,
+                original_dark().muted,
+            ] {
+                let [r, g, b, _] = green.tone(grey).to_array();
+                assert!(
+                    g > r.saturating_add(20) && g > b.saturating_add(20),
+                    "light={light} {grey:?} -> {:?}",
+                    [r, g, b]
+                );
+            }
         }
     }
 

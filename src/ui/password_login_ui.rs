@@ -254,7 +254,7 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Option<Action> {
                     t("Вход", "Sign in")
                 },
                 FontId::new(22.0, theme::semibold()),
-                TEXT,
+                theme::tone(TEXT),
             );
             let close = Rect::from_center_size(
                 header.right_center() - egui::vec2(14.0, 0.0),
@@ -304,7 +304,7 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Option<Action> {
                         t("Выполняем вход…", "Signing in…")
                     },
                     18.0,
-                    TEXT,
+                    theme::tone(TEXT),
                     true,
                 );
                 label(
