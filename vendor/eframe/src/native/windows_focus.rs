@@ -46,7 +46,6 @@ pub(super) fn dispatch(
 pub(crate) fn focus_hwnd(handle: isize) -> bool {
     use windows_sys::Win32::{
         Foundation::HWND,
-        System::Threading::GetCurrentProcessId,
         UI::WindowsAndMessaging::{
             FLASHW_TRAY, FLASHWINFO, FlashWindowEx, GetForegroundWindow, GetWindowThreadProcessId,
             IsIconic, IsWindowVisible, SetForegroundWindow,
@@ -60,7 +59,7 @@ pub(crate) fn focus_hwnd(handle: isize) -> bool {
     // HWND is an opaque OS identifier. Windows validates it; the only pointer
     // passed here is a live four-byte PID output on this stack.
     if unsafe { GetWindowThreadProcessId(hwnd, &mut owner) } == 0
-        || owner != unsafe { GetCurrentProcessId() }
+        || owner != std::process::id()
     {
         return false;
     }
