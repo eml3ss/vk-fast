@@ -51,27 +51,17 @@ impl MusicApp {
         {
             self.go_back(ui.ctx());
         }
-        if compact {
-            ui.add_space(8.0);
-            let (divider, _) =
-                ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), Sense::hover());
-            ui.painter().line_segment(
-                [
-                    egui::pos2(divider.left() + 6.0, divider.center().y),
-                    egui::pos2(divider.right() - 6.0, divider.center().y),
-                ],
-                egui::Stroke::new(1.0, theme::tone(Color32::from_rgb(57, 65, 77))),
-            );
-            ui.add_space(8.0);
-        } else {
-            ui.add_space(16.0);
-            ui.label(
-                RichText::new(language.text("НАСТРОЙКИ", "SETTINGS"))
-                    .small()
-                    .color(theme::muted()),
-            );
-            ui.add_space(6.0);
-        }
+        ui.add_space(8.0);
+        let (divider, _) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), Sense::hover());
+        ui.painter().line_segment(
+            [
+                egui::pos2(divider.left() + 6.0, divider.center().y),
+                egui::pos2(divider.right() - 6.0, divider.center().y),
+            ],
+            egui::Stroke::new(1.0, theme::tone(Color32::from_rgb(57, 65, 77))),
+        );
+        ui.add_space(8.0);
         let group = egui::Id::new(SETTINGS_PILL);
         crate::ui::nav_pill::begin(ui, group);
         // Chosen after every section is drawn, as in the sidebar: the pill
