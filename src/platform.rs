@@ -1,6 +1,7 @@
 //! Operating-system integration: windows, tray, media keys, links and updates.
 
 pub(crate) mod discord_rpc;
+pub(crate) mod file_manager;
 pub(crate) mod flatpak;
 pub(crate) mod link_router;
 pub(crate) mod single_instance;

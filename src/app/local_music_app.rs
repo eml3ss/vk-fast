@@ -5,6 +5,7 @@
 //! (`local_music::Library`); paths never reach the log. Local tracks can be
 //! saved to My music on this computer: they stand above VK's tracks there.
 use super::*;
+use crate::platform::file_manager;
 use std::path::PathBuf;
 
 /// Where the folder's scan stands.
@@ -444,27 +445,19 @@ impl MusicApp {
 
     /// Shows the scanned folder in the system's file manager, off the UI
     /// thread. The path never reaches the log.
-    fn open_local_folder(&mut self) {
-        if cfg!(test) {
-            return;
-        }
+    fn open_local_folder(&self) {
         let folder = self.local.folder();
-        if let Ok(worker) = thread::Builder::new()
-            .name("vk-local-folder-open".into())
-            .spawn(move || {
-                let opened = folder.is_dir() && open::that(&folder).is_ok();
-                crate::diagnostics::event(
-                    "local music",
-                    if opened {
-                        "folder opened"
-                    } else {
-                        "folder not opened"
-                    },
-                );
-            })
-        {
-            self.workers.push(worker);
-        }
+        file_manager::in_background(move || {
+            let opened = folder.is_dir() && file_manager::open(&folder).is_ok();
+            crate::diagnostics::event(
+                "local music",
+                if opened {
+                    "folder opened"
+                } else {
+                    "folder not opened"
+                },
+            );
+        });
     }
 
     /// Reopens with the local file playing at the last exit, once the scan

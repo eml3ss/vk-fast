@@ -1,4 +1,5 @@
 use super::*;
+use crate::platform::file_manager;
 
 impl MusicApp {
     // Reserve the complete list height, but lay out only rows in the viewport.
@@ -974,7 +975,9 @@ impl MusicApp {
                     .and_then(|file| file.parent().map(std::path::Path::to_path_buf))
                 {
                     crate::diagnostics::event("local music", "show in folder");
-                    let _ = open::that(folder);
+                    file_manager::in_background(move || {
+                        let _ = file_manager::open(&folder);
+                    });
                 }
             }
             track_menu::Action::ToggleLike => self.toggle_like(ctx, track.clone()),

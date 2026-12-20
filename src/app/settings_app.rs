@@ -1,4 +1,5 @@
 use super::*;
+use crate::platform::file_manager;
 
 impl MusicApp {
     /// "Page at start": which page the window opens on next time.
@@ -770,7 +771,10 @@ impl MusicApp {
                         && let Ok(file) = crate::diagnostics::file_path()
                         && let Some(folder) = file.parent()
                     {
-                        let _ = open::that(folder);
+                        let folder = folder.to_path_buf();
+                        file_manager::in_background(move || {
+                            let _ = file_manager::open(&folder);
+                        });
                     }
                     if self.logging_runtime_failed || self.logging_save_failed {
                         ui.colored_label(
@@ -938,16 +942,18 @@ impl MusicApp {
                     {
                         let folder = config.join("themes");
                         // The path itself never reaches the log.
-                        let opened =
-                            std::fs::create_dir_all(&folder).is_ok() && open::that(&folder).is_ok();
-                        crate::diagnostics::event(
-                            "appearance",
-                            if opened {
-                                "themes folder opened"
-                            } else {
-                                "themes folder not opened"
-                            },
-                        );
+                        file_manager::in_background(move || {
+                            let opened = std::fs::create_dir_all(&folder).is_ok()
+                                && file_manager::open(&folder).is_ok();
+                            crate::diagnostics::event(
+                                "appearance",
+                                if opened {
+                                    "themes folder opened"
+                                } else {
+                                    "themes folder not opened"
+                                },
+                            );
+                        });
                     }
                 }
             }

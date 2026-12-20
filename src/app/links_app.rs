@@ -208,7 +208,9 @@ impl MusicApp {
                 .button(t("Открыть параметры Windows", "Open Windows Settings"))
                 .clicked()
             {
-                let _ = open::that("ms-settings:defaultapps?registeredAppUser=VK%20Fast");
+                crate::platform::file_manager::in_background(|| {
+                    let _ = open::that("ms-settings:defaultapps?registeredAppUser=VK%20Fast");
+                });
             }
         }
         if let Some(error) = &self.link_handler_error {
