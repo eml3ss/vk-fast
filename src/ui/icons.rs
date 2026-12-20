@@ -382,22 +382,32 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
     };
     match icon {
         Icon::Home => {
-            // A single closed outline avoids overlapping roof/body ends.
-            line(&[
-                (3.0, 10.5),
-                (12.0, 3.0),
-                (21.0, 10.5),
-                (19.0, 10.5),
-                (19.0, 21.0),
-                (14.5, 21.0),
-                (14.5, 16.0),
-                (12.0, 13.5),
-                (9.5, 16.0),
-                (9.5, 21.0),
-                (5.0, 21.0),
-                (5.0, 10.5),
-                (3.0, 10.5),
-            ]);
+            // A roof with eaves over the walls, and a door. The walls, the
+            // floor and the lintel are centred on pixels, so they stay crisp
+            // at the sidebar's size.
+            let pixels = painter.ctx().pixels_per_point();
+            let snap = |value: f32| ((value * pixels).floor() + 0.5) / pixels;
+            let middle = point(12.0, 0.0).x;
+            let floor = snap(point(0.0, 20.2).y);
+            // From the left end up or down to `across`, over, and back.
+            let bracket = |left: f32, ends: f32, across: f32, radius: f32| {
+                let right = middle * 2.0 - left;
+                let path = vec![
+                    egui::pos2(left, ends),
+                    egui::pos2(left, across),
+                    egui::pos2(right, across),
+                    egui::pos2(right, ends),
+                ];
+                rounded_stroke(painter, path, stroke, radius * scale);
+            };
+            let roof = [(2.6, 11.2), (12.0, 3.2), (21.4, 11.2)];
+            let roof = roof.map(|(x, y)| point(x, y));
+            rounded_stroke(painter, roof.to_vec(), stroke, 1.5 * scale);
+            bracket(snap(point(5.1, 0.0).x), point(0.0, 10.4).y, floor, 2.0);
+            // The door, whole pixels wide, ends short of the floor's edge.
+            let door = middle - (2.5 * scale * pixels).round() / pixels;
+            let lintel = snap(point(0.0, 12.7).y);
+            bracket(door, floor - 1.1 * scale, lintel, 1.2);
         }
         Icon::Clock => {
             painter.circle_stroke(point(12.0, 12.0), 9.0 * scale, stroke);
@@ -2365,27 +2375,27 @@ mod tests {
     }
 
     #[test]
-    fn home_is_one_rounded_contour_and_library_stems_are_plain_pixel_aligned_capsules() {
-        let (_, output, rect) = render(Icon::Home, 24.0);
-        let paths: Vec<_> = output
-            .shapes
-            .iter()
-            .filter_map(|shape| match &shape.shape {
-                egui::Shape::Path(path) if path.stroke.width > 0.0 => Some(path),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(paths.len(), 1);
-        assert!(paths[0].closed);
-        let highest_point = paths[0]
-            .points
-            .iter()
-            .map(|point| point.y)
-            .fold(f32::INFINITY, f32::min);
-        assert!(
-            highest_point > rect.top() + 3.6,
-            "Roof apex still has a sharp point"
-        );
+    fn home_is_symmetric_and_library_books_are_centred_on_pixels() {
+        for size in [17.0, 19.0, 24.0] {
+            let (_, output, rect) = render(Icon::Home, size);
+            let parts: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Mesh(mesh) => Some(mesh.calc_bounds()),
+                    _ => None,
+                })
+                .collect();
+            let [roof, walls, door] = parts[..] else {
+                panic!("a roof, walls and a door");
+            };
+            for part in [roof, walls, door] {
+                assert!((part.center().x - rect.center().x).abs() < 0.001);
+                assert!(rect.expand(0.5).contains_rect(part));
+            }
+            assert!(roof.width() > walls.width() && walls.width() > door.width());
+            assert!(door.top() > walls.top() && door.bottom() <= walls.bottom());
+        }
         for icon in [Icon::Library, Icon::PlaylistAdd, Icon::PlaylistRemove] {
             for size in [16.0, 18.0, 20.0, 24.0, 32.0] {
                 let (_, output, _) = render(icon, size);
