@@ -711,7 +711,7 @@ impl MusicApp {
                         show_date,
                         index_width,
                         false,
-                        download_app::controls_width(self.track_buttons_lists),
+                        download_app::controls_width(self.list_buttons(ui.available_width())),
                     ) {
                         self.set_sort(column);
                         ui.ctx().request_repaint();
@@ -1053,7 +1053,7 @@ impl MusicApp {
                     },
                     index_width,
                     false,
-                    download_app::controls_width(self.track_buttons_lists),
+                    download_app::controls_width(self.list_buttons(ui.available_width())),
                 ) {
                     self.set_sort(column);
                     ui.ctx().request_repaint();

@@ -237,7 +237,6 @@ impl MusicApp {
         let active = self.shows_pause();
         let playback = self.cover_playback();
         let connected = !self.demo && self.search_ready();
-        let controls = download_app::controls_width(self.track_buttons_lists);
         let mut area = egui::ScrollArea::vertical()
             .id_salt(("artist-discography", key.as_deref()))
             .auto_shrink([false, false]);
@@ -336,6 +335,8 @@ impl MusicApp {
                 block.add_space(HEADER_GAP);
                 let count = tracks.as_ref().map_or(1, Vec::len);
                 let index_width = track_index_width(&block, count);
+                let buttons = self.list_buttons(block.available_width());
+                let controls = download_app::controls_width(buttons);
                 track_sort::plain_header(&mut block, language, index_width, controls);
                 block.spacing_mut().item_spacing.y = 4.0;
                 match &tracks {

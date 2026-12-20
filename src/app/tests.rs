@@ -3454,12 +3454,20 @@ fn track_buttons_work_before_my_music_has_loaded() {
     let mut enabled = Vec::new();
     ctx.run_ui(egui::RawInput::default(), |ui| {
         for button in crate::ui::track_buttons::Button::ALL {
-            enabled.push(app.track_button(ui, &track, button).enabled());
+            if app.track_button(ui, &track, button).0.enabled() {
+                enabled.push(button);
+            }
         }
     })
     .textures_delta
     .clear();
-    assert_eq!(enabled, [true; 4], "heart, dislike, mix and download");
+    use crate::ui::track_buttons::Button;
+    let waiting = [Button::AddToPlaylist, Button::RemoveFromPlaylist];
+    let expected: Vec<_> = Button::ALL
+        .into_iter()
+        .filter(|button| !waiting.contains(button))
+        .collect();
+    assert_eq!(enabled, expected, "only playlists wait for My music");
     app.toggle_like(&ctx, track);
     let request = app
         .like_request

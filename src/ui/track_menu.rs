@@ -283,81 +283,7 @@ pub fn show(ui: &mut egui::Ui, view: View<'_>) -> Option<Action> {
             false,
         );
         if let Some(result) = egui::containers::menu::SubMenu::new().show(ui, &response, |ui| {
-            ui.set_width(WIDTH);
-            ui.spacing_mut().item_spacing.y = 2.0;
-            let mut action = None;
-            if view.playlists_loading {
-                ui.horizontal(|ui| {
-                    ui.add(egui::Spinner::new().size(14.0));
-                    ui.label(
-                        RichText::new(language.text("Загружаем плейлисты…", "Loading playlists…"))
-                            .color(theme::muted()),
-                    );
-                });
-            } else if view.playlists.is_empty() {
-                // 6 px above and below, as around the playlists; 10 on the
-                // left, where the rows' icons start (the frame adds 6).
-                ui.horizontal(|ui| {
-                    ui.add_space(4.0);
-                    ui.add(theme::wrapped_body(
-                        ui,
-                        language.text(
-                            "Нет доступных для изменения плейлистов",
-                            "No editable playlists",
-                        ),
-                        (ui.available_width() - 4.0).max(1.0),
-                        egui::Align::Min,
-                        theme::muted(),
-                    ));
-                });
-            } else {
-                theme::scroll_area(
-                    ui,
-                    egui::ScrollArea::vertical()
-                        .id_salt("context-playlists")
-                        .max_height(300.0)
-                        .auto_shrink([false, true]),
-                    |ui| {
-                        for playlist in view.playlists {
-                            ui.push_id((playlist.owner_id, playlist.id), |ui| {
-                                let title = if playlist.title.trim().is_empty() {
-                                    language.text("Плейлист", "Playlist")
-                                } else {
-                                    &playlist.title
-                                };
-                                if row(ui, Icon::Library, title, true, false, false)
-                                    .on_hover_text(title)
-                                    .clicked()
-                                {
-                                    action = Some(Action::AddToPlaylist(playlist.clone()));
-                                }
-                            });
-                        }
-                    },
-                );
-            }
-            // The menu frame leaves 6 px above the first playlist; the line
-            // keeps the same 6 px on both sides (2 of item spacing, 1 here and
-            // half the separator's own 6).
-            ui.add_space(1.0);
-            ui.separator();
-            ui.add_space(1.0);
-            if row(
-                ui,
-                Icon::Refresh,
-                language.text("Обновить плейлисты", "Refresh playlists"),
-                !view.playlists_loading,
-                false,
-                false,
-            )
-            .clicked()
-            {
-                action = Some(Action::RefreshPlaylists);
-            }
-            if action.is_some() {
-                ui.close();
-            }
-            action
+            playlist_choices(ui, language, view.playlists, view.playlists_loading)
         }) {
             action = result.inner.or(action.take());
         }
@@ -416,24 +342,9 @@ pub fn show(ui: &mut egui::Ui, view: View<'_>) -> Option<Action> {
     let label = language.text("К исполнителю", "Go to artist");
     if artists.len() > 1 {
         let response = row(ui, Icon::Account, label, true, true, false);
-        if let Some(result) = egui::containers::menu::SubMenu::new().show(ui, &response, |ui| {
-            ui.set_width(WIDTH);
-            let mut action = None;
-            for artist in &artists {
-                ui.push_id((&artist.id, &artist.name), |ui| {
-                    if row(ui, Icon::Account, &artist.name, true, false, false)
-                        .on_hover_text(&artist.name)
-                        .clicked()
-                    {
-                        action = Some(Action::Artist(artist.clone()));
-                    }
-                });
-            }
-            if action.is_some() {
-                ui.close();
-            }
-            action
-        }) {
+        if let Some(result) = egui::containers::menu::SubMenu::new()
+            .show(ui, &response, |ui| artist_choices(ui, &artists))
+        {
             action = result.inner.or(action.take());
         }
     } else if row(ui, Icon::Account, label, !artists.is_empty(), false, false).clicked()
@@ -489,27 +400,9 @@ pub fn show(ui: &mut egui::Ui, view: View<'_>) -> Option<Action> {
         true,
         false,
     );
-    if let Some(result) = egui::containers::menu::SubMenu::new().show(ui, &response, |ui| {
-        ui.set_width(WIDTH);
-        ui.spacing_mut().item_spacing.y = 2.0;
-        let mut action = None;
-        for (detail, label) in [
-            (Detail::Title, language.text("Название трека", "Song title")),
-            (Detail::Artist, language.text("Исполнитель", "Artist")),
-            (
-                Detail::ArtistAndTitle,
-                language.text("Исполнитель и название трека", "Artist and song title"),
-            ),
-        ] {
-            if plain_row(ui, label, !detail.text(view.track).is_empty()).clicked() {
-                action = Some(Action::CopyDetails(detail));
-            }
-        }
-        if action.is_some() {
-            ui.close();
-        }
-        action
-    }) {
+    if let Some(result) = egui::containers::menu::SubMenu::new()
+        .show(ui, &response, |ui| detail_choices(ui, language, view.track))
+    {
         action = result.inner.or(action.take());
     }
     if !local
@@ -524,6 +417,138 @@ pub fn show(ui: &mut egui::Ui, view: View<'_>) -> Option<Action> {
         .clicked()
     {
         action = Some(Action::CopyLink);
+    }
+    if action.is_some() {
+        ui.close();
+    }
+    action
+}
+
+/// The playlists to add a track to: the menu's submenu, and the list under
+/// the button beside a track.
+pub(crate) fn playlist_choices(
+    ui: &mut egui::Ui,
+    language: Language,
+    playlists: &[AlbumRef],
+    loading: bool,
+) -> Option<Action> {
+    ui.set_width(WIDTH);
+    ui.spacing_mut().item_spacing.y = 2.0;
+    let mut action = None;
+    if loading {
+        ui.horizontal(|ui| {
+            ui.add(egui::Spinner::new().size(14.0));
+            ui.label(
+                RichText::new(language.text("Загружаем плейлисты…", "Loading playlists…"))
+                    .color(theme::muted()),
+            );
+        });
+    } else if playlists.is_empty() {
+        // 6 px above and below, as around the playlists; 10 on the
+        // left, where the rows' icons start (the frame adds 6).
+        ui.horizontal(|ui| {
+            ui.add_space(4.0);
+            ui.add(theme::wrapped_body(
+                ui,
+                language.text(
+                    "Нет доступных для изменения плейлистов",
+                    "No editable playlists",
+                ),
+                (ui.available_width() - 4.0).max(1.0),
+                egui::Align::Min,
+                theme::muted(),
+            ));
+        });
+    } else {
+        theme::scroll_area(
+            ui,
+            egui::ScrollArea::vertical()
+                .id_salt("context-playlists")
+                .max_height(300.0)
+                .auto_shrink([false, true]),
+            |ui| {
+                for playlist in playlists {
+                    ui.push_id((playlist.owner_id, playlist.id), |ui| {
+                        let title = if playlist.title.trim().is_empty() {
+                            language.text("Плейлист", "Playlist")
+                        } else {
+                            &playlist.title
+                        };
+                        if row(ui, Icon::Library, title, true, false, false)
+                            .on_hover_text(title)
+                            .clicked()
+                        {
+                            action = Some(Action::AddToPlaylist(playlist.clone()));
+                        }
+                    });
+                }
+            },
+        );
+    }
+    // The menu frame leaves 6 px above the first playlist; the line
+    // keeps the same 6 px on both sides (2 of item spacing, 1 here and
+    // half the separator's own 6).
+    ui.add_space(1.0);
+    ui.separator();
+    ui.add_space(1.0);
+    if row(
+        ui,
+        Icon::Refresh,
+        language.text("Обновить плейлисты", "Refresh playlists"),
+        !loading,
+        false,
+        false,
+    )
+    .clicked()
+    {
+        action = Some(Action::RefreshPlaylists);
+    }
+    if action.is_some() {
+        ui.close();
+    }
+    action
+}
+
+/// A track's artists, to open one of them.
+fn artist_choices(ui: &mut egui::Ui, artists: &[ArtistRef]) -> Option<Action> {
+    ui.set_width(WIDTH);
+    let mut action = None;
+    for artist in artists {
+        ui.push_id((&artist.id, &artist.name), |ui| {
+            if row(ui, Icon::Account, &artist.name, true, false, false)
+                .on_hover_text(&artist.name)
+                .clicked()
+            {
+                action = Some(Action::Artist(artist.clone()));
+            }
+        });
+    }
+    if action.is_some() {
+        ui.close();
+    }
+    action
+}
+
+/// What of a track to copy.
+pub(crate) fn detail_choices(
+    ui: &mut egui::Ui,
+    language: Language,
+    track: &Track,
+) -> Option<Action> {
+    ui.set_width(WIDTH);
+    ui.spacing_mut().item_spacing.y = 2.0;
+    let mut action = None;
+    for (detail, label) in [
+        (Detail::Title, language.text("Название трека", "Song title")),
+        (Detail::Artist, language.text("Исполнитель", "Artist")),
+        (
+            Detail::ArtistAndTitle,
+            language.text("Исполнитель и название трека", "Artist and song title"),
+        ),
+    ] {
+        if plain_row(ui, label, !detail.text(track).is_empty()).clicked() {
+            action = Some(Action::CopyDetails(detail));
+        }
     }
     if action.is_some() {
         ui.close();

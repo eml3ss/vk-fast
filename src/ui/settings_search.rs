@@ -147,7 +147,7 @@ impl Query {
                 "интерфейс скрывать скрыть плеер панель плеера полноэкранный полный экран текст interface hide player bar fullscreen full screen lyrics"
             }
             Setting::TrackButtons => {
-                "интерфейс кнопки у трека справа плеер списки сердечко лайк нравится не нравится дизлайк микс по треку скачать загрузить показывать скрыть interface track buttons player lists heart like dislike mix download show hide"
+                "интерфейс кнопки у трека справа плеер списки сердечко лайк нравится не нравится дизлайк микс по треку скачать загрузить воспроизвести следующим добавить в очередь в плейлист удалить из плейлиста копировать данные ссылку контекстное меню показывать скрыть interface track buttons player lists heart like dislike mix download play next add to queue playlist remove copy details link context menu show hide"
             }
             Setting::LocalMusic => {
                 "общие локальная музыка локальные файлы треки с компьютера папка путь сканировать mp3 flac диск general local music files tracks computer folder path scan disk library"

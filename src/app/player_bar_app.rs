@@ -62,12 +62,16 @@ impl MusicApp {
             })
             .map(|kbps| kbps.to_string());
         let has_track = track.is_some();
-        // A local file has only the heart: the others reach VK.
-        let player_buttons = if track.is_some_and(crate::audio::local_music::is_local) {
-            local_music_app::local_buttons(self.track_buttons_player)
-        } else {
-            self.track_buttons_player
-        };
+        // "Remove from playlist" works while the track's own playlist is open.
+        use crate::ui::track_buttons::Button as TrackButton;
+        let chosen = self.track_buttons_player;
+        let player_buttons = chosen
+            .for_track(track.is_some_and(crate::audio::local_music::is_local))
+            .with(
+                TrackButton::RemoveFromPlaylist,
+                chosen.has(TrackButton::RemoveFromPlaylist)
+                    && track.is_some_and(|track| self.removable_playlist(track).is_some()),
+            );
         let track_key = track.map(Track::key);
         let artists = track.map_or_else(Vec::new, |track| track.artists.clone());
         let album = track.and_then(|track| track.album.clone());
@@ -192,6 +196,10 @@ impl MusicApp {
                 let cover_gap = ui.spacing().item_spacing.x;
                 let heart_gap = 10.0;
                 let action_gap = 6.0;
+                // Many buttons in a narrow window leave the title 60 px.
+                let player_buttons = player_buttons.fitting(
+                    metadata.width() - artwork_size - cover_gap - heart_gap - 60.0 + action_gap,
+                );
                 let shown = player_buttons.count() as f32;
                 let actions_width = (shown * 22.0 + (shown - 1.0).max(0.0) * action_gap).max(0.0);
                 let max_text_width = (metadata.width()
@@ -380,12 +388,11 @@ impl MusicApp {
                             .layout(Layout::left_to_right(Align::Center)),
                         |ui| {
                             ui.spacing_mut().item_spacing.x = action_gap;
-                            for button in crate::ui::track_buttons::Button::ALL {
+                            for button in TrackButton::ALL {
                                 if player_buttons.has(button)
-                                    && self.track_button(ui, track, button).clicked()
+                                    && let (_, Some(action)) = self.track_button(ui, track, button)
                                 {
-                                    metadata_action =
-                                        Some(Self::track_button_action(track, button));
+                                    metadata_action = Some(action);
                                 }
                             }
                         },

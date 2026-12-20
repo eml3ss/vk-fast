@@ -131,9 +131,9 @@ struct Preferences {
     deezer_covers: bool,
     /// The buttons beside a track, as `track_buttons::Set` bits.
     #[serde(deserialize_with = "deserialize_player_buttons")]
-    track_buttons_player: u8,
+    track_buttons_player: u16,
     #[serde(deserialize_with = "deserialize_list_buttons")]
-    track_buttons_lists: u8,
+    track_buttons_lists: u16,
     /// Where downloaded tracks go; empty for the system's Downloads folder.
     #[serde(
         deserialize_with = "deserialize_download_dir",
@@ -545,23 +545,23 @@ fn deserialize_ui_scale<'de, D: serde::Deserializer<'de>>(
 fn deserialize_track_buttons<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
     default: crate::ui::track_buttons::Set,
-) -> Result<u8, D::Error> {
+) -> Result<u16, D::Error> {
     Ok(serde_json::Value::deserialize(deserializer)?
         .as_u64()
-        .and_then(|bits| u8::try_from(bits).ok())
+        .and_then(|bits| u16::try_from(bits).ok())
         .map_or(default, crate::ui::track_buttons::Set::from_bits)
         .bits())
 }
 
 fn deserialize_player_buttons<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> Result<u8, D::Error> {
+) -> Result<u16, D::Error> {
     deserialize_track_buttons(deserializer, crate::ui::track_buttons::Set::PLAYER)
 }
 
 fn deserialize_list_buttons<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> Result<u8, D::Error> {
+) -> Result<u16, D::Error> {
     deserialize_track_buttons(deserializer, crate::ui::track_buttons::Set::LISTS)
 }
 
@@ -2193,7 +2193,7 @@ mod tests {
     #[test]
     fn track_buttons_and_the_download_folder_have_defaults_and_survive_bad_values() {
         let preferences: Preferences = serde_json::from_str(
-            r#"{"track_buttons_player":"x","track_buttons_lists":300,"download_dir":"relative/dir"}"#,
+            r#"{"track_buttons_player":"x","track_buttons_lists":70000,"download_dir":"relative/dir"}"#,
         )
         .unwrap();
         assert_eq!(
@@ -2210,13 +2210,13 @@ mod tests {
         let path = directory.0.join("preferences.json");
         let folder = directory.0.join("music").to_string_lossy().into_owned();
         update_at(&path, |preferences| {
-            preferences.track_buttons_lists = 9;
+            preferences.track_buttons_lists = 0x209;
             preferences.download_dir = folder.clone();
         })
         .unwrap();
         save_at(&path, 0.5).unwrap();
         let restored = load_preferences_at(&path).unwrap().unwrap();
-        assert_eq!(restored.track_buttons_lists, 9);
+        assert_eq!(restored.track_buttons_lists, 0x209);
         assert_eq!(restored.track_buttons_player, default);
         assert_eq!(restored.download_dir, folder);
     }

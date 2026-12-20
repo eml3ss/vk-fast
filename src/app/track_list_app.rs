@@ -643,6 +643,7 @@ impl MusicApp {
         let index_width = track_index_width(ui, self.view_tracks().len());
         if !visible.is_empty() {
             let sort = self.current_sort();
+            let width = ui.available_width() - ui.spacing().scroll.allocated_width();
             if let Some(column) = track_sort::header(
                 ui,
                 self.language,
@@ -650,7 +651,7 @@ impl MusicApp {
                 show_date,
                 index_width,
                 true,
-                download_app::controls_width(self.track_buttons_lists),
+                download_app::controls_width(self.list_buttons(width)),
             ) {
                 self.set_sort(column);
                 ui.ctx().request_repaint();
@@ -1155,10 +1156,9 @@ impl MusicApp {
                 + self.row_number_offset,
         );
         let unavailable = self.unplayable(track);
-        // A local track has only the heart: the other buttons reach VK. The
-        // space stays where VK's tracks share the list, so columns line up.
-        let local = crate::audio::local_music::is_local(track);
-        let buttons = self.list_buttons();
+        // A local track and VK's have different buttons. The space stays
+        // where both share the list, so columns line up.
+        let buttons = self.list_buttons(rect.width());
         let mut action = None;
         let mut controls_contain_pointer = false;
         let mut menu_target = None;
@@ -1337,12 +1337,8 @@ impl MusicApp {
                         },
                     );
                 }
-                let row_buttons = if local {
-                    local_music_app::local_buttons(buttons)
-                } else {
-                    buttons
-                };
-                for button in crate::ui::track_buttons::Button::ROW {
+                let row_buttons = buttons.for_track(crate::audio::local_music::is_local(track));
+                for button in crate::ui::track_buttons::Button::ALL.into_iter().rev() {
                     if !buttons.has(button) {
                         continue;
                     }
@@ -1352,10 +1348,10 @@ impl MusicApp {
                         ui.allocate_space(egui::vec2(22.0, 22.0));
                         continue;
                     }
-                    let response = self.track_button(ui, track, button);
+                    let (response, chosen) = self.track_button(ui, track, button);
                     controls_contain_pointer |= response.contains_pointer();
-                    if response.clicked() {
-                        action = Some(Self::track_button_action(track, button));
+                    if chosen.is_some() {
+                        action = chosen;
                     }
                 }
                 ui.add(

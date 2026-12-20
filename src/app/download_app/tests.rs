@@ -116,6 +116,82 @@ fn a_rows_buttons_follow_the_setting_and_download_saves_into_the_folder() {
     assert_eq!(app.download_dir(), crate::audio::downloads::default_dir());
 }
 
+/// Only `button` beside the rows.
+fn only(button: Button) -> Set {
+    Set::from_bits(0).with(button, true)
+}
+
+#[test]
+fn the_menus_other_items_work_as_buttons_beside_a_row() {
+    let ctx = egui::Context::default();
+    let mut app = search_test_app(&ctx);
+    app.demo = false;
+    // Unverified, so nothing reaches VK.
+    app.session.as_mut().unwrap().music = Some(ApiClient::synthetic());
+    let track = page(1, &[71]).items.remove(0);
+    let mut tick = 0;
+    for (button, expected) in [
+        (Button::AddToQueue, track_menu::Action::AddToQueue),
+        (Button::CopyLink, track_menu::Action::CopyLink),
+    ] {
+        app.track_buttons_lists = only(button);
+        let action = click_last_button(&ctx, &mut app, &track, &mut tick);
+        assert!(
+            matches!(&action, Some(TrackAction::Menu(_, action)) if *action == expected),
+            "{button:?}"
+        );
+    }
+
+    // What to copy: a list opens, nothing happens yet.
+    app.track_buttons_lists = only(Button::CopyDetails);
+    assert!(click_last_button(&ctx, &mut app, &track, &mut tick).is_none());
+    row(&ctx, &mut app, &track, &mut tick, Vec::new());
+    let (output, _) = row(&ctx, &mut app, &track, &mut tick, Vec::new());
+    let at = output
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == "Song title" => {
+                Some(egui::Rect::from_min_size(text.pos, text.galley.size()).center())
+            }
+            _ => None,
+        })
+        .next_back()
+        .expect("the list's item");
+    let mut action = None;
+    for pressed in [true, false] {
+        let events = vec![
+            egui::Event::PointerMoved(at),
+            egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        action = action.or(row(&ctx, &mut app, &track, &mut tick, events).1);
+    }
+    let expected = track_menu::Action::CopyDetails(track_menu::Detail::Title);
+    assert!(matches!(&action, Some(TrackAction::Menu(_, action)) if *action == expected));
+}
+
+#[test]
+fn lists_keep_no_place_for_buttons_their_rows_cannot_use() {
+    let ctx = egui::Context::default();
+    let mut app = search_test_app(&ctx);
+    app.track_buttons_lists = Set::from_bits(u16::MAX);
+    let wide = app.list_buttons(1200.0);
+    assert!(!wide.has(Button::RemoveFromPlaylist), "not a playlist");
+    assert_eq!(wide.count(), Button::ALL.len() - 1);
+    let narrow = app.list_buttons(400.0);
+    assert!(narrow.has(Button::Like) && narrow.count() < wide.count());
+    app.page = MusicPage::LocalFiles;
+    assert_eq!(
+        app.list_buttons(1200.0),
+        Set::from_bits(u16::MAX).for_track(true)
+    );
+}
+
 #[test]
 fn the_player_and_lists_choose_their_buttons_separately_in_settings() {
     let ctx = egui::Context::default();
@@ -127,7 +203,7 @@ fn the_player_and_lists_choose_their_buttons_separately_in_settings() {
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    egui::vec2(640.0, 400.0),
+                    egui::vec2(640.0, 700.0),
                 )),
                 time: Some(f64::from(tick) * 0.1),
                 events,
@@ -180,7 +256,7 @@ fn the_player_and_lists_choose_their_buttons_separately_in_settings() {
             _ => None,
         })
         .collect();
-    assert_eq!(boxes.len(), 8, "four buttons, two places");
+    assert_eq!(boxes.len(), 2 * Button::ALL.len(), "two places");
     assert!(boxes.iter().all(|rect| rect.corner_radius == 7.0.into()));
 }
 

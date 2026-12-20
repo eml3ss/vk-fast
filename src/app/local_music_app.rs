@@ -1043,7 +1043,7 @@ impl MusicApp {
                     show_date,
                     index_width,
                     false,
-                    download_app::controls_width(self.list_buttons()),
+                    download_app::controls_width(self.list_buttons(ui.available_width())),
                 ) {
                     self.set_sort(column);
                     ui.ctx().request_repaint();
@@ -1088,16 +1088,6 @@ impl MusicApp {
                 self.start_queue(&ctx, tracks.to_vec());
             }
             _ => {}
-        }
-    }
-
-    /// The buttons beside the tracks of the open list: on the local files'
-    /// page only the heart, the one that needs no VK.
-    pub(super) fn list_buttons(&self) -> crate::ui::track_buttons::Set {
-        if self.page == MusicPage::LocalFiles {
-            local_buttons(self.track_buttons_lists)
-        } else {
-            self.track_buttons_lists
         }
     }
 
@@ -1147,7 +1137,6 @@ impl MusicApp {
     }
 }
 
-/// Of `buttons`, those a local file has: only the heart.
 /// The scanned files in the playlist's own order: those it names in that
 /// order, files new since then after them in the folder's order.
 pub(super) fn ordered(tracks: Arc<[Track]>, order: &[(i64, i64)]) -> Arc<[Track]> {
@@ -1162,13 +1151,6 @@ pub(super) fn ordered(tracks: Arc<[Track]>, order: &[(i64, i64)]) -> Arc<[Track]
     let mut sorted = tracks.to_vec();
     sorted.sort_by_key(|track| place.get(&track.key()).copied().unwrap_or(usize::MAX));
     sorted.into()
-}
-
-pub(super) fn local_buttons(
-    buttons: crate::ui::track_buttons::Set,
-) -> crate::ui::track_buttons::Set {
-    use crate::ui::track_buttons::{Button, Set};
-    Set::from_bits(0).with(Button::Like, buttons.has(Button::Like))
 }
 
 #[cfg(test)]

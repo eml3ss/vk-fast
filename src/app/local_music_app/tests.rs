@@ -602,7 +602,7 @@ fn liked_local_track_keeps_heart_and_duration_aligned_with_vk_tracks() {
         (text_x("1:14"), text_x("2:08"))
     };
 
-    // All 4 buttons enabled: Download, Mix, Dislike slots stay reserved for the local track.
+    // Four buttons enabled: Download, Mix, Dislike slots stay reserved for the local track.
     let (local_left, vk_left) = duration_lefts(crate::ui::track_buttons::Set::from_bits(0b1111));
     assert!(
         (local_left - vk_left).abs() < 0.01,

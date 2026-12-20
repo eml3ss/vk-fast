@@ -444,19 +444,6 @@ impl MusicApp {
         response
     }
 
-    pub(super) fn track_mix_button(&self, ui: &mut egui::Ui) -> egui::Response {
-        let response = icons::track_button(
-            ui,
-            Icon::Radio,
-            self.language.text("Микс по треку", "Go to track mix"),
-            !self.demo && self.vk_connected(),
-            false,
-            false,
-        );
-        release_pointer_focus(&response);
-        response
-    }
-
     /// Mark or unmark VK's "Не нравится" for a track. Like VK's player, a
     /// disliked track that is playing is skipped.
     pub(super) fn toggle_dislike(&mut self, ctx: &egui::Context, track: &Track) {

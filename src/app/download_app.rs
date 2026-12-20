@@ -433,41 +433,121 @@ impl MusicApp {
         }
     }
 
-    /// One of the small buttons beside a track, as the player and rows draw it.
+    /// One of the small buttons beside a track, as the player and rows draw
+    /// it, and what was chosen with it: by a click, or in the list some open.
     pub(super) fn track_button(
         &self,
         ui: &mut egui::Ui,
         track: &Track,
         button: Button,
-    ) -> egui::Response {
-        match button {
-            Button::Like => self.like_button(ui, track),
-            Button::Dislike => self.dislike_button(ui, track),
-            Button::Mix => self.track_mix_button(ui),
-            Button::Download => {
-                let response = crate::ui::icons::track_button(
-                    ui,
-                    Icon::Save,
-                    Button::Download.label(self.language),
-                    !self.demo && self.session.is_some() && track.unavailable != Some(true),
-                    false,
-                    self.downloading(track.key()),
-                );
-                release_pointer_focus(&response);
-                response
+    ) -> (egui::Response, Option<TrackAction>) {
+        use track_menu::Action;
+        let language = self.language;
+        let available = track.unavailable != Some(true);
+        let connected = !self.demo && self.vk_connected();
+        let plain = |ui: &mut egui::Ui, enabled: bool, pending: bool| {
+            let label = button.label(language);
+            let response = icons::track_button(ui, button.icon(), label, enabled, false, pending);
+            release_pointer_focus(&response);
+            response
+        };
+        let menu = |action| TrackAction::Menu(track.clone(), action);
+        let (response, action) = match button {
+            Button::Like => {
+                let response = self.like_button(ui, track);
+                let action = response
+                    .clicked()
+                    .then(|| TrackAction::ToggleLike(track.clone()));
+                return (response, action);
             }
-        }
+            Button::Dislike => (self.dislike_button(ui, track), Action::ToggleDislike),
+            Button::Mix => (plain(ui, connected, false), Action::TrackMix),
+            Button::Download => (
+                plain(
+                    ui,
+                    !self.demo && self.session.is_some() && available,
+                    self.downloading(track.key()),
+                ),
+                Action::Download,
+            ),
+            Button::PlayNext | Button::AddToQueue => {
+                let local = crate::audio::local_music::is_local(track);
+                let enabled = !self.demo && (local || self.vk_connected()) && available;
+                let action = if button == Button::PlayNext {
+                    Action::PlayNext
+                } else {
+                    Action::AddToQueue
+                };
+                (plain(ui, enabled, false), action)
+            }
+            Button::AddToPlaylist => {
+                // As in the menu: adding waits for My music and its turn.
+                let enabled = !self.demo
+                    && self.search_ready()
+                    && self.playlist_add_request.is_none()
+                    && self.like_request.is_none();
+                let response = plain(ui, enabled, false);
+                let action = button_list(&response, |ui| {
+                    track_menu::playlist_choices(
+                        ui,
+                        language,
+                        &self.editable_playlists,
+                        self.playlist_request.is_some() || !self.playlists_requested,
+                    )
+                });
+                return (response, action.map(menu));
+            }
+            Button::RemoveFromPlaylist => {
+                let response = plain(ui, !self.demo && self.search_ready(), false);
+                let action = response
+                    .clicked()
+                    .then(|| self.removable_playlist(track))
+                    .flatten()
+                    .map(|playlist| menu(Action::RemoveFromPlaylist(playlist)));
+                return (response, action);
+            }
+            Button::CopyDetails => {
+                let response = plain(ui, true, false);
+                let action = button_list(&response, |ui| {
+                    track_menu::detail_choices(ui, language, track)
+                });
+                return (response, action.map(menu));
+            }
+            Button::CopyLink => (plain(ui, true, false), Action::CopyLink),
+        };
+        let action = response.clicked().then(|| menu(action));
+        (response, action)
     }
 
-    /// What a click on `button` beside `track` does.
-    pub(super) fn track_button_action(track: &Track, button: Button) -> TrackAction {
-        match button {
-            Button::Like => TrackAction::ToggleLike(track.clone()),
-            Button::Dislike => TrackAction::Menu(track.clone(), track_menu::Action::ToggleDislike),
-            Button::Mix => TrackAction::Menu(track.clone(), track_menu::Action::TrackMix),
-            Button::Download => TrackAction::Menu(track.clone(), track_menu::Action::Download),
-        }
+    /// The chosen buttons the rows of the open list have room for; a row and
+    /// its header, `width` wide, agree on them. Those no row here could use
+    /// take no place.
+    pub(super) fn list_buttons(&self, width: f32) -> Set {
+        let chosen = self.track_buttons_lists;
+        let set = if self.page == MusicPage::LocalFiles {
+            chosen.for_track(true)
+        } else {
+            let removable = chosen.has(Button::RemoveFromPlaylist)
+                && !self.demo
+                && self.editable_own_playlist().is_some();
+            chosen.with(Button::RemoveFromPlaylist, removable)
+        };
+        // The row's number, cover, gaps and time, and the least of a title.
+        set.fitting(width - 160.0 - 80.0)
     }
+}
+
+/// The list a button beside a track opens under itself on a click.
+fn button_list(
+    response: &egui::Response,
+    choices: impl FnOnce(&mut egui::Ui) -> Option<track_menu::Action>,
+) -> Option<track_menu::Action> {
+    egui::Popup::menu(response)
+        .show(|ui| {
+            ui.style_mut().interaction.selectable_labels = false;
+            choices(ui)
+        })
+        .and_then(|shown| shown.inner)
 }
 
 /// The width a list row keeps on the right for `buttons` and the duration.
