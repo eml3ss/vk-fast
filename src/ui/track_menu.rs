@@ -641,15 +641,8 @@ pub(crate) fn row(
         } else {
             theme::muted()
         };
-        // The playlist glyph's bars sit at its left edge; 1 px aligns it
-        // optically with the other menu icons.
-        let nudge = if matches!(icon, Icon::PlaylistAdd) {
-            1.0
-        } else {
-            0.0
-        };
         let icon_rect = egui::Rect::from_center_size(
-            rect.left_center() + egui::vec2(15.0 + nudge, 0.0),
+            rect.left_center() + egui::vec2(15.0, 0.0),
             egui::vec2(17.0, 17.0),
         );
         if pending {

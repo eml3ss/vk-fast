@@ -367,6 +367,19 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             .collect();
         rounded_stroke(painter, points, stroke, 0.0);
     };
+    // The library's two upright books from `left`, and where its leaning one
+    // begins. They are centred on pixels a whole step apart, so both look the
+    // same and no thicker than the other icons' lines.
+    let upright_books = |left: f32, step: f32, top: f32, bottom: f32| {
+        let pixels = painter.ctx().pixels_per_point();
+        let first = (point(left, 0.0).x * pixels).round() - 0.5;
+        let step = (step * scale * pixels).round();
+        for x in [first, first + step] {
+            let ends = [top, bottom].map(|y| egui::pos2(x / pixels, point(0.0, y).y));
+            rounded_stroke(painter, ends.to_vec(), stroke, 0.0);
+        }
+        (first + step * 2.0) / pixels
+    };
     match icon {
         Icon::Home => {
             // A single closed outline avoids overlapping roof/body ends.
@@ -562,28 +575,25 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             }
         }
         Icon::Library => {
-            let pixels_per_point = painter.ctx().pixels_per_point();
-            let width = (stroke.width * pixels_per_point).round().max(1.0);
-            let top = (point(4.0, 4.0).y * pixels_per_point).round();
-            let bottom = (point(4.0, 20.0).y * pixels_per_point).round();
-            for x in [4.0, 9.0] {
-                let left = (point(x, 4.0).x * pixels_per_point - width * 0.5).round();
-                painter.rect_filled(
-                    Rect::from_min_size(
-                        egui::pos2(left, top) / pixels_per_point,
-                        egui::vec2(width, bottom - top) / pixels_per_point,
-                    ),
-                    width * 0.5 / pixels_per_point,
-                    color,
-                );
+            let book = upright_books(4.0, 5.0, 4.0, 20.0);
+            let at = |x: f32, y: f32| egui::pos2(book + x * scale, point(0.0, y).y);
+            let cover = [(0.0, 5.0), (4.0, 4.0), (8.0, 19.0), (4.0, 20.0), (0.0, 5.0)];
+            let cover = cover.map(|(x, y)| at(x, y));
+            rounded_stroke(painter, cover.to_vec(), stroke, 0.5 * scale);
+        }
+        Icon::PlaylistAdd | Icon::PlaylistRemove => {
+            // The library with the corner of its leaning book given to the
+            // sign, which stands exactly where "Add to queue" has its plus:
+            // the two icons end on the same lines at the right and below.
+            let book = upright_books(3.4, 4.0, 5.3, 21.0);
+            let at = |x: f32, y: f32| egui::pos2(book + x * scale, point(0.0, y).y);
+            let cover = [(1.5, 12.0), (0.0, 6.3), (4.0, 5.3), (4.6, 7.6)];
+            let cover = cover.map(|(x, y)| at(x, y));
+            rounded_stroke(painter, cover.to_vec(), stroke, 0.5 * scale);
+            line(&[(12.5, 16.5), (21.5, 16.5)]);
+            if matches!(icon, Icon::PlaylistAdd) {
+                line(&[(17.0, 12.0), (17.0, 21.0)]);
             }
-            line(&[
-                (14.0, 5.0),
-                (18.0, 4.0),
-                (22.0, 19.0),
-                (18.0, 20.0),
-                (14.0, 5.0),
-            ]);
         }
         Icon::Search => {
             painter.circle_stroke(point(10.0, 10.0), 6.5 * scale, stroke);
@@ -720,34 +730,6 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(3.0, 18.0), (16.0, 18.0)]);
             line(&[(17.0, 3.0), (17.0, 12.0)]);
             line(&[(12.5, 7.5), (21.5, 7.5)]);
-        }
-        Icon::PlaylistAdd | Icon::PlaylistRemove => {
-            let pixels = painter.ctx().pixels_per_point();
-            let width = (stroke.width * pixels).round().max(1.0);
-            let top = (point(4.0, 4.0).y * pixels).round();
-            let bottom = (point(4.0, 20.0).y * pixels).round();
-            for x in [4.0, 8.0] {
-                let left = (point(x, 4.0).x * pixels - width * 0.5).round();
-                painter.rect_filled(
-                    Rect::from_min_size(
-                        egui::pos2(left, top) / pixels,
-                        egui::vec2(width, bottom - top) / pixels,
-                    ),
-                    width * 0.5 / pixels,
-                    color,
-                );
-            }
-            line(&[
-                (12.0, 5.0),
-                (15.5, 4.0),
-                (18.0, 13.5),
-                (14.5, 14.5),
-                (12.0, 5.0),
-            ]);
-            if matches!(icon, Icon::PlaylistAdd) {
-                line(&[(18.0, 16.0), (18.0, 22.0)]);
-            }
-            line(&[(15.0, 19.0), (21.0, 19.0)]);
         }
         Icon::Radio => {
             painter.circle_filled(point(12.0, 12.0), 2.3 * scale, color);
@@ -2404,24 +2386,24 @@ mod tests {
             highest_point > rect.top() + 3.6,
             "Roof apex still has a sharp point"
         );
-        for size in [19.0, 20.0, 24.0, 32.0] {
-            let (_, output, _) = render(Icon::Library, size);
-            let stems: Vec<_> = output
-                .shapes
-                .iter()
-                .filter_map(|shape| match &shape.shape {
-                    egui::Shape::Rect(rect) if rect.fill == Color32::WHITE => Some(rect),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(stems.len(), 2);
-            assert_eq!(stems[0].rect.size(), stems[1].rect.size());
-            for stem in stems {
-                assert!(stem.corner_radius.nw >= 1);
-                assert_eq!(stem.rect.left().fract(), 0.0);
-                assert_eq!(stem.rect.top().fract(), 0.0);
+        for icon in [Icon::Library, Icon::PlaylistAdd, Icon::PlaylistRemove] {
+            for size in [16.0, 18.0, 20.0, 24.0, 32.0] {
+                let (_, output, _) = render(icon, size);
+                let lines: Vec<_> = output
+                    .shapes
+                    .iter()
+                    .filter_map(|shape| match &shape.shape {
+                        egui::Shape::Mesh(mesh) => Some(mesh.calc_bounds()),
+                        _ => None,
+                    })
+                    .collect();
+                // The two upright books: one pen, each centred on a pixel.
+                let (first, second) = (lines[0], lines[1]);
+                assert!((first.size() - second.size()).length() < 0.001);
+                for book in [first, second] {
+                    assert!((book.center().x.fract() - 0.5).abs() < 0.001, "{icon:?}");
+                }
             }
-            assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Circle(circle) if circle.fill == Color32::WHITE)));
         }
     }
 
