@@ -348,6 +348,7 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         catalog_request: None,
         catalog_mix: None,
         mix_tuning: None,
+        saved_mix: None,
         mix_settings: MixSettingsDialog::default(),
         mix_icons: crate::covers::mix_icons::MixIconCache::new(),
         recommendations: recommendations_app::State::default(),
@@ -4517,6 +4518,90 @@ fn mix_reply(
         canceled: Arc::new(AtomicBool::new(false)),
         receiver,
     }
+}
+
+#[test]
+fn vk_mix_choices_are_kept_for_their_account_and_follow_what_vk_offers() {
+    use crate::vk::api::{MixCategory, MixChoice, MixOption, MixSettings};
+    let ctx = egui::Context::default();
+    let mut app = search_test_app(&ctx);
+    let settings = |mood: &[(&str, &str)]| MixSettings {
+        mix_id: "common".into(),
+        categories: [
+            ("mood", mood),
+            ("language", &[("ru", "Русский"), ("foreign", "Иностранный")]),
+        ]
+        .map(|(id, options)| MixCategory {
+            id: id.into(),
+            title: id.into(),
+            pictured: false,
+            options: options
+                .iter()
+                .map(|(id, title)| MixOption {
+                    id: (*id).into(),
+                    title: (*title).into(),
+                    selected: false,
+                    icon_url: None,
+                })
+                .collect(),
+        })
+        .into(),
+        ..Default::default()
+    };
+    let choice = |category: &str, option: &str, title: &str| MixChoice {
+        category: category.into(),
+        option: option.into(),
+        title: title.into(),
+    };
+    let chosen = |app: &MusicApp| {
+        app.mix_tuning
+            .as_ref()
+            .map(|tuning| tuning.choices.clone())
+            .unwrap_or_default()
+    };
+    let saved = preferences::SavedMix {
+        account_id: 42,
+        mix_id: "common".into(),
+        choices: vec![
+            choice("mood", "holiday", "Новый год"),
+            choice("language", "ru", "Russian"),
+        ],
+    };
+    // Another account's choices are left alone.
+    app.saved_mix = Some(preferences::SavedMix {
+        account_id: 43,
+        ..saved.clone()
+    });
+    app.restore_mix_tuning();
+    assert!(app.mix_tuning.is_none() && app.saved_mix.is_some());
+    app.saved_mix = Some(saved.clone());
+    app.restore_mix_tuning();
+    assert_eq!(chosen(&app), saved.choices);
+
+    // The settings window opens on them; a mood VK no longer offers goes.
+    let answer = |app: &mut MusicApp, settings: MixSettings| {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        sender.send(Ok(settings)).unwrap();
+        app.mix_settings.request = Some((Arc::new(AtomicBool::new(false)), receiver));
+        app.poll_mix_settings(&ctx);
+    };
+    answer(&mut app, settings(&[("sad", "Грустно")]));
+    assert_eq!(
+        app.mix_settings.selection,
+        [("language".to_owned(), "ru".to_owned())]
+    );
+    assert_eq!(chosen(&app), [choice("language", "ru", "Русский")]);
+    assert_eq!(app.saved_mix.as_ref().unwrap().choices, chosen(&app));
+    // An empty answer says nothing about them.
+    answer(&mut app, MixSettings::default());
+    assert_eq!(chosen(&app).len(), 1);
+
+    // The cross brings the usual mix back, and nothing stays saved.
+    app.mix_active = true;
+    app.reset_mix_choices(&ctx);
+    assert!(app.mix_tuning.is_none() && app.saved_mix.is_none());
+    assert!(!app.mix_active, "a paused mix starts anew on Listen");
+    assert!(app.mix_request.is_none(), "but not by itself");
 }
 
 #[test]

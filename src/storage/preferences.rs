@@ -98,6 +98,12 @@ struct Preferences {
     /// The page the window opens on.
     #[serde(deserialize_with = "deserialize_start_page")]
     start_page: StartPage,
+    /// What the user chose in "Configure VK Mix".
+    #[serde(
+        deserialize_with = "deserialize_vk_mix",
+        skip_serializing_if = "Option::is_none"
+    )]
+    vk_mix: Option<SavedMix>,
     #[serde(deserialize_with = "deserialize_update_check_hours")]
     update_check_hours: u16,
     #[serde(deserialize_with = "deserialize_search_on_enter")]
@@ -223,6 +229,7 @@ impl Default for Preferences {
             auto_updates: DEFAULT_AUTO_UPDATES,
             update_channel: UpdateChannel::Stable,
             start_page: StartPage::default(),
+            vk_mix: None,
             update_check_hours: DEFAULT_UPDATE_CHECK_HOURS,
             search_on_enter: DEFAULT_SEARCH_ON_ENTER,
             middle_autoscroll: false,
@@ -482,6 +489,37 @@ fn deserialize_start_page<'de, D: serde::Deserializer<'de>>(
 ) -> Result<StartPage, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+/// VK Mix settings, kept for the account that chose them.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SavedMix {
+    pub account_id: i64,
+    pub mix_id: String,
+    pub choices: Vec<crate::vk::api::MixChoice>,
+}
+
+impl SavedMix {
+    /// Within the limits of what VK's settings themselves may hold.
+    fn valid(&self) -> bool {
+        let text = |text: &str| {
+            !text.is_empty() && text.len() <= 256 && !text.chars().any(char::is_control)
+        };
+        self.account_id > 0
+            && text(&self.mix_id)
+            && (1..=16).contains(&self.choices.len())
+            && self
+                .choices
+                .iter()
+                .all(|choice| text(&choice.category) && text(&choice.option) && text(&choice.title))
+    }
+}
+
+fn deserialize_vk_mix<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<SavedMix>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok().filter(SavedMix::valid))
 }
 
 fn deserialize_update_channel<'de, D: serde::Deserializer<'de>>(
@@ -1444,6 +1482,10 @@ impl Snapshot {
             .map_or(DEFAULT_UPDATE_CHECK_HOURS, |prefs| prefs.update_check_hours)
     }
 
+    pub fn vk_mix(&self) -> Option<SavedMix> {
+        self.prefs.as_ref().and_then(|prefs| prefs.vk_mix.clone())
+    }
+
     pub fn start_page(&self) -> StartPage {
         self.prefs
             .as_ref()
@@ -1717,6 +1759,10 @@ pub fn save_update_check_hours(hours: u16) -> io::Result<()> {
     })
 }
 
+pub fn save_vk_mix(mix: Option<SavedMix>) -> io::Result<()> {
+    update_at(&preferences_path()?, |preferences| preferences.vk_mix = mix)
+}
+
 pub fn save_start_page(page: StartPage) -> io::Result<()> {
     update_at(&preferences_path()?, |preferences| {
         preferences.start_page = page
@@ -1825,6 +1871,34 @@ mod tests {
                 .unwrap()
                 .contains(r#""start_page":"search""#)
         );
+    }
+
+    #[test]
+    fn vk_mix_settings_are_kept_and_broken_ones_are_dropped() {
+        let directory = TestDirectory::new();
+        let path = directory.0.join("preferences.json");
+        let mix = SavedMix {
+            account_id: 42,
+            mix_id: "common".into(),
+            choices: vec![crate::vk::api::MixChoice {
+                category: "mood".into(),
+                option: "active".into(),
+                title: "Активно".into(),
+            }],
+        };
+        update_at(&path, |preferences| preferences.vk_mix = Some(mix.clone())).unwrap();
+        assert_eq!(Snapshot::from_path(&path).vk_mix(), Some(mix));
+        update_at(&path, |preferences| preferences.vk_mix = None).unwrap();
+        assert_eq!(Snapshot::from_path(&path).vk_mix(), None);
+        for json in [
+            r#"{"vk_mix":7}"#,
+            r#"{"vk_mix":{"account_id":42,"mix_id":"common","choices":[]}}"#,
+            r#"{"vk_mix":{"account_id":0,"mix_id":"common",
+                "choices":[{"category":"a","option":"b","title":"c"}]}}"#,
+        ] {
+            let preferences: Preferences = serde_json::from_str(json).unwrap();
+            assert_eq!(preferences.vk_mix, None);
+        }
     }
 
     #[test]

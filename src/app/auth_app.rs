@@ -229,6 +229,7 @@ impl MusicApp {
         self.library =
             self.restored_library(self.session.as_ref().unwrap().profile.id, signed_in.cached);
         self.library.refresh(signed_in.page);
+        self.restore_mix_tuning();
         self.restore_playback_resume(self.session.as_ref().unwrap().profile.id, signed_in.resume);
         self.save_library(ctx);
         Ok(())
@@ -682,6 +683,7 @@ impl MusicApp {
                 self.recent = self.restored_recent(session.profile.id, recent);
                 self.library = self.restored_library(session.profile.id, cached);
                 self.session = Some(*session);
+                self.restore_mix_tuning();
                 self.restore_playback_resume(
                     self.session.as_ref().unwrap().profile.id,
                     resume.map(|resume| *resume),

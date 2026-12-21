@@ -64,7 +64,15 @@ pub struct MixOption {
 pub struct MixTuning {
     pub mix_id: String,
     pub id: u64,
-    pub choices: Vec<(String, String)>,
+    pub choices: Vec<MixChoice>,
+}
+
+/// The option picked in one category, with the name VK shows for it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MixChoice {
+    pub category: String,
+    pub option: String,
+    pub title: String,
 }
 
 impl MixTuning {
@@ -72,8 +80,11 @@ impl MixTuning {
     pub(super) fn options(&self) -> String {
         let mut object = serde_json::Map::new();
         object.insert("id".into(), Value::from(self.id));
-        for (category, option) in &self.choices {
-            object.insert(category.clone(), Value::from(vec![option.clone()]));
+        for choice in &self.choices {
+            object.insert(
+                choice.category.clone(),
+                Value::from(vec![choice.option.clone()]),
+            );
         }
         Value::Object(object).to_string()
     }

@@ -107,6 +107,79 @@ impl MusicApp {
         }
     }
 
+    /// Choices made here before come back with the account that made them.
+    pub(super) fn restore_mix_tuning(&mut self) {
+        let owner = self.session.as_ref().map(|session| session.profile.id);
+        self.mix_tuning = self
+            .saved_mix
+            .as_ref()
+            .filter(|saved| Some(saved.account_id) == owner)
+            .map(|saved| crate::vk::api::MixTuning {
+                mix_id: saved.mix_id.clone(),
+                id: random_mix_session(),
+                choices: saved.choices.clone(),
+            });
+    }
+
+    /// Take these VK Mix choices from now on, and keep them.
+    fn set_mix_choices(&mut self, mix_id: String, choices: Vec<crate::vk::api::MixChoice>) {
+        self.mix_tuning = (!choices.is_empty()).then(|| crate::vk::api::MixTuning {
+            mix_id,
+            id: random_mix_session(),
+            choices,
+        });
+        self.saved_mix =
+            self.session
+                .as_ref()
+                .zip(self.mix_tuning.as_ref())
+                .map(|(session, tuning)| preferences::SavedMix {
+                    account_id: session.profile.id,
+                    mix_id: tuning.mix_id.clone(),
+                    choices: tuning.choices.clone(),
+                });
+        if !cfg!(test) && preferences::save_vk_mix(self.saved_mix.clone()).is_err() {
+            crate::diagnostics::event("mix", "settings save_failed");
+        }
+    }
+
+    /// The cross on the VK Mix card. A mix that plays goes on as the usual
+    /// one; a paused one starts anew when asked to play.
+    pub(super) fn reset_mix_choices(&mut self, ctx: &egui::Context) {
+        self.set_mix_choices(String::new(), Vec::new());
+        let starting = self
+            .mix_request
+            .as_ref()
+            .is_some_and(|request| request.start && request.seed.is_none());
+        let current = self.mix_active && self.mix_seed.is_none();
+        if starting || current && self.shows_pause() {
+            self.leave_mix();
+            self.load_mix_from(ctx, true, None);
+        } else if current {
+            self.leave_mix();
+        }
+    }
+
+    /// Bring the choices in line with what VK offers now: names in the
+    /// interface's language, without options it has taken away.
+    fn refresh_mix_choices(&mut self, settings: &crate::vk::api::MixSettings) {
+        let Some(tuning) = &self.mix_tuning else {
+            return;
+        };
+        if settings.categories.is_empty() {
+            return;
+        }
+        let choices = named_choices(
+            settings,
+            tuning
+                .choices
+                .iter()
+                .map(|choice| (choice.category.as_str(), choice.option.as_str())),
+        );
+        if choices != tuning.choices {
+            self.set_mix_choices(tuning.mix_id.clone(), choices);
+        }
+    }
+
     pub(super) fn poll_mix_settings(&mut self, ctx: &egui::Context) {
         self.mix_icons.poll(ctx);
         let Some((_, receiver)) = &self.mix_settings.request else {
@@ -122,9 +195,14 @@ impl MusicApp {
             Ok(settings) => {
                 let icon_urls = mix_icon_urls(&settings);
                 self.mix_icons.prefetch(ctx, &icon_urls);
-                // The current choices: this run's own, else what VK applies.
+                self.refresh_mix_choices(&settings);
+                // The current choices: the user's own, else what VK applies.
                 self.mix_settings.selection = match &self.mix_tuning {
-                    Some(tuning) => tuning.choices.clone(),
+                    Some(tuning) => tuning
+                        .choices
+                        .iter()
+                        .map(|choice| (choice.category.clone(), choice.option.clone()))
+                        .collect(),
                     None => settings
                         .categories
                         .iter()
@@ -134,12 +212,6 @@ impl MusicApp {
                         })
                         .collect(),
                 };
-                self.mix_settings.selection.retain(|(category, option)| {
-                    settings.categories.iter().any(|known| {
-                        known.id == *category
-                            && known.options.iter().any(|known| known.id == *option)
-                    })
-                });
                 self.mix_settings.settings = Some(settings);
             }
             Err(error) => self.mix_settings.error = Some(error),
@@ -175,19 +247,16 @@ impl MusicApp {
             crate::ui::mix_settings_ui::Output::None => {}
             crate::ui::mix_settings_ui::Output::Close => self.mix_settings.close(),
             crate::ui::mix_settings_ui::Output::Apply => {
-                let choices = std::mem::take(&mut self.mix_settings.selection);
-                let mix_id = self
-                    .mix_settings
-                    .settings
-                    .as_ref()
-                    .map(|settings| settings.mix_id.clone())
-                    .unwrap_or_else(|| "common".into());
+                let selection = std::mem::take(&mut self.mix_settings.selection);
+                let settings = self.mix_settings.settings.take().unwrap_or_default();
                 self.mix_settings.close();
-                self.mix_tuning = (!choices.is_empty()).then(|| crate::vk::api::MixTuning {
-                    mix_id,
-                    id: random_mix_session(),
-                    choices,
-                });
+                let choices = named_choices(
+                    &settings,
+                    selection
+                        .iter()
+                        .map(|(category, option)| (category.as_str(), option.as_str())),
+                );
+                self.set_mix_choices(settings.mix_id, choices);
                 // Like VK, applying starts VK Mix again with the new choices.
                 self.leave_mix();
                 self.load_mix_from(ctx, true, None);
@@ -510,6 +579,30 @@ impl MusicApp {
         self.load_mix(ctx, false);
         true
     }
+}
+
+/// These (category, option) pairs with VK's names, without those it does
+/// not offer.
+fn named_choices<'a>(
+    settings: &crate::vk::api::MixSettings,
+    pairs: impl Iterator<Item = (&'a str, &'a str)>,
+) -> Vec<crate::vk::api::MixChoice> {
+    pairs
+        .filter_map(|(category, option)| {
+            let known = settings
+                .categories
+                .iter()
+                .find(|known| known.id == category)?
+                .options
+                .iter()
+                .find(|known| known.id == option)?;
+            Some(crate::vk::api::MixChoice {
+                category: category.into(),
+                option: option.into(),
+                title: known.title.clone(),
+            })
+        })
+        .collect()
 }
 
 fn mix_icon_urls(settings: &crate::vk::api::MixSettings) -> Vec<String> {

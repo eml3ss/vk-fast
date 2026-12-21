@@ -1550,6 +1550,8 @@ pub struct MusicApp {
     catalog_mix: Option<(u64, crate::vk::api::CatalogMix)>,
     /// The user's VK Mix settings, sent with every VK Mix batch.
     mix_tuning: Option<crate::vk::api::MixTuning>,
+    /// The same choices as saved, for the account that made them.
+    saved_mix: Option<preferences::SavedMix>,
     mix_settings: MixSettingsDialog,
     mix_icons: crate::covers::mix_icons::MixIconCache,
     recommendations: recommendations_app::State,
@@ -2155,6 +2157,7 @@ impl MusicApp {
         } else {
             prefs.start_page()
         };
+        let saved_mix = if cfg!(test) { None } else { prefs.vk_mix() };
         let search_lists = if cfg!(test) {
             (true, true)
         } else {
@@ -2234,6 +2237,7 @@ impl MusicApp {
             catalog_request: None,
             catalog_mix: None,
             mix_tuning: None,
+            saved_mix,
             mix_settings: MixSettingsDialog::default(),
             mix_icons: crate::covers::mix_icons::MixIconCache::new(),
             recommendations: recommendations_app::State::default(),

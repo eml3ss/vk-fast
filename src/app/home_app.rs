@@ -407,6 +407,11 @@ impl MusicApp {
                     .mix_request
                     .as_ref()
                     .is_some_and(|request| request.start && request.seed.is_none()),
+                mix_choice: self
+                    .mix_tuning
+                    .as_ref()
+                    .and_then(|tuning| tuning.choices.first())
+                    .map(|choice| choice.title.as_str()),
                 mix_playing: self.mix_active && self.mix_seed.is_none() && shows_pause,
                 loading: self.home_request.is_some()
                     || (!self.home_requested && self.pending.is_some() && self.session.is_some()),
@@ -466,6 +471,7 @@ impl MusicApp {
                 self.navigate_music(&ctx, MusicPage::Recent);
             }
             Some(home_ui::Action::PlayMix) => self.play_mix(&ctx),
+            Some(home_ui::Action::ResetMix) => self.reset_mix_choices(&ctx),
             Some(home_ui::Action::ConfigureMix) => self.open_mix_settings(&ctx),
             Some(home_ui::Action::ConfigureRecommendations) => {
                 self.open_recommendation_settings(&ctx);

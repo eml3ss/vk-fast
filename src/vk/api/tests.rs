@@ -319,10 +319,13 @@ fn vk_mix_settings_and_tuning_follow_the_web_player_format() {
     let tuning = MixTuning {
         mix_id: "common".into(),
         id: 1_234_567_890_123,
-        choices: vec![
-            ("mood".into(), "sad".into()),
-            ("language".into(), "ru".into()),
-        ],
+        choices: [("mood", "sad", "Грустно"), ("language", "ru", "Русский")]
+            .map(|(category, option, title)| MixChoice {
+                category: category.into(),
+                option: option.into(),
+                title: title.into(),
+            })
+            .into(),
     };
     let options: Value = serde_json::from_str(&tuning.options()).unwrap();
     assert_eq!(

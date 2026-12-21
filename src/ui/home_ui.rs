@@ -34,6 +34,9 @@ pub struct HomeView<'a> {
     pub loading: bool,
     pub mix_loading: bool,
     pub mix_playing: bool,
+    /// What the user chose in VK Mix's settings: the first category's
+    /// choice, in VK's order (mood, familiarity, language).
+    pub mix_choice: Option<&'a str>,
     pub collections: &'a [Collection],
     /// The collection whose queue is current, and one loading to autoplay.
     pub active_collection: Option<&'a str>,
@@ -59,6 +62,8 @@ pub enum Action {
     SignIn,
     /// Open VK Mix settings: mood, familiarity and language.
     ConfigureMix,
+    /// Take back everything chosen in VK Mix's settings.
+    ResetMix,
     /// Pick the artists "Made for you" is built from.
     ConfigureRecommendations,
 }
@@ -1120,9 +1125,12 @@ fn hero(ui: &mut egui::Ui, view: &HomeView<'_>) -> Option<Action> {
         )
     };
     let configure = view.language.text("Настроить", "Configure");
+    // As on VK's site, a choice made in the settings takes the place of the
+    // button that opens them.
+    let second = view.mix_choice.unwrap_or(configure);
     let row = icons::button_width(ui, label)
         + if view.connected {
-            8.0 + icons::button_width(ui, configure)
+            8.0 + icons::button_width(ui, second)
         } else {
             0.0
         };
@@ -1168,12 +1176,35 @@ fn hero(ui: &mut egui::Ui, view: &HomeView<'_>) -> Option<Action> {
         widgets.hovered.bg_fill = Color32::from_black_alpha(110);
         widgets.active.bg_fill = Color32::from_black_alpha(140);
         widgets.active.bg_stroke = Stroke::NONE;
-        if icons::button(&mut buttons, Icon::Sliders, configure, true).clicked() {
+        if let Some(choice) = view.mix_choice {
+            // One button: the name opens the settings, the cross in the
+            // icon's place takes everything chosen there back.
+            let response = icons::button(&mut buttons, Icon::Close, choice, true);
+            let cross = response.rect.left() + CHOICE_CROSS;
+            let on_cross = |at: Option<egui::Pos2>| at.is_some_and(|at| at.x < cross);
+            if response.clicked() {
+                clicked = Some(if on_cross(response.interact_pointer_pos()) {
+                    Action::ResetMix
+                } else {
+                    Action::ConfigureMix
+                });
+            }
+            let hint = if on_cross(response.hover_pos()) {
+                view.language.text("Сбросить настройки", "Reset settings")
+            } else {
+                configure
+            };
+            response.on_hover_text(hint);
+        } else if icons::button(&mut buttons, Icon::Sliders, configure, true).clicked() {
             clicked = Some(Action::ConfigureMix);
         }
     }
     clicked
 }
+
+/// How much of a choice's button on the VK Mix card, from its left edge,
+/// answers for the cross.
+const CHOICE_CROSS: f32 = 34.0;
 
 fn collage(
     ui: &mut egui::Ui,
@@ -1886,6 +1917,17 @@ mod tests {
         tick: u32,
         events: Vec<egui::Event>,
     ) -> (egui::FullOutput, Option<Action>) {
+        tuned_hero_frame(context, state, language, tick, events, None)
+    }
+
+    fn tuned_hero_frame(
+        context: &egui::Context,
+        state: PlayState,
+        language: Language,
+        tick: u32,
+        events: Vec<egui::Event>,
+        choice: Option<&str>,
+    ) -> (egui::FullOutput, Option<Action>) {
         let mut action = None;
         let mut output = context.run_ui(
             egui::RawInput {
@@ -1911,6 +1953,7 @@ mod tests {
                         loading: true,
                         mix_loading: state.loading,
                         mix_playing: state.playing,
+                        mix_choice: choice,
                         collections: &[],
                         active_collection: None,
                         pending_collection: None,
@@ -1925,6 +1968,70 @@ mod tests {
         );
         output.textures_delta.clear();
         (output, action)
+    }
+
+    #[test]
+    fn a_choice_takes_the_place_of_the_configure_button_on_the_mix_card() {
+        let state = PlayState {
+            connected: true,
+            loading: false,
+            playing: false,
+        };
+        let context = egui::Context::default();
+        theme::install(&context);
+        let frame = |tick, events, choice| {
+            let russian = Language::Russian;
+            tuned_hero_frame(&context, state, russian, tick, events, choice)
+        };
+        let settled = |tick, choice| {
+            for tick in tick..tick + 2 {
+                frame(tick, Vec::new(), choice);
+            }
+            frame(tick + 2, Vec::new(), choice).0
+        };
+        let second = |output: &egui::FullOutput| {
+            let buttons: Vec<egui::Rect> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(rect) if (rect.rect.height() - 36.0).abs() < 0.5 => {
+                        Some(rect.rect)
+                    }
+                    _ => None,
+                })
+                .collect();
+            let [listen, second] = buttons[..] else {
+                panic!("two buttons, not {buttons:?}");
+            };
+            assert!((second.left() - listen.right() - 8.0).abs() < 0.5);
+            assert!(((listen.left() + second.right()) / 2.0 - 370.0).abs() < 0.5);
+            second
+        };
+        let shown = |output: &egui::FullOutput, label: &str| {
+            output.shapes.iter().any(
+                |shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == label),
+            )
+        };
+        let configure = second(&settled(1, None));
+        // The same button, as wide as its name needs.
+        let output = settled(4, Some("Грустно"));
+        let choice = second(&output);
+        assert_eq!(choice.y_range(), configure.y_range());
+        assert!(choice.width() < configure.width());
+        assert!(shown(&output, "Грустно") && !shown(&output, "Настроить"));
+        assert!(shown(&output, "Музыкальные рекомендации для вас"));
+        assert!(second(&settled(7, Some("Иностранный"))).width() > configure.width());
+        settled(10, Some("Грустно"));
+        // The name opens the settings, the cross on the left resets them.
+        for (tick, x, expected) in [
+            (13, 60.0, Action::ConfigureMix),
+            (15, 20.0, Action::ResetMix),
+        ] {
+            let target = choice.left_center() + egui::vec2(x, 0.0);
+            frame(tick, pointer(target, true), Some("Грустно"));
+            let (_, action) = frame(tick + 1, pointer(target, false), Some("Грустно"));
+            assert_eq!(action, Some(expected));
+        }
     }
 
     #[test]
@@ -2048,6 +2155,7 @@ mod tests {
                         loading: true,
                         mix_loading: false,
                         mix_playing: false,
+                        mix_choice: None,
                         collections: std::slice::from_ref(collection),
                         active_collection: None,
                         pending_collection: None,
@@ -2098,6 +2206,7 @@ mod tests {
                         loading: false,
                         mix_loading: false,
                         mix_playing: false,
+                        mix_choice: None,
                         collections: &[],
                         active_collection: None,
                         pending_collection: None,
@@ -2179,6 +2288,7 @@ mod tests {
                         loading: false,
                         mix_loading: false,
                         mix_playing: false,
+                        mix_choice: None,
                         collections: &[],
                         active_collection: None,
                         pending_collection: None,
@@ -2606,6 +2716,7 @@ mod tests {
                         loading: false,
                         mix_loading: false,
                         mix_playing: false,
+                        mix_choice: None,
                         collections,
                         active_collection: None,
                         pending_collection: None,
@@ -2638,6 +2749,7 @@ mod tests {
             loading: false,
             mix_loading: false,
             mix_playing: false,
+            mix_choice: None,
             collections: &[],
             active_collection: None,
             pending_collection: None,
@@ -2700,6 +2812,7 @@ mod tests {
                             loading: false,
                             mix_loading: false,
                             mix_playing: false,
+                            mix_choice: None,
                             collections: &collections,
                             active_collection: None,
                             pending_collection: None,
@@ -2911,6 +3024,7 @@ mod tests {
                             loading: false,
                             mix_loading: false,
                             mix_playing: false,
+                            mix_choice: None,
                             collections: &[],
                             active_collection: None,
                             pending_collection: None,
@@ -3012,6 +3126,7 @@ mod tests {
                                     loading: false,
                                     mix_loading: false,
                                     mix_playing: false,
+                                    mix_choice: None,
                                     collections: &[],
                                     active_collection: None,
                                     pending_collection: None,
