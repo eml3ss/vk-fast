@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::owner_ui::{self, Tab};
 
 impl MusicApp {
     pub(super) fn ensure_detail(&mut self, ctx: &egui::Context, reload: bool) {
@@ -982,8 +983,9 @@ impl MusicApp {
         let playback = self.cover_playback();
         let language = self.language;
         let loading = self.detail_request.is_some();
+        // The open tab and its slide to it from the one before.
         let tab_id = egui::Id::new(("owner-tab", creator.owner_id));
-        let mut tab: crate::ui::owner_ui::Tab =
+        let (mut tab, mut swipe): (Tab, tab_swipe::Swipe) =
             ui.data(|data| data.get_temp(tab_id)).unwrap_or_default();
         let mut action = None;
         let mut track_action = None;
@@ -994,114 +996,47 @@ impl MusicApp {
                 .id_salt(("playlist-owner", creator.owner_id))
                 .auto_shrink([false, false]),
             |ui| {
-                action = crate::ui::owner_ui::show(
-                    ui,
-                    &mut self.covers,
-                    language,
-                    creator,
-                    page,
-                    loading,
-                    playback,
-                    &mut tab,
-                );
-                if tab == crate::ui::owner_ui::Tab::Playlists {
+                let now = ui.input(|input| input.time);
+                let previous = tab;
+                if !owner_ui::top(ui, &mut self.covers, language, creator, page, &mut tab) {
                     return;
                 }
-                let Some(page) = page.filter(|page| page.closed.is_none()) else {
-                    return;
-                };
-                ui.add_space(if tab == crate::ui::owner_ui::Tab::All {
-                    24.0
-                } else {
-                    16.0
-                });
-                let count = page
-                    .track_total
-                    .map_or(page.tracks.len(), |total| total.max(page.tracks.len()));
-                detail_ui::tracks_heading(ui, language, Some(count));
-                ui.add_space(10.0);
-                if page.tracks.is_empty() {
-                    let message = if page.tracks_error == Some(ApiError::Rejected) {
-                        language
-                            .text(
-                                "VK не предоставил доступ к трекам.",
-                                "VK did not grant access to these tracks.",
-                            )
-                            .into()
-                    } else if let Some(error) = &page.tracks_error {
-                        error.localized(language)
-                    } else {
-                        language
-                            .text("Нет доступных треков.", "No available tracks.")
-                            .into()
-                    };
-                    theme::inset_heading(ui, |ui| {
-                        ui.label(RichText::new(message).color(theme::muted()))
-                    });
-                    return;
+                if tab != previous {
+                    swipe.start(previous as usize, tab as usize, now);
+                    self.scrolling.stop();
                 }
-                let tracks = &page.tracks;
-                let sort = self.current_sort();
-                let index_width = track_index_width(ui, tracks.len());
-                if let Some(column) = track_sort::header(
+                (action, track_action) = tab_swipe::show(
                     ui,
-                    language,
-                    sort,
-                    track_sort::Extra {
-                        album: true,
-                        date: false,
-                    },
-                    index_width,
-                    false,
-                    download_app::controls_width(self.list_buttons(ui.available_width())),
-                ) {
-                    self.set_sort(column);
+                    &mut swipe,
+                    "owner-tab-contents",
+                    tab as usize,
+                    |ui, index| self.owner_tab(ui, page, loading, playback, Tab::ALL[index]),
+                )
+                .unwrap_or_default();
+                if matches!(action, Some(owner_ui::Action::ShowAll)) {
+                    swipe.start(tab as usize, Tab::Playlists as usize, now);
+                    tab = Tab::Playlists;
+                    self.scrolling.stop();
                     ui.ctx().request_repaint();
                 }
-                let shuffle = track_sort::shuffle_row(ui, language, index_width);
-                let sort = self.current_sort();
-                let sorted = sort.active().then(|| {
-                    track_sort::order(tracks, 0..tracks.len(), sort)
-                        .into_iter()
-                        .map(|index| tracks[index].clone())
-                        .collect::<Vec<_>>()
-                });
-                let active = self.shows_pause();
-                ui.spacing_mut().item_spacing.y = 4.0;
-                track_action = self.clipped_track_rows(
-                    ui,
-                    sorted.as_deref().unwrap_or(tracks),
-                    1,
-                    active,
-                    "owner-track-rows",
-                    track_sort::Extra {
-                        album: true,
-                        date: false,
-                    },
-                    false,
-                );
-                if shuffle {
-                    track_action = Some(TrackAction::Shuffle);
-                }
-                ui.add_space(22.0);
             },
         );
-        ui.data_mut(|data| data.insert_temp(tab_id, tab));
+        ui.data_mut(|data| data.insert_temp(tab_id, (tab, swipe)));
         let ctx = ui.ctx().clone();
         if let Some(track_action) = track_action {
             self.handle_track_action(&ctx, track_action);
         }
         match action {
-            Some(crate::ui::owner_ui::Action::OpenPlaylist(playlist)) => {
+            Some(owner_ui::Action::OpenPlaylist(playlist)) => {
                 self.navigate_music(&ctx, MusicPage::Playlist(playlist))
             }
-            Some(crate::ui::owner_ui::Action::PlayPlaylist(playlist)) => {
+            Some(owner_ui::Action::PlayPlaylist(playlist)) => {
                 self.play_cover(&ctx, playlist.clone(), MusicPage::Playlist(playlist));
             }
-            Some(crate::ui::owner_ui::Action::More) if self.detail_error.is_none() => {
+            Some(owner_ui::Action::More) if self.detail_error.is_none() => {
                 self.load_more_owner(&ctx)
             }
-            Some(crate::ui::owner_ui::Action::Retry) => {
+            Some(owner_ui::Action::Retry) => {
                 if page.is_some_and(|page| {
                     page.retry_offset
                         .is_some_and(|offset| offset > 0 && page.next_offset == Some(offset))
@@ -1111,8 +1046,104 @@ impl MusicApp {
                     self.ensure_detail(&ctx, true);
                 }
             }
-            Some(crate::ui::owner_ui::Action::More) | None => {}
+            Some(owner_ui::Action::More | owner_ui::Action::ShowAll) | None => {}
         }
+    }
+
+    /// What one tab of a community's or user's page shows under the tabs.
+    fn owner_tab(
+        &mut self,
+        ui: &mut egui::Ui,
+        page: Option<&crate::vk::api::OwnerPage>,
+        loading: bool,
+        playback: crate::ui::cover_play::Playback,
+        tab: Tab,
+    ) -> (Option<owner_ui::Action>, Option<TrackAction>) {
+        let language = self.language;
+        let action =
+            owner_ui::playlists(ui, &mut self.covers, language, page, loading, playback, tab);
+        if tab == Tab::Playlists {
+            return (action, None);
+        }
+        let Some(page) = page.filter(|page| page.closed.is_none()) else {
+            return (action, None);
+        };
+        if tab == Tab::All {
+            ui.add_space(24.0);
+            let count = page
+                .track_total
+                .map_or(page.tracks.len(), |total| total.max(page.tracks.len()));
+            detail_ui::tracks_heading(ui, language, Some(count));
+            ui.add_space(10.0);
+        } else {
+            // The tab itself says what is listed.
+            ui.add_space(owner_ui::TAB_GAP);
+        }
+        if page.tracks.is_empty() {
+            let message = if page.tracks_error == Some(ApiError::Rejected) {
+                language
+                    .text(
+                        "VK не предоставил доступ к трекам.",
+                        "VK did not grant access to these tracks.",
+                    )
+                    .into()
+            } else if let Some(error) = &page.tracks_error {
+                error.localized(language)
+            } else {
+                language
+                    .text("Нет доступных треков.", "No available tracks.")
+                    .into()
+            };
+            theme::inset_heading(ui, |ui| {
+                ui.label(RichText::new(message).color(theme::muted()))
+            });
+            return (action, None);
+        }
+        let tracks = &page.tracks;
+        let sort = self.current_sort();
+        let index_width = track_index_width(ui, tracks.len());
+        if let Some(column) = track_sort::header(
+            ui,
+            language,
+            sort,
+            track_sort::Extra {
+                album: true,
+                date: false,
+            },
+            index_width,
+            false,
+            download_app::controls_width(self.list_buttons(ui.available_width())),
+        ) {
+            self.set_sort(column);
+            ui.ctx().request_repaint();
+        }
+        let shuffle = track_sort::shuffle_row(ui, language, index_width);
+        let sort = self.current_sort();
+        let sorted = sort.active().then(|| {
+            track_sort::order(tracks, 0..tracks.len(), sort)
+                .into_iter()
+                .map(|index| tracks[index].clone())
+                .collect::<Vec<_>>()
+        });
+        let active = self.shows_pause();
+        ui.spacing_mut().item_spacing.y = 4.0;
+        let mut track_action = self.clipped_track_rows(
+            ui,
+            sorted.as_deref().unwrap_or(tracks),
+            1,
+            active,
+            "owner-track-rows",
+            track_sort::Extra {
+                album: true,
+                date: false,
+            },
+            false,
+        );
+        if shuffle {
+            track_action = Some(TrackAction::Shuffle);
+        }
+        ui.add_space(22.0);
+        (action, track_action)
     }
 
     fn load_more_owner(&mut self, ctx: &egui::Context) {

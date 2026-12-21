@@ -85,10 +85,10 @@ use crate::{
     ui::playlist_ui,
     ui::repaint_target::RepaintTarget,
     ui::scrolling::Scrolling,
-    ui::search_swipe,
     ui::search_ui,
     ui::seek_bar,
     ui::settings_search::{self, Query as SettingsQuery, Setting},
+    ui::tab_swipe,
     ui::theme,
     ui::titlebar,
     ui::track_menu,
@@ -607,7 +607,7 @@ struct SearchState {
     results_error: Option<ApiError>,
     failed_offset: usize,
     category: SearchCategory,
-    swipe: search_swipe::Swipe,
+    swipe: tab_swipe::Swipe,
     results_request: Option<SearchRequest<crate::vk::api::SearchResults>>,
     /// The next page of the artist, album or playlist tab, and the tab whose
     /// last page failed (it waits for "Retry" instead of asking again).

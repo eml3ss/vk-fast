@@ -15,6 +15,8 @@ use eframe::egui::{self, Align, FontId, Layout, RichText, Sense};
 pub enum Action {
     OpenPlaylist(AlbumRef),
     PlayPlaylist(AlbumRef),
+    /// "Show all" under the rows of the "All" tab.
+    ShowAll,
     More,
     Retry,
 }
@@ -29,146 +31,154 @@ pub enum Tab {
     Playlists,
 }
 
+impl Tab {
+    /// In the order they are shown.
+    pub const ALL: [Self; 3] = [Self::All, Self::Tracks, Self::Playlists];
+}
+
+/// Between the tabs and a list without a heading, as in the search.
+pub const TAB_GAP: f32 = 10.0;
+
 /// Playlist rows "All" shows before the tracks.
 const ALL_PLAYLIST_ROWS: usize = 2;
 
-/// The header, the tabs and, unless "Tracks" is chosen, the playlists. The
-/// caller owns the scroll area and draws the tracks below.
-#[allow(clippy::too_many_arguments)]
-pub fn show(
+/// The header and the tabs. Returns whether the tabs have contents to show:
+/// a closed page only says why it is closed.
+pub fn top(
     ui: &mut egui::Ui,
     covers: &mut CoverCache,
     language: Language,
     reference: &PlaylistCreator,
     page: Option<&OwnerPage>,
+    tab: &mut Tab,
+) -> bool {
+    header(
+        ui,
+        covers,
+        language,
+        page.map_or(reference, |page| &page.creator),
+        page,
+    );
+    if let Some(description) = page.and_then(|page| page.description.as_deref()) {
+        detail_ui::playlist_description(ui, description);
+    }
+    ui.add_space(16.0);
+    ui.horizontal(|ui| {
+        for item in Tab::ALL {
+            let label = match item {
+                Tab::All => language.text("Всё", "All"),
+                Tab::Tracks => language.text("Треки", "Tracks"),
+                Tab::Playlists => language.text("Плейлисты", "Playlists"),
+            };
+            ui.selectable_value(tab, item, label);
+        }
+    });
+    if let Some(closed) = page.and_then(|page| page.closed) {
+        // Nothing to list in any tab: just why, under the tabs.
+        ui.add_space(16.0);
+        message(ui, closed_message(closed, language));
+        return false;
+    }
+    true
+}
+
+/// The playlists of the tab, unless it is "Tracks". The caller owns the
+/// scroll area and draws the tracks below.
+pub fn playlists(
+    ui: &mut egui::Ui,
+    covers: &mut CoverCache,
+    language: Language,
+    page: Option<&OwnerPage>,
     loading: bool,
     playback: Playback,
-    tab: &mut Tab,
+    tab: Tab,
 ) -> Option<Action> {
+    if tab == Tab::Tracks {
+        return None;
+    }
     let mut action = None;
-    {
-        {
-            header(
-                ui,
-                covers,
-                language,
-                page.map_or(reference, |page| &page.creator),
-                page,
-            );
-            if let Some(description) = page.and_then(|page| page.description.as_deref()) {
-                detail_ui::playlist_description(ui, description);
-            }
-            ui.add_space(16.0);
-            ui.horizontal(|ui| {
-                for (value, label) in [
-                    (Tab::All, language.text("Всё", "All")),
-                    (Tab::Tracks, language.text("Треки", "Tracks")),
-                    (Tab::Playlists, language.text("Плейлисты", "Playlists")),
-                ] {
-                    ui.selectable_value(tab, value, label);
-                }
-            });
-            if let Some(closed) = page.and_then(|page| page.closed) {
-                // Nothing to list in any tab: just why, under the tabs.
-                ui.add_space(16.0);
-                message(ui, closed_message(closed, language));
-                return None;
-            }
-            if *tab == Tab::Tracks {
-                return None;
-            }
-            ui.add_space(16.0);
-            theme::inset_heading(ui, |ui| {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(language.text("Плейлисты", "Playlists"))
-                            .size(20.0)
-                            .family(theme::semibold()),
-                    )
-                    .selectable(false),
+    if tab == Tab::All {
+        ui.add_space(16.0);
+        theme::inset_heading(ui, |ui| {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(language.text("Плейлисты", "Playlists"))
+                        .size(20.0)
+                        .family(theme::semibold()),
                 )
-            });
-            ui.add_space(10.0);
-            let Some(page) = page else {
-                if loading {
-                    // Inset like the heading above and the page's messages.
-                    theme::inset_heading(ui, |ui| ui.spinner());
-                }
-                return action;
-            };
-            let limit = (*tab == Tab::All).then_some(ALL_PLAYLIST_ROWS);
-            let (selected, cut) = grid(ui, covers, language, &page.playlists, playback, limit);
-            action = selected;
-            if cut
-                && ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new(language.text("Показать все", "Show all"))
-                                .color(theme::accent()),
-                        )
-                        .frame(false),
-                    )
-                    .clicked()
-            {
-                *tab = Tab::Playlists;
-            }
-            // "All" shows a few rows; when it has none, it says why.
-            if *tab == Tab::All && !page.playlists.is_empty() {
-                return action;
-            }
-            if let Some(error) = &page.playlists_error {
-                if !page.playlists.is_empty() {
-                    ui.add_space(12.0);
-                }
-                let text = if *error == ApiError::Rejected {
-                    language
-                        .text(
-                            "VK не предоставил доступ к плейлистам.",
-                            "VK did not grant access to these playlists.",
-                        )
-                        .into()
-                } else {
-                    error.localized(language)
-                };
-                message(ui, text);
-                ui.add_space(8.0);
-                if theme::inset_heading(ui, |ui| {
-                    ui.add_enabled(
-                        !loading,
-                        egui::Button::new(language.text("Повторить", "Retry")),
-                    )
-                })
-                .clicked()
-                {
-                    action = Some(Action::Retry);
-                }
-            } else if page.playlists.is_empty() && !loading {
-                message(
-                    ui,
-                    language
-                        .text("Нет доступных плейлистов.", "No available playlists.")
-                        .into(),
-                );
-            }
-            if *tab == Tab::All {
-                return action;
-            }
-            if page.next_offset.is_some() || loading {
-                let (marker, _) =
-                    ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), Sense::hover());
-                if loading {
-                    ui.put(marker, egui::Spinner::new().size(20.0));
-                } else if page.playlists_error.is_none()
-                    && ui.is_rect_visible(marker)
-                    && action.is_none()
-                {
-                    action = Some(Action::More);
-                }
-            }
-            // The same space from the bottom edge as between page blocks.
-            ui.add_space(22.0);
+                .selectable(false),
+            )
+        });
+        ui.add_space(10.0);
+    } else {
+        // The tab itself says what is listed.
+        ui.add_space(TAB_GAP);
+    }
+    let Some(page) = page else {
+        if loading {
+            // Inset like the page's headings and messages.
+            theme::inset_heading(ui, |ui| ui.spinner());
+        }
+        return action;
+    };
+    let limit = (tab == Tab::All).then_some(ALL_PLAYLIST_ROWS);
+    let (selected, cut) = grid(ui, covers, language, &page.playlists, playback, limit);
+    action = selected;
+    if cut && detail_ui::expand_button(ui, language, false) {
+        action = Some(Action::ShowAll);
+    }
+    // "All" shows a few rows; when it has none, it says why.
+    if tab == Tab::All && !page.playlists.is_empty() {
+        return action;
+    }
+    if let Some(error) = &page.playlists_error {
+        if !page.playlists.is_empty() {
+            ui.add_space(12.0);
+        }
+        let text = if *error == ApiError::Rejected {
+            language
+                .text(
+                    "VK не предоставил доступ к плейлистам.",
+                    "VK did not grant access to these playlists.",
+                )
+                .into()
+        } else {
+            error.localized(language)
+        };
+        message(ui, text);
+        ui.add_space(8.0);
+        if theme::inset_heading(ui, |ui| {
+            ui.add_enabled(
+                !loading,
+                egui::Button::new(language.text("Повторить", "Retry")),
+            )
+        })
+        .clicked()
+        {
+            action = Some(Action::Retry);
+        }
+    } else if page.playlists.is_empty() && !loading {
+        message(
+            ui,
+            language
+                .text("Нет доступных плейлистов.", "No available playlists.")
+                .into(),
+        );
+    }
+    if tab == Tab::All {
+        return action;
+    }
+    if page.next_offset.is_some() || loading {
+        let (marker, _) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), Sense::hover());
+        if loading {
+            ui.put(marker, egui::Spinner::new().size(20.0));
+        } else if page.playlists_error.is_none() && ui.is_rect_visible(marker) && action.is_none() {
+            action = Some(Action::More);
         }
     }
+    // The same space from the bottom edge as between page blocks.
+    ui.add_space(22.0);
     action
 }
 
@@ -375,6 +385,67 @@ fn counter(language: Language, page: &OwnerPage) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
+/// The baseline of a galley's first line, from its top.
+fn baseline(galley: &egui::Galley) -> f32 {
+    galley
+        .rows
+        .first()
+        .and_then(|row| Some(row.pos.y + row.row.glyphs.first()?.pos.y))
+        .unwrap_or(galley.size().y)
+}
+
+/// The title and the track count under a card's cover.
+struct Captions {
+    title: FontId,
+    details: FontId,
+    /// The height of the title's capitals.
+    capitals: f32,
+    /// From the title's baseline to that of the count.
+    line: f32,
+}
+
+impl Captions {
+    fn new(ui: &egui::Ui) -> Self {
+        let title = FontId::new(14.0, theme::semibold());
+        let details = FontId::proportional(12.0);
+        let lay = |font: &FontId| {
+            ui.painter()
+                .layout_no_wrap("H".into(), font.clone(), egui::Color32::WHITE)
+        };
+        let letter = lay(&title);
+        Self {
+            capitals: letter
+                .rows
+                .first()
+                .and_then(|row| row.row.glyphs.first())
+                .map_or(0.0, |glyph| -glyph.uv_rect.offset.y),
+            line: 22.0 + baseline(&lay(&details)) - baseline(&letter),
+            title,
+            details,
+        }
+    }
+
+    /// In the middle of `area` by the letters: as far from the top of the
+    /// title's capitals up as from the last baseline down.
+    fn paint(&self, ui: &egui::Ui, area: egui::Rect, title: &str, details: Option<&str>) {
+        let line = if details.is_some() { self.line } else { 0.0 };
+        let first = area.center().y + (self.capitals - line) * 0.5;
+        let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(area));
+        let text = |label: &str, font: &FontId, color, y: f32| {
+            let mut job =
+                egui::text::LayoutJob::simple_singleline(label.to_owned(), font.clone(), color);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(area.width().max(1.0));
+            let galley = painter.layout_job(job);
+            let top = y - baseline(&galley);
+            painter.galley(egui::pos2(area.left(), top), galley, color);
+        };
+        text(title, &self.title, ui.visuals().text_color(), first);
+        if let Some(details) = details {
+            text(details, &self.details, theme::muted(), first + line);
+        }
+    }
+}
+
 /// The playlist grid, at most `max_rows` rows; also says whether rows were cut.
 fn grid(
     ui: &mut egui::Ui,
@@ -411,6 +482,7 @@ fn grid(
         .ceil()
         .max(0.0) as usize)
         .min(rows);
+    let captions = Captions::new(ui);
     let mut selected = None;
     for row in start..end {
         for col in 0..columns {
@@ -467,31 +539,16 @@ fn grid(
             if play {
                 selected = Some(Action::PlayPlaylist(playlist.album.clone()));
             }
-            for (line, label, font, color) in [
-                (
-                    0.0,
-                    playlist.album.title.clone(),
-                    FontId::new(14.0, theme::semibold()),
-                    ui.visuals().text_color(),
-                ),
-                (
-                    22.0,
-                    search_ui::playlist_caption(language, playlist),
-                    FontId::proportional(12.0),
-                    theme::muted(),
-                ),
-            ] {
-                let mut job = egui::text::LayoutJob::simple_singleline(label, font, color);
-                job.wrap = egui::text::TextWrapping::truncate_at_width((width - 24.0).max(1.0));
-                let galley = ui.painter().layout_job(job);
-                ui.painter()
-                    .with_clip_rect(ui.clip_rect().intersect(rect))
-                    .galley(
-                        egui::pos2(rect.left() + 12.0, art.bottom() + 10.0 + line),
-                        galley,
-                        color,
-                    );
-            }
+            let below = egui::Rect::from_min_max(
+                egui::pos2(rect.left() + 12.0, art.bottom()),
+                egui::pos2(rect.right() - 12.0, rect.bottom()),
+            );
+            captions.paint(
+                ui,
+                below,
+                &playlist.album.title,
+                search_ui::playlist_details(language, playlist).as_deref(),
+            );
             response.widget_info(|| {
                 egui::WidgetInfo::labeled(
                     egui::WidgetType::Button,
@@ -514,6 +571,23 @@ fn grid(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The page without its tracks, as the application puts it together.
+    #[allow(clippy::too_many_arguments)]
+    fn show(
+        ui: &mut egui::Ui,
+        covers: &mut CoverCache,
+        language: Language,
+        reference: &PlaylistCreator,
+        page: Option<&OwnerPage>,
+        loading: bool,
+        playback: Playback,
+        tab: &mut Tab,
+    ) -> Option<Action> {
+        top(ui, covers, language, reference, page, tab)
+            .then(|| playlists(ui, covers, language, page, loading, playback, *tab))
+            .flatten()
+    }
 
     fn page(count: usize) -> OwnerPage {
         OwnerPage {
@@ -840,6 +914,87 @@ mod tests {
     }
 
     #[test]
+    fn card_captions_are_centred_under_the_cover_and_only_count_tracks() {
+        for count in [Some(12), None] {
+            let mut page = page(1);
+            page.playlists[0].album.title = "HE".into();
+            page.playlists[0].track_count = count;
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let mut covers = CoverCache::new();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600.0, 400.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    grid(
+                        ui,
+                        &mut covers,
+                        Language::English,
+                        &page.playlists,
+                        Playback::default(),
+                        None,
+                    );
+                },
+            );
+            output.textures_delta.clear();
+            let card = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(rect) if rect.fill == theme::surface() => Some(rect.rect),
+                    _ => None,
+                })
+                .expect("the card");
+            // Capital tops and baselines of the lines under the cover.
+            let lines: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.pos.y > card.bottom() - 64.0 => {
+                        let row = &text.galley.rows[0];
+                        let glyph = &row.row.glyphs[0];
+                        let base = text.pos.y + row.pos.y + glyph.pos.y;
+                        let label = text.galley.text().to_owned();
+                        Some((label, base + glyph.uv_rect.offset.y, base))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let labels: Vec<_> = lines.iter().map(|(label, ..)| label.as_str()).collect();
+            assert_eq!(
+                labels,
+                if count.is_some() {
+                    vec!["HE", "12 tracks"]
+                } else {
+                    vec!["HE"]
+                }
+            );
+            let above = lines[0].1 - (card.bottom() - 64.0);
+            let below = card.bottom() - lines.last().unwrap().2;
+            assert!((above - below).abs() <= 1.0, "{above} above, {below} below");
+        }
+    }
+
+    #[test]
+    fn show_all_lines_up_with_the_playlists_heading() {
+        let texts = texts(&page(40), Tab::All);
+        let left = |label: &str| {
+            let (_, rect) = texts
+                .iter()
+                .rfind(|(text, _)| text == label)
+                .unwrap_or_else(|| panic!("{label} is drawn"));
+            rect.left()
+        };
+        let (heading, link) = (left("Playlists"), left("Show all"));
+        assert!((heading - link).abs() < 1.5, "{heading} {link}");
+    }
+
+    #[test]
     fn the_loading_spinner_lines_up_with_the_playlists_heading() {
         let ctx = egui::Context::default();
         theme::install(&ctx);
@@ -939,26 +1094,25 @@ mod tests {
                 let find = |caption: &str| {
                     texts
                         .iter()
-                        .find(|(text, _)| text == caption)
+                        .rfind(|(text, _)| text == caption)
                         .map(|(_, rect)| *rect)
                         .unwrap_or_else(|| panic!("{tab:?}: missing {caption}"))
                 };
-                let heading = find("Playlists");
-                let heading = texts
-                    .iter()
-                    .filter(|(text, rect)| text == "Playlists" && rect.top() > heading.bottom())
-                    .map(|(_, rect)| *rect)
-                    .next()
-                    .unwrap_or(heading);
+                // Only "All" names its parts; the tab itself says the rest.
+                let names = texts.iter().filter(|(text, _)| text == "Playlists").count();
+                assert_eq!(names, if tab == Tab::All { 2 } else { 1 });
+                let above = find("Playlists");
                 let message = find(text);
+                assert!((message.left() - 9.0).abs() < 1.5, "{tab:?} {message:?}");
+                if tab == Tab::All {
+                    assert!((message.left() - above.left()).abs() < 1.5);
+                }
+                // 10 px plus the line spacing, no extra 12 px; a tab's text also
+                // has the tab's own padding under it.
+                let most = if tab == Tab::All { 26.0 } else { 32.0 };
                 assert!(
-                    (message.left() - heading.left()).abs() < 1.5,
-                    "{tab:?} {message:?} {heading:?}"
-                );
-                // As under "Tracks": 10 px plus the line spacing, no extra 12 px.
-                assert!(
-                    message.top() - heading.bottom() < 26.0,
-                    "{tab:?}: no extra gap {message:?} {heading:?}"
+                    message.top() - above.bottom() < most,
+                    "{tab:?}: no extra gap {message:?} {above:?}"
                 );
                 if page.playlists_error.is_some() {
                     assert!((find("Retry").left() - message.left()).abs() < 16.0);

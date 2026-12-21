@@ -906,61 +906,25 @@ impl MusicApp {
         ui: &mut egui::Ui,
         results: &crate::vk::api::SearchResults,
     ) -> (Option<search_ui::Action>, Option<TrackAction>) {
-        let available = ui.available_rect_before_wrap();
-        let width = available.width().max(1.0);
-        let bounds = egui::Rect::from_min_size(
-            available.min,
-            egui::vec2(width, available.height().max(1.0)),
+        let mut swipe = std::mem::take(&mut self.search.swipe);
+        let shown = tab_swipe::show(
+            ui,
+            &mut swipe,
+            "search-category",
+            self.search.category as usize,
+            |ui, index| {
+                let category = match index {
+                    0 => SearchCategory::All,
+                    1 => SearchCategory::Tracks,
+                    2 => SearchCategory::Artists,
+                    3 => SearchCategory::Albums,
+                    _ => SearchCategory::Playlists,
+                };
+                self.render_search_category(ui, results, category)
+            },
         );
-        let clip = ui.clip_rect().intersect(egui::Rect::from_min_max(
-            egui::pos2(bounds.left(), ui.clip_rect().top()),
-            egui::pos2(bounds.right(), ui.clip_rect().bottom()),
-        ));
-        let animation = self.search.swipe.frame(ui.input(|input| input.time), width);
-        if let Some(frame) = animation {
-            let from = match frame.outgoing {
-                0 => SearchCategory::All,
-                1 => SearchCategory::Tracks,
-                2 => SearchCategory::Artists,
-                3 => SearchCategory::Albums,
-                _ => SearchCategory::Playlists,
-            };
-            let mut outgoing = ui.new_child(
-                egui::UiBuilder::new()
-                    .id_salt(("search-category-outgoing", frame.outgoing))
-                    .max_rect(bounds.translate(egui::vec2(frame.outgoing_x, 0.0)))
-                    .layout(Layout::top_down(Align::Min)),
-            );
-            outgoing.set_clip_rect(clip);
-            outgoing.disable();
-            outgoing.set_opacity(1.0);
-            let _ = self.render_search_category(&mut outgoing, results, from);
-        }
-        let offset = animation.map_or(0.0, |frame| frame.incoming_x);
-        let index = animation.map_or(self.search.category as usize, |frame| frame.incoming);
-        let mut incoming = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt(("search-category", index))
-                .max_rect(bounds.translate(egui::vec2(offset, 0.0)))
-                .layout(Layout::top_down(Align::Min)),
-        );
-        incoming.set_clip_rect(clip);
-        if animation.is_some() {
-            incoming.disable();
-            incoming.set_opacity(1.0);
-        }
-        let action = self.render_search_category(&mut incoming, results, self.search.category);
-        let height = incoming.min_rect().height().max(0.0);
-        ui.advance_cursor_after_rect(egui::Rect::from_min_size(
-            bounds.min,
-            egui::vec2(width, height),
-        ));
-        if animation.is_some() {
-            ui.ctx().request_repaint();
-            (None, None)
-        } else {
-            action
-        }
+        self.search.swipe = swipe;
+        shown.unwrap_or_default()
     }
 
     fn render_search_category(

@@ -185,3 +185,106 @@ fn owner_page_continuations_preserve_headers_and_errors_and_reject_stale_destina
     assert_eq!(app.session.as_ref().unwrap().profile.id, 42);
     assert!(app.library.tracks.is_empty());
 }
+
+#[test]
+fn owner_tabs_slide_sideways_like_the_search_categories() {
+    let ctx = egui::Context::default();
+    let mut app = tests::search_test_app(&ctx);
+    let source = MusicPage::Owner(creator(-71));
+    let mut owner = page(-71, 0, &(1..=40).collect::<Vec<_>>());
+    owner.next_offset = None;
+    owner.tracks = vec![demo_tracks().remove(0)];
+    let title = owner.tracks[0].title.clone();
+    app.page = source.clone();
+    app.details.insert(
+        source.detail_key().unwrap(),
+        Arc::new(DetailPage::Owner(owner)),
+    );
+    let mut time = 0.0;
+    let mut render = |app: &mut MusicApp, step: f64, events| {
+        time += step;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 1400.0),
+                )),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ui| app.detail_content(ui),
+        );
+        output.textures_delta.clear();
+        output
+    };
+    // Where the page draws a text, the last one drawn first.
+    let place = |output: &egui::FullOutput, label: &str| {
+        output
+            .shapes
+            .iter()
+            .rev()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == label => {
+                    Some(text.visual_bounding_rect())
+                }
+                _ => None,
+            })
+    };
+    let press = |point: egui::Pos2, pressed: bool| {
+        vec![
+            egui::Event::PointerMoved(point),
+            egui::Event::PointerButton {
+                pos: point,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+    render(&mut app, 0.1, Vec::new());
+    let output = render(&mut app, 0.1, Vec::new());
+    let rest = place(&output, "Playlist 1").unwrap();
+    let row = place(&output, &title).unwrap();
+    assert!(place(&output, "Playlist 40").is_none());
+
+    // "Tracks" is to the right of "All": the playlists leave to the left,
+    // the track comes from the right.
+    let tab = output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == "Tracks" => {
+                Some(text.visual_bounding_rect().center())
+            }
+            _ => None,
+        })
+        .unwrap();
+    render(&mut app, 0.1, press(tab, true));
+    render(&mut app, 0.1, press(tab, false));
+    let output = render(&mut app, 0.05, Vec::new());
+    assert!(place(&output, "Playlist 1").unwrap().left() < rest.left());
+    assert!(place(&output, &title).unwrap().left() > row.left());
+    let output = render(&mut app, 0.2, Vec::new());
+    assert!(place(&output, "Playlist 1").is_none());
+    assert_eq!(place(&output, &title).unwrap().left(), row.left());
+
+    // Back, then "Show all" slides to the playlists too.
+    let tab = place(&output, "All").unwrap().center();
+    render(&mut app, 0.1, press(tab, true));
+    render(&mut app, 0.1, press(tab, false));
+    let output = render(&mut app, 0.05, Vec::new());
+    assert!(place(&output, "Playlist 1").unwrap().left() < rest.left());
+    let output = render(&mut app, 0.2, Vec::new());
+    assert_eq!(place(&output, "Playlist 1"), Some(rest));
+    let link = place(&output, "Show all").unwrap().center();
+    render(&mut app, 0.1, press(link, true));
+    render(&mut app, 0.1, press(link, false));
+    let output = render(&mut app, 0.05, Vec::new());
+    assert!(place(&output, "Playlist 1").unwrap().left() > rest.left());
+    let output = render(&mut app, 0.2, Vec::new());
+    // The long list's scroll bar makes the cards a little smaller here.
+    assert_eq!(place(&output, "Playlist 1").unwrap().left(), rest.left());
+    assert!(place(&output, &title).is_none());
+    assert!(app.playing.is_none() && app.page == source);
+}

@@ -616,6 +616,14 @@ pub fn playlist_results(
 
 pub(crate) fn playlist_caption(language: Language, playlist: &UserPlaylist) -> String {
     let kind = language.text("Плейлист", "Playlist");
+    match playlist_details(language, playlist) {
+        Some(details) => format!("{kind} · {details}"),
+        None => kind.into(),
+    }
+}
+
+/// How many tracks the playlist has, or else VK's own words about it.
+pub(crate) fn playlist_details(language: Language, playlist: &UserPlaylist) -> Option<String> {
     if let Some(count) = playlist.track_count {
         let noun = match language {
             Language::Russian => match (count % 100, count % 10) {
@@ -632,11 +640,9 @@ pub(crate) fn playlist_caption(language: Language, playlist: &UserPlaylist) -> S
                 }
             }
         };
-        format!("{kind} · {count} {noun}")
-    } else if !playlist.subtitle.trim().is_empty() {
-        format!("{kind} · {}", playlist.subtitle)
+        Some(format!("{count} {noun}"))
     } else {
-        kind.into()
+        Some(playlist.subtitle.clone()).filter(|subtitle| !subtitle.trim().is_empty())
     }
 }
 
