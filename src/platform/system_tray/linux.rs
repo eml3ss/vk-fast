@@ -30,14 +30,23 @@ pub(super) struct Backend {
 
 impl Backend {
     pub(super) fn new(relay: Relay, language: Language) -> Result<Self, Error> {
-        let icon = crate::ui::app_icon::native_icon();
-        let pixels: Vec<_> = icon
-            .rgba
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .flat_map(|pixel| [pixel[3], pixel[0], pixel[1], pixel[2]])
-            .collect();
+        // The white emblem at the sizes panels draw; the host picks one.
+        let icons: Vec<_> = [16, 22, 24, 32, 48, 64]
+            .map(|size| {
+                let icon = crate::ui::app_icon::tray_icon(size);
+                ksni::Icon {
+                    width: icon.width as i32,
+                    height: icon.height as i32,
+                    data: icon
+                        .rgba
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .flat_map(|pixel| [pixel[3], pixel[0], pixel[1], pixel[2]])
+                        .collect(),
+                }
+            })
+            .into();
         let status = Arc::new(AtomicU8::new(PENDING));
         let stop = Arc::new(AtomicBool::new(false));
         let latest = Arc::new(Mutex::new((language, false)));
@@ -54,11 +63,7 @@ impl Backend {
                     status: worker_status.clone(),
                     language,
                     playing: false,
-                    icon: ksni::Icon {
-                        width: icon.width as i32,
-                        height: icon.height as i32,
-                        data: pixels,
-                    },
+                    icons,
                 };
                 // Do not use assume_sni_available: accepting a non-existent host
                 // would let the application hide with no way to restore it.
@@ -158,7 +163,7 @@ struct TrayData {
     status: Arc<AtomicU8>,
     language: Language,
     playing: bool,
-    icon: ksni::Icon,
+    icons: Vec<ksni::Icon>,
 }
 
 impl ksni::Tray for TrayData {
@@ -169,7 +174,7 @@ impl ksni::Tray for TrayData {
         "VK Fast".into()
     }
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        vec![self.icon.clone()]
+        self.icons.clone()
     }
     fn tool_tip(&self) -> ksni::ToolTip {
         ksni::ToolTip {
@@ -241,11 +246,11 @@ mod tests {
             status: status.clone(),
             language: Language::English,
             playing: false,
-            icon: ksni::Icon {
+            icons: vec![ksni::Icon {
                 width: 1,
                 height: 1,
                 data: vec![255, 255, 255, 255],
-            },
+            }],
         };
         assert!(ksni::Tray::watcher_offline(&data, ksni::OfflineReason::No));
         assert_eq!(status.load(Ordering::Acquire), OFFLINE);
@@ -268,11 +273,11 @@ mod tests {
             status: Arc::new(AtomicU8::new(ONLINE)),
             language: Language::English,
             playing: true,
-            icon: ksni::Icon {
+            icons: vec![ksni::Icon {
                 width: 1,
                 height: 1,
                 data: vec![255, 255, 255, 255],
-            },
+            }],
         };
         ksni::Tray::activate(&mut data, 0, 0);
         assert_eq!(urgent.swap(0, Ordering::AcqRel), URGENT_SHOW);
