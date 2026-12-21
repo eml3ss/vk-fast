@@ -55,6 +55,15 @@ fn mp3_native_decode_resamples_and_seeks_on_the_same_stereo_timeline() {
     assert!(error < 0.0001, "seek MSE {error}");
 }
 #[test]
+fn a_start_at_or_past_the_end_of_an_mp3_is_silent_not_an_error() {
+    // The file holds 12 s of sound.
+    for offset in [12.0, 12.4, 13.9, 15.0, 60.0] {
+        let input = Box::new(File::open(fixture("tone.mp3")).unwrap());
+        let frames = decode(input, 0.0, offset).len() / 2;
+        assert!(frames < 64, "{frames} frames from {offset} s");
+    }
+}
+#[test]
 fn mono_aac_is_duplicated_to_stereo_without_a_subprocess() {
     let pcm = decode(Box::new(File::open(fixture("tone.aac")).unwrap()), 0.0, 0.0);
     assert!((48000..52000).contains(&(pcm.len() / 2)));

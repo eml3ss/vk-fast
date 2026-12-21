@@ -646,6 +646,8 @@ struct Pcm {
     /// waiting for the controller thread or disk-cache locks.
     control_paused: Arc<AtomicBool>,
     eof: AtomicBool,
+    /// The source was a plain file, read to its last byte.
+    read_out: AtomicBool,
     read_failed: AtomicBool,
     device_failed: AtomicBool,
     started: AtomicBool,
@@ -695,6 +697,7 @@ impl Pcm {
             paused: AtomicBool::new(paused),
             control_paused: Arc::default(),
             eof: AtomicBool::new(false),
+            read_out: AtomicBool::new(false),
             read_failed: AtomicBool::new(false),
             device_failed: AtomicBool::new(false),
             started: AtomicBool::new(false),
@@ -1078,6 +1081,7 @@ fn prefill(pcm: &Pcm, bytes: &[u8], was_started: bool) {
         pcm.start_frame.store(0, Ordering::Release);
         pcm.primed.store(0, Ordering::Release);
         pcm.eof.store(false, Ordering::Release);
+        pcm.read_out.store(false, Ordering::Release);
         pcm.read_failed.store(false, Ordering::Release);
         pcm.started
             .store(was_started && !bytes.is_empty(), Ordering::Release);
@@ -1349,6 +1353,9 @@ fn pump_mode(
             }
             if !writer.flush() && revision.is_some() {
                 return Err(PlaybackError::CacheMiss);
+            }
+            if let Some(pcm) = pcm {
+                pcm.read_out.store(plain_file.get(), Ordering::Release);
             }
             if !completed_duration_plausible(frame, source.duration) {
                 // A plain file read to its last byte ends where the track
@@ -2078,11 +2085,15 @@ fn completion_state(
     offset: f64,
     position: f64,
     duration: u32,
+    read_out: bool,
 ) -> PlaybackState {
     // A user can seek straight to decoded EOF while still paused, before any
     // sample has reached the device. That is a completed seek, not a decoder
-    // failure. A genuinely empty decode before the requested end still fails.
-    if started || position > offset || (duration > 0 && offset >= f64::from(duration)) {
+    // failure. VK rounds the length it states, sometimes by seconds, so the
+    // file may end a little before it: a start past that point is a completed
+    // seek too. A genuinely empty decode before the end still fails.
+    let at_end = duration > 0 && completed_duration_plausible(frame_at(offset), duration);
+    if started || position > offset || at_end || (read_out && offset > 0.0) {
         if paused {
             PlaybackState::Paused
         } else {
@@ -2354,8 +2365,14 @@ fn controller(
         let started = r.pcm.started.load(Ordering::Relaxed);
         if finished {
             // Keep EOF history and stream so backward seek can reuse decoded PCM.
-            let completed =
-                completion_state(started, r.pcm.is_paused(), r.offset, position, r.duration);
+            let completed = completion_state(
+                started,
+                r.pcm.is_paused(),
+                r.offset,
+                position,
+                r.duration,
+                r.pcm.read_out.load(Ordering::Acquire),
+            );
             if matches!(completed, PlaybackState::Failed(_))
                 && control.current(active)
                 && !state
@@ -2850,15 +2867,30 @@ mod tests {
         assert!(!p.seek_cached(9.9, 10.0, 12));
         assert!(!p.seek_cached(12.2, 10.0, 60));
         assert_eq!(
-            completion_state(false, false, 10.0, 12.0, 12),
+            completion_state(false, false, 10.0, 12.0, 12, false),
             PlaybackState::Ended
         );
         assert_eq!(
-            completion_state(false, false, 10.0, 10.0, 60),
+            completion_state(false, false, 10.0, 10.0, 60, false),
+            PlaybackState::Failed(PlaybackError::Decoder)
+        );
+        // The file ends a little before the length VK rounded up...
+        assert_eq!(
+            completion_state(false, false, 59.64, 59.64, 60, false),
+            PlaybackState::Ended
+        );
+        // ...or seconds before it, and was read to its last byte.
+        assert_eq!(
+            completion_state(false, false, 55.0, 55.0, 60, true),
+            PlaybackState::Ended
+        );
+        // A file without any sound at all is still broken.
+        assert_eq!(
+            completion_state(false, false, 0.0, 0.0, 60, true),
             PlaybackState::Failed(PlaybackError::Decoder)
         );
         assert_eq!(
-            completion_state(false, true, 10.0, 12.0, 12),
+            completion_state(false, true, 10.0, 12.0, 12, false),
             PlaybackState::Paused
         );
     }
@@ -3701,6 +3733,7 @@ mod tests {
             )
         });
         assert_eq!(status, Ok(()));
+        assert!(pcm.read_out.load(Ordering::Acquire));
         assert_eq!(eof.load(Ordering::Acquire), frame_at(1.0));
         assert!(
             log.contains("output_shorter_than_vk at_s=1.00 track_s=24"),

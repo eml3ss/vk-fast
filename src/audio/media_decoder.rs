@@ -9,7 +9,7 @@ use std::{
 };
 use symphonia::core::{
     codecs::audio::{AudioDecoder, AudioDecoderOptions},
-    errors::Error as DecodeError,
+    errors::{Error as DecodeError, SeekErrorKind},
     formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType, probe::Hint},
     io::{MediaSource, MediaSourceStream},
     meta::MetadataOptions,
@@ -486,26 +486,40 @@ impl Pipeline {
                 track.padding.unwrap_or(0),
             ),
         );
+        let mut eof = false;
         if seekable && offset > 2.0 {
-            let seeked = format
-                .seek(
-                    SeekMode::Accurate,
-                    SeekTo::Time {
-                        time: Time::try_from_secs_f64(offset - 2.0).ok_or_else(|| invalid())?,
-                        track_id: Some(id),
-                    },
-                )
-                .map_err(map_error)
-                .inspect_err(|error| {
-                    event("decoder", &format!("seek_failed reason={error}"));
-                })?;
-            let landed = time_base
-                .and_then(|base| base.calc_time(seeked.actual_ts))
-                .map_or(-1.0, |t| t.as_secs_f64());
-            event(
-                "decoder",
-                &format!("seek to_s={:.2} landed_s={landed:.2}", offset - 2.0),
+            let seeked = format.seek(
+                SeekMode::Accurate,
+                SeekTo::Time {
+                    time: Time::try_from_secs_f64(offset - 2.0).ok_or_else(|| invalid())?,
+                    track_id: Some(id),
+                },
             );
+            match seeked {
+                Ok(seeked) => {
+                    let landed = time_base
+                        .and_then(|base| base.calc_time(seeked.actual_ts))
+                        .map_or(-1.0, |t| t.as_secs_f64());
+                    event(
+                        "decoder",
+                        &format!("seek to_s={:.2} landed_s={landed:.2}", offset - 2.0),
+                    );
+                }
+                // The file is shorter than the length VK states: nothing is
+                // left to play there, which is no failure.
+                Err(DecodeError::SeekError(SeekErrorKind::OutOfRange)) => {
+                    event(
+                        "decoder",
+                        &format!("seek to_s={:.2} past_the_end", offset - 2.0),
+                    );
+                    eof = true;
+                }
+                Err(error) => {
+                    let error = map_error(error);
+                    event("decoder", &format!("seek_failed reason={error}"));
+                    return Err(error);
+                }
+            }
         }
         Ok(Self {
             format,
@@ -518,7 +532,7 @@ impl Pipeline {
             converter: None,
             bytes: Cursor::new(Vec::new()),
             canceled,
-            eof: false,
+            eof,
             failures: 0,
             packets: 0,
             skipped: 0,
