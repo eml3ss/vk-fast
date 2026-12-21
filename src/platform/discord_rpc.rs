@@ -267,9 +267,12 @@ impl Prepared {
             };
         }
         activity["assets"] = json!({
-            "large_image":self.cover_url.as_deref().unwrap_or(APP_ICON_URL),
-            "large_text":self.album.as_deref().unwrap_or(&self.title),
+            "large_image": self.cover_url.as_deref().unwrap_or(APP_ICON_URL),
         });
+        // Discord shows it as a third line, under the artist.
+        if let Some(album) = &self.album {
+            activity["assets"]["large_text"] = json!(album);
+        }
         if let Some(track) = &self.track_url {
             activity["details_url"] = json!(track);
         }
@@ -883,6 +886,7 @@ mod tests {
         assert_eq!(value["state"], "Synthetic Artist");
         assert_eq!(value["details_url"], "https://vk.ru/audio-7_42");
         assert!(value.get("state_url").is_none());
+        assert_eq!(value["assets"]["large_text"], "Test Album");
         assert_eq!(
             value["assets"]["large_url"],
             "https://vk.ru/music/album/-7_9"
@@ -945,10 +949,12 @@ mod tests {
         let mut single = snapshot("X", 0.0, State::Playing);
         single.artist.clear();
         single.cover_url = None;
+        single.album = None;
         let single = Prepared::new(single, now).unwrap().activity();
         assert!(single["details"].as_str().unwrap().chars().count() >= 2);
         assert_eq!(single["state"], "VK Fast");
         assert_eq!(single["assets"]["large_image"], APP_ICON_URL);
+        assert!(single["assets"].get("large_text").is_none());
     }
 
     #[test]

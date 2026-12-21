@@ -20,6 +20,15 @@ fn track_page_url(track: &Track) -> Option<String> {
     track_page_key(track).map(|key| format!("https://vk.ru/audio{}_{}", key.0, key.1))
 }
 
+/// Whether an album is called as the track itself, as a single is: naming
+/// it would only repeat the title.
+fn names_track(album: &str, track: &Track) -> bool {
+    let album = album.trim().to_lowercase();
+    [track.title_parts().0, &track.display_title()]
+        .iter()
+        .any(|title| title.trim().to_lowercase() == album)
+}
+
 fn album_page_url(track: &Track) -> Option<String> {
     let album = track.album.as_ref()?;
     (album.owner_id != 0 && album.id > 0)
@@ -308,7 +317,9 @@ impl MusicApp {
                     .collect::<Vec<_>>()
                     .join(", ")
             },
-            album: self.player_album(track),
+            album: self
+                .player_album(track)
+                .filter(|album| !names_track(album, track)),
             cover_url: crate::covers::cover_lookup::cover(track)
                 .as_deref()
                 .and_then(crate::platform::discord_rpc::public_cover)
@@ -598,7 +609,7 @@ mod tests {
     }
 
     #[test]
-    fn single_placeholder_uses_the_same_release_title_in_presence_and_system_media() {
+    fn presence_names_an_album_only_when_it_is_not_the_track_itself() {
         let ctx = egui::Context::default();
         let mut app = search_test_app(&ctx);
         app.demo = false;
@@ -624,13 +635,15 @@ mod tests {
         ] {
             app.playing.as_mut().unwrap().album.as_mut().unwrap().title = source.into();
             let snapshot = app.discord_rpc_snapshot().unwrap();
-            assert_eq!(snapshot.album.as_deref(), Some(expected));
+            // A single's release is called as its song: once is enough.
+            let album = (expected != "Сингл").then_some(expected);
+            assert_eq!(snapshot.album.as_deref(), album);
             assert_eq!(
                 app.system_media_snapshot().track.unwrap().album.as_deref(),
                 Some(expected)
             );
             let payload = crate::platform::discord_rpc::test_activity(snapshot).unwrap();
-            assert_eq!(payload["assets"]["large_text"], expected);
+            assert_eq!(payload["assets"]["large_text"].as_str(), album);
             assert_eq!(
                 app.playing.as_ref().unwrap().album.as_ref().unwrap().title,
                 source
