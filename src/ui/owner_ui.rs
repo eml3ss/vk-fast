@@ -5,7 +5,6 @@ use crate::{
     model::AlbumRef,
     ui::cover_play::{self, Playback},
     ui::detail_ui,
-    ui::icons::{self, Icon},
     ui::search_ui,
     ui::theme,
     vk::api::{ApiError, OwnerClosed, OwnerPage, PlaylistCreator, UserPlaylist},
@@ -242,18 +241,7 @@ fn header(
     );
     let mut avatar = ui.new_child(egui::UiBuilder::new().id_salt("owner-avatar").max_rect(art));
     avatar.set_clip_rect(ui.clip_rect().intersect(art));
-    if image.is_some() {
-        covers.show_rounded(&mut avatar, image, art_size, (art_size * 0.5) as u8);
-    } else {
-        ui.painter()
-            .circle_filled(art.center(), art_size * 0.5, theme::surface());
-        icons::paint(
-            ui.painter(),
-            art.shrink(art_size * 0.22),
-            Icon::Account,
-            theme::muted(),
-        );
-    }
+    covers.show_avatar(&mut avatar, image, art_size);
     let group = creator.owner_id < 0;
     if let Some(url) = image.filter(|url| !url.is_empty()) {
         let title = if creator.name.trim().is_empty() {

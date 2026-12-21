@@ -104,6 +104,8 @@ pub struct CoverCache {
     fullscreen_status: Option<(u64, String)>,
     /// The blurred picture behind an artist's header.
     blurred: Blurred,
+    /// The open release's or playlist's cover as last shown (`header_url`).
+    header: Option<((i64, i64), String)>,
 }
 
 /// One picture's blurred copy, made on a worker thread from the file the
@@ -204,6 +206,7 @@ impl CoverCache {
             stand_ins: HashMap::new(),
             fullscreen_status: None,
             blurred: Blurred::default(),
+            header: None,
         }
     }
 
@@ -516,24 +519,7 @@ impl CoverCache {
                 // Loading ahead of a scroll: nothing to paint yet.
                 return response;
             }
-            let key = if edge > TEXTURE_SIZE
-                && !self
-                    .entries
-                    .get(&key)
-                    .is_some_and(|entry| matches!(entry.state, State::Ready(..)))
-            {
-                self.entries
-                    .iter()
-                    .filter(|(candidate, entry)| {
-                        (candidate.url == url || Some(candidate.url.as_str()) == fallback)
-                            && candidate.edge < edge
-                            && matches!(entry.state, State::Ready(..))
-                    })
-                    .max_by_key(|(candidate, _)| candidate.edge)
-                    .map_or(key, |(candidate, _)| candidate.clone())
-            } else {
-                key
-            };
+            let key = self.resident(&key, fallback).unwrap_or(key);
             if let Some(entry) = self.entries.get_mut(&key) {
                 entry.touched = self.clock;
                 if let State::Ready(texture, _, _) = &entry.state {
@@ -550,6 +536,107 @@ impl CoverCache {
             ui.painter(),
             rect.shrink(size * 0.27),
             Icon::Headphones,
+            theme::muted(),
+        );
+        response
+    }
+
+    fn ready(&self, key: &Key) -> bool {
+        self.entries
+            .get(key)
+            .is_some_and(|entry| matches!(entry.state, State::Ready(..)))
+    }
+
+    /// What to show for `key`: itself once loaded, until then the largest
+    /// smaller copy of it (or of `fallback`), such as a list's thumbnail.
+    fn resident(&self, key: &Key, fallback: Option<&str>) -> Option<Key> {
+        if self.ready(key) {
+            return Some(key.clone());
+        }
+        self.entries
+            .iter()
+            .filter(|(candidate, entry)| {
+                candidate.edge < key.edge
+                    && (candidate.url == key.url || Some(candidate.url.as_str()) == fallback)
+                    && matches!(entry.state, State::Ready(..))
+            })
+            .max_by_key(|(candidate, _)| candidate.edge)
+            .map(|(candidate, _)| candidate.clone())
+    }
+
+    /// The address to show for the cover of `release` (owner and ID) in its
+    /// page's header, `size` points large. The page's data brings an address
+    /// of its own, another than the card's the page was opened from
+    /// (`earlier`), and a refresh may bring yet another: the cover already
+    /// shown stays until the new one is loaded.
+    pub fn header_url(
+        &mut self,
+        context: &egui::Context,
+        release: (i64, i64),
+        url: Option<&str>,
+        earlier: Option<&str>,
+        size: f32,
+    ) -> Option<String> {
+        self.receive(context);
+        self.clock = self.clock.wrapping_add(1);
+        let url = url.filter(|url| !url.is_empty())?;
+        let key = Key {
+            url: url.to_owned(),
+            edge: texture_edge(size),
+        };
+        self.request(context, key.clone());
+        let shown = self
+            .header
+            .as_ref()
+            .filter(|(known, _)| *known == release)
+            .map(|(_, url)| url.as_str());
+        let loaded = |url: &str| {
+            let key = Key {
+                url: url.to_owned(),
+                edge: key.edge,
+            };
+            self.resident(&key, None).is_some()
+        };
+        let settled = if self.ready(&key) {
+            Some(url)
+        } else {
+            [shown, earlier, Some(url)]
+                .into_iter()
+                .flatten()
+                .find(|url| loaded(url))
+        }
+        .map(str::to_owned);
+        if let Some(settled) = &settled {
+            self.header = Some((release, settled.clone()));
+        }
+        Some(settled.unwrap_or_else(|| url.to_owned()))
+    }
+
+    /// A person's or community's round picture; until it is loaded, a quiet
+    /// circle with a person in it.
+    pub fn show_avatar(&mut self, ui: &mut egui::Ui, url: Option<&str>, size: f32) -> Response {
+        self.receive(ui.ctx());
+        let url = url.filter(|url| !url.is_empty());
+        if let Some(url) = url {
+            let key = Key {
+                url: url.to_owned(),
+                edge: texture_edge(size),
+            };
+            let place = egui::Rect::from_min_size(ui.cursor().min, egui::Vec2::splat(size));
+            if ui.is_rect_visible(place) {
+                self.request(ui.ctx(), key.clone());
+            }
+            if self.resident(&key, None).is_some() {
+                return self.show_rounded(ui, Some(url), size, (size * 0.5) as u8);
+            }
+        }
+        let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(size), Sense::hover());
+        ui.painter()
+            .circle_filled(rect.center(), size * 0.5, theme::surface());
+        icons::paint(
+            ui.painter(),
+            rect.shrink(size * 0.22),
+            Icon::Account,
             theme::muted(),
         );
         response
@@ -783,6 +870,8 @@ impl CoverCache {
             edge: texture_edge(size),
         };
         self.request(context, key.clone());
+        // The colour of the copy shown meanwhile.
+        let key = self.resident(&key, None).unwrap_or(key);
         let entry = self.entries.get_mut(&key)?;
         entry.touched = self.clock;
         match &entry.state {
@@ -1735,6 +1824,74 @@ mod tests {
         assert_eq!(cache.pending, 0, "takes no place among shown covers");
         cache.preload(&context, "file:///private/cover.jpg");
         assert!(asked.try_recv().is_err(), "only public HTTPS");
+    }
+
+    #[test]
+    fn a_header_keeps_the_cover_it_shows_until_the_new_address_is_loaded() {
+        let context = egui::Context::default();
+        let mut cache = CoverCache::new();
+        // This test's own queues in place of the loaders.
+        let (jobs, _asked) = mpsc::sync_channel(8);
+        let (answer, replies) = mpsc::sync_channel(8);
+        cache.jobs = Some(jobs);
+        cache.replies = replies;
+        let [card, page, refreshed, other] = ["card", "page", "refreshed", "other"]
+            .map(|name| format!("https://images.example.test/{name}.jpg"));
+        // Only a list's small thumbnail of the card's cover is loaded.
+        let image = ColorImage::filled([8, 8], Color32::RED);
+        cache.seed_image_for_test(&context, &card, 44.0, image.clone());
+        let color = cache.header_color(&context, Some(&card), 44.0);
+        assert!(color.is_some());
+        let header = |cache: &mut CoverCache, release: i64, url: &str, earlier: Option<&str>| {
+            cache
+                .header_url(&context, (-7, release), Some(url), earlier, 180.0)
+                .unwrap()
+        };
+        // Opened from the card, then the page's data brings its own address.
+        assert_eq!(header(&mut cache, 1, &card, Some(&card)), card);
+        assert_eq!(header(&mut cache, 1, &page, Some(&card)), card);
+        // Its colour stays too, rather than turning into the theme's.
+        assert_eq!(cache.header_color(&context, Some(&card), 180.0), color);
+        answer
+            .send(Reply {
+                key: Key {
+                    url: page.clone(),
+                    edge: 256,
+                },
+                image: Some(image),
+                color,
+                stand_in: false,
+                vk_stand_in: false,
+            })
+            .unwrap();
+        assert_eq!(header(&mut cache, 1, &page, Some(&card)), page);
+        // A refresh with yet another address keeps the page's own.
+        assert_eq!(header(&mut cache, 1, &refreshed, Some(&card)), page);
+        // Another release never shows this one's cover.
+        assert_eq!(header(&mut cache, 2, &other, None), other);
+    }
+
+    #[test]
+    fn an_avatar_waits_for_its_picture_as_a_person_not_as_headphones() {
+        let context = egui::Context::default();
+        let mut cache = CoverCache::new();
+        let (jobs, asked) = mpsc::sync_channel(4);
+        cache.jobs = Some(jobs);
+        let url = "https://images.example.test/avatar.jpg";
+        let shapes = |cache: &mut CoverCache, url| {
+            let mut output = context.run_ui(egui::RawInput::default(), |ui| {
+                cache.show_avatar(ui, url, 128.0);
+            });
+            output.textures_delta.clear();
+            format!("{:?}", output.shapes)
+        };
+        shapes(&mut cache, None);
+        let nobody = shapes(&mut cache, None);
+        assert_eq!(shapes(&mut cache, Some(url)), nobody);
+        assert!(asked.try_recv().is_ok(), "the picture is asked for");
+        let image = ColorImage::filled([8, 8], Color32::RED);
+        cache.seed_image_for_test(&context, url, 128.0, image);
+        assert_ne!(shapes(&mut cache, Some(url)), nobody);
     }
 
     #[test]

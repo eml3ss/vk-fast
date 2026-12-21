@@ -251,7 +251,7 @@ pub fn artist_header(
                     .max_rect(art),
             );
             avatar.set_clip_rect(ui.clip_rect().intersect(art));
-            covers.show_rounded(&mut avatar, Some(url), art_size, (art_size * 0.5) as u8);
+            covers.show_avatar(&mut avatar, Some(url), art_size);
             let title = if view.name.trim().is_empty() {
                 "artist"
             } else {
@@ -384,6 +384,15 @@ pub fn collection_header_height(width: f32, compact: bool) -> f32 {
     }
 }
 
+/// How large that header's cover is.
+pub fn collection_cover_size(width: f32, compact: bool) -> f32 {
+    match (width >= 520.0, compact) {
+        (true, true) => 160.0,
+        (true, false) => 180.0,
+        (false, _) => 108.0_f32.min((width - 40.0).max(0.0)),
+    }
+}
+
 pub fn playlist_header(
     ui: &mut egui::Ui,
     covers: &mut CoverCache,
@@ -495,11 +504,7 @@ fn collection_header(
     let height = collection_header_height(width, compact);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
     let inner = rect.shrink(20.0);
-    let art_size = if wide {
-        if compact { 160.0 } else { 180.0 }
-    } else {
-        108.0_f32.min(inner.width())
-    };
+    let art_size = collection_cover_size(width, compact);
     let color = if ui.is_rect_visible(rect) {
         covers.header_color(ui.ctx(), view.image_url, art_size)
     } else {

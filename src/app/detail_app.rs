@@ -592,6 +592,19 @@ impl MusicApp {
                         }
                         _ => self.known_release_kind(album),
                     };
+                    let opened_with = match &page {
+                        MusicPage::Album(album) | MusicPage::Playlist(album) => {
+                            album.cover_url.as_deref()
+                        }
+                        _ => None,
+                    };
+                    let cover = self.covers.header_url(
+                        ui.ctx(),
+                        (album.owner_id, album.id),
+                        album.cover_url.as_deref(),
+                        opened_with,
+                        detail_ui::collection_cover_size(ui.available_width(), false),
+                    );
                     let view = detail_ui::AlbumView {
                         cover_key: (!matches!(page, MusicPage::Playlist(_)))
                             .then_some((album.owner_id, album.id)),
@@ -610,7 +623,7 @@ impl MusicApp {
                             Some(DetailPage::Playlist(playlist)) => playlist.creator.as_ref(),
                             _ => None,
                         },
-                        image_url: album.cover_url.as_deref(),
+                        image_url: cover.as_deref(),
                         subtitle: &subtitle,
                         track_count: tracks.len(),
                         loading,
