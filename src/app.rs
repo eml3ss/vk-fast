@@ -2951,6 +2951,11 @@ impl MusicApp {
 
     fn render(&mut self, ui: &mut egui::Ui) {
         let started = Instant::now();
+        // Closing the window may keep the app in the tray; Ctrl+Q never does.
+        if keybinds::take_quit(ui.ctx()) {
+            crate::diagnostics::event("window", "quit: shortcut");
+            self.request_quit(ui.ctx());
+        }
         // Before any widget sees it: Space only pauses (or types in a field).
         keybinds::take_space(ui.ctx());
         if let Some(chosen) = self.theme_reveal.poll(ui.ctx()) {

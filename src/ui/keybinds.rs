@@ -81,6 +81,10 @@ fn last_read_id(context: &egui::Context) -> egui::Id {
     egui::Id::new("player-shortcuts-last-frame").with(context.viewport_id())
 }
 
+fn quit_focus_id(context: &egui::Context) -> egui::Id {
+    egui::Id::new("quit-shortcut-focused-at").with(context.viewport_id())
+}
+
 fn space_id(context: &egui::Context) -> egui::Id {
     egui::Id::new("player-space-presses").with(context.viewport_id())
 }
@@ -127,15 +131,68 @@ pub fn take_space(context: &egui::Context) {
     }
 }
 
+/// Ctrl+Q held to close another application goes on repeating in the window
+/// that takes the focus next, and egui sees its first repeat as a new press.
+/// It comes this soon after the focus, in seconds.
+const QUIT_FOCUS_GRACE: f64 = 0.6;
+
+/// Whether Ctrl+Q (Cmd+Q) was pressed, taking it out of this frame's input.
+/// It quits from anywhere: over a text field, a dialog or an open menu too.
+/// A key held since another window does not count.
+pub fn take_quit(context: &egui::Context) -> bool {
+    if context.current_pass_index() != 0 {
+        return false;
+    }
+    let id = quit_focus_id(context);
+    let (now, focused, gained) = context.input(|input| {
+        let gained = input
+            .events
+            .iter()
+            .any(|event| matches!(event, Event::WindowFocused(true)));
+        (input.time, input.focused, gained)
+    });
+    if gained {
+        context.data_mut(|data| data.insert_temp(id, now));
+    }
+    if !focused {
+        return false;
+    }
+    let settled = context
+        .data(|data| data.get_temp::<f64>(id))
+        .is_none_or(|at| now - at >= QUIT_FOCUS_GRACE);
+    let mut quit = false;
+    context.input_mut(|input| {
+        input.events.retain(|event| {
+            let Event::Key {
+                key: Key::Q,
+                modifiers,
+                pressed: true,
+                repeat,
+                ..
+            } = event
+            else {
+                return true;
+            };
+            if !modifiers.command || modifiers.alt || modifiers.shift {
+                return true;
+            }
+            quit |= !repeat && settled;
+            false
+        });
+    });
+    quit
+}
+
 /// Forgets the keys of a closed window. Its memory is copied to the window
 /// that replaces it, whose frames count from zero again: a Space kept for its
 /// frame's number would be pressed once more on reaching that number.
 pub fn forget(context: &egui::Context) {
     let space = space_id(context);
-    let last = last_read_id(context);
+    let (last, focused) = (last_read_id(context), quit_focus_id(context));
     context.data_mut(|data| {
         data.remove::<(u64, usize)>(space);
         data.remove::<u64>(last);
+        data.remove::<f64>(focused);
     });
 }
 
@@ -439,6 +496,66 @@ mod tests {
         let events = vec![key(Key::Space, Modifiers::COMMAND, true, false)];
         let (commands, remaining) = frame(&context, events, true, |_| {});
         assert!(commands.is_empty() && remaining.is_empty());
+    }
+
+    #[test]
+    fn ctrl_q_quits_over_a_text_field_but_not_held_or_with_other_modifiers() {
+        // Frames of (time, events), the window focused or not: which quit.
+        let quits = |focused: bool, frames: Vec<(f64, Vec<Event>)>| -> Vec<bool> {
+            let context = egui::Context::default();
+            let mut text = String::new();
+            let quits = frames
+                .into_iter()
+                .map(|(time, events)| {
+                    let mut quit = false;
+                    let mut output = context.run_ui(
+                        egui::RawInput {
+                            focused,
+                            time: Some(time),
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            quit |= take_quit(ui.ctx());
+                            ui.text_edit_singleline(&mut text).request_focus();
+                        },
+                    );
+                    output.textures_delta.clear();
+                    quit
+                })
+                .collect();
+            assert!(text.is_empty());
+            quits
+        };
+        let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+        let press = |modifiers| key(Key::Q, modifiers, true, false);
+        let after_a_frame =
+            |focused, event| quits(focused, vec![(0.0, vec![]), (0.1, vec![event])]);
+        assert_eq!(after_a_frame(true, press(ctrl)), [false, true]);
+        assert_eq!(after_a_frame(false, press(ctrl)), [false, false]);
+        for modifiers in [
+            Modifiers::NONE,
+            ctrl | Modifiers::SHIFT,
+            ctrl | Modifiers::ALT,
+        ] {
+            assert_eq!(after_a_frame(true, press(modifiers)), [false, false]);
+        }
+        // Held since closing another application, then pressed anew.
+        let focus = Event::WindowFocused(true);
+        assert_eq!(
+            quits(
+                true,
+                vec![
+                    (5.0, vec![focus]),
+                    (5.3, vec![press(ctrl)]),
+                    (5.7, vec![press(ctrl)]),
+                    (6.5, vec![press(ctrl)]),
+                    (6.6, vec![key(Key::Q, ctrl, false, false)]),
+                    (6.8, vec![press(ctrl)]),
+                ],
+            ),
+            [false, false, false, false, false, true]
+        );
     }
 
     #[test]

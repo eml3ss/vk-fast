@@ -522,6 +522,47 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_q_exits_even_when_closing_goes_to_the_tray() {
+        let ctx = egui::Context::default();
+        let mut app = search_test_app(&ctx);
+        app.minimize_to_tray = true;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                focused: true,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 700.0),
+                )),
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Q,
+                    physical_key: Some(egui::Key::Q),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::CTRL | egui::Modifiers::COMMAND,
+                }],
+                ..Default::default()
+            },
+            |ui| app.render(ui),
+        );
+        output.textures_delta.clear();
+        assert!(
+            output.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .contains(&egui::ViewportCommand::Close)
+        );
+        // The close this asks for is neither canceled nor parked in the tray.
+        assert!(app.tray_quit_requested());
+        let output = close(&mut app, true);
+        assert!(
+            output
+                .viewport_commands
+                .get(&egui::ViewportId::ROOT)
+                .is_none_or(|commands| !commands.contains(&egui::ViewportCommand::CancelClose))
+        );
+        assert!(!app.tray.hidden && !app.tray_background_requested());
+    }
+
+    #[test]
     fn disabled_unavailable_quit_and_window_recreation_never_cancel_a_close() {
         for (enabled, available, quit, reopen) in [
             (false, true, false, false),
