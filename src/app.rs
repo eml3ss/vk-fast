@@ -2559,6 +2559,7 @@ impl MusicApp {
                 data.remove::<u64>(egui::Id::new("player-pointer-release-frame"));
                 data.remove::<(usize, f32)>(egui::Id::new("track-index-width"));
             });
+            keybinds::forget(ctx);
             theme::install(ctx);
             self.set_zoom(ctx, self.ui_scale_applied);
             crate::ui::app_icon::rebind(&self.ui_context);

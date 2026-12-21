@@ -77,6 +77,10 @@ fn binding(key: Key, modifiers: Modifiers) -> Option<Binding> {
     })
 }
 
+fn last_read_id(context: &egui::Context) -> egui::Id {
+    egui::Id::new("player-shortcuts-last-frame").with(context.viewport_id())
+}
+
 fn space_id(context: &egui::Context) -> egui::Id {
     egui::Id::new("player-space-presses").with(context.viewport_id())
 }
@@ -123,6 +127,18 @@ pub fn take_space(context: &egui::Context) {
     }
 }
 
+/// Forgets the keys of a closed window. Its memory is copied to the window
+/// that replaces it, whose frames count from zero again: a Space kept for its
+/// frame's number would be pressed once more on reaching that number.
+pub fn forget(context: &egui::Context) {
+    let space = space_id(context);
+    let last = last_read_id(context);
+    context.data_mut(|data| {
+        data.remove::<(u64, usize)>(space);
+        data.remove::<u64>(last);
+    });
+}
+
 /// How many Space presses [`take_space`] took out of this frame's input.
 pub fn space_presses(context: &egui::Context) -> usize {
     let frame = context.cumulative_frame_nr();
@@ -149,7 +165,7 @@ pub fn read(context: &egui::Context) -> Vec<Command> {
         return Vec::new();
     }
     let frame = context.cumulative_frame_nr();
-    let id = egui::Id::new("player-shortcuts-last-frame").with(context.viewport_id());
+    let id = last_read_id(context);
     let already_read = context.data_mut(|data| {
         if data.get_temp::<u64>(id) == Some(frame) {
             true

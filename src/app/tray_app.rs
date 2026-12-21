@@ -482,6 +482,46 @@ mod tests {
     }
 
     #[test]
+    fn a_space_pressed_before_the_tray_does_not_pause_again_in_the_restored_window() {
+        let ctx = egui::Context::default();
+        let mut app = search_test_app(&ctx);
+        let presses = |ctx: &egui::Context, events: Vec<egui::Event>| {
+            let mut presses = 0;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |_| {
+                    keybinds::take_space(ctx);
+                    presses = keybinds::space_presses(ctx);
+                },
+            );
+            output.textures_delta.clear();
+            presses
+        };
+        for _ in 0..3 {
+            assert_eq!(presses(&ctx, Vec::new()), 0);
+        }
+        let space = egui::Event::Key {
+            key: egui::Key::Space,
+            physical_key: Some(egui::Key::Space),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        assert_eq!(presses(&ctx, vec![space]), 1);
+        // The replacement window counts its frames from zero again and so
+        // comes to the number of the frame the key was pressed in.
+        let restored = egui::Context::default();
+        app.prepare_reopened_window(&restored);
+        for frame in 0..10 {
+            assert_eq!(presses(&restored, Vec::new()), 0, "frame {frame}");
+        }
+    }
+
+    #[test]
     fn disabled_unavailable_quit_and_window_recreation_never_cancel_a_close() {
         for (enabled, available, quit, reopen) in [
             (false, true, false, false),
