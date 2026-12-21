@@ -18,6 +18,7 @@ use symphonia::core::{
 use zeroize::Zeroizing;
 mod convert;
 mod hls;
+mod mp3;
 mod net;
 mod source;
 mod transport;
@@ -338,6 +339,10 @@ fn audio_extension(head: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// Seconds decoded before the wanted moment and dropped, so that the codec
+/// and the resampler have settled by then.
+const PREROLL: f64 = 2.0;
+
 struct Lazy {
     url: Option<Zeroizing<String>>,
     offset: f64,
@@ -487,11 +492,11 @@ impl Pipeline {
             ),
         );
         let mut eof = false;
-        if seekable && offset > 2.0 {
+        if seekable && offset > PREROLL {
             let seeked = format.seek(
                 SeekMode::Accurate,
                 SeekTo::Time {
-                    time: Time::try_from_secs_f64(offset - 2.0).ok_or_else(|| invalid())?,
+                    time: Time::try_from_secs_f64(offset - PREROLL).ok_or_else(|| invalid())?,
                     track_id: Some(id),
                 },
             );
@@ -502,7 +507,7 @@ impl Pipeline {
                         .map_or(-1.0, |t| t.as_secs_f64());
                     event(
                         "decoder",
-                        &format!("seek to_s={:.2} landed_s={landed:.2}", offset - 2.0),
+                        &format!("seek to_s={:.2} landed_s={landed:.2}", offset - PREROLL),
                     );
                 }
                 // The file is shorter than the length VK states: nothing is
@@ -510,7 +515,7 @@ impl Pipeline {
                 Err(DecodeError::SeekError(SeekErrorKind::OutOfRange)) => {
                     event(
                         "decoder",
-                        &format!("seek to_s={:.2} past_the_end", offset - 2.0),
+                        &format!("seek to_s={:.2} past_the_end", offset - PREROLL),
                     );
                     eof = true;
                 }

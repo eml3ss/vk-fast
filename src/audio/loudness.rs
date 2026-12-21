@@ -715,12 +715,20 @@ pub fn first_frame(bytes: &[u8]) -> Option<usize> {
         true
     })
 }
-struct Frame {
-    length: usize,
+/// An MP3 frame, as its header describes it.
+pub struct Frame {
+    /// Its size in bytes, padding included.
+    pub length: usize,
     /// Version and sample rate bits: the same along one stream.
-    kind: (u8, u8),
+    pub kind: (u8, u8),
+    /// Its sample rate, and its size without rounding times that rate.
+    pub hz: usize,
+    pub bits: usize,
+    /// Samples it plays per channel.
+    pub samples: usize,
 }
-fn frame(bytes: &[u8]) -> Option<Frame> {
+/// The Layer III frame whose header `bytes` start with.
+pub fn frame(bytes: &[u8]) -> Option<Frame> {
     let [a, b, c, ..] = *bytes else {
         return None;
     };
@@ -747,6 +755,9 @@ fn frame(bytes: &[u8]) -> Option<Frame> {
     Some(Frame {
         length: factor * kbps / hz + padding,
         kind: (version, rate as u8),
+        hz,
+        bits: factor * kbps,
+        samples: if version == 3 { 1152 } else { 576 },
     })
 }
 

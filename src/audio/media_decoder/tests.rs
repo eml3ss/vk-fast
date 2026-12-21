@@ -484,6 +484,86 @@ fn a_played_mp3_is_kept_whole_and_plays_again_from_disk_alone() {
     assert!(store.complete().is_none());
 }
 
+/// A constant-bitrate MP3 of a few chunks: the tone's tag frame, then whole
+/// rounds of its frames (49 at 44.1 kHz and 96 kbit/s fill whole bytes).
+fn even_mp3() -> Vec<u8> {
+    use crate::audio::loudness::{first_frame, frame};
+    let tone = std::fs::read(fixture("tone.mp3")).unwrap();
+    let start = first_frame(&tone).unwrap();
+    let first = start + frame(&tone[start..]).unwrap().length;
+    let mut end = first;
+    for _ in 0..49 * 9 {
+        end += frame(&tone[end..]).unwrap().length;
+    }
+    let mut file = tone[start..first].to_vec();
+    // Its frame count is the tone's; without one the whole file plays.
+    let tag = file.windows(4).position(|bytes| bytes == b"Info").unwrap();
+    file[tag + 7] = 0;
+    file.extend(tone[first..end].repeat(10));
+    file
+}
+#[test]
+fn a_far_seek_fetches_only_that_place_of_a_constant_bitrate_mp3() {
+    let file = even_mp3();
+    let chunk = crate::audio::audio_cache::MEDIA_CHUNK;
+    assert!(file.len() as u64 > 4 * chunk);
+    // The same file as a variable-bitrate one is tagged: read as before.
+    let mut variable = file.clone();
+    let tag = variable.windows(4).position(|b| b == b"Info").unwrap();
+    variable[tag..tag + 4].copy_from_slice(b"Xing");
+    let server = Server::new(HashMap::from([
+        ("/track.mp3".into(), file.clone()),
+        ("/variable.mp3".into(), variable),
+    ]));
+    // A second and a half from `offset`, enough to compare.
+    let some = |input: Box<dyn MediaSource>, origin: f64, offset: f64| {
+        let decoder =
+            Pipeline::new(input, origin, offset, Arc::new(AtomicBool::new(false))).unwrap();
+        let mut bytes = Vec::new();
+        decoder.take(72_000 * 8).read_to_end(&mut bytes).unwrap();
+        let samples = bytes.as_chunks::<4>().0.iter();
+        samples.map(|c| f32::from_le_bytes(*c)).collect::<Vec<_>>()
+    };
+    let start = |path: &str, offset: f64, store: Option<_>| {
+        crate::diagnostics::capture_for_test(|| {
+            let url = server.url.join(path).unwrap();
+            let (input, origin) = source::from_net(server.net(), url, offset, store).unwrap();
+            some(input, origin, offset)
+        })
+    };
+    // The decoder that goes through every frame is the reference.
+    let same = |pcm: &[f32], offset: f64| {
+        let reference = some(Box::new(Cursor::new(file.clone())), 0.0, offset);
+        assert!((pcm.len() / 2).abs_diff(reference.len() / 2) < 2500);
+        let compared = pcm.iter().zip(&reference).skip(4800);
+        let count = compared.len() as f32;
+        let error = compared.map(|(a, b)| (a - b).powi(2)).sum::<f32>() / count;
+        assert!(error < 0.0001, "seek to {offset} s: MSE {error}");
+    };
+    // The last one plays to the end of the file.
+    for offset in [61.37, 114.0] {
+        let (pcm, log) = start("track.mp3", offset, None);
+        same(&pcm, offset);
+        let asked = log.matches("media_http range").count();
+        assert!((1..=2).contains(&asked), "{log}");
+        assert!(log.contains("jump to_s="), "{log}");
+    }
+    let (pcm, log) = start("variable.mp3", 61.37, None);
+    same(&pcm, 61.37);
+    assert!(!log.contains("jump"), "{log}");
+    // Past the end there is nothing to play, and no error.
+    assert!(start("track.mp3", 500.0, None).0.is_empty());
+
+    // With the first chunk stored, even that one is not asked for again.
+    let directory = tempfile::tempdir().unwrap();
+    let (_cache, store) = media_store(directory.path());
+    assert!(store.write(file.len() as u64, 0, &file[..chunk as usize]));
+    let (pcm, log) = start("track.mp3", 114.0, Some(store.clone()));
+    same(&pcm, 114.0);
+    assert!(!log.contains("media_http initial"), "{log}");
+    assert!(!store.has_byte(chunk) && store.has_byte(file.len() as u64 - 1));
+}
+
 #[test]
 fn a_background_download_stores_the_file_and_skips_playlists() {
     let file = long_tone();

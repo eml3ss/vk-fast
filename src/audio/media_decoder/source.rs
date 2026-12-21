@@ -1,5 +1,7 @@
 use super::{
+    PREROLL,
     hls::Hls,
+    mp3,
     net::{Initial, Net, Reply, invalid},
 };
 use crate::audio::audio_cache::{MAX_MEDIA_BYTES, MEDIA_CHUNK as CHUNK, MediaStore};
@@ -127,6 +129,10 @@ pub(super) fn from_net(
     offset: f64,
     store: Option<MediaStore>,
 ) -> io::Result<(Box<dyn MediaSource>, f64)> {
+    let net = match jump_from_stored(net, &url, offset, store.as_ref()) {
+        Ok(jumped) => return Ok(jumped),
+        Err(net) => net,
+    };
     let first = net.initial(&url, CHUNK)?;
     match first {
         Initial::File(mut file) => {
@@ -157,19 +163,65 @@ pub(super) fn from_net(
                 .ok_or_else(|| invalid())?;
             log_source("ranges", total, offset);
             keep(store.as_ref(), total, 0, &reply.data);
-            Ok((
-                Box::new(Http {
-                    net,
-                    url: reply.url,
-                    total,
-                    position: 0,
-                    start: 0,
-                    buffer: reply.data,
-                    store,
-                }),
-                0.0,
-            ))
+            let mut http = Http {
+                net,
+                url: reply.url,
+                total,
+                position: 0,
+                start: 0,
+                buffer: reply.data,
+                store,
+            };
+            if let Some(grid) = far_grid(&http.buffer, offset)
+                && let Some(origin) = http.jump(&grid, offset)?
+            {
+                return Ok((Box::new(Tail(http)), origin));
+            }
+            // Read from the start again, whatever a refused jump left.
+            http.position = 0;
+            Ok((Box::new(http), 0.0))
         }
+    }
+}
+/// The frame grid of the file starting with `head`, for a start at `offset`
+/// seconds that is worth computing.
+fn far_grid(head: &[u8], offset: f64) -> Option<mp3::Grid> {
+    (offset > PREROLL).then(|| mp3::Grid::of(head)).flatten()
+}
+/// A start far into a file whose first chunk is stored asks VK for that
+/// place alone. Only when the chunk there has to be fetched: its answer
+/// shows that the file is still the stored one. Otherwise gives `net` back.
+fn jump_from_stored(
+    net: Net,
+    url: &Url,
+    offset: f64,
+    store: Option<&MediaStore>,
+) -> Result<(Box<dyn MediaSource>, f64), Net> {
+    let Some((store, total, head, grid)) = store.and_then(|store| {
+        let total = store.total().filter(|_| offset > PREROLL)?;
+        let head = store.read(total, 0)?;
+        let grid = far_grid(&head, offset)?;
+        let landing = grid.landing(offset - PREROLL, total)?;
+        (!store.has_byte(landing.window)).then_some((store, total, head, grid))
+    }) else {
+        return Err(net);
+    };
+    let mut http = Http {
+        net,
+        url: url.clone(),
+        total,
+        position: 0,
+        start: 0,
+        buffer: head,
+        store: Some(store.clone()),
+    };
+    match http.jump(&grid, offset) {
+        Ok(Some(origin)) => {
+            log_source("ranges", total, offset);
+            Ok((Box::new(Tail(http)), origin))
+        }
+        // The usual way tells what is wrong, if anything is.
+        _ => Err(http.net),
     }
 }
 fn log_source(kind: &str, bytes: u64, offset: f64) {
@@ -210,6 +262,39 @@ struct Http {
     start: u64,
     buffer: Vec<u8>,
     store: Option<MediaStore>,
+}
+impl Http {
+    /// Move to the frame that plays just before `offset` seconds, and tell
+    /// when it plays; none when it is in the first chunk anyway or not where
+    /// the grid puts it.
+    fn jump(&mut self, grid: &mp3::Grid, offset: f64) -> io::Result<Option<f64>> {
+        let Some(landing) = grid
+            .landing(offset - PREROLL, self.total)
+            .filter(|landing| landing.window >= CHUNK)
+        else {
+            return Ok(None);
+        };
+        self.position = landing.window;
+        let mut window = Vec::with_capacity(mp3::WINDOW);
+        self.by_ref()
+            .take(mp3::WINDOW as u64)
+            .read_to_end(&mut window)?;
+        let Some(start) = grid.locate(&window) else {
+            crate::diagnostics::event("decoder", "jump_refused uneven_frames");
+            return Ok(None);
+        };
+        self.position = landing.window + start as u64;
+        crate::diagnostics::event(
+            "decoder",
+            &format!(
+                "jump to_s={:.2} landed_s={:.2} at_mib={:.2}",
+                offset - PREROLL,
+                landing.seconds,
+                self.position as f64 / 1048576.0
+            ),
+        );
+        Ok(Some(landing.seconds))
+    }
 }
 impl Read for Http {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
@@ -275,6 +360,30 @@ impl MediaSource for Http {
     }
     fn byte_len(&self) -> Option<u64> {
         Some(self.total)
+    }
+}
+/// The rest of a file from a frame `Http::jump` found. It reads on from
+/// there only: its bytes no longer tell the time from the file's start.
+struct Tail(Http);
+impl Read for Tail {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        self.0.read(out)
+    }
+}
+impl Seek for Tail {
+    fn seek(&mut self, _: SeekFrom) -> io::Result<u64> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Streaming media source",
+        ))
+    }
+}
+impl MediaSource for Tail {
+    fn is_seekable(&self) -> bool {
+        false
+    }
+    fn byte_len(&self) -> Option<u64> {
+        self.0.byte_len()
     }
 }
 /// A file kept whole in the cache. A chunk that went missing since (the
