@@ -80,7 +80,7 @@ fn manual_previous_and_next_skip_known_restrictions_including_a_stopped_failed_a
         if next {
             app.next_track(&ctx);
         } else {
-            app.previous_track(&ctx, false);
+            app.previous_track(&ctx);
         }
         assert_eq!(app.playing.as_ref().unwrap().key(), tracks[expected].key());
         assert_eq!(app.player.decoder_starts(), 0);

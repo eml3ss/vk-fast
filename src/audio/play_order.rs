@@ -332,8 +332,8 @@ impl PlaybackOrder {
         })
     }
 
-    /// With repeat one only the current track comes next: Next and its
-    /// natural end both play it again.
+    /// With repeat one only the current track comes next, at its natural
+    /// end. Next itself turns to repeating the whole list and moves on.
     pub fn upcoming(&self, current: Option<TrackKey>, allow_wrap: bool) -> Vec<Upcoming> {
         if let Some(key) = self.repeats(current) {
             return vec![Upcoming {
@@ -540,13 +540,17 @@ impl PlaybackOrder {
     }
 
     pub fn cycle_repeat(&mut self) -> RepeatMode {
-        self.revision = self.revision.wrapping_add(1);
-        self.repeat = match self.repeat {
+        self.set_repeat(match self.repeat {
             RepeatMode::Off => RepeatMode::All,
             RepeatMode::All => RepeatMode::One,
             RepeatMode::One => RepeatMode::Off,
-        };
+        });
         self.repeat
+    }
+
+    pub fn set_repeat(&mut self, repeat: RepeatMode) {
+        self.revision = self.revision.wrapping_add(1);
+        self.repeat = repeat;
     }
 
     pub fn set_shuffle(&mut self, enabled: bool, keys: &[TrackKey], current: Option<TrackKey>) {

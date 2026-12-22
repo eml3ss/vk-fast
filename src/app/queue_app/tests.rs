@@ -99,6 +99,62 @@ fn queue_actions_and_media_navigation_work_without_ui_frames_or_changing_the_sou
 }
 
 #[test]
+fn next_and_previous_leave_repeat_one_for_the_whole_list() {
+    let ctx = egui::Context::default();
+    let prepare = |current: usize| {
+        let mut app = prepared(&ctx);
+        app.playing = Some(app.library.tracks[current].clone());
+        app.selected = app.playing.as_ref().map(Track::key);
+        app.synchronize_order();
+        app.play_order.set_repeat(RepeatMode::One);
+        // Past the third second Previous goes back to the track's start.
+        app.resume_position = Some(0.0);
+        app
+    };
+    let current = |app: &MusicApp| app.playing.as_ref().unwrap().key();
+    let source: Vec<_> = prepare(0).library.tracks.iter().map(Track::key).collect();
+    let last = source.len() - 1;
+    // The player's buttons and the system's, both ways round the ends.
+    for system in [false, true] {
+        for (from, next, to) in [
+            (0, true, 1),
+            (1, false, 0),
+            (last, true, 0),
+            (0, false, last),
+        ] {
+            let mut app = prepare(from);
+            assert!(app.next_available());
+            match (system, next) {
+                (true, true) => app.handle_system_media_command(&ctx, Command::Next),
+                (true, false) => app.handle_system_media_command(&ctx, Command::Previous),
+                (false, true) => app.next_track(&ctx),
+                (false, false) => app.previous_track(&ctx),
+            }
+            assert_eq!(current(&app), source[to], "from {from}, next {next}");
+            assert_eq!(app.play_order.repeat(), RepeatMode::All);
+        }
+    }
+    // The track's own end still plays it again.
+    let mut app = prepare(1);
+    app.advance_track(&ctx, true);
+    assert_eq!(current(&app), source[1]);
+    assert_eq!(app.play_order.repeat(), RepeatMode::One);
+    app.handle_system_media_command(&ctx, Command::SeekBy(10_000.0));
+    assert_eq!(current(&app), source[1]);
+    assert_eq!(app.play_order.repeat(), RepeatMode::One);
+    app.resume_position = Some(42.0);
+    app.handle_system_media_command(&ctx, Command::Previous);
+    assert_eq!(current(&app), source[1]);
+    assert_eq!(app.play_order.repeat(), RepeatMode::One);
+    // With nowhere to go back to, nothing changes.
+    let mut app = prepare(0);
+    app.play_order.set_shuffle(true, &source, Some(source[0]));
+    app.previous_track(&ctx);
+    assert_eq!(current(&app), source[0]);
+    assert_eq!(app.play_order.repeat(), RepeatMode::One);
+}
+
+#[test]
 fn natural_end_uses_the_manual_queue_and_a_restricted_queued_track_is_skipped() {
     let ctx = egui::Context::default();
     let mut app = prepared(&ctx);

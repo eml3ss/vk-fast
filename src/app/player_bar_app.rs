@@ -453,7 +453,7 @@ impl MusicApp {
                 );
                 release_pointer_focus(&previous);
                 if previous.clicked() {
-                    self.previous_track(&ctx, true);
+                    self.previous_track(&ctx);
                 }
                 let play = icons::compact_button(
                     ui,

@@ -608,7 +608,7 @@ impl MusicApp {
                     self.toggle_playback(ctx)
                 }
                 keybinds::Command::Previous if !self.demo && self.session.is_some() => {
-                    self.previous_track(ctx, false)
+                    self.previous_track(ctx)
                 }
                 keybinds::Command::Next if !self.demo && self.session.is_some() => {
                     self.next_track(ctx)
@@ -763,12 +763,10 @@ impl MusicApp {
         self.commit_playback_seek(target);
     }
 
-    pub(super) fn previous_track(
-        &mut self,
-        ctx: &egui::Context,
-        restart_after_three_seconds: bool,
-    ) {
-        if restart_after_three_seconds && self.restart_track_after_three_seconds() {
+    /// The previous track, or the start of this one past its third second,
+    /// wherever it is asked from.
+    pub(super) fn previous_track(&mut self, ctx: &egui::Context) {
+        if self.restart_track_after_three_seconds() {
             return;
         }
         self.unavailable_playback.clear();
@@ -777,12 +775,36 @@ impl MusicApp {
         let Some(current) = self.playing.as_ref().map(Track::key).or(self.selected) else {
             return;
         };
-        if let Some(key) = self
-            .play_order
-            .advance_previous(current, self.allow_queue_wrap())
-        {
+        if let Some(key) = self.step_back(current) {
             self.play_track(ctx, key);
         }
+    }
+
+    /// Moves the order to the track before `current`, leaving repeat one,
+    /// which stays when there is nothing to go back to.
+    pub(super) fn step_back(&mut self, current: (i64, i64)) -> Option<(i64, i64)> {
+        let repeated = self.leave_repeat_one();
+        let key = self
+            .play_order
+            .advance_previous(current, self.allow_queue_wrap());
+        if key.is_none() && repeated {
+            self.play_order.set_repeat(RepeatMode::One);
+            self.save_playback_modes();
+        }
+        key
+    }
+
+    /// Next and Previous ask for another track, so repeating one track
+    /// turns into repeating the whole list. Returns whether it did.
+    pub(super) fn leave_repeat_one(&mut self) -> bool {
+        if self.play_order.repeat() != RepeatMode::One
+            || (self.playing.is_none() && self.selected.is_none())
+        {
+            return false;
+        }
+        self.play_order.set_repeat(RepeatMode::All);
+        self.save_playback_modes();
+        true
     }
 
     pub(super) fn restart_track_after_three_seconds(&mut self) -> bool {
@@ -899,6 +921,8 @@ impl MusicApp {
     /// or the mix to load, or the mix that starts when the queue ends.
     pub(super) fn next_available(&self) -> bool {
         self.adjacent_track(true).is_some()
+            // Next then repeats the list, which has no end.
+            || (self.play_order.repeat() == RepeatMode::One && self.playing.is_some())
             || (self.library_queue_active() && !self.library.exhausted)
             || (self.mix_active && self.mix_has_more)
             || (self.mix_after_queue
@@ -909,9 +933,7 @@ impl MusicApp {
 
     pub(super) fn next_track(&mut self, ctx: &egui::Context) {
         self.unavailable_playback.clear();
-        if self.restart_repeated_track(ctx) {
-            return;
-        }
+        self.leave_repeat_one();
         self.advance_track(ctx, false);
     }
 
@@ -1032,7 +1054,8 @@ impl MusicApp {
         ctx.request_repaint();
     }
 
-    /// With repeat one, Next plays the current track again from the start.
+    /// With repeat one, a seek past the end plays the track again, as its
+    /// natural end does.
     pub(super) fn restart_repeated_track(&mut self, ctx: &egui::Context) -> bool {
         self.synchronize_order();
         let Some(key) = self

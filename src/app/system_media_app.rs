@@ -217,9 +217,7 @@ impl MusicApp {
             Command::SetRepeat(repeat) => {
                 if self.play_order.repeat() != repeat {
                     crate::diagnostics::event("system_media", "repeat_requested");
-                    while self.play_order.repeat() != repeat {
-                        self.play_order.cycle_repeat();
-                    }
+                    self.play_order.set_repeat(repeat);
                     self.save_playback_modes();
                 }
             }
@@ -314,6 +312,9 @@ impl MusicApp {
     fn system_media_adjacent(&mut self, ctx: &egui::Context, navigation: Navigation) {
         let state = self.playback_snapshot().state;
         let next = navigation != Navigation::Previous;
+        if navigation == Navigation::SeekPastEnd && self.restart_repeated_track(ctx) {
+            return;
+        }
         // Like the player buttons, a deliberate skip from pause starts the
         // new track. Keep the existing behaviour for seeks past the end.
         if matches!(state, PlaybackState::Playing | PlaybackState::Loading)
@@ -322,15 +323,15 @@ impl MusicApp {
             if next {
                 self.next_track(ctx);
             } else {
-                self.previous_track(ctx, true);
+                self.previous_track(ctx);
             }
             return;
         }
         if !next && self.restart_track_after_three_seconds() {
             return;
         }
-        if next && self.restart_repeated_track(ctx) {
-            return;
+        if next {
+            self.leave_repeat_one();
         }
         self.cancel_delayed_advance();
         self.synchronize_order();
@@ -338,7 +339,7 @@ impl MusicApp {
         let wrap = self.allow_queue_wrap();
         let target = match (current, next) {
             (Some(current), true) => self.play_order.advance_next(current, wrap, false),
-            (Some(current), false) => self.play_order.advance_previous(current, wrap),
+            (Some(current), false) => self.step_back(current),
             (None, true) => self.play_order.start_queued(None),
             (None, false) => None,
         };

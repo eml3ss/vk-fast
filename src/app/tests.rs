@@ -1484,11 +1484,26 @@ fn player_shortcuts_seek_and_adjust_volume_once_and_leave_search_editing_alone()
         &mut frame,
         vec![key(egui::Key::ArrowLeft, egui::Modifiers::CTRL, false)],
     );
-    assert_eq!(
-        app.playing.as_ref().unwrap().id,
-        1,
-        "Ctrl+Left must select the previous track even after 3 seconds"
+    // As the player's button: the start of the track first, then the one
+    // before it.
+    assert_eq!(app.playing.as_ref().unwrap().id, 2);
+    assert_eq!(app.player.snapshot().position, 0.0);
+    // Let go first: a held key does not skip on.
+    let released = egui::Event::Key {
+        key: egui::Key::ArrowLeft,
+        physical_key: Some(egui::Key::ArrowLeft),
+        pressed: false,
+        repeat: false,
+        modifiers: egui::Modifiers::CTRL,
+    };
+    shortcut_test_frame(&ctx, &mut app, &mut frame, vec![released]);
+    shortcut_test_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![key(egui::Key::ArrowLeft, egui::Modifiers::CTRL, false)],
     );
+    assert_eq!(app.playing.as_ref().unwrap().id, 1);
     shortcut_test_frame(
         &ctx,
         &mut app,
@@ -3299,7 +3314,7 @@ fn playback_resume_seek_saves_only_the_released_position_and_supports_keys() {
     assert!(app.seek_position.is_none());
     app.seek_by(5.0);
     assert!((app.resume_position.unwrap() - released - 5.0).abs() < 1e-6);
-    app.previous_track(&ctx, true);
+    app.previous_track(&ctx);
     assert_eq!(app.resume_position, Some(0.0));
     assert_eq!(app.player.snapshot().state, PlaybackState::Stopped);
     assert_eq!(app.player.decoder_starts(), 0);
