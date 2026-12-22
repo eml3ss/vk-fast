@@ -19,6 +19,8 @@ impl MusicApp {
         ui.add_enabled_ui(self.audio_cache.is_some(), |ui| {
             egui::ComboBox::from_id_salt("settings-cache-age")
                 .width(200.0)
+                // Every choice at once, without a scrollbar.
+                .height(300.0)
                 .selected_text(name(self.cache_max_age_days))
                 .show_ui(ui, |ui| {
                     for days in preferences::CACHE_AGE_CHOICES {

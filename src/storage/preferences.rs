@@ -21,7 +21,7 @@ pub const MAX_CACHE_MB: u32 = 5120;
 pub const DEFAULT_CACHE_MB: u32 = 1024;
 /// How long a cached track may go unplayed: never removed for its age (0),
 /// or after these many days.
-pub const CACHE_AGE_CHOICES: [u16; 4] = [0, 30, 90, 180];
+pub const CACHE_AGE_CHOICES: [u16; 6] = [0, 7, 14, 30, 90, 180];
 pub const DEFAULT_CACHE_AGE_DAYS: u16 = 90;
 /// Hours between automatic update checks; only these are taken.
 pub const UPDATE_CHECK_CHOICES: [u16; 5] = [1, 3, 6, 12, 24];
