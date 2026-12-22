@@ -88,6 +88,7 @@ impl MusicApp {
         if let Some(section) = chosen {
             self.settings_section = section;
             self.settings_query.clear();
+            self.settings_scroll.go(ui.ctx());
         }
         crate::ui::nav_pill::finish(ui, group, theme::active());
     }
@@ -129,72 +130,78 @@ impl MusicApp {
         let query = SettingsQuery::new(&self.settings_query);
         let searching = !query.is_empty();
         let scroll_key = self.settings_query.trim().to_lowercase();
-        theme::scroll_area(
-            ui,
-            egui::ScrollArea::vertical()
-                .id_salt(("settings-content", scroll_key))
-                .auto_shrink([false, false]),
-            |ui| {
-                ui.set_max_width(ui.available_width().min(640.0));
-                let mut found = false;
-                for section in SettingsSection::ALL {
-                    if (!searching && section != self.settings_section)
-                        || (searching && !Self::settings_section_matches(section, &query))
-                    {
-                        continue;
-                    }
-                    // The list's own gap from the field is enough above the
-                    // first heading.
-                    if found {
-                        ui.add_space(18.0);
-                    }
-                    found = true;
-                    let title = section.title(language);
-                    let color = ui.visuals().text_color();
-                    let galley = ui.painter().layout_no_wrap(
-                        title.into(),
-                        egui::FontId::new(20.0, theme::semibold()),
-                        color,
-                    );
-                    let ink = galley.mesh_bounds;
-                    let (rect, response) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), ink.height().max(1.0)),
-                        Sense::hover(),
-                    );
-                    ui.painter().galley(
-                        rect.min + egui::vec2(8.0, 0.0) - ink.min.to_vec2(),
-                        galley,
-                        color,
-                    );
-                    response.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::WidgetType::Label, true, title)
-                    });
-                    ui.add_space(18.0);
-                    ui.push_id(("settings-section", section as u8), |ui| {
-                        Frame::new()
-                            .fill(theme::surface())
-                            .corner_radius(12)
-                            .inner_margin(20)
-                            .show(ui, |ui| {
-                                ui.spacing_mut().item_spacing.y = field_spacing;
-                                ui.set_min_width(ui.available_width());
-                                self.settings_fields(ui, section, &query);
-                            });
-                    });
+        let mut area = egui::ScrollArea::vertical()
+            .id_salt(("settings-content", scroll_key))
+            .auto_shrink([false, false]);
+        if !searching
+            && let Some(offset) = self.settings_scroll.offset(ui.ctx(), self.settings_section)
+        {
+            area = area.vertical_scroll_offset(offset);
+        }
+        let mut tops = [0.0; SettingsSection::ALL.len()];
+        let output = theme::scroll_area(ui, area, |ui| {
+            ui.set_max_width(ui.available_width().min(640.0));
+            let page_top = ui.max_rect().top();
+            let mut found = false;
+            for section in SettingsSection::ALL {
+                if searching && !Self::settings_section_matches(section, &query) {
+                    continue;
                 }
-                if !found {
+                // The list's own gap from the field is enough above the
+                // first heading.
+                if found {
                     ui.add_space(18.0);
-                    theme::inset_heading(ui, |ui| {
-                        ui.label(
-                            RichText::new(
-                                language.text("Настройки не найдены.", "No settings found."),
-                            )
+                }
+                found = true;
+                tops[section as usize] = ui.cursor().top() - page_top;
+                let title = section.title(language);
+                let color = ui.visuals().text_color();
+                let galley = ui.painter().layout_no_wrap(
+                    title.into(),
+                    egui::FontId::new(20.0, theme::semibold()),
+                    color,
+                );
+                let ink = galley.mesh_bounds;
+                let (rect, response) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), ink.height().max(1.0)),
+                    Sense::hover(),
+                );
+                ui.painter().galley(
+                    rect.min + egui::vec2(8.0, 0.0) - ink.min.to_vec2(),
+                    galley,
+                    color,
+                );
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Label, true, title)
+                });
+                ui.add_space(18.0);
+                ui.push_id(("settings-section", section as u8), |ui| {
+                    Frame::new()
+                        .fill(theme::surface())
+                        .corner_radius(12)
+                        .inner_margin(20)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = field_spacing;
+                            ui.set_min_width(ui.available_width());
+                            self.settings_fields(ui, section, &query);
+                        });
+                });
+            }
+            if !found {
+                ui.add_space(18.0);
+                theme::inset_heading(ui, |ui| {
+                    ui.label(
+                        RichText::new(language.text("Настройки не найдены.", "No settings found."))
                             .color(theme::muted()),
-                        );
-                    });
-                }
-            },
-        );
+                    );
+                });
+            }
+        });
+        if !searching {
+            self.settings_section =
+                self.settings_scroll
+                    .drawn(ui.ctx(), self.settings_section, tops, &output);
+        }
     }
 
     /// The interface scale: a slider in steps of 5 %, put into effect when

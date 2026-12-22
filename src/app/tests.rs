@@ -587,6 +587,7 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         settings_open: false,
         settings_section: SettingsSection::default(),
         settings_query: String::new(),
+        settings_scroll: Default::default(),
         language_save_failed: false,
         qr_control: None,
         qr_events: None,
@@ -2275,10 +2276,10 @@ fn interface_settings_switch_applies_both_layouts_without_touching_user_preferen
             "Полоса воспроизведения на всю ширину",
             "Full-width playback bar",
         );
-        assert!(account_ui_text_rect(&output, label).is_none());
         app.settings_section = SettingsSection::Playback;
-        output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
-        assert!(account_ui_text_rect(&output, label).is_none());
+        for _ in 0..2 {
+            output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        }
         assert!(
             account_ui_text_rect(
                 &output,
@@ -2295,7 +2296,10 @@ fn interface_settings_switch_applies_both_layouts_without_touching_user_preferen
             .center();
         account_ui_click(&ctx, &mut app, size, &mut frame, interface);
         assert!(app.settings_section == SettingsSection::Interface);
-        output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        // The page glides to the section.
+        for _ in 0..12 {
+            output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        }
         let wide = seek_track_in_player(&output, size.y);
         let switch = account_ui_text_rect(&output, label).unwrap().center();
         account_ui_click(&ctx, &mut app, size, &mut frame, switch);

@@ -1353,31 +1353,24 @@ fn create_theme_draws_the_window_in_its_draft_and_keeps_it_only_on_save() {
 }
 
 #[test]
-fn the_themes_folder_is_read_again_each_time_appearance_is_opened() {
+fn the_themes_folder_is_read_again_each_time_the_settings_are_opened() {
     let ctx = egui::Context::default();
     let mut app = crate::app::tests::search_test_app(&ctx);
     app.language = Language::English;
-    app.settings_open = true;
-    app.settings_section = SettingsSection::Interface;
     let size = egui::vec2(1120.0, 850.0);
     let mut tick = 0;
     warm(&ctx, &mut app, size, &mut tick);
     assert_eq!(app.theme_reloads, 0);
-    app.settings_section = SettingsSection::Appearance;
+    app.settings_open = true;
     warm(&ctx, &mut app, size, &mut tick);
+    app.settings_section = SettingsSection::Appearance;
     warm(&ctx, &mut app, size, &mut tick);
     assert_eq!(app.theme_reloads, 1, "once per opening, not every frame");
-    app.settings_section = SettingsSection::Interface;
-    warm(&ctx, &mut app, size, &mut tick);
-    app.settings_section = SettingsSection::Appearance;
-    warm(&ctx, &mut app, size, &mut tick);
-    assert_eq!(app.theme_reloads, 2);
-    // Closing and opening the settings on «Оформление» reads it again too.
     app.settings_open = false;
     warm(&ctx, &mut app, size, &mut tick);
     app.settings_open = true;
     warm(&ctx, &mut app, size, &mut tick);
-    assert_eq!(app.theme_reloads, 3);
+    assert_eq!(app.theme_reloads, 2);
 }
 
 #[test]
@@ -1558,16 +1551,98 @@ fn settings_search_finds_the_animations() {
 }
 
 #[test]
-fn the_animated_background_is_no_longer_under_interface() {
+fn the_animated_background_is_under_animations_not_interface() {
     let ctx = egui::Context::default();
     let mut app = account_ui_app(&ctx, Language::English);
     app.settings_open = true;
-    app.settings_section = SettingsSection::Interface;
-    let size = egui::vec2(1120.0, 3000.0);
+    let size = egui::vec2(1120.0, 6000.0);
     let mut tick = 0;
     let output = warm(&ctx, &mut app, size, &mut tick);
-    assert!(account_ui_text_rect(&output, "Animated fullscreen background").is_none());
-    assert!(account_ui_text_rect(&output, "Open fullscreen from the cover").is_some());
+    let background = content_text(&output, "Animated fullscreen background");
+    let cover = content_text(&output, "Open fullscreen from the cover");
+    let heading =
+        |section: SettingsSection| content_text(&output, section.title(Language::English));
+    assert!(cover.bottom() < heading(SettingsSection::Appearance).top());
+    assert!(background.top() > heading(SettingsSection::Animations).bottom());
+    assert!(background.bottom() < heading(SettingsSection::Playback).top());
+}
+
+#[test]
+fn the_sections_are_one_page_that_their_menu_scrolls_and_follows() {
+    let ctx = egui::Context::default();
+    let mut app = account_ui_app(&ctx, Language::English);
+    app.settings_open = true;
+    let size = egui::vec2(1120.0, 850.0);
+    let mut tick = 0;
+    let title = |section: SettingsSection| section.title(Language::English);
+    let menu = |output: &egui::FullOutput, section| {
+        account_ui_shapes(output)
+            .into_iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Text(text)
+                    if text.galley.text() == title(section) && text.pos.x < 252.0 =>
+                {
+                    Some(text.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+    let output = warm(&ctx, &mut app, size, &mut tick);
+    let top = content_text(&output, title(SettingsSection::General)).top();
+
+    // A click glides there: on the way at first, then the heading is where
+    // the first one was, and the section clicked is current all along.
+    let playback = menu(&output, SettingsSection::Playback);
+    account_ui_click(&ctx, &mut app, size, &mut tick, playback);
+    let offset = |app: &MusicApp| app.settings_scroll.position();
+    let early = offset(&app);
+    for _ in 0..12 {
+        account_ui_frame(&ctx, &mut app, size, &mut tick, Vec::new());
+        assert!(app.settings_section == SettingsSection::Playback);
+    }
+    assert!(early < offset(&app) - 1.0, "it jumped instead of gliding");
+    let output = warm(&ctx, &mut app, size, &mut tick);
+    let heading = content_text(&output, title(SettingsSection::Playback));
+    assert!((heading.top() - top).abs() < 1.5, "{heading:?} from {top}");
+
+    // The last section is short: its place is the end of the page, and it
+    // stays current there.
+    let about = menu(&output, SettingsSection::About);
+    account_ui_click(&ctx, &mut app, size, &mut tick, about);
+    for _ in 0..15 {
+        account_ui_frame(&ctx, &mut app, size, &mut tick, Vec::new());
+    }
+    assert!(app.settings_section == SettingsSection::About);
+
+    // Scrolled by hand, the menu follows section by section to the top.
+    let mut seen = vec![app.settings_section];
+    let wheel = || {
+        vec![
+            egui::Event::PointerMoved(egui::pos2(600.0, 500.0)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, 60.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+    for _ in 0..200 {
+        account_ui_frame(&ctx, &mut app, size, &mut tick, wheel());
+        if seen.last() != Some(&app.settings_section) {
+            seen.push(app.settings_section);
+        }
+    }
+    seen.reverse();
+    assert!(seen == SettingsSection::ALL);
+    assert_eq!(offset(&app), 0.0);
+
+    // A section chosen elsewhere is shown at once.
+    app.settings_section = SettingsSection::Animations;
+    let output = account_ui_frame(&ctx, &mut app, size, &mut tick, Vec::new());
+    let heading = content_text(&output, title(SettingsSection::Animations));
+    assert!((heading.top() - top).abs() < 1.5, "{heading:?} from {top}");
 }
 
 #[test]

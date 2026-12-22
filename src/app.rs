@@ -51,6 +51,7 @@ mod screen_cache_app;
 mod search_app;
 mod search_popup_app;
 mod settings_app;
+mod settings_scroll;
 mod sidebar_playlists_app;
 mod system_media_app;
 mod track_actions_app;
@@ -1898,6 +1899,7 @@ pub struct MusicApp {
     settings_open: bool,
     settings_section: SettingsSection,
     settings_query: String,
+    settings_scroll: settings_scroll::SettingsScroll,
     language_save_failed: bool,
     qr_control: Option<qr_auth::Control>,
     qr_events: Option<Receiver<qr_auth::Event>>,
@@ -2493,6 +2495,7 @@ impl MusicApp {
             settings_open: false,
             settings_section: SettingsSection::default(),
             settings_query: String::new(),
+            settings_scroll: Default::default(),
             language_save_failed: false,
             qr_control: None,
             qr_events: None,
@@ -3033,8 +3036,8 @@ impl MusicApp {
                 if self.lyrics.fullscreen {
                     self.set_lyrics_fullscreen(ui.ctx(), false);
                 } else if self.settings_open
-                    && self.settings_section == SettingsSection::Appearance
                     && self.theme_editor.is_some()
+                    && SettingsQuery::new(&self.settings_query).matches(Setting::Theme)
                 {
                     // Back from the theme editor is back to the theme cards,
                     // after asking if something was changed.

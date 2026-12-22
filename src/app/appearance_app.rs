@@ -141,9 +141,17 @@ impl MusicApp {
         );
         theme::preview(ctx, Some(editor.palette));
         self.theme_editor = Some(editor);
+        self.show_appearance(ctx);
     }
 
-    /// Read the themes folder again whenever «Оформление» is opened: a
+    /// The editor and the theme cards take each other's place on the page
+    /// and differ in height: show the section from its start.
+    fn show_appearance(&mut self, ctx: &egui::Context) {
+        self.settings_section = SettingsSection::Appearance;
+        self.settings_scroll.go(ctx);
+    }
+
+    /// Read the themes folder again whenever the settings are opened: a
     /// fallback for folders the system cannot watch.
     pub(super) fn follow_theme_files(&mut self, ctx: &egui::Context) {
         let frame = ctx.cumulative_frame_nr();
@@ -278,6 +286,7 @@ impl MusicApp {
         let Some(editor) = self.theme_editor.take() else {
             return;
         };
+        self.show_appearance(ctx);
         theme::preview(ctx, None);
         if !save || !editor.valid() {
             crate::diagnostics::event("appearance", "theme editor cancelled");
