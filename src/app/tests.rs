@@ -1111,6 +1111,40 @@ fn home_play_button_starts_a_collection_without_opening_its_page() {
 }
 
 #[test]
+fn home_covers_play_my_music_and_recent_in_place_as_their_pages_do() {
+    let ctx = egui::Context::default();
+    let mut app = account_ui_app(&ctx, Language::English);
+    app.page = MusicPage::Home;
+    app.library.tracks = page(2, &[7, 8]).items;
+    app.recent = page(2, &[9, 10]).items;
+    for (list, origin, first) in [
+        (MusicPage::Recent, "recent", 9),
+        (MusicPage::Library, "library", 7),
+    ] {
+        app.play_home_page(&ctx, list.clone());
+        assert!(app.page == MusicPage::Home, "play must not open the page");
+        assert_eq!(app.queue_origin.as_deref(), Some(origin));
+        assert_eq!(app.first_playback_key().map(|key| key.1), Some(first));
+
+        // The same covers again pause and resume what plays.
+        let playing = page(1, &[first + 1]).items.remove(0);
+        let (player, _commands) = Player::test_paused(playing.duration, 5.0);
+        app.player = player;
+        app.playing = Some(playing.clone());
+        app.play_home_page(&ctx, list);
+        assert!(app.page == MusicPage::Home);
+        assert_eq!(app.playing.as_ref().map(Track::key), Some(playing.key()));
+        assert_ne!(app.player.snapshot().state, PlaybackState::Paused);
+        app.playing = None;
+    }
+
+    // Nothing loaded: the page opens and loads it.
+    app.recent.clear();
+    app.play_home_page(&ctx, MusicPage::Recent);
+    assert!(app.page == MusicPage::Recent);
+}
+
+#[test]
 fn manual_playback_toggle_cancels_a_delayed_collection_start() {
     let ctx = egui::Context::default();
     let mut app = account_ui_app(&ctx, Language::English);

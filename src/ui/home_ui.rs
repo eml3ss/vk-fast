@@ -53,6 +53,9 @@ pub struct HomeView<'a> {
 pub enum Action {
     OpenLibrary,
     OpenRecent,
+    /// Play My music or the recent tracks, or pause and resume them.
+    PlayLibrary,
+    PlayRecent,
     PlayMix,
     OpenCollection(String),
     PlayCollection(String),
@@ -505,7 +508,7 @@ fn friend_card(
     let language = view.language;
     let rows = friend.tracks.len().min(3);
     let height = friend_card_height(friend);
-    let (rect, response) = card(ui, egui::vec2(width, height), &friend.playlist.title);
+    let (rect, response) = card(ui, egui::vec2(width, height), &friend.playlist.title, false);
     let header = egui::Rect::from_min_size(rect.min, egui::vec2(width, FRIEND_HEADER));
     // VK's own picture for the playlist fills the header, rounded at the
     // bottom as at the top; a light shade keeps the white text readable.
@@ -1066,6 +1069,8 @@ impl MixFlow {
 /// How tall Inter's small letters are, as a share of the font size (its
 /// x-height, 1118 of 2048 units).
 const INTER_X_HEIGHT: f32 = 1118.0 / 2048.0;
+/// And how tall its capitals are.
+const INTER_CAP_HEIGHT: f32 = 1490.0 / 2048.0;
 
 /// Where the last row of `galley`'s letters stand, from its top.
 fn baseline(galley: &egui::Galley) -> f32 {
@@ -1320,18 +1325,21 @@ fn image(
     covers.show(&mut image, url, rect.width());
 }
 
-fn card(ui: &mut egui::Ui, size: egui::Vec2, label: &str) -> (egui::Rect, Response) {
+/// A card that opens something. `whole` keeps it lit while the pointer is
+/// over a control inside it.
+fn card(ui: &mut egui::Ui, size: egui::Vec2, label: &str, whole: bool) -> (egui::Rect, Response) {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     if response.clicked() {
         response.request_focus();
     }
-    let fill = if response.hovered() || response.has_focus() {
+    let lit = response.hovered() || response.has_focus() || (whole && response.contains_pointer());
+    let fill = if lit {
         theme::tone(Color32::from_rgb(31, 38, 49))
     } else {
         theme::surface()
     };
     ui.painter().rect_filled(rect, 12.0, fill);
-    if response.hovered() || response.has_focus() {
+    if lit {
         ui.painter().rect_stroke(
             rect,
             12.0,
@@ -1348,39 +1356,36 @@ fn card(ui: &mut egui::Ui, size: egui::Vec2, label: &str) -> (egui::Rect, Respon
     )
 }
 
-fn card_text(
-    ui: &mut egui::Ui,
-    rect: egui::Rect,
-    title: impl Into<egui::WidgetText>,
-    subtitle: &str,
-) {
-    card_text_badged(ui, rect, title, subtitle, None);
-}
-
-/// The card's text with the track's explicit badge before the subtitle.
-fn card_text_badged(
-    ui: &mut egui::Ui,
-    rect: egui::Rect,
-    title: impl Into<egui::WidgetText>,
-    subtitle: &str,
-    badge: Option<f32>,
-) {
-    let mut text = ui.new_child(
-        egui::UiBuilder::new()
-            .id_salt("home-card-text")
-            .max_rect(rect)
-            .layout(Layout::top_down(Align::Min)),
-    );
-    text.set_clip_rect(ui.clip_rect().intersect(rect));
-    text.spacing_mut().item_spacing.y = 3.0;
-    text.add(egui::Label::new(title).truncate().selectable(false));
-    theme::badged_line(&mut text, badge, |ui| {
-        ui.add(
-            egui::Label::new(RichText::new(subtitle).small().color(theme::muted()))
-                .truncate()
-                .selectable(false),
+/// Two lines in the middle of `area`, as the eye sees them: as much space
+/// above the title's capitals as below the subtitle's baseline.
+fn centred_lines(ui: &egui::Ui, area: egui::Rect, title: &str, subtitle: &str) {
+    const GAP: f32 = 3.0;
+    const TITLE: f32 = 16.0;
+    let line = |text: RichText| {
+        egui::WidgetText::from(text).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            area.width(),
+            egui::TextStyle::Body,
         )
-    });
+    };
+    let title = line(RichText::new(title).size(TITLE).family(theme::semibold()));
+    let subtitle = line(RichText::new(subtitle).small().color(theme::muted()));
+    let capitals = baseline(&title) - TITLE * INTER_CAP_HEIGHT;
+    let below = title.size().y + GAP;
+    let height = below + baseline(&subtitle) - capitals;
+    let top = area.center().y - height * 0.5 - capitals;
+    let painter = ui.painter();
+    painter.galley(
+        egui::pos2(area.left(), top),
+        title,
+        ui.visuals().text_color(),
+    );
+    painter.galley(
+        egui::pos2(area.left(), top + below),
+        subtitle,
+        theme::muted(),
+    );
 }
 
 fn shortcuts(ui: &mut egui::Ui, covers: &mut CoverCache, view: &HomeView<'_>) -> Option<Action> {
@@ -1423,6 +1428,8 @@ fn shortcuts(ui: &mut egui::Ui, covers: &mut CoverCache, view: &HomeView<'_>) ->
             view.library,
             Icon::Library,
             Action::OpenLibrary,
+            Action::PlayLibrary,
+            "library",
         ),
         (
             view.language.text("Недавнее", "Recent"),
@@ -1430,6 +1437,8 @@ fn shortcuts(ui: &mut egui::Ui, covers: &mut CoverCache, view: &HomeView<'_>) ->
             view.recent,
             Icon::Clock,
             Action::OpenRecent,
+            Action::PlayRecent,
+            "recent",
         ),
     ];
     let columns = columns(ui.available_width()).min(entries.len());
@@ -1441,9 +1450,11 @@ fn shortcuts(ui: &mut egui::Ui, covers: &mut CoverCache, view: &HomeView<'_>) ->
         }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 16.0;
-            for (column, (title, subtitle, tracks, icon, intent)) in entries.iter().enumerate() {
+            for (column, (title, subtitle, tracks, icon, open, play, origin)) in
+                entries.iter().enumerate()
+            {
                 ui.push_id(("home-shortcut", row * columns + column), |ui| {
-                    let (rect, response) = card(ui, egui::vec2(width, 152.0), title);
+                    let (rect, response) = card(ui, egui::vec2(width, 152.0), title, true);
                     let art = egui::Rect::from_min_size(
                         rect.min + egui::vec2(14.0, 14.0),
                         egui::vec2(64.0, 64.0),
@@ -1458,23 +1469,57 @@ fn shortcuts(ui: &mut egui::Ui, covers: &mut CoverCache, view: &HomeView<'_>) ->
                         Icon::ArrowRight,
                         theme::muted(),
                     );
-                    card_text(
+                    centred_lines(
                         ui,
                         egui::Rect::from_min_max(
-                            rect.min + egui::vec2(14.0, 92.0),
-                            rect.max - egui::vec2(14.0, 12.0),
+                            egui::pos2(art.left(), art.bottom()),
+                            egui::pos2(rect.right() - 14.0, rect.bottom()),
                         ),
-                        RichText::new(*title).size(16.0).family(theme::semibold()),
+                        title,
                         subtitle,
                     );
+                    let state = PlayState::new(
+                        false,
+                        view.queue_origin == Some(*origin) && view.playing.is_some(),
+                        view.active_mix_playing,
+                    );
+                    if !tracks.is_empty() && covers_play(ui, view.language, art, state) {
+                        action = Some(play.clone());
+                    }
                     if response.clicked() {
-                        action = Some(intent.clone());
+                        action = Some(open.clone());
                     }
                 });
             }
         });
     }
     action
+}
+
+/// The covers of a card that opens a page: under the pointer they darken
+/// under Play or Pause, and a click there plays instead of opening it.
+fn covers_play(ui: &egui::Ui, language: Language, art: egui::Rect, state: PlayState) -> bool {
+    let id = ui.id().with("covers-play");
+    let response = ui.interact(art, id, Sense::click());
+    if response.clicked() {
+        // As on the round buttons: a click leaves no focus behind.
+        response.surrender_focus();
+    }
+    let pause = state == PlayState::Playing;
+    if response.hovered() || response.has_focus() {
+        cover_play_pause(ui.painter(), id.with("sign"), art, pause);
+    }
+    let label = if pause {
+        language.text("Пауза", "Pause")
+    } else {
+        language.text("Воспроизвести", "Play")
+    };
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+    });
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
 }
 
 /// Where the sign goes on a dimmed cover: half its size.
@@ -3043,7 +3088,7 @@ mod tests {
     }
 
     #[test]
-    fn shortcuts_show_only_library_and_recent_without_continue_or_hover_dim() {
+    fn shortcuts_play_from_their_covers_and_open_from_the_rest_of_the_card() {
         let context = egui::Context::default();
         theme::install(&context);
         let mut covers = CoverCache::new();
@@ -3052,6 +3097,7 @@ mod tests {
         let mut tick = 0;
         let mut frame = |events: Vec<egui::Event>| {
             tick += 1;
+            let mut action = None;
             let mut output = context.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
@@ -3063,7 +3109,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    show(
+                    action = show(
                         ui,
                         &mut covers,
                         HomeView {
@@ -3092,7 +3138,7 @@ mod tests {
                 },
             );
             output.textures_delta.clear();
-            output
+            (output, action)
         };
         let find = |output: &egui::FullOutput, label: &str| {
             output.shapes.iter().find_map(|shape| match &shape.shape {
@@ -3114,19 +3160,55 @@ mod tests {
                 .count()
         };
         frame(Vec::new());
-        let output = frame(Vec::new());
+        let (output, _) = frame(Vec::new());
         assert_eq!(dimmed(&output), 0);
         assert!(find(&output, "Continue").is_none());
         let recent_card = find(&output, "Recent").expect("Recent shortcut card");
         let library_card = find(&output, "My music").expect("My music shortcut card");
-        for position in [library_card, recent_card] {
-            frame(vec![egui::Event::PointerMoved(position)]);
-            assert_eq!(
-                dimmed(&frame(vec![egui::Event::PointerMoved(position)])),
-                0,
-                "shortcut cards open pages; they do not dim covers on hover"
-            );
-        }
+        // The 64-point covers end above the title, from its left edge on.
+        let covers_of = |card: egui::Pos2| egui::pos2(card.x.floor(), card.y - 50.0);
+        let mut click = |position: egui::Pos2| {
+            frame(pointer(position, true));
+            let (output, action) = frame(pointer(position, false));
+            (dimmed(&output), action)
+        };
+        assert_eq!(click(recent_card), (0, Some(Action::OpenRecent)));
+        assert_eq!(click(library_card), (0, Some(Action::OpenLibrary)));
+        assert_eq!(click(covers_of(recent_card)), (1, Some(Action::PlayRecent)));
+        // Nothing to play yet: the placeholder is a part of the card.
+        assert_eq!(
+            click(covers_of(library_card)),
+            (0, Some(Action::OpenLibrary))
+        );
+    }
+
+    #[test]
+    fn a_shortcuts_lines_stand_in_the_middle_under_its_covers() {
+        let context = egui::Context::default();
+        theme::install(&context);
+        let area = egui::Rect::from_min_size(egui::pos2(14.0, 78.0), egui::vec2(300.0, 74.0));
+        let mut output = context.run_ui(egui::RawInput::default(), |ui| {
+            centred_lines(ui, area, "Моя музыка", "696 треков");
+        });
+        output.textures_delta.clear();
+        let letters = |label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        let row = &text.galley.rows[0];
+                        let glyph = &row.row.glyphs[0];
+                        let baseline = text.pos.y + row.pos.y + glyph.pos.y;
+                        Some((baseline + glyph.uv_rect.offset.y, baseline))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("Missing {label}"))
+        };
+        let above = letters("Моя музыка").0 - area.top();
+        let below = area.bottom() - letters("696 треков").1;
+        assert!((above - below).abs() <= 1.0, "above {above}, below {below}");
     }
 
     fn enter(pressed: bool) -> Vec<egui::Event> {

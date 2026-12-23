@@ -113,6 +113,29 @@ impl MusicApp {
         }
     }
 
+    /// The covers of Home's My music and Recent cards: pause or resume the
+    /// list when it is the current queue, else play it as its page would, in
+    /// the page's order, without opening it.
+    pub(super) fn play_home_page(&mut self, ctx: &egui::Context, page: MusicPage) {
+        let home = std::mem::replace(&mut self.page, page.clone());
+        if self.playing.is_some() && self.queue_origin.as_ref() == Some(&self.view_queue_origin()) {
+            self.page = home;
+            self.toggle_playback(ctx);
+            return;
+        }
+        self.unavailable_playback.clear();
+        self.leave_mix();
+        self.prepare_view_queue();
+        self.page = home;
+        if let Some(first) = self.first_playback_key() {
+            self.play_order.select_source(first);
+            self.play_track(ctx, first);
+        } else {
+            // Nothing is loaded in this order yet: its page loads it.
+            self.navigate_music(ctx, page);
+        }
+    }
+
     /// Home's play button: start the collection, or toggle it when it is the
     /// current queue. Missing tracks load in place; it never opens the page.
     pub(super) fn play_home_collection(&mut self, ctx: &egui::Context, id: String) {
@@ -470,6 +493,8 @@ impl MusicApp {
             Some(home_ui::Action::OpenRecent) => {
                 self.navigate_music(&ctx, MusicPage::Recent);
             }
+            Some(home_ui::Action::PlayLibrary) => self.play_home_page(&ctx, MusicPage::Library),
+            Some(home_ui::Action::PlayRecent) => self.play_home_page(&ctx, MusicPage::Recent),
             Some(home_ui::Action::PlayMix) => self.play_mix(&ctx),
             Some(home_ui::Action::ResetMix) => self.reset_mix_choices(&ctx),
             Some(home_ui::Action::ConfigureMix) => self.open_mix_settings(&ctx),
