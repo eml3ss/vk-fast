@@ -300,6 +300,7 @@ impl MusicApp {
                     .map_or_else(String::new, |year| year.to_string());
                 let kicker = discography_ui::kicker(release.kind, language);
                 let follow = self.playlist_follow_view(album);
+                let more = self.more_view(tracks.as_deref().unwrap_or_default(), false);
                 let covers = &mut self.covers;
                 let header = block.scope(|ui| {
                     ui.spacing_mut().item_spacing.y = spacing;
@@ -325,6 +326,7 @@ impl MusicApp {
                             can_edit_playlist: false,
                             follow,
                             mix: connected && album.owner_id != 0 && album.id > 0,
+                            more,
                         },
                         &kicker,
                     )
@@ -474,6 +476,18 @@ impl MusicApp {
                     self.mix_request = None;
                     self.track_menu_error = None;
                     self.load_mix_from(ctx, true, Some(MixSeed::Playlist(key)));
+                }
+            }
+            detail_ui::Action::PlayNext
+            | detail_ui::Action::Download
+            | detail_ui::Action::StopDownload => {
+                let Some(tracks) = self.discography.tracks(key).map(<[Track]>::to_vec) else {
+                    return;
+                };
+                match action {
+                    detail_ui::Action::PlayNext => self.play_list_next(ctx, &tracks),
+                    detail_ui::Action::Download => self.download_list(ctx, &tracks),
+                    _ => self.stop_download_list(&tracks),
                 }
             }
             detail_ui::Action::CopyLink => {

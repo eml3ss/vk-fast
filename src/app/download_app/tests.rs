@@ -286,3 +286,66 @@ fn the_downloading_notice_stays_while_the_download_runs() {
     let (notice, _) = app.track_menu_notice.clone().unwrap();
     assert_eq!(notice, "Could not download the track");
 }
+
+#[test]
+fn a_whole_list_plays_next_in_order_and_downloads_or_stops_as_one() {
+    let ctx = egui::Context::default();
+    let mut app = search_test_app(&ctx);
+    app.demo = false;
+    // Unverified, so nothing reaches VK.
+    app.session.as_mut().unwrap().music = Some(ApiClient::synthetic());
+    let mut tracks = page(1, &[71, 72, 73, 74]).items;
+    tracks[1].unavailable = Some(true);
+    let keys = [tracks[0].key(), tracks[2].key(), tracks[3].key()];
+
+    let more = app.more_view(&tracks, false);
+    assert!(more.play_next && more.download && !more.downloading);
+    let loading = app.more_view(&tracks, true);
+    assert!(!loading.play_next && !loading.download);
+
+    // The playable tracks, in the list's order.
+    app.play_list_next(&ctx, &tracks);
+    let queued: Vec<_> = app
+        .play_order
+        .queued()
+        .iter()
+        .map(|entry| entry.key)
+        .collect();
+    assert_eq!(queued, keys);
+    assert!(keys.iter().all(|key| app.queued_tracks.contains_key(key)));
+    let notice = app.track_menu_notice.clone().unwrap().0;
+    assert_eq!(notice, "Playing next: 3 tracks");
+
+    // One list, and the same tracks are not downloaded twice.
+    let folder = tempfile::tempdir().unwrap();
+    app.download_dir = folder.path().to_string_lossy().into_owned();
+    app.download_list(&ctx, &tracks);
+    assert_eq!(app.download_lists.len(), 1);
+    assert!(keys.iter().all(|key| app.downloading(*key)));
+    assert!(!app.downloading(tracks[1].key()));
+    assert!(app.more_view(&tracks, false).downloading);
+    app.download_list(&ctx, &tracks);
+    assert_eq!(app.download_lists.len(), 1);
+    // Another list's menu does not stop this one.
+    app.stop_download_list(&page(1, &[90]).items);
+    assert!(app.more_view(&tracks, false).downloading);
+    for worker in std::mem::take(&mut app.workers) {
+        worker.join().unwrap();
+    }
+    app.poll_downloads();
+    assert!(app.download_lists.is_empty());
+    // Nothing could be had without VK, and it says so.
+    let notice = app.track_menu_notice.clone().unwrap().0;
+    assert_eq!(notice, "Tracks downloaded: 0 / 3");
+    assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
+
+    app.download_list(&ctx, &tracks);
+    app.stop_download_list(&tracks);
+    assert!(!app.more_view(&tracks, false).downloading);
+    for worker in std::mem::take(&mut app.workers) {
+        worker.join().unwrap();
+    }
+    app.poll_downloads();
+    let notice = app.track_menu_notice.clone().unwrap().0;
+    assert_eq!(notice, "Download stopped: 0 / 3");
+}

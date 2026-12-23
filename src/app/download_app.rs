@@ -3,6 +3,7 @@
 //! when it is stored whole, otherwise from VK (filling the cache), on a
 //! worker; names never reach the log.
 use super::*;
+use crate::audio::media_decoder::Cancellation;
 use crate::ui::track_buttons::{Button, Set};
 
 #[cfg(test)]
@@ -17,6 +18,37 @@ pub(super) struct DownloadJob {
     receiver: mpsc::Receiver<Result<PathBuf, ()>>,
 }
 
+type Key = (i64, i64);
+
+/// A whole list being downloaded, one track after another on one worker, so
+/// it goes on while the window is hidden.
+pub(super) struct DownloadList {
+    /// The tracks still to come.
+    left: HashSet<Key>,
+    total: usize,
+    saved: usize,
+    stop: Cancellation,
+    receiver: mpsc::Receiver<(Key, bool)>,
+    /// Its progress as last shown.
+    notice: String,
+}
+
+/// All a worker needs to save one track.
+struct DownloadTask {
+    key: Key,
+    owner: i64,
+    music: Option<ApiClient>,
+    store: Option<crate::audio::audio_cache::MediaStore>,
+    own_url: Option<String>,
+    dir: PathBuf,
+    artist: String,
+    title: String,
+    album: Option<String>,
+    album_ref: Option<AlbumRef>,
+    cover_urls: Vec<String>,
+    disk: Arc<crate::covers::cover_cache::DiskCache>,
+}
+
 impl MusicApp {
     /// The folder downloads go to: the chosen one or the system's.
     pub(super) fn download_dir(&self) -> PathBuf {
@@ -27,125 +59,75 @@ impl MusicApp {
         }
     }
 
-    pub(super) fn downloading(&self, key: (i64, i64)) -> bool {
+    pub(super) fn downloading(&self, key: Key) -> bool {
         self.downloads.iter().any(|job| job.key == key)
+            || self
+                .download_lists
+                .iter()
+                .any(|list| list.left.contains(&key))
     }
 
-    pub(super) fn download_track(&mut self, ctx: &egui::Context, track: &Track) {
+    /// What the worker needs for `track`; none when it cannot be downloaded
+    /// or already is.
+    fn download_task(&self, track: &Track) -> Option<DownloadTask> {
         let key = track.key();
         if self.demo
             || self.downloading(key)
             || track.unavailable == Some(true)
             || crate::audio::local_music::is_local(track)
         {
-            return;
+            return None;
         }
-        let Some(session) = &self.session else { return };
-        let music = session.music.clone();
+        let session = self.session.as_ref()?;
         let cache_key = CacheKey {
             account_id: session.profile.id,
             owner_id: key.0,
             track_id: key.1,
             duration: track.duration,
         };
-        let store = self
-            .audio_cache
-            .clone()
-            .map(|cache| crate::audio::audio_cache::MediaStore::new(cache, cache_key));
-        let own_url = track.url.clone().filter(|url| url.starts_with("https://"));
-        let dir = self.download_dir();
-        let artist = track.artist.clone();
-        let title = track.display_title().into_owned();
-        let album = self
-            .album_titles
-            .named(track)
-            .map(|album| album.title)
-            .filter(|title| !title.trim().is_empty());
-        // The album's own cover first (asked of VK at its largest), then
-        // the album's and the track's copies from the list.
-        let owner = session.profile.id;
-        let album_ref = track.album.clone().filter(|album| album.id > 0);
-        let cover_urls: Vec<String> = track
-            .album
-            .as_ref()
-            .and_then(|album| album.cover_url.clone())
-            .into_iter()
-            .chain(crate::covers::cover_lookup::cover(track).map(std::borrow::Cow::into_owned))
-            .collect();
-        let disk = self.covers.disk();
+        Some(DownloadTask {
+            key,
+            owner: session.profile.id,
+            music: session.music.clone(),
+            store: self
+                .audio_cache
+                .clone()
+                .map(|cache| crate::audio::audio_cache::MediaStore::new(cache, cache_key)),
+            own_url: track.url.clone().filter(|url| url.starts_with("https://")),
+            dir: self.download_dir(),
+            artist: track.artist.clone(),
+            title: track.display_title().into_owned(),
+            album: self
+                .album_titles
+                .named(track)
+                .map(|album| album.title)
+                .filter(|title| !title.trim().is_empty()),
+            // The album's own cover first (asked of VK at its largest), then
+            // the album's and the track's copies from the list.
+            album_ref: track.album.clone().filter(|album| album.id > 0),
+            cover_urls: track
+                .album
+                .as_ref()
+                .and_then(|album| album.cover_url.clone())
+                .into_iter()
+                .chain(crate::covers::cover_lookup::cover(track).map(std::borrow::Cow::into_owned))
+                .collect(),
+            disk: self.covers.disk(),
+        })
+    }
+
+    pub(super) fn download_track(&mut self, ctx: &egui::Context, track: &Track) {
+        let Some(task) = self.download_task(track) else {
+            return;
+        };
+        let key = task.key;
         let (sender, receiver) = mpsc::sync_channel(1);
         let repaint = self.repaint_target.with_context(ctx);
         crate::diagnostics::event("download", "started");
         let started = thread::Builder::new()
             .name("vk-download".into())
             .spawn(move || {
-                let canceled = AtomicBool::new(false);
-                let result = (|| {
-                    let complete = store
-                        .as_ref()
-                        .is_some_and(|store| store.complete().is_some());
-                    let url = if complete {
-                        None
-                    } else {
-                        match music
-                            .as_ref()
-                            .map(|music| music.resolve_cached(key, &canceled))
-                        {
-                            Some(Ok(url)) => Some(url),
-                            _ => Some(own_url.ok_or(())?),
-                        }
-                    };
-                    std::fs::create_dir_all(&dir).map_err(|_| ())?;
-                    let mut audio = tempfile::NamedTempFile::new_in(&dir).map_err(|_| ())?;
-                    let extension = crate::audio::media_decoder::save_whole(
-                        url.as_deref(),
-                        store,
-                        &crate::audio::media_decoder::Cancellation::default(),
-                        audio.as_file_mut(),
-                    )
-                    .map_err(|_| ())?;
-                    let mut file = tempfile::NamedTempFile::new_in(&dir).map_err(|_| ())?;
-                    let source = audio.as_file_mut();
-                    // MP3 and AAC get our tag in place of VK's (which names
-                    // only the encoder); an M4A keeps its own atoms.
-                    let (start, end) = if matches!(extension, "mp3" | "aac") {
-                        let range = crate::audio::downloads::audio_range(source).map_err(|_| ())?;
-                        // The largest real cover: never VK's note stand-in for
-                        // a track without one.
-                        let largest = music
-                            .as_ref()
-                            .zip(album_ref.as_ref())
-                            .and_then(|(music, album)| music.album_cover(owner, album, &canceled));
-                        let cover = largest
-                            .into_iter()
-                            .chain(cover_urls)
-                            .find_map(|url| {
-                                crate::covers::cover_art::original(&disk, &url)
-                                    .ok()
-                                    .filter(|bytes| !crate::audio::downloads::vk_placeholder(bytes))
-                            })
-                            .and_then(crate::audio::downloads::tag_cover);
-                        let tag = crate::audio::downloads::id3(&crate::audio::downloads::Tags {
-                            title: &title,
-                            artist: &artist,
-                            album: album.as_deref(),
-                            cover: cover.as_deref(),
-                        });
-                        file.write_all(&tag).map_err(|_| ())?;
-                        range
-                    } else {
-                        (0, source.seek(std::io::SeekFrom::End(0)).map_err(|_| ())?)
-                    };
-                    source
-                        .seek(std::io::SeekFrom::Start(start))
-                        .map_err(|_| ())?;
-                    std::io::copy(&mut (&mut *source).take(end - start), file.as_file_mut())
-                        .map_err(|_| ())?;
-                    file.as_file_mut().sync_all().map_err(|_| ())?;
-                    let name = crate::audio::downloads::file_name(&artist, &title, extension);
-                    crate::audio::downloads::place(file, &dir, &name).map_err(|_| ())
-                })();
-                let _ = sender.send(result);
+                let _ = sender.send(task.save(&Cancellation::default()));
                 repaint.request_repaint();
             });
         match started {
@@ -159,6 +141,143 @@ impl MusicApp {
             }
             Err(_) => self.download_failed(),
         }
+    }
+
+    /// Downloads a page's whole list, in its order.
+    pub(super) fn download_list(&mut self, ctx: &egui::Context, tracks: &[Track]) {
+        let mut left = HashSet::new();
+        let tasks: Vec<_> = tracks
+            .iter()
+            .filter_map(|track| self.download_task(track))
+            .filter(|task| left.insert(task.key))
+            .collect();
+        if tasks.is_empty() {
+            return;
+        }
+        let total = tasks.len();
+        let stop = Cancellation::default();
+        let worker_stop = stop.clone();
+        let (sender, receiver) = mpsc::channel();
+        let repaint = self.repaint_target.with_context(ctx);
+        crate::diagnostics::event("download", "list started");
+        let started = thread::Builder::new()
+            .name("vk-download".into())
+            .spawn(move || {
+                for task in tasks {
+                    if worker_stop.is_canceled() {
+                        break;
+                    }
+                    let key = task.key;
+                    let saved = task.save(&worker_stop).is_ok();
+                    if sender.send((key, saved)).is_err() {
+                        break;
+                    }
+                    repaint.request_repaint();
+                }
+                drop(sender);
+                repaint.request_repaint();
+            });
+        let Ok(worker) = started else {
+            self.download_failed();
+            return;
+        };
+        self.workers.push(worker);
+        let notice = list_notice(self.language, 0, total);
+        self.track_menu_notice = Some((notice.clone(), Instant::now() + Duration::from_secs(3)));
+        self.download_lists.push(DownloadList {
+            left,
+            total,
+            saved: 0,
+            stop,
+            receiver,
+            notice,
+        });
+    }
+
+    /// Stops the downloads of a page's list; the files already saved stay.
+    pub(super) fn stop_download_list(&mut self, tracks: &[Track]) {
+        for list in &self.download_lists {
+            if tracks.iter().any(|track| list.left.contains(&track.key())) {
+                list.stop.cancel();
+            }
+        }
+    }
+
+    /// The application is closing: no list goes on to its next track.
+    pub(super) fn stop_all_download_lists(&self) {
+        for list in &self.download_lists {
+            list.stop.cancel();
+        }
+    }
+
+    /// What a header's menu can do with its page's `tracks`; nothing while
+    /// they are still `loading`.
+    pub(super) fn more_view(
+        &self,
+        tracks: &[Track],
+        loading: bool,
+    ) -> crate::ui::detail_ui::MoreView {
+        let local = crate::audio::local_music::is_local;
+        let ready = !self.demo && !loading;
+        crate::ui::detail_ui::MoreView {
+            play_next: ready
+                && tracks.iter().any(|track| {
+                    (self.session.is_some() || local(track)) && !self.unplayable(track)
+                }),
+            download: ready
+                && self.session.is_some()
+                && tracks
+                    .iter()
+                    .any(|track| track.unavailable != Some(true) && !local(track)),
+            downloading: self.download_lists.iter().any(|list| {
+                !list.stop.is_canceled()
+                    && tracks.iter().any(|track| list.left.contains(&track.key()))
+            }),
+        }
+    }
+
+    fn poll_download_lists(&mut self) {
+        let language = self.language;
+        let mut lists = std::mem::take(&mut self.download_lists);
+        lists.retain_mut(|list| {
+            let mut changed = false;
+            let finished = loop {
+                match list.receiver.try_recv() {
+                    Ok((key, saved)) => {
+                        changed = true;
+                        list.left.remove(&key);
+                        list.saved += usize::from(saved);
+                    }
+                    Err(TryRecvError::Empty) => break false,
+                    Err(TryRecvError::Disconnected) => break true,
+                }
+            };
+            let soon = Instant::now() + Duration::from_millis(1500);
+            // A newer notice is left alone until it goes.
+            let (own, fading) = match &self.track_menu_notice {
+                Some((message, until)) => (*message == list.notice, *until < soon),
+                None => (true, true),
+            };
+            if finished {
+                crate::diagnostics::event("download", "list finished");
+                let saved = format!("{} / {}", list.saved, list.total);
+                let notice = if list.stop.is_canceled() {
+                    language.text("Скачивание остановлено:", "Download stopped:")
+                } else {
+                    language.text("Скачано треков:", "Tracks downloaded:")
+                };
+                self.track_menu_notice = Some((
+                    format!("{notice} {saved}"),
+                    Instant::now() + Duration::from_secs(4),
+                ));
+            } else if own && (changed || fading) && !list.stop.is_canceled() {
+                list.notice = list_notice(language, list.total - list.left.len(), list.total);
+                self.track_menu_notice =
+                    Some((list.notice.clone(), Instant::now() + Duration::from_secs(3)));
+            }
+            !finished
+        });
+        self.download_lists = lists;
     }
 
     fn downloading_notice(&self) -> &'static str {
@@ -177,6 +296,7 @@ impl MusicApp {
     }
 
     pub(super) fn poll_downloads(&mut self) {
+        self.poll_download_lists();
         let mut finished = Vec::new();
         self.downloads.retain(|job| match job.receiver.try_recv() {
             Ok(result) => {
@@ -534,6 +654,94 @@ impl MusicApp {
         };
         // The row's number, cover, gaps and time, and the least of a title.
         set.fitting(width - 160.0 - 80.0)
+    }
+}
+
+/// A list's progress: how many of its tracks are done.
+fn list_notice(language: Language, done: usize, total: usize) -> String {
+    let text = language.text("Скачиваем треки:", "Downloading tracks:");
+    format!("{text} {done} / {total}")
+}
+
+impl DownloadTask {
+    /// Saves the track into the folder; `stop` gives up on the way.
+    fn save(self, stop: &Cancellation) -> Result<PathBuf, ()> {
+        let Self {
+            key,
+            owner,
+            music,
+            store,
+            own_url,
+            dir,
+            artist,
+            title,
+            album,
+            album_ref,
+            cover_urls,
+            disk,
+        } = self;
+        let complete = store
+            .as_ref()
+            .is_some_and(|store| store.complete().is_some());
+        let url = if complete {
+            None
+        } else {
+            match music
+                .as_ref()
+                .map(|music| music.resolve_cached(key, stop.flag()))
+            {
+                Some(Ok(url)) => Some(url),
+                _ => Some(own_url.ok_or(())?),
+            }
+        };
+        std::fs::create_dir_all(&dir).map_err(|_| ())?;
+        let mut audio = tempfile::NamedTempFile::new_in(&dir).map_err(|_| ())?;
+        let extension = crate::audio::media_decoder::save_whole(
+            url.as_deref(),
+            store,
+            stop,
+            audio.as_file_mut(),
+        )
+        .map_err(|_| ())?;
+        let mut file = tempfile::NamedTempFile::new_in(&dir).map_err(|_| ())?;
+        let source = audio.as_file_mut();
+        // MP3 and AAC get our tag in place of VK's (which names
+        // only the encoder); an M4A keeps its own atoms.
+        let (start, end) = if matches!(extension, "mp3" | "aac") {
+            let range = crate::audio::downloads::audio_range(source).map_err(|_| ())?;
+            // The largest real cover: never VK's note stand-in for
+            // a track without one.
+            let largest = music
+                .as_ref()
+                .zip(album_ref.as_ref())
+                .and_then(|(music, album)| music.album_cover(owner, album, stop.flag()));
+            let cover = largest
+                .into_iter()
+                .chain(cover_urls)
+                .find_map(|url| {
+                    crate::covers::cover_art::original(&disk, &url)
+                        .ok()
+                        .filter(|bytes| !crate::audio::downloads::vk_placeholder(bytes))
+                })
+                .and_then(crate::audio::downloads::tag_cover);
+            let tag = crate::audio::downloads::id3(&crate::audio::downloads::Tags {
+                title: &title,
+                artist: &artist,
+                album: album.as_deref(),
+                cover: cover.as_deref(),
+            });
+            file.write_all(&tag).map_err(|_| ())?;
+            range
+        } else {
+            (0, source.seek(std::io::SeekFrom::End(0)).map_err(|_| ())?)
+        };
+        source
+            .seek(std::io::SeekFrom::Start(start))
+            .map_err(|_| ())?;
+        std::io::copy(&mut (&mut *source).take(end - start), file.as_file_mut()).map_err(|_| ())?;
+        file.as_file_mut().sync_all().map_err(|_| ())?;
+        let name = crate::audio::downloads::file_name(&artist, &title, extension);
+        crate::audio::downloads::place(file, &dir, &name).map_err(|_| ())
     }
 }
 

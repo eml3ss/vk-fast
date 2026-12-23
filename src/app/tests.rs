@@ -483,6 +483,7 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         download_dir_save_failed: false,
         download_dir_pick: None,
         downloads: Vec::new(),
+        download_lists: Vec::new(),
         add_tracks: None,
         search_on_enter_save_failed: false,
         start_page: preferences::StartPage::default(),

@@ -101,6 +101,53 @@ impl MusicApp {
         ctx.request_repaint();
     }
 
+    /// Plays a whole list next, in its order, without the tracks that cannot
+    /// play.
+    pub(super) fn play_list_next(&mut self, ctx: &egui::Context, tracks: &[Track]) {
+        if self.demo {
+            return;
+        }
+        self.synchronize_order();
+        let (mut added, mut full) = (0_u64, false);
+        for track in tracks {
+            if (self.session.is_none() && !crate::audio::local_music::is_local(track))
+                || self.unplayable(track)
+            {
+                continue;
+            }
+            if !self.play_order.enqueue(track.key()) {
+                full = true;
+                break;
+            }
+            self.queued_tracks.insert(track.key(), track.clone());
+            added += 1;
+        }
+        self.prune_queued_tracks();
+        let language = self.language;
+        let notice = match added {
+            0 if full => language.text("Очередь заполнена", "Queue is full").into(),
+            0 => {
+                self.track_unavailable_notice(ctx);
+                return;
+            }
+            1 => language
+                .text("Трек сыграет следующим", "Playing next")
+                .into(),
+            _ => format!(
+                "{} {}",
+                language.text("Добавлено следующими:", "Playing next:"),
+                crate::vk::release_info::counted(
+                    added,
+                    language,
+                    ["трек", "трека", "треков"],
+                    ["track", "tracks"],
+                )
+            ),
+        };
+        self.track_menu_notice = Some((notice, Instant::now() + Duration::from_secs(3)));
+        ctx.request_repaint();
+    }
+
     /// Queues a track carried in from a list, without a notice: it shows up
     /// right under the pointer. Returns its entry.
     fn enqueue_carried(&mut self, track: &Track) -> Option<u64> {

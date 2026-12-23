@@ -958,6 +958,7 @@ impl MusicApp {
         let playing = active && current;
         let folder = self.local.folder().to_string_lossy().into_owned();
         let cover_url = self.local_cover_url();
+        let more = self.more_view(&tracks, false);
         let mut action = None;
         let mut track_action = None;
         theme::fade_next_scroll_bar();
@@ -985,6 +986,7 @@ impl MusicApp {
                         can_edit_playlist: true,
                         follow: None,
                         mix: false,
+                        more,
                     },
                 );
                 // As on any playlist's page.
@@ -1077,6 +1079,7 @@ impl MusicApp {
             return;
         }
         match action {
+            Some(detail_ui::Action::PlayNext) => self.play_list_next(&ctx, &tracks),
             Some(detail_ui::Action::OpenLocalFolder) => self.open_local_folder(),
             Some(detail_ui::Action::EditPlaylist) => self.open_local_cover_editor(),
             Some(detail_ui::Action::Play) if current => self.toggle_playback(&ctx),

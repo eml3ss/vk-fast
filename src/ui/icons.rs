@@ -52,6 +52,8 @@ pub enum Icon {
     Radio,
     Album,
     CopyLink,
+    /// Three dots in a row: a menu with more actions.
+    More,
     Edit,
     Trash,
     RemoveFromLibrary,
@@ -655,6 +657,11 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             if matches!(icon, Icon::LoopOne) {
                 line(&[(10.5, 10.0), (12.0, 9.0), (12.0, 15.0)]);
                 line(&[(10.0, 15.0), (14.0, 15.0)]);
+            }
+        }
+        Icon::More => {
+            for x in [5.0, 12.0, 19.0] {
+                painter.circle_filled(point(x, 12.0), 1.9 * scale, color);
             }
         }
         Icon::Close => {
@@ -2108,6 +2115,7 @@ mod tests {
             Icon::Radio,
             Icon::Album,
             Icon::CopyLink,
+            Icon::More,
             Icon::Copy,
             Icon::Sliders,
             Icon::Equalizer,

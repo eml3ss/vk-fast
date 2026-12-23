@@ -35,6 +35,10 @@ impl Cancellation {
     pub fn is_canceled(&self) -> bool {
         self.0.load(Ordering::Acquire)
     }
+    /// The flag itself, for a VK request to give up on.
+    pub fn flag(&self) -> &AtomicBool {
+        &self.0
+    }
 }
 pub struct Stream {
     pub reader: Box<dyn Read + Send>,

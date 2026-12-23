@@ -9,6 +9,7 @@ use crate::{
     ui::cover_play::{self, Playback},
     ui::icons::{self, Icon},
     ui::theme,
+    ui::track_menu,
     vk::artist_releases::{Kind as ReleaseKind, Release},
 };
 
@@ -22,6 +23,7 @@ pub struct ArtistView<'a> {
     pub follow: Option<FollowView>,
     /// The artist's mix can start: a VK artist ID and a connected account.
     pub mix: bool,
+    pub more: MoreView,
 }
 
 pub struct AlbumView<'a> {
@@ -41,9 +43,19 @@ pub struct AlbumView<'a> {
     pub follow: Option<FollowView>,
     /// The album's or playlist's mix can start: a connected account.
     pub mix: bool,
+    pub more: MoreView,
 }
 
-/// Whose mix the square radio button in the header starts.
+/// What the header's menu can do with the page's whole list.
+#[derive(Clone, Copy, Default)]
+pub struct MoreView {
+    pub play_next: bool,
+    pub download: bool,
+    /// The list is being downloaded: the menu offers to stop.
+    pub downloading: bool,
+}
+
+/// Whose mix the header's menu starts.
 #[derive(Clone, Copy)]
 enum MixKind {
     Artist,
@@ -75,10 +87,15 @@ pub enum Action {
     CollectionMix,
     /// Add tracks to the account's own playlist.
     AddTracks,
+    /// Play the page's tracks after the current one.
+    PlayNext,
+    /// Download the page's tracks, or stop doing so.
+    Download,
+    StopDownload,
     ReloadReleases,
     /// "Open list" by "Latest releases": the artist's whole discography.
     OpenDiscography,
-    /// The folder button of the local files' header.
+    /// The folder item of the local files' menu.
     OpenLocalFolder,
 }
 
@@ -335,6 +352,7 @@ pub fn artist_header(
         Some((MixKind::Artist, view.mix)),
         false,
         false,
+        view.more,
     )
 }
 
@@ -403,7 +421,7 @@ pub fn playlist_header(
 }
 
 /// The local files' header: a playlist's, with a folder for its cover and
-/// the folder button in place of the mix and the link.
+/// the folder item in place of the mix and the link.
 pub fn local_header(
     ui: &mut egui::Ui,
     covers: &mut CoverCache,
@@ -682,6 +700,7 @@ fn collection_header(
         )),
         playlist && view.can_edit_playlist && !local,
         local,
+        view.more,
     )
     .or(action);
     if playlist && view.can_edit_playlist {
@@ -1550,9 +1569,9 @@ pub(crate) fn fade_color(color: Option<Color32>) -> Color32 {
     Color32::from_rgba_unmultiplied(tint.r(), tint.g(), tint.b(), 245)
 }
 
-/// Play, shuffle, the heart, Copy link and, on an artist's page (`mix` is
-/// whether it can start), the artist's mix; on an own playlist the plus
-/// that adds tracks.
+/// Play, shuffle, the heart, and three dots with a menu of the rest: `mix`
+/// is whose mix there is and whether it can start, `add_tracks` is an own
+/// playlist, `local` is the local files.
 #[allow(clippy::too_many_arguments)]
 fn controls(
     ui: &mut egui::Ui,
@@ -1564,6 +1583,7 @@ fn controls(
     mix: Option<(MixKind, bool)>,
     add_tracks: bool,
     local: bool,
+    more: MoreView,
 ) -> Option<Action> {
     let mut action = None;
     ui.horizontal(|ui| {
@@ -1595,7 +1615,7 @@ fn controls(
             ui.painter()
                 .layout_no_wrap(shuffle_label.into(), font, ui.visuals().text_color());
         let full_width = galley.size().x + 50.0;
-        // The heart and the copy-link button each take 36px plus spacing.
+        // The heart and the three dots each take 36px plus spacing.
         let follow_room = if follow.is_some() { 92.0 } else { 46.0 };
         let width = if ui.available_width() >= full_width + follow_room {
             full_width
@@ -1694,46 +1714,75 @@ fn controls(
                 action = Some(Action::ToggleLibraryLike);
             }
         }
-        // On an own playlist the plus comes first, then the mix.
-        if add_tracks {
-            let label = language.text("Добавить треки", "Add tracks");
-            if square_button(ui, Icon::Plus, label, true).clicked() {
-                action = Some(Action::AddTracks);
-            }
-        }
-        // Between the heart and Copy link.
-        if let Some((kind, enabled)) = mix {
-            let (label, mix) = match kind {
-                MixKind::Artist => (
-                    language.text("Микс по исполнителю", "Go to artist mix"),
-                    Action::ArtistMix,
-                ),
-                MixKind::Album => (
-                    language.text("Микс по альбому", "Go to album mix"),
-                    Action::CollectionMix,
-                ),
-                MixKind::Playlist => (
-                    language.text("Микс по плейлисту", "Go to playlist mix"),
-                    Action::CollectionMix,
-                ),
-            };
-            if square_button(ui, Icon::Radio, label, enabled).clicked() {
-                action = Some(mix);
-            }
-        }
-        // Local tracks have no link: their button opens the folder instead.
-        if local {
-            let label = language.text("Открыть папку", "Open folder");
-            if square_button(ui, Icon::Folder, label, true).clicked() {
-                action = Some(Action::OpenLocalFolder);
-            }
-        } else {
-            let label = language.text("Копировать ссылку", "Copy link");
-            if square_button(ui, Icon::CopyLink, label, true).clicked() {
-                action = Some(Action::CopyLink);
-            }
-        }
+        // Everything else is in the menu under the three dots.
+        let dots = square_button(ui, Icon::More, language.text("Ещё", "More"), true);
+        let chosen = egui::Popup::menu(&dots)
+            .show(|ui| more_menu(ui, language, mix, add_tracks, local, more))
+            .and_then(|shown| shown.inner);
+        action = action.take().or(chosen);
     });
+    action
+}
+
+/// The header's menu: what to do with the whole list, its mix and its link.
+/// It repeats no button of the header.
+fn more_menu(
+    ui: &mut egui::Ui,
+    language: Language,
+    mix: Option<(MixKind, bool)>,
+    add_tracks: bool,
+    local: bool,
+    more: MoreView,
+) -> Option<Action> {
+    ui.set_width(252.0);
+    ui.spacing_mut().item_spacing.y = 2.0;
+    ui.style_mut().interaction.selectable_labels = false;
+    let mut action = None;
+    let mut item = |ui: &mut egui::Ui, icon, label: &str, enabled, chosen| {
+        if track_menu::row(ui, icon, label, enabled, false, false).clicked() {
+            action = Some(chosen);
+        }
+    };
+    if add_tracks {
+        let label = language.text("Добавить треки", "Add tracks");
+        item(ui, Icon::Plus, label, true, Action::AddTracks);
+    }
+    let label = language.text("Воспроизвести следующим", "Play next");
+    item(ui, Icon::PlayNext, label, more.play_next, Action::PlayNext);
+    // Local tracks are files already, and VK has no mix or link for them. An
+    // artist's page lists only popular tracks, so it offers no download.
+    let download = !local && !matches!(mix, Some((MixKind::Artist, _)));
+    if download && more.downloading {
+        let label = language.text("Остановить скачивание", "Stop downloading");
+        item(ui, Icon::Close, label, true, Action::StopDownload);
+    } else if download {
+        let label = language.text("Скачать", "Download");
+        item(ui, Icon::Save, label, more.download, Action::Download);
+    }
+    if let Some((kind, enabled)) = mix {
+        let (label, mix) = match kind {
+            MixKind::Artist => (
+                language.text("Микс по исполнителю", "Go to artist mix"),
+                Action::ArtistMix,
+            ),
+            MixKind::Album => (
+                language.text("Микс по альбому", "Go to album mix"),
+                Action::CollectionMix,
+            ),
+            MixKind::Playlist => (
+                language.text("Микс по плейлисту", "Go to playlist mix"),
+                Action::CollectionMix,
+            ),
+        };
+        item(ui, Icon::Radio, label, enabled, mix);
+    }
+    if local {
+        let label = language.text("Открыть папку", "Open folder");
+        item(ui, Icon::Folder, label, true, Action::OpenLocalFolder);
+    } else {
+        let label = language.text("Копировать ссылку", "Copy link");
+        item(ui, Icon::CopyLink, label, true, Action::CopyLink);
+    }
     action
 }
 
@@ -1767,156 +1816,163 @@ fn shuffle_icon(painter: &egui::Painter, rect: egui::Rect, color: Color32) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn an_own_playlist_has_an_add_tracks_plus_and_its_mix_before_copy_link() {
-        // Clicks the square button at `which` (left to right); returns the
-        // action and how many square buttons there are.
-        let click = |which: usize| {
-            let ctx = egui::Context::default();
-            theme::install(&ctx);
+    /// Opens the header's menu and clicks `item`; returns the menu's texts,
+    /// the square buttons before it and the action.
+    fn pick_from_menu(
+        follow: Option<FollowView>,
+        mix: Option<(MixKind, bool)>,
+        (add_tracks, local): (bool, bool),
+        more: MoreView,
+        item: &str,
+    ) -> (Vec<String>, usize, Option<Action>) {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut tick = 0;
+        let mut frame = |events: Vec<egui::Event>| {
+            tick += 1;
             let mut action = None;
-            let mut squares: Vec<egui::Rect> = Vec::new();
-            for tick in 0..4 {
-                let target = squares.get(which).map(egui::Rect::center);
-                let events = match (target, tick) {
-                    (Some(pos), 2 | 3) => vec![
-                        egui::Event::PointerMoved(pos),
-                        egui::Event::PointerButton {
-                            pos,
-                            button: egui::PointerButton::Primary,
-                            pressed: tick == 2,
-                            modifiers: egui::Modifiers::NONE,
-                        },
-                    ],
-                    _ => Vec::new(),
-                };
-                let mut output = ctx.run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(700.0, 100.0),
-                        )),
-                        time: Some(f64::from(tick) * 0.1),
-                        events,
-                        ..Default::default()
-                    },
-                    |ui| {
-                        let mix = Some((MixKind::Playlist, true));
-                        let chosen = controls(
-                            ui,
-                            Language::English,
-                            3,
-                            false,
-                            false,
-                            None,
-                            mix,
-                            true,
-                            false,
-                        );
-                        action = action.take().or(chosen);
-                    },
-                );
-                if squares.is_empty() {
-                    squares = output
-                        .shapes
-                        .iter()
-                        .filter_map(|shape| match &shape.shape {
-                            egui::Shape::Rect(rect)
-                                if rect.rect.size() == egui::vec2(36.0, 36.0) =>
-                            {
-                                Some(rect.rect)
-                            }
-                            _ => None,
-                        })
-                        .collect();
-                    squares.sort_by(|a, b| a.left().total_cmp(&b.left()));
-                }
-                output.textures_delta.clear();
-            }
-            (action, squares.len())
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(700.0, 500.0),
+                    )),
+                    time: Some(f64::from(tick) * 0.1),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    action = controls(
+                        ui,
+                        Language::English,
+                        3,
+                        false,
+                        false,
+                        follow,
+                        mix,
+                        add_tracks,
+                        local,
+                        more,
+                    );
+                },
+            );
+            output.textures_delta.clear();
+            (output, action)
         };
-        // The plus, the mix, then Copy link.
-        assert_eq!(click(0), (Some(Action::AddTracks), 3));
-        assert_eq!(click(1), (Some(Action::CollectionMix), 3));
-        assert_eq!(click(2), (Some(Action::CopyLink), 3));
+        let press = |pos, pressed| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        frame(Vec::new());
+        let (output, _) = frame(Vec::new());
+        let squares: Vec<egui::Rect> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) if rect.rect.size() == egui::vec2(36.0, 36.0) => {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+            .collect();
+        let dots = squares
+            .iter()
+            .max_by(|a, b| a.left().total_cmp(&b.left()))
+            .unwrap()
+            .center();
+        frame(press(dots, true));
+        frame(press(dots, false));
+        frame(Vec::new());
+        let (output, _) = frame(Vec::new());
+        let mut texts = Vec::new();
+        let mut target = None;
+        for shape in &output.shapes {
+            if let egui::Shape::Text(text) = &shape.shape
+                && text.pos.y > 40.0
+            {
+                if text.galley.text() == item {
+                    target = Some(text.pos + text.galley.size() * 0.5);
+                }
+                texts.push(text.galley.text().to_owned());
+            }
+        }
+        let target = target.unwrap_or_else(|| panic!("no {item} in {texts:?}"));
+        frame(press(target, true));
+        let (_, action) = frame(press(target, false));
+        (texts, squares.len(), action)
     }
 
     #[test]
-    fn an_artists_page_has_a_mix_button_between_the_heart_and_copy_link() {
-        let squares = |mix: Option<bool>, click: Option<egui::Pos2>| {
-            let mix = mix.map(|enabled| (MixKind::Artist, enabled));
-            let ctx = egui::Context::default();
-            theme::install(&ctx);
-            let mut action = None;
-            let mut rects = Vec::new();
-            for tick in 0..4 {
-                let events = match (click, tick) {
-                    (Some(pos), 2 | 3) => vec![
-                        egui::Event::PointerMoved(pos),
-                        egui::Event::PointerButton {
-                            pos,
-                            button: egui::PointerButton::Primary,
-                            pressed: tick == 2,
-                            modifiers: egui::Modifiers::NONE,
-                        },
-                    ],
-                    _ => Vec::new(),
-                };
-                let mut output = ctx.run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(700.0, 100.0),
-                        )),
-                        time: Some(f64::from(tick) * 0.1),
-                        events,
-                        ..Default::default()
-                    },
-                    |ui| {
-                        let follow = Some(FollowView {
-                            saved: false,
-                            busy: false,
-                        });
-                        let chosen = controls(
-                            ui,
-                            Language::English,
-                            3,
-                            false,
-                            false,
-                            follow,
-                            mix,
-                            false,
-                            false,
-                        );
-                        action = action.take().or(chosen);
-                    },
-                );
-                rects = output
-                    .shapes
-                    .iter()
-                    .filter_map(|shape| match &shape.shape {
-                        egui::Shape::Rect(rect) if rect.rect.size() == egui::vec2(36.0, 36.0) => {
-                            Some(rect.rect)
-                        }
-                        _ => None,
-                    })
-                    .collect();
-                rects.sort_by(|a, b| a.left().total_cmp(&b.left()));
-                output.textures_delta.clear();
-            }
-            (rects, action)
+    fn the_header_keeps_play_shuffle_and_the_heart_and_a_menu_holds_the_rest() {
+        let follow = |saved| Some(FollowView { saved, busy: false });
+        let ready = MoreView {
+            play_next: true,
+            download: true,
+            downloading: false,
         };
-        let (without, _) = squares(None, None);
-        let (with, _) = squares(Some(true), None);
-        // The heart and Copy link, and the mix between them.
-        assert_eq!((without.len(), with.len()), (2, 3));
-        let (heart, mix, copy) = (with[0], with[1], with[2]);
-        assert!(heart.right() < mix.left() && mix.right() < copy.left());
-        assert_eq!(heart, without[0]);
-        let (_, action) = squares(Some(true), Some(mix.center()));
-        assert_eq!(action, Some(Action::ArtistMix));
-        let (_, action) = squares(Some(false), Some(mix.center()));
-        assert_eq!(action, None, "no VK artist ID: nothing to start");
+        // An artist: the heart is not repeated, and nothing to download.
+        let artist = Some((MixKind::Artist, true));
+        for (item, wanted) in [
+            ("Play next", Action::PlayNext),
+            ("Go to artist mix", Action::ArtistMix),
+            ("Copy link", Action::CopyLink),
+        ] {
+            let (texts, squares, action) =
+                pick_from_menu(follow(false), artist, (false, false), ready, item);
+            assert_eq!(action, Some(wanted));
+            assert_eq!(squares, 2, "the heart and the dots");
+            assert_eq!(texts, ["Play next", "Go to artist mix", "Copy link"]);
+        }
+        let album = Some((MixKind::Album, true));
+        let (texts, _, action) =
+            pick_from_menu(follow(true), album, (false, false), ready, "Download");
+        assert_eq!(action, Some(Action::Download));
+        assert_eq!(
+            texts,
+            ["Play next", "Download", "Go to album mix", "Copy link"]
+        );
+        // An own playlist has no heart, but takes tracks.
+        let playlist = Some((MixKind::Playlist, true));
+        for (item, wanted) in [
+            ("Add tracks", Action::AddTracks),
+            ("Go to playlist mix", Action::CollectionMix),
+        ] {
+            let (texts, squares, action) =
+                pick_from_menu(None, playlist, (true, false), ready, item);
+            assert_eq!((squares, action), (1, Some(wanted)));
+            assert_eq!(texts.len(), 5, "{texts:?}");
+        }
+        // The local files: nothing that needs VK.
+        let (texts, _, action) = pick_from_menu(None, None, (false, true), ready, "Open folder");
+        assert_eq!(action, Some(Action::OpenLocalFolder));
+        assert_eq!(texts, ["Play next", "Open folder"]);
+        // A list being downloaded offers to stop.
+        let busy = MoreView {
+            downloading: true,
+            ..ready
+        };
+        let item = "Stop downloading";
+        let (texts, _, action) = pick_from_menu(follow(false), album, (false, false), busy, item);
+        assert_eq!(action, Some(Action::StopDownload));
+        assert!(!texts.iter().any(|text| text == "Download"));
+        // What cannot be done now is not clickable.
+        let off = MoreView::default();
+        for (item, mix) in [
+            ("Play next", artist),
+            ("Download", album),
+            ("Go to artist mix", Some((MixKind::Artist, false))),
+        ] {
+            let (_, _, action) = pick_from_menu(follow(false), mix, (false, false), off, item);
+            assert_eq!(action, None, "{item}");
+        }
     }
 
     #[test]
@@ -1953,6 +2009,7 @@ mod tests {
                                 None,
                                 false,
                                 false,
+                                MoreView::default(),
                             );
                         },
                     );
@@ -1976,7 +2033,7 @@ mod tests {
                 assert_eq!(buttons[2].size(), egui::vec2(36.0, 36.0));
                 assert!((buttons[2].center().y - buttons[0].center().y).abs() < 0.5);
                 assert!((buttons[2].left() - buttons[1].right() - 10.0).abs() < 0.5);
-                // The copy-link button follows the heart.
+                // The three dots follow the heart.
                 assert_eq!(buttons[3].size(), egui::vec2(36.0, 36.0));
                 assert!((buttons[3].left() - buttons[2].right() - 10.0).abs() < 0.5);
                 assert!(buttons[3].right() <= width);
@@ -2111,6 +2168,7 @@ mod tests {
                                     can_edit_playlist: false,
                                     follow: None,
                                     mix: false,
+                                    more: MoreView::default(),
                                 },
                             );
                         },
@@ -2251,6 +2309,7 @@ mod tests {
                     can_edit_playlist: false,
                     follow: None,
                     mix: false,
+                    more: MoreView::default(),
                 },
             );
         });
@@ -2302,6 +2361,7 @@ mod tests {
                             can_edit_playlist: false,
                             follow: None,
                             mix: false,
+                            more: MoreView::default(),
                         };
                         match kind {
                             "playlist" => {
@@ -2320,6 +2380,7 @@ mod tests {
                                         playing: false,
                                         follow: None,
                                         mix: false,
+                                        more: MoreView::default(),
                                     },
                                 );
                             }
@@ -2413,6 +2474,7 @@ mod tests {
                             can_edit_playlist: false,
                             follow: None,
                             mix: false,
+                            more: MoreView::default(),
                         },
                     );
                 },
@@ -2479,6 +2541,7 @@ mod tests {
                             can_edit_playlist: false,
                             follow: None,
                             mix: false,
+                            more: MoreView::default(),
                         },
                     );
                 },
@@ -2508,7 +2571,7 @@ mod tests {
                         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 380.0))),
                         time: Some(f64::from(tick) * 0.1), events, ..Default::default()
                     }, |ui| {
-                        let view = AlbumView { cover_key: None, language: Language::English, title: "A long playlist title that still must not cover its edit control", artists: &[], creator: None, image_url: None, subtitle: "", track_count: 2, loading: false, playing: false, can_edit_playlist: can_edit, follow: None, mix: false };
+                        let view = AlbumView { cover_key: None, language: Language::English, title: "A long playlist title that still must not cover its edit control", artists: &[], creator: None, image_url: None, subtitle: "", track_count: 2, loading: false, playing: false, can_edit_playlist: can_edit, follow: None, mix: false, more: MoreView::default() };
                         action = if playlist { playlist_header(ui, &mut covers, view) } else { album_header(ui, &mut covers, view) };
                     });
                     output.textures_delta.clear();
@@ -2580,6 +2643,7 @@ mod tests {
                                 ArtistView {
                                     follow: None,
                                     mix: false,
+                                    more: MoreView::default(),
                                     language: Language::English,
                                     name: "Artist",
                                     image_url: Some(url),
@@ -2606,6 +2670,7 @@ mod tests {
                                     can_edit_playlist: false,
                                     follow: None,
                                     mix: false,
+                                    more: MoreView::default(),
                                 },
                             );
                         }
@@ -2891,6 +2956,7 @@ mod tests {
                     ArtistView {
                         follow: None,
                         mix: false,
+                        more: MoreView::default(),
                         language: Language::Russian,
                         // No ascenders or descenders: its ink spans cap
                         // height to baseline.
@@ -2975,6 +3041,7 @@ mod tests {
                             ArtistView {
                                 follow: None,
                                 mix: false,
+                                more: MoreView::default(),
                                 language,
                                 name: "An artist with a very long displayed name "
                                     .repeat(4)
@@ -3002,6 +3069,7 @@ mod tests {
                                 can_edit_playlist: false,
                                 follow: None,
                                 mix: false,
+                                more: MoreView::default(),
                             },
                         );
                     },

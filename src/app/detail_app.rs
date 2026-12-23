@@ -560,6 +560,7 @@ impl MusicApp {
         let mut open_library = false;
         let mut open_popular = false;
         let connected = !self.demo && self.search_ready();
+        let more = self.more_view(tracks, loading);
         theme::fade_next_scroll_bar();
         theme::scroll_area(
             ui,
@@ -580,6 +581,7 @@ impl MusicApp {
                             playing,
                             follow: artist_follow,
                             mix: connected && crate::model::valid_artist_id(&artist.id),
+                            more,
                         },
                     );
                 } else if let Some(album) = &album {
@@ -631,6 +633,7 @@ impl MusicApp {
                         can_edit_playlist,
                         follow,
                         mix: connected && album.owner_id != 0 && album.id > 0,
+                        more,
                     };
                     action = if matches!(page, MusicPage::Playlist(_)) {
                         detail_ui::playlist_header(ui, &mut self.covers, view)
@@ -892,6 +895,9 @@ impl MusicApp {
                     self.open_add_tracks(&ctx, reference);
                 }
             }
+            Some(detail_ui::Action::PlayNext) => self.play_list_next(&ctx, tracks),
+            Some(detail_ui::Action::Download) => self.download_list(&ctx, tracks),
+            Some(detail_ui::Action::StopDownload) => self.stop_download_list(tracks),
             Some(detail_ui::Action::EditPlaylist) => {
                 if let MusicPage::Playlist(reference) = page {
                     self.open_playlist_editor(&ctx, reference, false);

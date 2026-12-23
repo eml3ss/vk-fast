@@ -1728,6 +1728,8 @@ pub struct MusicApp {
     download_dir_save_failed: bool,
     download_dir_pick: Option<mpsc::Receiver<Option<std::path::PathBuf>>>,
     downloads: Vec<download_app::DownloadJob>,
+    /// Whole lists being downloaded from a page's menu.
+    download_lists: Vec<download_app::DownloadList>,
     /// The "Add tracks" window of an own playlist, while open.
     add_tracks: Option<playlist_add_app::AddTracks>,
     middle_autoscroll: bool,
@@ -2386,6 +2388,7 @@ impl MusicApp {
             download_dir_save_failed: false,
             download_dir_pick: None,
             downloads: Vec::new(),
+            download_lists: Vec::new(),
             add_tracks: None,
             search_on_enter_save_failed: false,
             middle_autoscroll: prefs.middle_autoscroll(),
@@ -3793,6 +3796,7 @@ impl Drop for MusicApp {
         if self.cache_save_at.is_some() {
             let _ = preferences::save_cache_limit_mb(self.cache_limit_mb);
         }
+        self.stop_all_download_lists();
         for worker in self.workers.drain(..) {
             // Canceled reads may still wait for VK's answer (up to the HTTP
             // timeout); the process exits without them. Saves and account
