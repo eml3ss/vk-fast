@@ -263,8 +263,9 @@ fn catalog_sections(
         let friends = &view.catalog.friends;
         let width = cell_width(
             ui.available_width(),
-            friend_columns(ui, ui.available_width(), language),
+            friend_columns(ui.available_width(), friends.len()),
         );
+        let label = match_label_size(ui, width, friends, language);
         let height = friends.iter().map(friend_card_height).fold(0.0, f32::max);
         carousel(
             ui,
@@ -276,7 +277,8 @@ fn catalog_sections(
                 let friend = &friends[index];
                 let key = (friend.playlist.owner_id, friend.playlist.id);
                 ui.push_id(("home-friend", key), |ui| {
-                    if let Some(intent) = friend_card(ui, covers, friend, width, view, rows) {
+                    if let Some(intent) = friend_card(ui, covers, friend, width, label, view, rows)
+                    {
                         action = Some(intent);
                     }
                 });
@@ -496,6 +498,7 @@ fn friend_card(
     covers: &mut CoverCache,
     friend: &FriendPlaylist,
     width: f32,
+    label: f32,
     view: &HomeView<'_>,
     track_rows: &mut TrackRows,
 ) -> Option<Action> {
@@ -540,7 +543,10 @@ fn friend_card(
     let mut text = ui.new_child(
         egui::UiBuilder::new()
             .id_salt("home-friend-text")
-            .max_rect(header.shrink2(egui::vec2(14.0, 12.0)))
+            .max_rect(egui::Rect::from_min_max(
+                header.min + egui::vec2(FRIEND_TEXT, 12.0),
+                header.max - egui::vec2(FRIEND_TEXT_END, 12.0),
+            ))
             .layout(Layout::top_down(Align::Min)),
     );
     text.set_clip_rect(ui.clip_rect().intersect(header));
@@ -548,20 +554,19 @@ fn friend_card(
     if let Some(percent) = friend.match_percent {
         text.add(
             egui::Label::new(
-                RichText::new(format!(
-                    "{percent}% · {}",
-                    language.text("совпадение с вашим вкусом", "match with your taste")
-                ))
-                .small()
-                .color(on_picture(
-                    theme::tone(Color32::from_rgb(196, 210, 230)),
-                    235,
-                )),
+                RichText::new(match_label(percent, language))
+                    .size(label)
+                    .color(on_picture(
+                        theme::tone(Color32::from_rgb(196, 210, 230)),
+                        235,
+                    )),
             )
             .truncate()
             .selectable(false),
         );
     }
+    // Only the match line may come that near the edge.
+    text.set_max_width(width - 2.0 * FRIEND_TEXT);
     text.add(
         egui::Label::new(
             RichText::new(&friend.playlist.title)
@@ -815,18 +820,66 @@ fn columns(width: f32) -> usize {
     ((width + 16.0) / 216.0).floor().clamp(1.0, 4.0) as usize
 }
 
-/// Column count for "Listen with friends": up to 5 cards, each wide enough
-/// to keep "100% · совпадение с вашим вкусом" (or its English text) uncut.
-fn friend_columns(ui: &egui::Ui, width: f32, language: Language) -> usize {
-    let sample = format!(
-        "100% · {}",
+/// "97% · совпадение с вашим вкусом" on a friend's playlist card.
+fn match_label(percent: u8, language: Language) -> String {
+    format!(
+        "{percent}% · {}",
         language.text("совпадение с вашим вкусом", "match with your taste")
-    );
+    )
+}
+
+/// How far a friend card's text is from its left edge, and the match line at
+/// least from its right one.
+const FRIEND_TEXT: f32 = 14.0;
+const FRIEND_TEXT_END: f32 = 8.0;
+
+/// The width friend cards stay about as wide as, and their least one.
+const FRIEND_WIDTH: f32 = 240.0;
+const FRIEND_MIN_WIDTH: f32 = 200.0;
+
+/// Column count for "Listen with friends": the one that brings the cards
+/// nearest to `FRIEND_WIDTH`. Past five there are never more columns than
+/// cards, which would leave a gap.
+fn friend_columns(width: f32, friends: usize) -> usize {
+    let mut columns = 1;
+    while columns < friends.max(5) {
+        let more = cell_width(width, columns + 1);
+        // Of the two, the nearer one by ratio.
+        if more < FRIEND_MIN_WIDTH
+            || cell_width(width, columns) * more < FRIEND_WIDTH * FRIEND_WIDTH
+        {
+            break;
+        }
+        columns += 1;
+    }
+    columns
+}
+
+/// The match line's size, the same on every card: a little smaller than
+/// usual where the longest one would not fit a card of `width`.
+fn match_label_size(
+    ui: &egui::Ui,
+    width: f32,
+    friends: &[FriendPlaylist],
+    language: Language,
+) -> f32 {
     let font = egui::TextStyle::Small.resolve(ui.style());
-    let text_width =
-        ui.fonts_mut(|fonts| fonts.layout_no_wrap(sample, font, Color32::WHITE).size().x);
-    let min_card = (text_width + 28.0 + 8.0).max(200.0);
-    ((width + 16.0) / (min_card + 16.0)).floor().clamp(1.0, 5.0) as usize
+    let longest = friends
+        .iter()
+        .filter_map(|friend| friend.match_percent)
+        .map(|percent| match_label_width(ui, percent, language, font.clone()))
+        .fold(1.0, f32::max);
+    let room = width - FRIEND_TEXT - FRIEND_TEXT_END;
+    if longest <= room {
+        return font.size;
+    }
+    // In quarters of a point, so a resized window needs few glyph sizes.
+    (font.size * room / longest * 4.0).floor() / 4.0
+}
+
+fn match_label_width(ui: &egui::Ui, percent: u8, language: Language, font: egui::FontId) -> f32 {
+    let text = match_label(percent, language);
+    ui.fonts_mut(|fonts| fonts.layout_no_wrap(text, font, Color32::WHITE).size().x)
 }
 
 fn cell_width(width: f32, columns: usize) -> f32 {
@@ -2299,7 +2352,7 @@ mod tests {
                         error: None,
                     };
                     let mut rows = Vec::new();
-                    friend_card(ui, &mut covers, &friend, 300.0, &view, &mut rows);
+                    friend_card(ui, &mut covers, &friend, 300.0, 12.0, &view, &mut rows);
                     // Its track row goes to the app for the track menu.
                     assert_eq!(rows.len(), 1);
                     assert_eq!(rows[0].1.key(), track.key());
@@ -3368,29 +3421,43 @@ mod recent_preview_tests {
     }
 
     #[test]
-    fn friend_cards_fit_up_to_five_without_truncating_taste_match_text() {
+    fn friend_cards_stay_about_as_wide_on_any_page_with_the_taste_match_uncut() {
         let ctx = egui::Context::default();
         theme::install(&ctx);
+        let friend = |percent| FriendPlaylist {
+            playlist: AlbumRef {
+                id: 1,
+                owner_id: 2,
+                title: "Synthetic playlist".into(),
+                access_key: None,
+                cover_url: None,
+            },
+            owner_name: "Synthetic Friend".into(),
+            owner_photo: None,
+            match_percent: Some(percent),
+            color: None,
+            tracks: Vec::new(),
+        };
+        let friends: Vec<_> = (0..8).map(|index| friend(97 - index)).collect();
+        for (width, columns) in [(714.0, 3), (931.0, 4), (1056.0, 4)] {
+            assert_eq!(friend_columns(width, friends.len()), columns, "{width}");
+        }
+        // Five cards share a wide page instead of leaving a gap.
+        assert_eq!(friend_columns(1800.0, 5), 5);
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let wide_cols = friend_columns(ui, 1400.0, Language::Russian);
-            assert_eq!(wide_cols, 5);
-            let card_w = cell_width(1400.0, wide_cols);
-            let font = egui::TextStyle::Small.resolve(ui.style());
-            let match_w = ui.fonts_mut(|fonts| {
-                fonts
-                    .layout_no_wrap(
-                        "100% · совпадение с вашим вкусом".into(),
-                        font,
-                        Color32::WHITE,
-                    )
-                    .size()
-                    .x
-            });
-            assert!(
-                card_w >= match_w + 28.0,
-                "card_w={card_w} match_w={match_w}"
-            );
-            assert!(friend_columns(ui, 1000.0, Language::Russian) < 5);
+            let usual = egui::TextStyle::Small.resolve(ui.style()).size;
+            for width in (500..=1800).step_by(10) {
+                let width = width as f32;
+                let card = cell_width(width, friend_columns(width, friends.len()));
+                assert!((200.0..=310.0).contains(&card), "{width}: {card}");
+                for language in [Language::Russian, Language::English] {
+                    let size = match_label_size(ui, card, &friends, language);
+                    assert!(size <= usual && size > usual * 0.8, "{card}: {size}");
+                    let font = egui::FontId::proportional(size);
+                    let label = match_label_width(ui, 97, language, font);
+                    assert!(FRIEND_TEXT + label < card, "{card}: {label}");
+                }
+            }
         });
         output.textures_delta.clear();
     }
