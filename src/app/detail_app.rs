@@ -638,12 +638,20 @@ impl MusicApp {
                         detail_ui::album_header_of(ui, &mut self.covers, view, kind)
                     };
                 }
+                // On an album's or playlist's page everything from the header
+                // to the list is 25 points apart by the letters.
+                let mut under_heading = false;
                 if let Some(DetailPage::Playlist(playlist)) = data
-                    && let Some(description) = playlist.description.as_deref()
+                    && let Some(description) = playlist
+                        .description
+                        .as_deref()
+                        .filter(|description| !description.trim().is_empty())
                 {
                     detail_ui::playlist_description(ui, description);
+                    ui.add_space(4.0);
+                } else {
+                    ui.add_space(if artist.is_some() { 20.0 } else { 5.0 });
                 }
-                ui.add_space(20.0);
                 if artist.is_some() {
                     if detail_ui::popular_tracks_heading(ui, language, !tracks.is_empty()) {
                         open_popular = true;
@@ -656,9 +664,15 @@ impl MusicApp {
                         _ => None,
                     };
                     let count = total.map_or(tracks.len(), |total| total.max(tracks.len()));
-                    detail_ui::tracks_heading(ui, language, Some(count));
+                    let length = release_info::total_length(tracks, language);
+                    detail_ui::tracks_heading(ui, language, Some(count), length);
+                    if let Some(DetailPage::Album(page) | DetailPage::Playlist(page)) = data {
+                        under_heading = theme::inset_heading(ui, |ui| {
+                            release_info::show(ui, language, &page.stats)
+                        });
+                    }
                 }
-                ui.add_space(8.0);
+                ui.add_space(if under_heading { 3.0 } else { 8.0 });
                 if loading && tracks.is_empty() {
                     theme::inset_heading(ui, |ui| {
                         ui.horizontal(|ui| {
@@ -754,8 +768,8 @@ impl MusicApp {
                 if shuffle {
                     track_action = Some(TrackAction::Shuffle);
                 }
-                if let Some(DetailPage::Album(release) | DetailPage::Playlist(release)) = data {
-                    release_info::show(ui, language, tracks, &release.stats);
+                if matches!(data, Some(DetailPage::Album(_) | DetailPage::Playlist(_))) {
+                    ui.add_space(20.0);
                 }
                 if artist.is_some()
                     && tracks.len() > 6
@@ -1086,7 +1100,8 @@ impl MusicApp {
             let count = page
                 .track_total
                 .map_or(page.tracks.len(), |total| total.max(page.tracks.len()));
-            detail_ui::tracks_heading(ui, language, Some(count));
+            // The rows load in parts: their length is not the whole list's.
+            detail_ui::tracks_heading(ui, language, Some(count), None);
             ui.add_space(10.0);
         } else {
             // The tab itself says what is listed.

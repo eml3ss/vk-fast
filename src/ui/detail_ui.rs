@@ -950,9 +950,14 @@ pub fn popular_tracks_heading(ui: &mut egui::Ui, language: Language, show_all: b
 }
 
 /// The "Tracks" heading above a track list, inset like the other headings,
-/// with the list's track count after it as smaller muted text on the same
-/// baseline.
-pub fn tracks_heading(ui: &mut egui::Ui, language: Language, count: Option<usize>) {
+/// with the list's track count, and how long it plays when known, after it as
+/// smaller muted text on the same baseline.
+pub fn tracks_heading(
+    ui: &mut egui::Ui,
+    language: Language,
+    count: Option<usize>,
+    length: Option<String>,
+) {
     theme::inset_heading(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
@@ -966,12 +971,16 @@ pub fn tracks_heading(ui: &mut egui::Ui, language: Language, count: Option<usize
             let Some(count) = count.filter(|count| *count > 0) else {
                 return;
             };
+            let details = match length {
+                Some(length) => format!("{count} · {length}"),
+                None => count.to_string(),
+            };
             let number = ui.fonts_mut(|fonts| {
-                fonts.layout_no_wrap(
-                    count.to_string(),
-                    egui::FontId::proportional(TRACKS_COUNT_SIZE),
+                fonts.layout_job(theme::dotted_line(
+                    &details,
+                    &egui::FontId::proportional(TRACKS_COUNT_SIZE),
                     theme::muted(),
-                )
+                ))
             });
             // On the heading's baseline, like text set in one line: centred,
             // the smaller digits floated above the letters' bottom.
@@ -991,7 +1000,7 @@ pub fn tracks_heading(ui: &mut egui::Ui, language: Language, count: Option<usize
                 egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), number.text())
             });
             let pos = egui::pos2(rect.left(), line - baseline(&number));
-            ui.painter().galley(pos, number, theme::muted());
+            theme::paint_dotted(ui.painter(), pos, number, TRACKS_COUNT_SIZE, theme::muted());
         });
     });
 }

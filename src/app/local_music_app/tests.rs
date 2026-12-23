@@ -64,7 +64,7 @@ fn the_local_files_page_is_a_playlist_whose_tracks_play_without_vk() {
     ] {
         assert!(shown.iter().any(|shown| shown == text), "Missing {text}");
     }
-    // "Tracks" carries the list's count like "My music": smaller, muted,
+    // "Tracks" carries the list's count and length like "My music": smaller, muted,
     // right after it and centred on its letters.
     let heading = output
         .shapes
@@ -81,7 +81,7 @@ fn the_local_files_page_is_a_playlist_whose_tracks_play_without_vk() {
         .iter()
         .find_map(|shape| match &shape.shape {
             egui::Shape::Text(text)
-                if text.galley.text() == "2"
+                if text.galley.text().starts_with("2 · ")
                     && text.galley.job.sections[0].format.color == theme::muted() =>
             {
                 Some(text)
@@ -383,8 +383,7 @@ fn the_tracks_count_stands_on_the_headings_baseline() {
             .find_map(|shape| match &shape.shape {
                 egui::Shape::Text(text)
                     if text.galley.text() == wanted
-                        && (wanted != "2"
-                            || text.galley.job.sections[0].format.color == theme::muted()) =>
+                        || (wanted.ends_with(" · ") && text.galley.text().starts_with(wanted)) =>
                 {
                     Some(text.clone())
                 }
@@ -396,7 +395,7 @@ fn the_tracks_count_stands_on_the_headings_baseline() {
     let row = &heading.galley.rows[0];
     let capital = &row.row.glyphs[0];
     let baseline = heading.pos.y + row.pos.y + capital.pos.y;
-    let count = text("2");
+    let count = text("2 · ");
     let digits = &count.galley.rows[0];
     let count_baseline = count.pos.y + digits.pos.y + digits.row.glyphs[0].pos.y;
     assert!(

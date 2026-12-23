@@ -621,13 +621,22 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(12.0, 5.0), (12.0, 19.0)]);
         }
         Icon::Headphones => {
-            arc((12.0, 12.0), 9.0, 180.0, 360.0);
-            for (left, right) in [(3.0, 7.0), (17.0, 21.0)] {
-                painter.rect_stroke(
-                    Rect::from_min_max(point(left, 11.0), point(right, 21.0)),
-                    2.0 * scale,
-                    stroke,
-                    egui::StrokeKind::Inside,
+            // A band running down into two solid cups: outlined ones filled
+            // up unevenly at the size of a text line. On a large placeholder
+            // the band thickens with the cups.
+            let stroke = Stroke::new(stroke.width.max(1.9 * scale), color);
+            let mut band = vec![point(3.4, 17.0)];
+            band.extend((0..=24).map(|index| {
+                let angle = std::f32::consts::PI * (1.0 + index as f32 / 24.0);
+                point(12.0 + 8.6 * angle.cos(), 12.6 + 8.6 * angle.sin())
+            }));
+            band.push(point(20.6, 17.0));
+            rounded_stroke(painter, band, stroke, 0.0);
+            for left in [2.6, 16.4] {
+                painter.rect_filled(
+                    Rect::from_min_max(point(left, 14.0), point(left + 5.0, 21.4)),
+                    2.4 * scale,
+                    color,
                 );
             }
         }

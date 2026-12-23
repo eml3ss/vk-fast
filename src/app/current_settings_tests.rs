@@ -380,7 +380,7 @@ fn settings_navigation_uses_main_tab_colors_icons_and_retains_36_point_rows() {
 }
 
 #[test]
-fn track_list_empty_notices_follow_vk_counts_and_align_with_heading_but_not_footer() {
+fn track_list_empty_notices_follow_vk_counts_and_align_with_heading() {
     for language in [Language::Russian, Language::English] {
         for playlist in [true, false] {
             for count in [Some(0), Some(7), None] {
@@ -444,8 +444,6 @@ fn track_list_empty_notices_follow_vk_counts_and_align_with_heading_but_not_foot
                     (heading.left() - label.left()).abs() < 1.5,
                     "{heading:?} {label:?}"
                 );
-                let footer = content_text(&output, language.text("0 треков", "0 tracks"));
-                assert!((heading.left() - footer.left() - 8.0).abs() < 1.5);
                 assert!(
                     account_ui_text_rect(&output, language.text("Обновить", "Refresh")).is_none()
                 );

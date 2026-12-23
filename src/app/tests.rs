@@ -638,6 +638,44 @@ pub(super) fn account_ui_text_rect(output: &egui::FullOutput, label: &str) -> Op
         })
 }
 
+/// The top of the capitals and the baseline of `wanted` on the page; ending
+/// with a space, it is only the text's beginning.
+fn letters_of(output: &egui::FullOutput, wanted: &str) -> (f32, f32) {
+    account_ui_shapes(output)
+        .into_iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Text(text)
+                if text.pos.x > 252.0
+                    && (text.galley.text() == wanted
+                        || (wanted.ends_with(' ') && text.galley.text().starts_with(wanted))) =>
+            {
+                let row = &text.galley.rows[0];
+                let glyph = &row.row.glyphs[0];
+                let baseline = text.pos.y + row.pos.y + glyph.pos.y;
+                Some((baseline + glyph.uv_rect.offset.y, baseline))
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("Missing {wanted}"))
+}
+
+/// The gaps down the page by the letters: from the header (or, with one, its
+/// description) to "Tracks", to the plays and to the list's column names.
+fn gaps_around_tracks(output: &egui::FullOutput, description: Option<&str>) -> Vec<f32> {
+    // The header ends 23 points below its buttons.
+    let mut end = account_ui_button_rect(output, "Listen").bottom() + 23.0;
+    description
+        .into_iter()
+        .chain(["Tracks", "861 · updated ", "TITLE"])
+        .map(|line| {
+            let (top, baseline) = letters_of(output, line);
+            let gap = top - end;
+            end = baseline;
+            gap
+        })
+        .collect()
+}
+
 fn account_ui_button_rect(output: &egui::FullOutput, label: &str) -> egui::Rect {
     let text = account_ui_text_rect(output, label)
         .unwrap_or_else(|| panic!("Missing button text: {label}"));
@@ -6558,13 +6596,19 @@ fn playlists_open_their_own_page_without_replacing_the_playing_queue() {
     );
     let heading = account_ui_text_rect(&output, "Tracks").unwrap();
     let first = account_ui_text_rect(&output, &app.view_tracks()[0].title).unwrap();
-    let last = account_ui_text_rect(&output, &app.view_tracks()[1].title).unwrap();
-    let plays = account_ui_text_rect(&output, "861 plays").unwrap();
     assert!(description.bottom() < heading.top() && heading.bottom() < first.top());
-    assert!(plays.top() > last.bottom());
-    for prefix in ["created ", "updated "] {
-        assert!(account_ui_shapes(&output).iter().any(|shape| matches!(shape,egui::Shape::Text(text) if text.galley.text().starts_with(prefix))));
-    }
+    let gaps = gaps_around_tracks(&output, Some("Hand picked tracks"));
+    assert!(gaps.iter().all(|gap| (gap - 25.0).abs() < 1.0), "{gaps:?}");
+    let stats = account_ui_shapes(&output)
+        .into_iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Text(text) if text.galley.text().starts_with("861 · updated ") => {
+                Some(text.visual_bounding_rect())
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(heading.bottom() < stats.top() && stats.bottom() < first.top());
     let creator = account_ui_text_rect(&output, "Creator group")
         .unwrap()
         .center();
@@ -6718,7 +6762,7 @@ fn playlists_wait_for_the_verified_library_before_starting_a_request() {
 }
 
 #[test]
-fn release_information_is_below_tracks_and_only_on_release_pages() {
+fn release_information_is_under_the_tracks_heading_and_only_on_release_pages() {
     let ctx = egui::Context::default();
     let mut app = search_test_app(&ctx);
     let album = AlbumRef {
@@ -6777,14 +6821,41 @@ fn release_information_is_below_tracks_and_only_on_release_pages() {
     for _ in 0..3 {
         output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
     }
-    let last_track = account_ui_text_rect(&output, "Album track 3").unwrap();
-    let summary = account_ui_text_rect(&output, "3 tracks").unwrap();
-    assert!(summary.top() > last_track.bottom());
-    assert!(account_ui_text_rect(&output, "6 minutes 17 seconds").is_some());
-    assert!(account_ui_text_rect(&output, "861 plays").is_some());
-    for prefix in ["created ", "updated "] {
-        assert!(account_ui_shapes(&output).iter().any(|shape| matches!(shape,egui::Shape::Text(text) if text.galley.text().starts_with(prefix))));
-    }
+    // The count and the length are beside the heading, the plays and the last
+    // change under it; nothing is under the list.
+    let heading = account_ui_text_rect(&output, "Tracks").unwrap();
+    let totals = account_ui_text_rect(&output, "3 · 6 min").unwrap();
+    assert!(totals.left() > heading.right() && totals.bottom() < heading.bottom() + 1.0);
+    let stats = |output: &egui::FullOutput| {
+        account_ui_shapes(output)
+            .into_iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Text(text) if text.galley.text().starts_with("861 · updated ") => {
+                    Some(text.visual_bounding_rect())
+                }
+                _ => None,
+            })
+    };
+    let first_track = account_ui_text_rect(&output, "Album track 1").unwrap();
+    let under = stats(&output).unwrap();
+    assert!(heading.bottom() < under.top() && under.bottom() < first_track.top());
+    // The separators are drawn larger than the font's dot: one beside the
+    // heading, one in the line under it.
+    let dots: Vec<_> = account_ui_shapes(&output)
+        .into_iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Circle(dot)
+                if dot.radius < 2.5 && (totals.top()..under.bottom()).contains(&dot.center.y) =>
+            {
+                Some(dot.center)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(dots.len(), 2, "{dots:?}");
+    assert!(totals.contains(dots[0]) && under.contains(dots[1]));
+    let gaps = gaps_around_tracks(&output, None);
+    assert!(gaps.iter().all(|gap| (gap - 25.0).abs() < 1.0), "{gaps:?}");
     app.library.tracks = tracks.clone();
     app.library.exhausted = true;
     app.recent = tracks;
@@ -6796,8 +6867,8 @@ fn release_information_is_below_tracks_and_only_on_release_pages() {
     ] {
         app.navigate_music(&ctx, page);
         let output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
-        assert!(account_ui_text_rect(&output, "3 tracks").is_none());
-        assert!(account_ui_text_rect(&output, "861 plays").is_none());
+        assert!(account_ui_text_rect(&output, "3 · 6 min").is_none());
+        assert!(stats(&output).is_none());
     }
 }
 

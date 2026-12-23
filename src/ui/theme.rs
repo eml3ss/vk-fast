@@ -715,6 +715,45 @@ pub fn paint_explicit_badge(painter: &egui::Painter, rect: egui::Rect) {
     );
 }
 
+/// One line whose "·" separators are drawn larger than the font's own dot,
+/// which is hard to see in small muted text: they are laid out unseen, and
+/// `paint_dotted` draws them.
+pub fn dotted_line(text: &str, font: &egui::FontId, color: Color32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    for (index, part) in text.split('·').enumerate() {
+        if index > 0 {
+            let unseen = egui::TextFormat::simple(font.clone(), Color32::TRANSPARENT);
+            job.append("·", 0.0, unseen);
+        }
+        job.append(part, 0.0, egui::TextFormat::simple(font.clone(), color));
+    }
+    job
+}
+
+/// Paints a `dotted_line` in `size`, its dots halfway up the digits.
+pub fn paint_dotted(
+    painter: &egui::Painter,
+    pos: egui::Pos2,
+    line: std::sync::Arc<egui::Galley>,
+    size: f32,
+    color: Color32,
+) {
+    const CAP_HEIGHT: f32 = 0.727;
+    const RADIUS: f32 = 0.12;
+    for row in &line.rows {
+        for glyph in row.row.glyphs.iter().filter(|glyph| glyph.chr == '·') {
+            let center = pos
+                + row.pos.to_vec2()
+                + egui::vec2(
+                    glyph.pos.x + glyph.advance_width * 0.5,
+                    glyph.pos.y - size * CAP_HEIGHT * 0.5,
+                );
+            painter.circle_filled(center, size * RADIUS, color);
+        }
+    }
+    painter.galley(pos, line, color);
+}
+
 /// The artists line of a track: the explicit badge first, then `contents`
 /// in the width left, laid out as without the badge.
 pub fn badged_line<R>(

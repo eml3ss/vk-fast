@@ -987,8 +987,10 @@ impl MusicApp {
                         mix: false,
                     },
                 );
-                ui.add_space(20.0);
-                detail_ui::tracks_heading(ui, language, Some(tracks.len()));
+                // As on any playlist's page.
+                ui.add_space(5.0);
+                let length = crate::vk::release_info::total_length(&tracks, language);
+                detail_ui::tracks_heading(ui, language, Some(tracks.len()), length);
                 ui.add_space(8.0);
                 if tracks.is_empty() {
                     self.local_files_empty(ui);
