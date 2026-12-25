@@ -118,12 +118,38 @@ fn client() -> Result<Client, Error> {
         .map_err(|_| Error::Network)
 }
 
+/// Answers a test gives instead of VK, by method name.
+#[cfg(test)]
+pub(crate) type TestAnswers = Box<dyn FnMut(&str) -> Result<Value, Error>>;
+
+#[cfg(test)]
+thread_local! {
+    static TEST_ANSWERS: std::cell::RefCell<Option<TestAnswers>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Lets a test see every call that would go to VK and answer it itself.
+#[cfg(test)]
+pub(crate) fn answer_calls_with(answers: impl FnMut(&str) -> Result<Value, Error> + 'static) {
+    TEST_ANSWERS.set(Some(Box::new(answers)));
+}
+
 /// Calls a VK API method with the mobile User-Agent and an optional access token.
 fn call_raw(
     access_token: Option<&str>,
     method: &str,
     parameters: &[(&str, &str)],
 ) -> Result<Value, Error> {
+    // As in `SendVk::send_vk`: any request would start VK's wait again.
+    if crate::vk::api::vk_hold_left().is_some() {
+        return Err(Error::Held);
+    }
+    #[cfg(test)]
+    if let Some(answer) =
+        TEST_ANSWERS.with_borrow_mut(|answers| answers.as_mut().map(|answers| answers(method)))
+    {
+        return answer;
+    }
     let client = client()?;
     crate::vk::pace::wait();
     let mut form = Vec::with_capacity(parameters.len() + 3);

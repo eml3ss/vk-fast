@@ -239,7 +239,9 @@ fn network(error: crate::vk::http::Error) -> ApiError {
 fn token_error_to_web(error: crate::vk::qr_auth::Error) -> ApiError {
     match error {
         crate::vk::qr_auth::Error::Api(5 | 1114 | 1116 | 1117 | 3610) => ApiError::Expired,
-        crate::vk::qr_auth::Error::Api(6 | 9 | 10 | 29) => ApiError::Temporary,
+        crate::vk::qr_auth::Error::Held | crate::vk::qr_auth::Error::Api(6 | 9 | 10 | 29) => {
+            ApiError::Temporary
+        }
         crate::vk::qr_auth::Error::Timeout => ApiError::Timeout,
         crate::vk::qr_auth::Error::Network => ApiError::Network,
         crate::vk::qr_auth::Error::Http(429 | 500..=599) => ApiError::Temporary,

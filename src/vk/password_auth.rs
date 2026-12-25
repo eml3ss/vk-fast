@@ -145,6 +145,8 @@ pub enum Event {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
     Canceled,
+    /// Not sent: the app leaves VK alone after its anti-bot check.
+    Held,
     Network,
     Timeout,
     Http(u16),
@@ -163,6 +165,7 @@ impl From<qr_auth::Error> for Error {
     fn from(error: qr_auth::Error) -> Self {
         match error {
             qr_auth::Error::Canceled => Self::Canceled,
+            qr_auth::Error::Held => Self::Held,
             qr_auth::Error::Network => Self::Network,
             qr_auth::Error::Timeout => Self::Timeout,
             qr_auth::Error::Http(code) => Self::Http(code),
@@ -181,6 +184,10 @@ impl Error {
     pub fn localized(&self, language: Language) -> String {
         let text = match self {
             Self::Canceled => language.text("Вход отменён.", "Sign-in canceled."),
+            Self::Held => language.text(
+                "VK временно ограничил запросы. Попробуйте позже.",
+                "VK is limiting requests for now. Try again later.",
+            ),
             Self::Network => {
                 language.text("Не удалось связаться с VK.", "Could not connect to VK.")
             }
@@ -422,6 +429,10 @@ fn post_oauth(
     code: Option<&str>,
     force_sms: bool,
 ) -> Result<OAuthOutcome, Error> {
+    // Music would not load after signing in either.
+    if crate::vk::api::vk_hold_left().is_some() {
+        return Err(Error::Held);
+    }
     let mut form = vec![
         ("grant_type", "password"),
         ("client_id", tokens::OAUTH_CLIENT_ID),
@@ -688,6 +699,24 @@ mod tests {
             ),
             OAuthOutcome::Rejected(Error::TooManyAttempts)
         ));
+    }
+
+    #[test]
+    fn a_sign_in_during_the_anti_bot_pause_sends_no_password_and_says_so() {
+        crate::vk::api::hold_vk_for(Some(Duration::from_secs(60)));
+        let (sender, receiver) = std::sync::mpsc::sync_channel(4);
+        let credentials = Credentials {
+            login: Zeroizing::new("synthetic-login".into()),
+            password: Zeroizing::new("synthetic-password".into()),
+        };
+        let result = start_token(credentials, Control::default(), sender);
+        crate::vk::api::hold_vk_for(None);
+        assert_eq!(result.err(), Some(Error::Held));
+        assert!(
+            receiver
+                .try_iter()
+                .all(|event| matches!(event, Event::Status(Stage::SigningIn)))
+        );
     }
 
     #[test]

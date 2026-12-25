@@ -158,3 +158,118 @@ fn api_method_url_includes_active_vk_language() {
     );
     tokens::set_language(crate::i18n::Language::Russian);
 }
+
+mod anti_bot_pause {
+    use super::*;
+    use crate::vk::qr_auth::Error;
+    use std::{cell::RefCell, rc::Rc};
+
+    fn client() -> ApiClient {
+        let client = ApiClient::new_token(TokenSession {
+            access_token: Zeroizing::new("vk1.a.old".into()),
+            exchange_token: Some(Zeroizing::new("synthetic-exchange".into())),
+        })
+        .unwrap();
+        client.accept_profile(42).unwrap();
+        client
+    }
+
+    /// Answers every call in VK's place and returns the methods called.
+    fn record(
+        mut answer: impl FnMut(&str) -> Result<Value, Error> + 'static,
+    ) -> Rc<RefCell<Vec<String>>> {
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let log = sent.clone();
+        tokens::answer_calls_with(move |method| {
+            log.borrow_mut().push(method.to_owned());
+            answer(method)
+        });
+        sent
+    }
+
+    fn renewal() -> Value {
+        json!({"success": [{"user_id": 42, "access_token": "vk1.a.new"}]})
+    }
+
+    #[test]
+    fn nothing_goes_out_and_the_sign_in_stays_until_the_pause_is_over() {
+        let client = client();
+        let canceled = AtomicBool::new(false);
+        let generation = client.home_owner(42, &canceled).unwrap();
+        let sent = record(|method| match method {
+            "auth.refreshTokens" => Ok(renewal()),
+            _ => Ok(json!([{"id": 42, "first_name": "Synthetic"}])),
+        });
+        // VK rejected the token just before the pause.
+        client.state.lock().unwrap().token_needs_refresh = true;
+        hold_vk_for(Some(Duration::from_secs(60)));
+
+        assert_eq!(client.refresh_profile(42).err(), Some(ApiError::Temporary));
+        assert_eq!(
+            client.fetch_mix_session(42, &canceled).err(),
+            Some(ApiError::Temporary)
+        );
+        assert_eq!(
+            client.confirm_expired(42, ApiError::Expired),
+            ApiError::Temporary,
+            "a pause proves no sign-out"
+        );
+        assert!(sent.borrow().is_empty());
+        assert_eq!(client.home_owner(42, &canceled), Ok(generation));
+        assert!(client.state.lock().unwrap().token_needs_refresh);
+        assert!(client.take_token_update().is_none(), "nothing to save");
+        let kept = client.current_token_session().unwrap();
+        assert_eq!(kept.access_token.as_str(), "vk1.a.old");
+        assert!(kept.exchange_token.is_some());
+
+        hold_vk_for(None);
+        assert_eq!(client.refresh_profile(42).unwrap().id, 42);
+        let renewed = client.fetch_mix_session(42, &canceled).ok().unwrap();
+        assert_eq!(renewed.token.as_str(), "vk1.a.new");
+        assert_eq!(*sent.borrow(), ["users.get", "auth.refreshTokens"]);
+    }
+
+    #[test]
+    fn a_pause_that_starts_before_the_renewal_does_not_end_the_session() {
+        let client = client();
+        let sent = record(|_| {
+            hold_vk_for(Some(Duration::from_secs(60)));
+            Err(Error::Api(5))
+        });
+        assert_eq!(client.refresh_profile(42).err(), Some(ApiError::Temporary));
+        hold_vk_for(None);
+        assert_eq!(*sent.borrow(), ["users.get"]);
+        assert_eq!(client.state.lock().unwrap().verified_owner, Some(42));
+        assert!(
+            client
+                .current_token_session()
+                .unwrap()
+                .exchange_token
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_check_or_a_limit_answered_to_these_calls_never_signs_out() {
+        hold_vk_for(None);
+        for (answer, expected) in [
+            (Error::Http(429), ApiError::Temporary),
+            (Error::Api(9), ApiError::Temporary),
+            (Error::Api(29), ApiError::Temporary),
+            // The check page: a redirect to it, or its text instead of JSON.
+            (Error::Http(302), ApiError::Http(302)),
+            (Error::InvalidResponse, ApiError::Format),
+        ] {
+            let client = client();
+            let sent = record(move |_| Err(answer.clone()));
+            assert_eq!(client.refresh_profile(42).err(), Some(expected));
+            assert_ne!(
+                client.confirm_expired(42, ApiError::Expired),
+                ApiError::Expired
+            );
+            assert_eq!(*sent.borrow(), ["users.get", "users.get"]);
+            assert_eq!(client.state.lock().unwrap().verified_owner, Some(42));
+            assert!(client.take_token_update().is_none());
+        }
+    }
+}

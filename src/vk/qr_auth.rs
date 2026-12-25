@@ -81,6 +81,8 @@ pub enum Error {
     Canceled,
     Expired,
     Declined,
+    /// Not sent: the app leaves VK alone after its anti-bot check.
+    Held,
     Network,
     Timeout,
     Http(u16),
@@ -101,6 +103,10 @@ impl Error {
             Self::Declined => language.text(
                 "Вход отклонён на телефоне.",
                 "Sign-in was declined on the phone.",
+            ),
+            Self::Held => language.text(
+                "VK временно ограничил запросы. Попробуйте позже.",
+                "VK is limiting requests for now. Try again later.",
             ),
             Self::Network => language.text(
                 "Не удалось связаться с VK для входа по QR.",
@@ -359,6 +365,11 @@ pub fn start_token(control: Control, events: SyncSender<Event>) -> Result<Signed
         .build()
         .map_err(|_| Error::Network)?;
     let api_call = |method: &str, version: &str, params: &[(&str, &str)]| -> Result<Value, Error> {
+        // Music would not load after signing in either, so the user learns
+        // it before approving anything on the phone.
+        if crate::vk::api::vk_hold_left().is_some() {
+            return Err(Error::Held);
+        }
         let response = client
             .post(format!("{API}{method}"))
             .query(&[
@@ -527,6 +538,20 @@ mod tests {
             Err(Error::Expired)
         );
         assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_sign_in_during_the_anti_bot_pause_says_so_before_asking_vk_for_a_code() {
+        crate::vk::api::hold_vk_for(Some(Duration::from_secs(60)));
+        let (sender, receiver) = std::sync::mpsc::sync_channel(4);
+        let result = start_token(Control::default(), sender);
+        crate::vk::api::hold_vk_for(None);
+        assert_eq!(result.err(), Some(Error::Held));
+        assert!(
+            receiver
+                .try_iter()
+                .all(|event| matches!(event, Event::Status(Stage::Creating)))
+        );
     }
 
     #[test]
