@@ -540,10 +540,11 @@ impl MusicApp {
             return;
         }
         let order = self.local.order.clone();
+        let turn = preferences::LOCAL_ORDER_SAVES.turn();
         if let Ok(worker) = thread::Builder::new()
             .name("vk-local-order-save".into())
             .spawn(move || {
-                if preferences::save_local_order(&order).is_err() {
+                if turn.save(|| preferences::save_local_order(&order)).is_err() {
                     crate::diagnostics::event("local music", "order save failed");
                 }
             })
@@ -557,10 +558,11 @@ impl MusicApp {
             return;
         }
         let likes = self.local.likes.clone();
+        let turn = preferences::LOCAL_LIKES_SAVES.turn();
         if let Ok(worker) = thread::Builder::new()
             .name("vk-local-likes-save".into())
             .spawn(move || {
-                if preferences::save_local_likes(&likes).is_err() {
+                if turn.save(|| preferences::save_local_likes(&likes)).is_err() {
                     crate::diagnostics::event("local music", "likes save failed");
                 }
             })

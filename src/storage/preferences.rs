@@ -1,5 +1,6 @@
 //! Small local preferences, kept separately from authentication credentials.
 
+use crate::storage::small_file;
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
@@ -903,7 +904,7 @@ fn save_equalizer_at(path: &Path, settings: &crate::audio::equalizer::Settings) 
 /// Off and flat when there is no file or it cannot be read.
 pub fn load_equalizer() -> crate::audio::equalizer::Settings {
     equalizer_path()
-        .and_then(|path| load_equalizer_at(&path))
+        .map(|path| small_file::load(&path, load_equalizer_at))
         .unwrap_or_default()
 }
 
@@ -945,9 +946,11 @@ fn save_blocked_artists_at(
 /// None blocked when there is no file or it cannot be read.
 pub fn load_blocked_artists() -> crate::storage::blocked_artists::Blocked {
     blocked_artists_path()
-        .and_then(|path| load_blocked_artists_at(&path))
+        .map(|path| small_file::load(&path, load_blocked_artists_at))
         .unwrap_or_default()
 }
+
+pub static BLOCKED_ARTISTS_SAVES: small_file::Saves = small_file::Saves::new();
 
 pub fn save_blocked_artists(blocked: &crate::storage::blocked_artists::Blocked) -> io::Result<()> {
     save_blocked_artists_at(&blocked_artists_path()?, blocked)
@@ -1014,9 +1017,11 @@ fn save_local_likes_at(path: &Path, keys: &[crate::audio::local_music::Like]) ->
 /// None saved when there is no file or it cannot be read.
 pub fn load_local_likes() -> Vec<crate::audio::local_music::Like> {
     local_likes_path()
-        .and_then(|path| load_local_likes_at(&path))
+        .map(|path| small_file::load(&path, load_local_likes_at))
         .unwrap_or_default()
 }
+
+pub static LOCAL_LIKES_SAVES: small_file::Saves = small_file::Saves::new();
 
 pub fn save_local_likes(keys: &[crate::audio::local_music::Like]) -> io::Result<()> {
     save_local_likes_at(&local_likes_path()?, keys)
@@ -1057,9 +1062,11 @@ fn save_local_order_at(path: &Path, keys: &[(i64, i64)]) -> io::Result<()> {
 /// None saved when there is no file or it cannot be read.
 pub fn load_local_order() -> Vec<(i64, i64)> {
     local_order_path()
-        .and_then(|path| load_local_order_at(&path))
+        .map(|path| small_file::load(&path, load_local_order_at))
         .unwrap_or_default()
 }
+
+pub static LOCAL_ORDER_SAVES: small_file::Saves = small_file::Saves::new();
 
 pub fn save_local_order(keys: &[(i64, i64)]) -> io::Result<()> {
     save_local_order_at(&local_order_path()?, keys)

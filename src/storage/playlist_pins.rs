@@ -10,6 +10,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::storage::small_file;
+
 const FORMAT_VERSION: u8 = 1;
 const MAX_KEYS: usize = 1024;
 const MAX_BYTES: u64 = 64 * 1024;
@@ -79,12 +81,9 @@ fn order_path(account: i64) -> io::Result<PathBuf> {
 
 /// Restore a manual sidebar order independently of the pinned prefix.
 pub fn load_order(account: i64) -> io::Result<Vec<(i64, i64)>> {
-    load_with_limits(
-        &order_path(account)?,
-        account,
-        ORDER_MAX_KEYS,
-        ORDER_MAX_BYTES,
-    )
+    Ok(small_file::load(&order_path(account)?, |path| {
+        load_with_limits(path, account, ORDER_MAX_KEYS, ORDER_MAX_BYTES)
+    }))
 }
 
 /// Atomically save one account's manual order without changing its pins.
@@ -141,7 +140,9 @@ fn checked_file(path: &Path) -> io::Result<fs::Metadata> {
 }
 
 pub fn load(account: i64) -> io::Result<Vec<(i64, i64)>> {
-    load_from(&pins_path(account)?, account)
+    Ok(small_file::load(&pins_path(account)?, |path| {
+        load_from(path, account)
+    }))
 }
 
 fn load_from(path: &Path, account: i64) -> io::Result<Vec<(i64, i64)>> {

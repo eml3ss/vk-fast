@@ -8,3 +8,4 @@ pub(crate) mod preferences;
 pub(crate) mod recent_cache;
 pub(crate) mod screen_cache;
 pub(crate) mod search_history;
+pub(crate) mod small_file;

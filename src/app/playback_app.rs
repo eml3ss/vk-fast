@@ -1053,10 +1053,14 @@ impl MusicApp {
         });
         if !cfg!(test) {
             let list = self.blocked_artists.clone();
+            let turn = preferences::BLOCKED_ARTISTS_SAVES.turn();
             if let Ok(worker) = thread::Builder::new()
                 .name("vk-blocked-artists-save".into())
                 .spawn(move || {
-                    if preferences::save_blocked_artists(&list).is_err() {
+                    if turn
+                        .save(|| preferences::save_blocked_artists(&list))
+                        .is_err()
+                    {
                         crate::diagnostics::event("blocked-artists", "save failed");
                     }
                 })
