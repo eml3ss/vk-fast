@@ -1,10 +1,9 @@
 //! Worker-side channel conversion and band-limited resampling to the device
 //! format. Neither allocation nor filter work enters the native audio callback.
 use super::net::invalid;
-use audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{
     Async, FixedAsync, Indexing, Resampler, Sample, SincInterpolationParameters,
-    SincInterpolationType,
+    SincInterpolationType, audioadapter_buffers::direct::InterleavedSlice,
 };
 use std::io;
 use symphonia::core::audio::{AudioSpec, Channels, Position};

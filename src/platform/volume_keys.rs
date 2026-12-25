@@ -74,7 +74,9 @@ pub enum Error {
     Failed,
 }
 
-#[cfg(all(any(windows, target_os = "linux"), not(test)))]
+// Tests never register a hotkey.
+#[cfg(any(windows, target_os = "linux"))]
+#[cfg_attr(test, allow(dead_code))]
 mod native {
     use std::sync::Once;
 
