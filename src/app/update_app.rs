@@ -368,13 +368,7 @@ impl State {
         self.interval_setting(ui, language);
         self.channel_setting(ui, language, target);
         if self.save_failed {
-            ui.colored_label(
-                theme::error(),
-                language.text(
-                    "Не удалось сохранить настройку.",
-                    "Could not save the setting.",
-                ),
-            );
+            super::settings_app::setting_not_saved(ui, language);
         }
         self.status(ui, language);
         if self.release.is_some() || self.prepared.is_some() {

@@ -543,13 +543,7 @@ impl MusicApp {
                 !cfg!(test) && preferences::save_track_buttons(player, lists).is_err();
         }
         if self.track_buttons_save_failed {
-            ui.colored_label(
-                theme::error(),
-                language.text(
-                    "Не удалось сохранить настройку.",
-                    "Could not save the setting.",
-                ),
-            );
+            settings_app::setting_not_saved(ui, language);
         }
     }
 

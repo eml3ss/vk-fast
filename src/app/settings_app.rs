@@ -1,6 +1,17 @@
 use super::*;
 use crate::platform::file_manager;
 
+/// Under a setting whose new value did not reach the disk.
+pub(super) fn setting_not_saved(ui: &mut egui::Ui, language: Language) {
+    ui.colored_label(
+        theme::error(),
+        language.text(
+            "Не удалось сохранить настройку.",
+            "Could not save the setting.",
+        ),
+    );
+}
+
 impl MusicApp {
     /// "Page at start": which page the window opens on next time.
     fn start_page_setting(&mut self, ui: &mut egui::Ui) {
@@ -26,13 +37,7 @@ impl MusicApp {
                 !cfg!(test) && preferences::save_start_page(self.start_page).is_err();
         }
         if self.start_page_save_failed {
-            ui.colored_label(
-                theme::error(),
-                language.text(
-                    "Не удалось сохранить настройку.",
-                    "Could not save the setting.",
-                ),
-            );
+            setting_not_saved(ui, language);
         }
     }
 
@@ -282,13 +287,7 @@ impl MusicApp {
             );
         }
         if self.ui_scale_save_failed || self.auto_ui_scale_save_failed {
-            ui.colored_label(
-                theme::error(),
-                t(
-                    "Не удалось сохранить настройку.",
-                    "Could not save the setting.",
-                ),
-            );
+            setting_not_saved(ui, language);
         }
     }
 
@@ -377,13 +376,7 @@ impl MusicApp {
                 !cfg!(test) && preferences::save_animations(settings).is_err();
         }
         if self.animations_save_failed {
-            ui.colored_label(
-                theme::error(),
-                t(
-                    "Не удалось сохранить настройку.",
-                    "Could not save the setting.",
-                ),
-            );
+            setting_not_saved(ui, language);
         }
     }
 
@@ -432,13 +425,7 @@ impl MusicApp {
                 && preferences::save_crossfade(self.crossfade, self.crossfade_seconds).is_err();
         }
         if self.crossfade_save_failed {
-            ui.colored_label(
-                theme::error(),
-                t(
-                    "Не удалось сохранить настройку.",
-                    "Could not save the setting.",
-                ),
-            );
+            setting_not_saved(ui, language);
         }
     }
 
@@ -517,13 +504,7 @@ impl MusicApp {
             .color(theme::muted()),
         );
         if self.broadcast_save_failed {
-            ui.colored_label(
-                theme::error(),
-                t(
-                    "Не удалось сохранить настройку.",
-                    "Could not save the setting.",
-                ),
-            );
+            setting_not_saved(ui, language);
         }
     }
 
@@ -1202,13 +1183,7 @@ impl MusicApp {
                         .color(theme::muted()),
                     );
                     if self.middle_autoscroll_save_failed {
-                        ui.colored_label(
-                            theme::error(),
-                            t(
-                                "Не удалось сохранить настройку.",
-                                "Could not save the setting.",
-                            ),
-                        );
+                        setting_not_saved(ui, language);
                     }
                     if query.matches(Setting::ExplicitBadge)
                         || query.matches(Setting::Bitrate)
@@ -1232,13 +1207,7 @@ impl MusicApp {
                         .color(theme::muted()),
                     );
                     if self.explicit_badge_save_failed {
-                        ui.colored_label(
-                            theme::error(),
-                            t(
-                                "Не удалось сохранить настройку.",
-                                "Could not save the setting.",
-                            ),
-                        );
+                        setting_not_saved(ui, language);
                     }
                     if query.matches(Setting::Bitrate)
                         || query.matches(Setting::DeezerCovers)
@@ -1265,13 +1234,7 @@ impl MusicApp {
                         .color(theme::muted()),
                     );
                     if self.show_bitrate_save_failed {
-                        ui.colored_label(
-                            theme::error(),
-                            t(
-                                "Не удалось сохранить настройку.",
-                                "Could not save the setting.",
-                            ),
-                        );
+                        setting_not_saved(ui, language);
                     }
                     if query.matches(Setting::DeezerCovers) || query.matches(Setting::TrackButtons)
                     {
@@ -1296,13 +1259,7 @@ impl MusicApp {
                         .color(theme::muted()),
                     );
                     if self.deezer_covers_save_failed {
-                        ui.colored_label(
-                            theme::error(),
-                            t(
-                                "Не удалось сохранить настройку.",
-                                "Could not save the setting.",
-                            ),
-                        );
+                        setting_not_saved(ui, language);
                     }
                     if query.matches(Setting::CoverFullscreen)
                         || query.matches(Setting::FullscreenInWindow)
@@ -1333,13 +1290,7 @@ impl MusicApp {
                         .color(theme::muted()),
                     );
                     if self.cover_opens_fullscreen_save_failed {
-                        ui.colored_label(
-                            theme::error(),
-                            t(
-                                "Не удалось сохранить настройку.",
-                                "Could not save the setting.",
-                            ),
-                        );
+                        setting_not_saved(ui, language);
                     }
                     if query.matches(Setting::FullscreenInWindow)
                         || query.matches(Setting::HidePlayerInFullscreen)
@@ -1367,13 +1318,7 @@ impl MusicApp {
                         .color(theme::muted()),
                     );
                     if self.fullscreen_in_window_save_failed {
-                        ui.colored_label(
-                            theme::error(),
-                            t(
-                                "Не удалось сохранить настройку.",
-                                "Could not save the setting.",
-                            ),
-                        );
+                        setting_not_saved(ui, language);
                     }
                     if query.matches(Setting::HidePlayerInFullscreen)
                         || query.matches(Setting::TrackButtons)
@@ -1402,13 +1347,7 @@ impl MusicApp {
                         .color(theme::muted()),
                     );
                     if self.hide_player_in_fullscreen_save_failed {
-                        ui.colored_label(
-                            theme::error(),
-                            t(
-                                "Не удалось сохранить настройку.",
-                                "Could not save the setting.",
-                            ),
-                        );
+                        setting_not_saved(ui, language);
                     }
                     if query.matches(Setting::TrackButtons) {
                         ui.add_space(16.0);
@@ -1444,13 +1383,7 @@ impl MusicApp {
                         .color(theme::muted()),
                     );
                     if self.loudness_normalization_save_failed {
-                        ui.colored_label(
-                            theme::error(),
-                            t(
-                                "Не удалось сохранить настройку.",
-                                "Could not save the setting.",
-                            ),
-                        );
+                        setting_not_saved(ui, language);
                     }
                 }
                 if query.matches(Setting::VolumeKeys) {
@@ -1487,13 +1420,7 @@ impl MusicApp {
                     };
                     ui.label(RichText::new(hint).small().color(theme::muted()));
                     if self.volume_keys_save_failed {
-                        ui.colored_label(
-                            theme::error(),
-                            t(
-                                "Не удалось сохранить настройку.",
-                                "Could not save the setting.",
-                            ),
-                        );
+                        setting_not_saved(ui, language);
                     } else if let Some(error) = self.volume_keys.error().filter(|_| enabled) {
                         ui.colored_label(
                             theme::error(),
@@ -1532,13 +1459,7 @@ impl MusicApp {
                         .color(theme::muted()),
                     );
                     if self.mix_after_queue_save_failed {
-                        ui.colored_label(
-                            theme::error(),
-                            t(
-                                "Не удалось сохранить настройку.",
-                                "Could not save the setting.",
-                            ),
-                        );
+                        setting_not_saved(ui, language);
                     }
                 }
                 if query.matches(Setting::Crossfade) {
@@ -1628,13 +1549,7 @@ impl MusicApp {
                         .color(theme::muted()),
                     );
                     if self.animated_backdrop_save_failed {
-                        ui.colored_label(
-                            theme::error(),
-                            t(
-                                "Не удалось сохранить настройку.",
-                                "Could not save the setting.",
-                            ),
-                        );
+                        setting_not_saved(ui, language);
                     }
                 }
             }
