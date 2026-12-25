@@ -274,17 +274,26 @@ impl MusicApp {
                                 ui.spacing_mut().item_spacing.x = 6.0;
                                 let width = title_width
                                     .min((ui.available_width() - bitrate_width).max(0.0));
-                                let title_response = ui.add_sized(
-                                    egui::vec2(width, title_line_height),
-                                    egui::Label::new(title_job.clone())
-                                        .truncate()
-                                        .selectable(false)
-                                        .sense(if has_track {
-                                            Sense::click()
-                                        } else {
-                                            Sense::hover()
-                                        }),
-                                );
+                                // Not `add_sized`: it centres a cut title,
+                                // which is narrower than its place.
+                                let title_response = ui
+                                    .allocate_ui_with_layout(
+                                        egui::vec2(width, title_line_height),
+                                        Layout::left_to_right(Align::Center),
+                                        |ui| {
+                                            ui.add(
+                                                egui::Label::new(title_job.clone())
+                                                    .truncate()
+                                                    .selectable(false)
+                                                    .sense(if has_track {
+                                                        Sense::click()
+                                                    } else {
+                                                        Sense::hover()
+                                                    }),
+                                            )
+                                        },
+                                    )
+                                    .inner;
                                 menu_areas.push(title_response.rect);
                                 if let Some(galley) = bitrate.clone() {
                                     let (rect, _) = ui.allocate_exact_size(

@@ -7359,6 +7359,45 @@ fn player_title_opens_the_exact_release_and_old_cached_titles_resolve_by_track_i
     }
 }
 
+#[test]
+fn a_cut_title_in_the_player_starts_where_the_artist_does() {
+    let ctx = egui::Context::default();
+    let mut app = account_ui_app(&ctx, Language::English);
+    app.demo = true;
+    let mut track = page(1, &[7]).items.remove(0);
+    track.artist = "Footer artist".into();
+    let size = egui::vec2(1040.0, 720.0);
+    let mut frame = 0;
+    // The cut falls inside a letter of another width each time.
+    for word in ["Wide WWW ", "Illusionary ", "Moment mm "] {
+        track.title = word.repeat(20);
+        app.playing = Some(track.clone());
+        app.play_queue = Some(vec![track.clone()]);
+        let mut output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        for _ in 0..3 {
+            output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        }
+        // The first letter's place; the player's line is the lowest one.
+        let left = |wanted: &dyn Fn(&egui::Galley) -> bool| {
+            account_ui_shapes(&output)
+                .into_iter()
+                .filter_map(|shape| match shape {
+                    egui::Shape::Text(text) if wanted(&text.galley) => Some(text.clone()),
+                    _ => None,
+                })
+                .max_by(|a, b| a.pos.y.total_cmp(&b.pos.y))
+                .map(|text| {
+                    let row = &text.galley.rows[0];
+                    text.pos.x + row.pos.x + row.glyphs[0].pos.x
+                })
+                .unwrap()
+        };
+        let title = left(&|galley| galley.elided && galley.text().starts_with(word));
+        let artist = left(&|galley| galley.text() == "Footer artist");
+        assert!((title - artist).abs() < 0.6, "{word}: {title} and {artist}");
+    }
+}
+
 fn detail_test_error(app: &mut MusicApp, owner: i64, key: String, error: ApiError) {
     let (sender, receiver) = mpsc::sync_channel(1);
     sender.send(Err(error)).ok().unwrap();
