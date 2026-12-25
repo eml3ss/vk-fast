@@ -383,6 +383,7 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         detail_error: None,
         metadata_request: None,
         metadata_attempted: HashSet::new(),
+        metadata_retry: Default::default(),
         fullscreen_metadata: None,
         like_request: None,
         dislike_request: None,
@@ -8698,4 +8699,55 @@ fn a_session_that_ends_saves_the_place_in_the_track() {
             .iter()
             .any(|worker| worker.thread().name() == Some("vk-playback-resume"))
     );
+}
+
+/// Undoing an unlike fills the heart of the row it was pressed on, too, and
+/// so does VK's word that the track is already in My music.
+#[test]
+fn an_undone_unlike_fills_the_heart_of_the_track_it_came_from() {
+    let ctx = egui::Context::default();
+    let mut app = search_test_app(&ctx);
+    app.library.refresh(like_test_page(3, &[1, 2, 3]));
+    let mut source = page(1, &[900]).items.remove(0);
+    source.owner_id = -7;
+    source.library_liked = Some(true);
+    source.library_source_key = Some((42, 2));
+    app.recent = vec![source.clone()];
+    app.like_request = Some(like_reply(
+        42,
+        source.clone(),
+        Ok(LibraryChange::Removed(vec![(42, 2)])),
+    ));
+    app.poll_like(&ctx);
+    assert!(!app.track_is_liked(&app.recent[0]));
+    let undo = app.library_undo.take().unwrap();
+    let mut request = like_reply(42, undo.row, Ok(LibraryChange::Added((42, 2))));
+    request.restore_index = undo.index;
+    app.like_request = Some(request);
+    app.poll_like(&ctx);
+    assert!(app.track_is_liked(&app.recent[0]));
+
+    app.removed_from_library.insert(source.key());
+    app.apply_library_change(&ctx, &source, LibraryChange::AlreadyAdded);
+    assert!(app.track_is_liked(&app.recent[0]));
+}
+
+/// The network drops while a list is open: its rows are asked about again.
+#[test]
+fn track_details_that_failed_to_load_are_asked_for_again() {
+    let ctx = egui::Context::default();
+    let mut app = search_test_app(&ctx);
+    app.demo = false;
+    app.session.as_mut().unwrap().music = Some(crate::vk::api::ApiClient::synthetic());
+    app.hydrate_metadata(&ctx, vec![(1, 1)], true);
+    assert!(app.metadata_attempted.contains(&(1, 1)));
+    let (sender, receiver) = mpsc::sync_channel(1);
+    sender.send(Err(ApiError::Network)).unwrap();
+    app.metadata_request.as_mut().unwrap().receiver = receiver;
+    app.poll_metadata(&ctx);
+    assert!(app.metadata_request.is_none());
+    assert!(!app.metadata_attempted.contains(&(1, 1)));
+    // Not at once, though: offline, every frame would ask.
+    app.hydrate_metadata(&ctx, vec![(1, 1)], true);
+    assert!(app.metadata_request.is_none());
 }

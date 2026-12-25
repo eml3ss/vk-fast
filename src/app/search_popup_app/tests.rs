@@ -612,3 +612,22 @@ fn a_hovered_track_dims_its_cover_under_a_play_sign_as_in_the_queue() {
     assert!((cover.width() - 40.0).abs() < 0.5, "{cover:?}");
     assert!(cover.right() < title.left() && (cover.center().y - title.bottom()).abs() < 20.0);
 }
+
+/// Enter, then another page before VK answered: the popup asks again instead
+/// of showing loading rows for good.
+#[test]
+fn the_popup_searches_again_for_a_search_left_before_its_results_came() {
+    let ctx = egui::Context::default();
+    let mut app = library_app(&ctx);
+    app.demo = false;
+    app.session.as_mut().unwrap().music = Some(crate::vk::api::ApiClient::synthetic());
+    app.library.offset = 100;
+    app.page = MusicPage::Home;
+    app.search.input = "query".into();
+    app.search.results_query = "query".into();
+    app.search.results = None;
+    app.search.popup = true;
+    app.search.hints_due = Some(Instant::now());
+    app.drive_search(&ctx);
+    assert!(app.search.results_request.is_some());
+}

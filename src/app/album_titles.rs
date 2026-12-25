@@ -27,6 +27,34 @@ pub(super) struct ReleaseRequest {
 /// Releases read per request: each is its own call.
 const RELEASES_PER_REQUEST: usize = 8;
 
+/// The keys a background request asked about: after a failure that may pass
+/// they are asked about again, but not at once.
+#[derive(Default)]
+pub(super) struct Retry {
+    pub(super) asked: Vec<(i64, i64)>,
+    rest_until: Option<Instant>,
+}
+
+impl Retry {
+    const REST: Duration = Duration::from_secs(30);
+
+    pub(super) fn resting(&self) -> bool {
+        self.rest_until.is_some_and(|until| Instant::now() < until)
+    }
+
+    pub(super) fn failed(&mut self, error: &ApiError, attempted: &mut HashSet<(i64, i64)>) {
+        if matches!(
+            error,
+            ApiError::Network | ApiError::Timeout | ApiError::Temporary | ApiError::Http(_)
+        ) {
+            for key in self.asked.drain(..) {
+                attempted.remove(&key);
+            }
+            self.rest_until = Some(Instant::now() + Self::REST);
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct State {
     /// Names learned from any list, by album.
@@ -34,6 +62,7 @@ pub(super) struct State {
     /// Rows drawn this frame whose album still has no name.
     wanted: Vec<(i64, i64)>,
     attempted: HashSet<(i64, i64)>,
+    retry: Retry,
     request: Option<Request>,
     /// Releases drawn this frame that track data calls "Unnamed".
     releases: Vec<AlbumRef>,
@@ -152,7 +181,11 @@ impl MusicApp {
         self.request_release_titles(ctx);
         self.save_album_names(false);
         let mut wanted = std::mem::take(&mut self.album_titles.wanted);
-        if self.demo || self.album_titles.request.is_some() || wanted.is_empty() {
+        if self.demo
+            || self.album_titles.request.is_some()
+            || self.album_titles.retry.resting()
+            || wanted.is_empty()
+        {
             return;
         }
         // One request names up to 100 tracks: fill it with the list's other
@@ -194,6 +227,7 @@ impl MusicApp {
         }
         let owner = session.profile.id;
         self.album_titles.attempted.extend(keys.iter().copied());
+        self.album_titles.retry.asked.clone_from(&keys);
         let canceled = Arc::new(AtomicBool::new(false));
         let worker_cancel = canceled.clone();
         let (sender, receiver) = mpsc::sync_channel(1);
@@ -433,9 +467,14 @@ impl MusicApp {
         if self.session.as_ref().map(|session| session.profile.id) != Some(request.owner) {
             return;
         }
-        let Ok(fresh) = result else {
-            // Failed rows may be asked again when they are drawn later.
-            return;
+        let fresh = match result {
+            Ok(fresh) => fresh,
+            Err(error) => {
+                // Failed rows may be asked again when they are drawn later.
+                let state = &mut self.album_titles;
+                state.retry.failed(&error, &mut state.attempted);
+                return;
+            }
         };
         self.learn_album_titles(ctx, &fresh);
     }

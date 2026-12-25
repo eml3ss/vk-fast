@@ -115,6 +115,7 @@ impl SearchState {
                 item.reference.owner_id,
                 item.reference.id,
                 &item.reference.title,
+                &item.reference.access_key,
                 &item.subtitle,
                 &item.reference.cover_url,
                 item.kind,
@@ -1842,6 +1843,19 @@ mod tests {
             can_edit: false,
             pinned: false,
         }
+    }
+
+    #[test]
+    fn a_filtered_library_takes_a_new_access_key() {
+        let mut state = SearchState {
+            query: "playlist".into(),
+            ..Default::default()
+        };
+        let mut items = [item(1)];
+        state.filter(&items, &[]);
+        items[0].reference.access_key = Some("newer-access-key".into());
+        state.filter(&items, &[]);
+        assert_eq!(state.items[0].reference, items[0].reference);
     }
 
     struct View<'a> {

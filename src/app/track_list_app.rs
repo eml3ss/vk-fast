@@ -23,13 +23,15 @@ impl MusicApp {
         let lane_id = egui::Id::new(("track-row-drag", id));
         // The open page is the list: a track on two pages starts in place.
         let scope = row_drag::scope_key(&self.view_queue_origin());
+        let slots = 0..=count.saturating_sub(1);
         let mut lane = row_drag::Lane::begin(ui, lane_id, origin_y, 58.0, 54.0, scope, |key| {
             let tracks = self.view_tracks();
-            (0..count).position(|row| {
+            let row = (0..count).position(|row| {
                 tracks
                     .get(source(row))
                     .is_some_and(|track| row_drag::track_key(track.key()) == key)
-            })
+            })?;
+            Some((row, slots.clone()))
         });
         let lifted = lane.dragging() || lane.suppressing();
         let mut action = None;
@@ -58,7 +60,7 @@ impl MusicApp {
                 .inner;
             self.row_drag_enabled = false;
             if let Some(started) = self.row_drag_started.take() {
-                lane.start(ui, row, key, started, 0..=count.saturating_sub(1));
+                lane.start(ui, row, key, started, slots.clone());
             }
             if !lifted && !lane.dragging() && intent.is_some() {
                 action = intent;
@@ -604,9 +606,18 @@ impl MusicApp {
             }
             return;
         }
+        // The reversed library starts from VK's end, and again after a refresh.
+        if self.library_tail_mode()
+            && self.library_tail_start.is_none()
+            && self.audio_error.is_none()
+        {
+            self.load_library_tail(&ctx);
+        }
         if self.view_tracks().is_empty() {
             ctx.data_mut(|data| data.remove::<(i64, usize, usize)>(pagination_id));
-            if self.pending.is_some() && self.session.is_some() {
+            if (self.pending.is_some() || self.library_tail_request.is_some())
+                && self.session.is_some()
+            {
                 theme::inset_heading(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(t("Загружаем аудиозаписи…", "Loading tracks…"));
@@ -694,9 +705,6 @@ impl MusicApp {
         let language = self.language;
         let visible = self.sorted_rows(visible);
         let tail_mode = self.library_tail_mode();
-        if tail_mode && self.library_tail_start.is_none() {
-            self.load_library_tail(ui.ctx());
-        }
         self.row_number_offset = if tail_mode {
             self.library_tail_start.unwrap_or(0)
         } else {
@@ -827,7 +835,7 @@ impl MusicApp {
         self.row_number_offset = 0;
         if tail_mode {
             // Reversed: scrolling down reads further back from VK's end.
-            if wants_more {
+            if wants_more && self.audio_error.is_none() {
                 self.load_library_tail(&ctx);
             }
         } else if is_library

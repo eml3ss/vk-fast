@@ -186,6 +186,25 @@ fn owner_page_continuations_preserve_headers_and_errors_and_reject_stale_destina
     assert!(app.library.tracks.is_empty());
 }
 
+/// VK listed the track without saying it is in My music already.
+#[test]
+fn a_heart_on_an_owner_page_fills_when_the_track_was_already_added() {
+    let ctx = egui::Context::default();
+    let mut app = tests::search_test_app(&ctx);
+    let key = MusicPage::Owner(creator(-71)).detail_key().unwrap();
+    let mut owner = page(-71, 0, &[1]);
+    let mut track = demo_tracks().remove(0);
+    track.library_liked = None;
+    owner.tracks = vec![track.clone()];
+    app.details
+        .insert(key.clone(), Arc::new(DetailPage::Owner(owner)));
+    app.apply_library_change(&ctx, &track, LibraryChange::AlreadyAdded);
+    let DetailPage::Owner(owner) = app.details[&key].as_ref() else {
+        panic!()
+    };
+    assert!(app.track_is_liked(&owner.tracks[0]));
+}
+
 #[test]
 fn owner_tabs_slide_sideways_like_the_search_categories() {
     let ctx = egui::Context::default();

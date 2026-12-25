@@ -142,8 +142,8 @@ pub(super) struct Lane {
 
 impl Lane {
     /// `origin_y` is the top of row 0, `scope` names the list shown (rows of
-    /// another list start in place) and `position` finds a dragged row
-    /// again after the list changed.
+    /// another list start in place) and `place` finds a dragged row again
+    /// after the list changed, with the rows it may reach now.
     pub(super) fn begin(
         ui: &mut egui::Ui,
         id: egui::Id,
@@ -151,7 +151,7 @@ impl Lane {
         stride: f32,
         height: f32,
         scope: u64,
-        position: impl Fn(u64) -> Option<usize>,
+        place: impl Fn(u64) -> Option<(usize, std::ops::RangeInclusive<usize>)>,
     ) -> Self {
         let ctx = ui.ctx().clone();
         let mut memory = ctx
@@ -206,9 +206,10 @@ impl Lane {
         let inside = pointer
             .is_some_and(|point| point.x >= clip.left() - 8.0 && point.x <= clip.right() + 8.0);
         if let Some(drag) = &mut memory.active {
-            match position(drag.key) {
-                Some(from) if drag.slots.contains(&from) => {
+            match place(drag.key) {
+                Some((from, slots)) => {
                     drag.from = from;
+                    drag.slots = slots;
                     if !inside {
                         drag.to = from;
                         lane.away = true;
@@ -224,7 +225,7 @@ impl Lane {
                         );
                     }
                 }
-                _ => memory.active = None,
+                None => memory.active = None,
             }
         }
         if (escape || !held)

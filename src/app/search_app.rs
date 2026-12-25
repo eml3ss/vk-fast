@@ -284,7 +284,8 @@ impl MusicApp {
                 Ok(request) => self.search.hints_request = Some(request),
                 Err(error) => self.search.hints_error = Some(error),
             }
-            if !on_search && self.search.results_query != query {
+            let left = self.search.results.is_none() && self.search.results_error.is_none();
+            if !on_search && (left || self.search.results_query != query) {
                 // The popup shows the first results under the suggestions,
                 // Enter or not: the search the page would make, after the
                 // same pause in typing.
@@ -862,7 +863,7 @@ impl MusicApp {
             && submitted
             && self.search.results_request.is_none()
             && self.search.more_request.is_none()
-            && self.search.more_failed.is_none()
+            && self.search.more_failed != Some(kind)
             && *results.more.cursor(kind) != crate::vk::api::SearchCursor::Done
             && !self.search.swipe.active()
             && matches!(&self.page, MusicPage::Search(current) if current == &query)

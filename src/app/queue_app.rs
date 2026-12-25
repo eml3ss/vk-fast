@@ -486,7 +486,10 @@ impl MusicApp {
                                         .as_ref()
                                         .map_or(0, |tracks| tracks.as_ptr() as usize),
                                 )),
-                                |key| (0..total).find(|index| row_key(*index) == key),
+                                |key| {
+                                    let index = (0..total).find(|index| row_key(*index) == key)?;
+                                    Some((index, group(index).unwrap_or(index..=index)))
+                                },
                             );
                             // A carried-in track: picked up here, or done.
                             if let Some(adopted) = &mut panel.adopted {

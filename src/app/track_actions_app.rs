@@ -649,7 +649,7 @@ impl MusicApp {
             let tracks = match Arc::make_mut(page) {
                 DetailPage::Artist(page) => &mut page.tracks,
                 DetailPage::Album(page) | DetailPage::Playlist(page) => &mut page.tracks,
-                DetailPage::Owner(_) => continue,
+                DetailPage::Owner(page) => &mut page.tracks,
             };
             for track in tracks {
                 update(track);
@@ -704,6 +704,9 @@ impl MusicApp {
         identities.extend(source.library_source_key);
         match change {
             LibraryChange::AlreadyAdded => {
+                for key in &identities {
+                    self.removed_from_library.remove(key);
+                }
                 self.update_known_tracks(|track| {
                     if identities.contains(&track.key())
                         || track
@@ -871,7 +874,14 @@ impl MusicApp {
             .iter()
             .position(|track| track.owner_id == owner && identities.contains(&track.key()))
         {
-            Some(index) => (Some(index), self.library.tracks[index].clone()),
+            Some(index) => {
+                let mut row = self.library.tracks[index].clone();
+                if row.key() != source.key() {
+                    // Restoring it fills the heart pressed, too.
+                    row.library_source_key = row.library_source_key.or(Some(source.key()));
+                }
+                (Some(index), row)
+            }
             None => {
                 let key = owned
                     .iter()
@@ -1004,7 +1014,7 @@ impl MusicApp {
             })
             .take(100)
             .collect();
-        if keys.is_empty() {
+        if keys.is_empty() || self.metadata_retry.resting() {
             return;
         }
         let owner = session.profile.id;
@@ -1013,6 +1023,7 @@ impl MusicApp {
         let (sender, receiver) = mpsc::sync_channel(1);
         let ctx = self.repaint_target.with_context(ctx);
         self.metadata_attempted.extend(keys.iter().copied());
+        self.metadata_retry.asked.clone_from(&keys);
         if let Ok(worker) = thread::Builder::new()
             .name("vk-track-metadata".into())
             .spawn(move || {
@@ -1095,7 +1106,11 @@ impl MusicApp {
                 self.auth_error = Some(UiError::Music(error));
                 return;
             }
-            Err(_) => return,
+            Err(error) => {
+                self.metadata_retry
+                    .failed(&error, &mut self.metadata_attempted);
+                return;
+            }
         };
         let fresh: HashMap<_, _> = fresh
             .into_iter()
@@ -1205,7 +1220,7 @@ impl MusicApp {
             let tracks = match Arc::make_mut(page) {
                 DetailPage::Artist(page) => &mut page.tracks,
                 DetailPage::Album(page) | DetailPage::Playlist(page) => &mut page.tracks,
-                DetailPage::Owner(_) => continue,
+                DetailPage::Owner(page) => &mut page.tracks,
             };
             for track in tracks {
                 enrich(track, false);

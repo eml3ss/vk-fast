@@ -31,6 +31,8 @@ pub(super) struct State {
     /// Picked artists, newest first; `initial` is what the account follows.
     picked: Vec<FollowedArtist>,
     initial: Option<Vec<FollowedArtist>>,
+    /// A failed save may have changed some of it: read again.
+    initial_stale: bool,
     save_request: Pending<()>,
     error: Option<ApiError>,
 }
@@ -121,7 +123,8 @@ impl MusicApp {
         self.recommendations.close();
         self.recommendations.open = true;
         // The picks start from the account's followed artists.
-        self.load_library_artists(ctx, false);
+        // They are asked for again when they could not be read before.
+        self.load_library_artists(ctx, self.library_browser.error.is_some());
         self.load_artist_picks(ctx);
     }
 
@@ -259,6 +262,14 @@ impl MusicApp {
         if !self.recommendations.open {
             return;
         }
+        let state = &mut self.recommendations;
+        if state.initial_stale
+            && !self.library_browser.loading()
+            && self.library_browser.error.is_none()
+        {
+            state.initial = Some(self.library_browser.artists.clone());
+            state.initial_stale = false;
+        }
         if self.recommendations.initial.is_none() && !self.library_browser.loading() {
             if self.library_browser.error.is_some() {
                 self.recommendations.error = self.library_browser.error.clone();
@@ -310,7 +321,12 @@ impl MusicApp {
                             self.recommendations.results = results;
                             self.recommendations.searched = query;
                         }
-                        Err(error) => self.recommendations.error = Some(error),
+                        // Asked for again only with another query.
+                        Err(error) => {
+                            self.recommendations.results.clear();
+                            self.recommendations.searched = query;
+                            self.recommendations.error = Some(error);
+                        }
                     }
                 }
                 Err(TryRecvError::Empty) => {}
@@ -321,7 +337,9 @@ impl MusicApp {
         if query.is_empty() {
             self.recommendations.search_due = None;
             self.recommendations.results.clear();
-            self.recommendations.searched.clear();
+            if !std::mem::take(&mut self.recommendations.searched).is_empty() {
+                self.recommendations.error = None;
+            }
         } else if query != self.recommendations.searched
             && self
                 .recommendations
@@ -335,6 +353,7 @@ impl MusicApp {
                 .get_or_insert_with(|| Instant::now() + SEARCH_DELAY);
             if Instant::now() >= due {
                 self.recommendations.search_due = None;
+                self.recommendations.error = None;
                 self.search_artist_picks(ctx, query);
             } else {
                 ctx.request_repaint_after(due - Instant::now());
@@ -353,6 +372,7 @@ impl MusicApp {
                     self.recommendations.save_request = None;
                     // Some changes may have gone through: start again from VK's list.
                     self.recommendations.error = Some(error);
+                    self.recommendations.initial_stale = true;
                     self.load_library_artists(ctx, true);
                 }
                 Err(TryRecvError::Empty) => {}
@@ -387,7 +407,11 @@ impl MusicApp {
             } else {
                 state.picks_request.is_some() || !state.started
             },
-            more: !searching && !state.exhausted && state.next_from.is_some(),
+            // The end of the list asks on every frame: not after an error.
+            more: !searching
+                && !state.exhausted
+                && state.next_from.is_some()
+                && state.error.is_none(),
             searching,
             saving: state.save_request.is_some(),
             changed: state.changed(),
@@ -454,5 +478,57 @@ mod tests {
         // Unknown ids are ignored.
         state.toggle("zzz");
         assert_eq!(state.picked.len(), 1);
+    }
+
+    /// Offline, the window must not ask VK again and again by itself.
+    #[test]
+    fn a_failed_search_waits_for_another_query() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = crate::app::tests::search_test_app(&ctx);
+        app.demo = false;
+        app.session.as_mut().unwrap().music = Some(crate::vk::api::ApiClient::synthetic());
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        sender
+            .send(Err(crate::vk::api::ApiError::Network))
+            .ok()
+            .unwrap();
+        app.recommendations.open = true;
+        app.recommendations.initial = Some(Vec::new());
+        app.recommendations.query = "query".into();
+        app.recommendations.search_request = Some(("query".into(), Default::default(), receiver));
+        app.poll_recommendation_settings(&ctx);
+        assert!(app.recommendations.error.is_some());
+        std::thread::sleep(super::SEARCH_DELAY + std::time::Duration::from_millis(50));
+        app.poll_recommendation_settings(&ctx);
+        app.poll_recommendation_settings(&ctx);
+        assert!(app.recommendations.search_request.is_none());
+    }
+
+    /// A was followed, B failed: what the picks are compared with is VK's
+    /// new list, or A could never be unfollowed here.
+    #[test]
+    fn a_partly_failed_save_compares_with_the_reloaded_list() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = crate::app::tests::search_test_app(&ctx);
+        app.demo = false;
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        sender
+            .send(Err(crate::vk::api::ApiError::Network))
+            .ok()
+            .unwrap();
+        app.recommendations.open = true;
+        app.recommendations.initial = Some(Vec::new());
+        app.recommendations.picked = vec![artist("b"), artist("a")];
+        app.recommendations.save_request = Some((Default::default(), receiver));
+        app.poll_recommendation_settings(&ctx);
+        app.library_browser.artists = vec![artist("a")];
+        app.poll_recommendation_settings(&ctx);
+        let state = &mut app.recommendations;
+        assert_eq!(state.initial.as_ref().unwrap()[0].artist.id, "a");
+        assert_eq!(state.picked.len(), 2, "the picks stay");
+        state.toggle("b");
+        assert!(!state.changed());
+        state.toggle("a");
+        assert!(state.changed(), "A can be unfollowed");
     }
 }

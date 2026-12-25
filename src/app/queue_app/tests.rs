@@ -1170,3 +1170,70 @@ fn kept_row_identities_equal_fresh_ones_after_every_change_of_the_queue() {
     let library: Vec<_> = app.library.tracks.iter().map(Track::key).collect();
     assert_eq!(library, source, "My music keeps its own order");
 }
+
+/// The list grows shorter under the pointer when the next track starts: a
+/// row let go past its new end was looked up there, and VK Fast closed.
+#[test]
+fn a_row_dropped_at_the_end_of_a_queue_that_got_shorter_stays_in_it() {
+    let ctx = egui::Context::default();
+    let mut app = prepared(&ctx);
+    app.page = MusicPage::Library;
+    app.library.tracks = page(6, &[1, 2, 3, 4, 5, 6]).items;
+    for track in &mut app.library.tracks {
+        track.title = format!("Source {}", track.id);
+    }
+    app.play_queue = Some(app.library.tracks.clone());
+    app.synchronize_order();
+    app.queue_ui.open = true;
+    let size = egui::vec2(1280.0, 800.0);
+    let mut frame = 0;
+    let mut output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    for _ in 0..4 {
+        output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    }
+    let title = app.library.tracks[3].title.clone();
+    let row = account_ui_shapes(&output)
+        .into_iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Text(text) if text.galley.text() == title => {
+                Some(text.visual_bounding_rect())
+            }
+            _ => None,
+        })
+        .find(|rect| rect.left() > size.x * 0.5)
+        .unwrap();
+    let pointer = |pos, pressed| {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+    let start = egui::pos2(row.right() + 30.0, row.center().y);
+    account_ui_frame(&ctx, &mut app, size, &mut frame, pointer(start, true));
+    let mut at = start;
+    for _ in 0..12 {
+        at.y += 20.0;
+        let moved = vec![egui::Event::PointerMoved(at)];
+        account_ui_frame(&ctx, &mut app, size, &mut frame, moved);
+    }
+    // The next track starts by itself, with the row still held.
+    let next = app.library.tracks[1].clone();
+    app.selected = Some(next.key());
+    app.play_order.record_played(next.key());
+    app.playing = Some(next);
+    account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    account_ui_frame(&ctx, &mut app, size, &mut frame, pointer(at, false));
+    let ids: Vec<_> = app
+        .play_queue
+        .as_ref()
+        .unwrap()
+        .iter()
+        .map(|track| track.id)
+        .collect();
+    assert_eq!(ids, [1, 2, 3, 5, 6, 4]);
+}

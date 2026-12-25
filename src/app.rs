@@ -1458,6 +1458,7 @@ pub struct MusicApp {
     detail_error: Option<ApiError>,
     metadata_request: Option<MetadataRequest>,
     metadata_attempted: HashSet<(i64, i64)>,
+    metadata_retry: album_titles::Retry,
     /// The playing track whose metadata fullscreen lyrics fetched afresh:
     /// its copy in the queue may lack the large album cover another copy got.
     fullscreen_metadata: Option<(i64, i64)>,
@@ -2150,6 +2151,7 @@ impl MusicApp {
             detail_error: None,
             metadata_request: None,
             metadata_attempted: HashSet::new(),
+            metadata_retry: Default::default(),
             fullscreen_metadata: None,
             like_request: None,
             dislike_request: None,
