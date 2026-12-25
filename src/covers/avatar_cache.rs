@@ -353,27 +353,17 @@ fn worker(
 }
 
 fn root_path() -> io::Result<PathBuf> {
-    #[cfg(windows)]
-    {
-        let root = crate::storage::app_paths::cache_dir()?;
-        fs::create_dir_all(&root)?;
-        Ok(root.join("avatars"))
+    let root = crate::storage::app_paths::cache_dir()?;
+    // Elsewhere `prepare` makes the app's own folder, a private one.
+    let made = if cfg!(windows) {
+        Some(root.as_path())
+    } else {
+        root.parent()
+    };
+    if let Some(folder) = made {
+        fs::create_dir_all(folder)?;
     }
-    #[cfg(not(windows))]
-    {
-        let base = std::env::var_os("XDG_CACHE_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .map(PathBuf::from)
-                    .filter(|path| path.is_absolute())
-                    .map(|path| path.join(".cache"))
-            })
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Avatar cache unavailable"))?;
-        fs::create_dir_all(&base)?;
-        Ok(base.join("vk-fast/avatars"))
-    }
+    Ok(root.join("avatars"))
 }
 
 fn invalid() -> io::Error {

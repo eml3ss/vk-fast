@@ -175,20 +175,7 @@ fn cache_base() -> Option<PathBuf> {
     if cfg!(test) {
         return Some(std::env::temp_dir().join("vk-fast-test-local-music"));
     }
-    #[cfg(windows)]
-    let base = crate::storage::app_paths::cache_dir().ok();
-    #[cfg(not(windows))]
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-                .map(|path| path.join(".cache"))
-        })
-        .map(|path| path.join("vk-fast"));
-    base
+    crate::storage::app_paths::cache_dir().ok()
 }
 
 /// Whether the cover cache may read `url`: a file among the kept covers.

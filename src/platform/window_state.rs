@@ -77,29 +77,7 @@ fn valid(window: SavedWindow) -> bool {
 
 #[cfg_attr(test, allow(dead_code))] // Unit tests use isolated paths, not the user's config.
 fn file_path() -> io::Result<PathBuf> {
-    #[cfg(windows)]
-    {
-        Ok(crate::storage::app_paths::config_dir()?.join("window.json"))
-    }
-    #[cfg(not(windows))]
-    {
-        let base = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .map(PathBuf::from)
-                    .filter(|path| path.is_absolute())
-                    .map(|path| path.join(".config"))
-            })
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "Configuration directory unavailable",
-                )
-            })?;
-        Ok(base.join("vk-fast/window.json"))
-    }
+    Ok(crate::storage::app_paths::config_dir()?.join("window.json"))
 }
 
 fn checked_parent(path: &Path, create: bool) -> io::Result<&Path> {

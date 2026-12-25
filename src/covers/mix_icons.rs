@@ -752,22 +752,11 @@ fn prune_disk(root: &Path, incoming: &str) -> io::Result<()> {
 }
 
 fn root_path() -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        Some(
-            crate::storage::app_paths::cache_dir()
-                .ok()?
-                .join("mix-icons"),
-        )
-    }
-    #[cfg(not(windows))]
-    {
-        let base = std::env::var_os("XDG_CACHE_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))?;
-        Some(base.join("vk-fast").join("mix-icons"))
-    }
+    Some(
+        crate::storage::app_paths::cache_dir()
+            .ok()?
+            .join("mix-icons"),
+    )
 }
 
 fn private_dir(path: &Path) -> io::Result<()> {

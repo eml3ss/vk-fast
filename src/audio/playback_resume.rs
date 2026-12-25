@@ -88,36 +88,7 @@ fn invalid() -> io::Error {
 }
 
 fn state_path(account_id: i64) -> io::Result<PathBuf> {
-    #[cfg(windows)]
-    {
-        if account_id <= 0 {
-            return Err(invalid());
-        }
-        Ok(crate::storage::app_paths::state_dir()?
-            .join("resume")
-            .join(format!("{account_id}.json")))
-    }
-    #[cfg(not(windows))]
-    {
-        if account_id <= 0 {
-            return Err(invalid());
-        }
-        let base = std::env::var_os("XDG_STATE_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .map(PathBuf::from)
-                    .filter(|path| path.is_absolute())
-                    .map(|path| path.join(".local/state"))
-            })
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::NotFound, "User state directory unavailable")
-            })?;
-        Ok(base
-            .join("vk-fast/resume")
-            .join(format!("{account_id}.json")))
-    }
+    crate::storage::recent_cache::account_state_path("resume", account_id)
 }
 
 fn position_for(track: &Track, position: f64) -> io::Result<f64> {

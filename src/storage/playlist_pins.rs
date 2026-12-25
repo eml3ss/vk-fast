@@ -61,30 +61,7 @@ fn path_in(config: &Path, account: i64) -> io::Result<PathBuf> {
 }
 
 fn pins_path(account: i64) -> io::Result<PathBuf> {
-    valid_account(account)?;
-    #[cfg(windows)]
-    {
-        path_in(&crate::storage::app_paths::config_dir()?, account)
-    }
-    #[cfg(not(windows))]
-    {
-        let config = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .map(PathBuf::from)
-                    .filter(|path| path.is_absolute())
-                    .map(|home| home.join(".config"))
-            })
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "User config directory is unavailable",
-                )
-            })?;
-        path_in(&config.join("vk-fast"), account)
-    }
+    path_in(&crate::storage::app_paths::config_dir()?, account)
 }
 
 fn order_path_in(config: &Path, account: i64) -> io::Result<PathBuf> {

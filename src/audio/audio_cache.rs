@@ -291,30 +291,12 @@ fn validate_limit(limit: u64) -> io::Result<()> {
     }
 }
 pub(crate) fn root_path() -> io::Result<PathBuf> {
-    #[cfg(windows)]
-    {
-        let root = crate::storage::app_paths::cache_dir()?;
-        private_dir(&root, true)?;
-        Ok(root.join("audio"))
+    let root = crate::storage::app_paths::cache_dir()?;
+    if let Some(parent) = root.parent() {
+        fs::create_dir_all(parent)?;
     }
-    #[cfg(not(windows))]
-    {
-        let base = std::env::var_os("XDG_CACHE_HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .map(PathBuf::from)
-                    .filter(|p| p.is_absolute())
-                    .map(|p| p.join(".cache"))
-            })
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::NotFound, "User cache directory unavailable")
-            })?;
-        fs::create_dir_all(&base)?;
-        private_dir(&base.join("vk-fast"), true)?;
-        Ok(base.join("vk-fast/audio"))
-    }
+    private_dir(&root, true)?;
+    Ok(root.join("audio"))
 }
 fn private_dir(path: &Path, create: bool) -> io::Result<()> {
     if create {

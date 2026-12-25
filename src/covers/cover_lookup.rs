@@ -651,26 +651,9 @@ fn netease(client: &Client, query: &Query, turn: &Turn) -> Lane {
 }
 
 fn path() -> std::io::Result<PathBuf> {
-    #[cfg(windows)]
-    let base = crate::storage::app_paths::cache_dir()?;
-    #[cfg(not(windows))]
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-                .map(|path| path.join(".cache"))
-        })
-        .ok_or_else(|| {
-            std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                "User cache directory unavailable",
-            )
-        })?
-        .join("vk-fast");
-    Ok(base.join("cover-lookup").join("covers.json"))
+    Ok(crate::storage::app_paths::cache_dir()?
+        .join("cover-lookup")
+        .join("covers.json"))
 }
 
 fn load() -> Stored {

@@ -268,26 +268,9 @@ pub(super) fn valid_user_token(value: &str) -> bool {
 }
 
 fn path() -> Result<PathBuf, Error> {
-    #[cfg(windows)]
-    {
-        Ok(crate::storage::app_paths::config_dir()
-            .map_err(|_| Error::Storage)?
-            .join("musixmatch.json"))
-    }
-    #[cfg(not(windows))]
-    {
-        let base = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .map(PathBuf::from)
-                    .filter(|p| p.is_absolute())
-                    .map(|p| p.join(".config"))
-            })
-            .ok_or(Error::Storage)?;
-        Ok(base.join("vk-fast/musixmatch.json"))
-    }
+    Ok(crate::storage::app_paths::config_dir()
+        .map_err(|_| Error::Storage)?
+        .join("musixmatch.json"))
 }
 
 fn safe_file(path: &Path) -> Result<bool, Error> {

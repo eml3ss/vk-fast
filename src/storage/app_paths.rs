@@ -192,26 +192,40 @@ pub fn config_dir() -> io::Result<PathBuf> {
 
 #[cfg(not(windows))]
 pub fn config_dir() -> io::Result<PathBuf> {
-    xdg_config_dir(
-        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
+    user_dir("XDG_CONFIG_HOME", ".config")
+}
+
+/// What the user built up (sign-in, history, the place in a track).
+#[cfg(not(windows))]
+pub fn state_dir() -> io::Result<PathBuf> {
+    user_dir("XDG_STATE_HOME", ".local/state")
+}
+
+#[cfg(not(windows))]
+pub fn cache_dir() -> io::Result<PathBuf> {
+    user_dir("XDG_CACHE_HOME", ".cache")
+}
+
+#[cfg(not(windows))]
+fn user_dir(variable: &str, fallback: &str) -> io::Result<PathBuf> {
+    xdg_dir(
+        std::env::var_os(variable).map(PathBuf::from),
         std::env::var_os("HOME").map(PathBuf::from),
+        fallback,
     )
 }
 
+/// The app's folder in the user's one: `xdg`, or `fallback` in `home`. Only
+/// absolute paths count.
 #[cfg(any(not(windows), test))]
-fn xdg_config_dir(xdg: Option<PathBuf>, home: Option<PathBuf>) -> io::Result<PathBuf> {
+fn xdg_dir(xdg: Option<PathBuf>, home: Option<PathBuf>, fallback: &str) -> io::Result<PathBuf> {
     xdg.filter(|path| path.is_absolute())
         .or_else(|| {
             home.filter(|path| path.is_absolute())
-                .map(|path| path.join(".config"))
+                .map(|path| path.join(fallback))
         })
         .map(|path| path.join("vk-fast"))
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                "User config directory is unavailable",
-            )
-        })
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "User directory is unavailable"))
 }
 
 #[cfg(windows)]
@@ -245,14 +259,19 @@ mod tests {
         let xdg = root.join("Папка настроек");
         let home = root.join("home");
         assert_eq!(
-            xdg_config_dir(Some(xdg.clone()), Some(home.clone())).unwrap(),
+            xdg_dir(Some(xdg.clone()), Some(home.clone()), ".config").unwrap(),
             xdg.join("vk-fast")
         );
         assert_eq!(
-            xdg_config_dir(Some(PathBuf::from("relative")), Some(home.clone())).unwrap(),
+            xdg_dir(
+                Some(PathBuf::from("relative")),
+                Some(home.clone()),
+                ".config"
+            )
+            .unwrap(),
             home.join(".config/vk-fast")
         );
-        assert!(xdg_config_dir(None, Some(PathBuf::from("relative"))).is_err());
+        assert!(xdg_dir(None, Some(PathBuf::from("relative")), ".config").is_err());
     }
 
     #[test]

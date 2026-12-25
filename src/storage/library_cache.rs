@@ -206,36 +206,12 @@ fn valid_metadata(id: i64, owner_id: i64, artist: &str, title: &str, cover: Opti
 }
 
 pub(crate) fn cache_path(account_id: i64) -> io::Result<PathBuf> {
-    #[cfg(windows)]
-    {
-        if account_id <= 0 {
-            return Err(invalid());
-        }
-        Ok(crate::storage::app_paths::cache_dir()?
-            .join("library")
-            .join(format!("{account_id}.json")))
+    if account_id <= 0 {
+        return Err(invalid());
     }
-    #[cfg(not(windows))]
-    {
-        if account_id <= 0 {
-            return Err(invalid());
-        }
-        let base = std::env::var_os("XDG_CACHE_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .map(PathBuf::from)
-                    .filter(|path| path.is_absolute())
-                    .map(|path| path.join(".cache"))
-            })
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::NotFound, "User cache directory unavailable")
-            })?;
-        Ok(base
-            .join("vk-fast/library")
-            .join(format!("{account_id}.json")))
-    }
+    Ok(crate::storage::app_paths::cache_dir()?
+        .join("library")
+        .join(format!("{account_id}.json")))
 }
 
 fn private_dir(path: &Path, create: bool) -> io::Result<()> {

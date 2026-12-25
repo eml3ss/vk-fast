@@ -31,26 +31,7 @@ fn logger() -> &'static Logger {
 }
 
 pub fn file_path() -> io::Result<PathBuf> {
-    #[cfg(windows)]
-    let base = crate::storage::app_paths::config_dir()?;
-    #[cfg(not(windows))]
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-                .map(|path| path.join(".config"))
-        })
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                "Configuration directory unavailable",
-            )
-        })?
-        .join("vk-fast");
-    Ok(base.join("logs/vk-fast.log"))
+    Ok(crate::storage::app_paths::config_dir()?.join("logs/vk-fast.log"))
 }
 
 /// Install a payload-free panic diagnostic. Disabled logging creates no files.

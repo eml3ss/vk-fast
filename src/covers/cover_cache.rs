@@ -305,18 +305,7 @@ fn valid_name(name: &str) -> bool {
 }
 
 fn root_path() -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        Some(crate::storage::app_paths::cache_dir().ok()?.join("covers"))
-    }
-    #[cfg(not(windows))]
-    {
-        let base = std::env::var_os("XDG_CACHE_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))?;
-        Some(base.join("vk-fast").join("covers"))
-    }
+    Some(crate::storage::app_paths::cache_dir().ok()?.join("covers"))
 }
 
 fn private_dir(path: &Path) -> io::Result<()> {

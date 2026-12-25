@@ -562,29 +562,7 @@ fn preferences_path() -> io::Result<PathBuf> {
 }
 
 fn legacy_preferences_path() -> io::Result<PathBuf> {
-    #[cfg(windows)]
-    {
-        preferences_path()
-    }
-    #[cfg(not(windows))]
-    {
-        let state = std::env::var_os("XDG_STATE_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .map(PathBuf::from)
-                    .filter(|path| path.is_absolute())
-                    .map(|home| home.join(".local/state"))
-            })
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "User state directory is unavailable",
-                )
-            })?;
-        Ok(state.join("vk-fast/preferences.json"))
-    }
+    Ok(crate::storage::app_paths::state_dir()?.join("preferences.json"))
 }
 
 fn checked_parent(path: &Path, create: bool) -> io::Result<&Path> {
