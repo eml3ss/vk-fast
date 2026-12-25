@@ -188,7 +188,7 @@ impl MusicApp {
                     }
                 }
             }
-            _ if self.demo || self.session.is_none() => return,
+            _ if !self.playback_ready() => return,
             Command::Play => {
                 if !matches!(
                     self.playback_snapshot().state,
@@ -257,6 +257,11 @@ impl MusicApp {
     }
 
     fn system_media_pause(&mut self) {
+        if let Some(position) = self.playback_retry.give_up() {
+            self.cancel_delayed_advance();
+            self.resume_position = Some(position);
+            return;
+        }
         let snapshot = self.playback_snapshot();
         if !matches!(
             snapshot.state,
@@ -281,6 +286,7 @@ impl MusicApp {
     }
 
     fn system_media_stop(&mut self) {
+        self.playback_retry.give_up();
         self.cancel_delayed_advance();
         if let Some(cancel) = self.playback_cancel.take() {
             cancel.store(true, Ordering::Release);

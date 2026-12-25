@@ -10,6 +10,8 @@ mod tests;
 
 /// How long after a failure the track is tried again.
 pub(super) const RETRY_DELAY: Duration = Duration::from_millis(1500);
+/// Seconds a track plays past the place it broke off to count as fine.
+const PLAYED_ON: f64 = 10.0;
 /// Failing tracks an automatic advance skips in a row before it stops.
 pub(super) const MAX_SKIPS: u8 = 3;
 
@@ -28,6 +30,8 @@ pub(super) struct State {
     settled: bool,
     /// When to try again: the track and where to resume it.
     due: Option<((i64, i64), f64, Instant)>,
+    /// Where the track broke off last.
+    broke_at: f64,
     /// Failing tracks skipped in a row; a track that plays resets it.
     skipped: u8,
 }
@@ -47,6 +51,11 @@ impl State {
     /// A try again is waiting for its time.
     pub(super) fn retry_due(&self) -> bool {
         self.due.is_some()
+    }
+    /// Paused or stopped while a try again waits: it is given up, and this is
+    /// where the track broke off.
+    pub(super) fn give_up(&mut self) -> Option<f64> {
+        self.due.take().map(|(_, position, _)| position)
     }
     /// The queue moves on by itself: the track it starts is automatic.
     pub(super) fn advancing(&mut self, automatic: bool) {
@@ -71,6 +80,13 @@ impl MusicApp {
         let snapshot = self.player.snapshot();
         if snapshot.state == PlaybackState::Playing {
             self.playback_retry.skipped = 0;
+            // The try helped: the track gets another one if it breaks again.
+            if self.playback_retry.retried
+                && snapshot.position > self.playback_retry.broke_at + PLAYED_ON
+            {
+                self.playback_retry.retried = false;
+                self.playback_retry.settled = false;
+            }
         }
         if let Some((key, position, at)) = self.playback_retry.due {
             let now = Instant::now();
@@ -99,6 +115,7 @@ impl MusicApp {
             _ => return,
         };
         self.playback_retry.settled = true;
+        self.playback_retry.broke_at = position.max(0.0);
         if !self.playback_retry.retried {
             self.playback_retry.due = Some((key, position.max(0.0), Instant::now() + RETRY_DELAY));
             ctx.request_repaint_after(RETRY_DELAY);

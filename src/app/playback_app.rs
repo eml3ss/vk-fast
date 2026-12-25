@@ -611,6 +611,19 @@ impl MusicApp {
         self.advance_on_load = false;
     }
 
+    /// There is something to control: VK's music, or local files, which play
+    /// without an account.
+    pub(super) fn playback_ready(&self) -> bool {
+        !self.demo
+            && (self.session.is_some()
+                || self.play_order.has_added()
+                || self
+                    .playing
+                    .as_ref()
+                    .or_else(|| self.view_tracks().first())
+                    .is_some_and(crate::audio::local_music::is_local))
+    }
+
     pub(super) fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         if self.qr_open
             || self.password_login.open
@@ -629,15 +642,11 @@ impl MusicApp {
             match command {
                 keybinds::Command::Volume(delta) => self.nudge_volume(delta),
                 keybinds::Command::Seek(seconds) => self.seek_by(seconds),
-                keybinds::Command::TogglePause if !self.demo && self.session.is_some() => {
+                keybinds::Command::TogglePause if self.playback_ready() => {
                     self.toggle_playback(ctx)
                 }
-                keybinds::Command::Previous if !self.demo && self.session.is_some() => {
-                    self.previous_track(ctx)
-                }
-                keybinds::Command::Next if !self.demo && self.session.is_some() => {
-                    self.next_track(ctx)
-                }
+                keybinds::Command::Previous if self.playback_ready() => self.previous_track(ctx),
+                keybinds::Command::Next if self.playback_ready() => self.next_track(ctx),
                 keybinds::Command::Reload if !self.demo && self.session.is_some() => {
                     self.reload_page(ctx)
                 }
@@ -852,8 +861,17 @@ impl MusicApp {
         self.mix_advance = false;
         self.home_autoplay = None;
         self.advance_on_load = false;
+        if let Some(position) = self.playback_retry.give_up() {
+            self.resume_position = Some(position);
+            return;
+        }
         if self.playback_pending.is_some() {
             self.pause_after_resolve = !self.pause_after_resolve;
+            if self.pause_after_resolve && self.crossfading() {
+                // The ending track is still heard.
+                self.crossfade_until = None;
+                self.player.stop();
+            }
             return;
         }
         if self.playing.is_none() && self.play_order.has_added() {
@@ -883,7 +901,12 @@ impl MusicApp {
         match self.player.snapshot().state {
             PlaybackState::Playing | PlaybackState::Loading => self.player.pause(),
             PlaybackState::Paused => self.player.resume(),
-            _ => {
+            state => {
+                // A track that broke off goes on from that place.
+                let from = match state {
+                    PlaybackState::Failed(_) => self.player.snapshot().position.max(0.0),
+                    _ => 0.0,
+                };
                 if self.playing.is_none() && self.play_order.shuffle() {
                     self.prepare_view_queue();
                     if let Some(key) = self.first_playback_key() {
@@ -901,7 +924,7 @@ impl MusicApp {
                     if self.playing.is_none() {
                         self.play_from_view(ctx, key);
                     } else {
-                        self.play_track(ctx, key);
+                        self.play_track_at(ctx, key, from);
                     }
                 }
             }

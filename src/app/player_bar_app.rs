@@ -9,8 +9,7 @@ impl MusicApp {
         let snapshot = self.playback_snapshot();
         let resolving = self.playback_pending.is_some();
         let active = self.shows_pause();
-        let ready = !self.demo
-            && self.session.is_some()
+        let ready = self.playback_ready()
             && (self.playing.is_some()
                 || !self.view_tracks().is_empty()
                 || self.play_order.has_added());

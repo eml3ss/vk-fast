@@ -203,3 +203,15 @@ fn a_seek_drops_the_preloaded_next_track() {
     assert!(app.crossfade_preload.is_none());
     finish_resolvers(&mut app);
 }
+
+#[test]
+fn a_pause_while_the_next_track_loads_silences_the_ending_one() {
+    let ctx = egui::Context::default();
+    let mut app = playing_at(&ctx, 195.0);
+    app.poll_playback(&ctx);
+    assert!(app.crossfading() && app.playback_pending.is_some());
+    app.toggle_playback(&ctx);
+    assert_ne!(app.player.snapshot().state, PlaybackState::Playing);
+    assert!(!app.crossfading() && !app.shows_pause());
+    finish_resolvers(&mut app);
+}

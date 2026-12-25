@@ -405,6 +405,10 @@ impl MusicApp {
         seed: Option<MixSeed>,
         error: ApiError,
     ) {
+        if !start {
+            // Next waited for these tracks.
+            self.mix_advance = false;
+        }
         if matches!(seed, Some(MixSeed::Playlist(_))) {
             self.playlist_mix_unavailable(ctx);
             if !start {

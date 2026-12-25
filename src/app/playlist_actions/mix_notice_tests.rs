@@ -305,3 +305,18 @@ fn next_on_the_last_queued_track_starts_the_mix_when_the_setting_is_on() {
     );
     assert!(app.workers.is_empty());
 }
+
+/// The mix ran out and VK did not give more: nothing is on its way any more,
+/// so the player must not go on showing Pause.
+#[test]
+fn a_mix_that_cannot_go_on_stops_showing_pause() {
+    let ctx = egui::Context::default();
+    let mut app = search_test_app(&ctx);
+    app.mix_active = true;
+    app.mix_has_more = true;
+    app.mix_advance = true;
+    app.mix_request = Some(reply(42, false, None, Err(ApiError::Network)));
+    app.poll_mix(&ctx);
+    assert!(app.mix_error.is_some());
+    assert!(!app.mix_advance && !app.shows_pause());
+}

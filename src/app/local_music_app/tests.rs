@@ -105,6 +105,10 @@ fn the_local_files_page_is_a_playlist_whose_tracks_play_without_vk() {
     assert_eq!(app.queue_origin.as_deref(), Some("local"));
     assert_eq!(app.playing.as_ref().map(Track::key), Some(key));
     assert!(app.playback_pending.is_some(), "The file was not asked for");
+    // The media keys and the tray control it without VK, too.
+    app.handle_system_media_command(&ctx, crate::platform::system_media::Command::Pause);
+    assert!(app.playback_pending.is_none());
+    assert!(app.playback_ready(), "the player's buttons are off");
 }
 
 #[test]

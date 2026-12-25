@@ -109,3 +109,59 @@ fn an_automatic_advance_moves_on_past_a_track_that_fails_twice_but_not_forever()
     app.poll_playback(&ctx);
     assert_eq!(app.playback_retry.skipped, 0);
 }
+
+/// The signs show Pause while the retry waits: pressing it, in the window or
+/// on the keyboard, stops there and the next Play goes on from that place.
+#[test]
+fn pause_and_stop_hold_while_a_retry_waits() {
+    use crate::platform::system_media::Command;
+    for command in [None, Some(Command::Pause), Some(Command::Stop)] {
+        let ctx = egui::Context::default();
+        let (mut app, keys) = queued(&ctx, false);
+        fail(&mut app);
+        app.playback_pending = None;
+        app.resume_position = None;
+        app.player = Player::test_failed(200, 95.0).0;
+        app.playback_error = None;
+        app.poll_playback(&ctx);
+        assert!(app.playback_retry.retry_due());
+        match command.clone() {
+            Some(command) => app.handle_system_media_command(&ctx, command),
+            None => app.toggle_playback(&ctx),
+        }
+        assert!(!app.playback_retry.retry_due(), "{command:?}");
+        assert!(app.playback_pending.is_none(), "{command:?}");
+        assert!(!app.shows_pause(), "{command:?}");
+        app.poll_playback(&ctx);
+        assert!(!app.playback_retry.retry_due(), "{command:?}");
+        if command != Some(Command::Stop) {
+            assert_eq!(app.resume_position, Some(95.0), "{command:?}");
+        }
+        assert_eq!(playing(&app), Some(keys[0]));
+    }
+}
+
+/// A long track may break off more than once: each time it gets its try.
+#[test]
+fn a_retry_that_played_on_allows_another_one() {
+    let ctx = egui::Context::default();
+    let (mut app, _) = queued(&ctx, false);
+    fail(&mut app);
+    app.playback_pending = None;
+    app.resume_position = None;
+    app.playback_error = None;
+    app.player = Player::test_failed(200, 95.0).0;
+    app.poll_playback(&ctx);
+    retry_now(&mut app);
+    app.poll_playback(&ctx);
+    assert!(app.playback_retry.retried);
+    app.playback_pending = None;
+    app.resume_position = None;
+    let (player, commands) = Player::test_playing(200, 150.0);
+    std::mem::forget(commands);
+    app.player = player;
+    app.poll_playback(&ctx);
+    app.player = Player::test_failed(200, 160.0).0;
+    app.poll_playback(&ctx);
+    assert!(app.playback_retry.retry_due());
+}
