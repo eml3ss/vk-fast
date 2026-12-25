@@ -69,6 +69,43 @@ pub fn run_helper(stage: &Path) -> Result<(), Error> {
     return run_helper_with(stage, super::macos::restart_and_confirm);
 }
 
+/// Runs `update` while no other update may change the same program; `None`
+/// when another one is at it, which starts the program itself.
+#[cfg(any(windows, target_os = "macos", test))]
+fn locked(job: &Job, update: impl FnOnce() -> Result<(), Error>) -> Option<Result<(), Error>> {
+    let (lock, path) = match program_lock(job) {
+        Ok(lock) => lock,
+        Err(error) => return Some(Err(error)),
+    };
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => return None,
+        Err(fs::TryLockError::Error(_)) => return Some(Err(Error::Disk)),
+    }
+    let result = update();
+    drop(lock);
+    let _ = fs::remove_file(path);
+    Some(result)
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
+fn program_lock(job: &Job) -> Result<(fs::File, PathBuf), Error> {
+    #[cfg(not(target_os = "macos"))]
+    let path = job.install_dir.join(".vk-fast-update.lock");
+    #[cfg(target_os = "macos")]
+    let path = super::macos::program_lock(job)?;
+    if path.exists() {
+        plain(&path, false)?;
+    }
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)?;
+    Ok((lock, path))
+}
+
 #[cfg(any(windows, target_os = "macos"))]
 fn run_helper_with(
     stage: &Path,
@@ -91,30 +128,19 @@ fn run_helper_with(
         .open(stage.join("parent.lock"))?;
     write_marker(&stage.join("ready"), &job.nonce)?;
     wait_for_parent(&parent, Duration::from_secs(60))?;
-    #[cfg(windows)]
-    let program_lock_path = job.install_dir.join(".vk-fast-update.lock");
-    #[cfg(target_os = "macos")]
-    let program_lock_path = super::macos::program_lock(&job)?;
-    if program_lock_path.exists() {
-        plain(&program_lock_path, false)?;
-    }
-    let program_lock = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&program_lock_path)?;
-    program_lock.try_lock().map_err(|_| Error::Busy)?;
-    #[cfg(windows)]
-    let result = apply(&stage, &job, |job| restart(&stage, job));
-    #[cfg(target_os = "macos")]
-    let result = super::macos::apply(&stage, &job, |job| restart(&stage, job));
-    #[cfg(windows)]
-    if result.is_ok() {
-        update_installer_version(&job);
-    }
-    drop(program_lock);
-    let _ = fs::remove_file(program_lock_path);
+    // The application is closed by now: whatever fails, it is started again.
+    let result = locked(&job, || {
+        #[cfg(windows)]
+        let result = apply(&stage, &job, |job| restart(&stage, job));
+        #[cfg(target_os = "macos")]
+        let result = super::macos::apply(&stage, &job, |job| restart(&stage, job));
+        #[cfg(windows)]
+        if result.is_ok() {
+            update_installer_version(&job);
+        }
+        result
+    })
+    .ok_or(Error::Busy)?;
     if result.is_err() && result != Err(Error::Rollback) {
         // This is our own previous executable, never an arbitrary command or
         // one taken from release notes. User data and storage selection remain.
@@ -374,28 +400,26 @@ impl Drop for Replacement {
     }
 }
 
+/// Another program (an antivirus) holds the file for a moment. Windows says so
+/// with a sharing (32) or lock (33) violation, which std gives no kind.
+#[cfg(any(windows, test))]
+fn busy(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::PermissionDenied | io::ErrorKind::WouldBlock
+    ) || cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33))
+}
+
 #[cfg(any(windows, test))]
 fn retry_rename(source: &Path, target: &Path) -> Result<(), Error> {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         match fs::rename(source, target) {
             Ok(()) => return Ok(()),
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::PermissionDenied | io::ErrorKind::WouldBlock
-                ) && Instant::now() < deadline =>
-            {
+            Err(error) if busy(&error) && Instant::now() < deadline => {
                 thread::sleep(Duration::from_millis(100))
             }
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::PermissionDenied | io::ErrorKind::WouldBlock
-                ) =>
-            {
-                return Err(Error::Busy);
-            }
+            Err(error) if busy(&error) => return Err(Error::Busy),
             Err(_) => return Err(Error::Disk),
         }
     }

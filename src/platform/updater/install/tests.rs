@@ -336,3 +336,21 @@ fn native_restart_child() {
     // Keep the Windows image alive until its parent has observed the ACK.
     thread::sleep(Duration::from_millis(200));
 }
+
+/// The application is closed while the helper works: a folder it cannot write
+/// to is a failed update, after which the old version starts again.
+#[test]
+fn a_folder_that_cannot_be_locked_fails_the_update_and_a_second_update_waits_for_none() {
+    let fixture = Fixture::new();
+    assert_eq!(locked(&fixture.job, || Ok(())), Some(Ok(())));
+    assert_eq!(
+        locked(&fixture.job, || {
+            assert_eq!(locked(&fixture.job, || panic!("two at once")), None);
+            Err(Error::Disk)
+        }),
+        Some(Err(Error::Disk))
+    );
+    let mut job = read_job(&fixture.stage.path).unwrap();
+    job.install_dir = fixture.install_root.join("gone");
+    assert_eq!(locked(&job, || Ok(())), Some(Err(Error::Disk)));
+}
