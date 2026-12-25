@@ -471,12 +471,18 @@ impl CoverCache {
             .entries
             .iter()
             .filter(|(key, entry)| {
-                (!high_resolution_only || high_resolution(key))
-                    && match entry.state {
-                        State::Pending => false,
-                        State::Ready(..) => true,
-                        State::Failed(_) => !textures_only,
-                    }
+                // Drawn in this frame or the last one, it would load again at
+                // once.
+                let shown = self.frame.saturating_sub(entry.asked.rank() >> 1) <= 1;
+                (if high_resolution_only {
+                    high_resolution(key)
+                } else {
+                    !shown
+                }) && match entry.state {
+                    State::Pending => false,
+                    State::Ready(..) => true,
+                    State::Failed(_) => !textures_only,
+                }
             })
             .min_by_key(|(_, entry)| entry.touched)
             .map(|(key, _)| key.clone());
@@ -3167,5 +3173,49 @@ mod tests {
         let tall = fill_uv(egui::vec2(792.0, 960.0), card, 0.34);
         assert_eq!(tall.min.y, 0.0);
         assert_eq!(tall.max.y, 1.0);
+    }
+
+    /// A large screen shows more covers than are kept: one drawn now never
+    /// gives way to another, or both would load again on every frame.
+    #[test]
+    fn a_cover_on_screen_never_gives_way_to_another() {
+        let ctx = egui::Context::default();
+        let mut cache = CoverCache::new();
+        let (sender, replies) = mpsc::sync_channel(MAX_TEXTURES + 10);
+        cache.replies = replies;
+        cache.frame = 50;
+        for index in 0..MAX_TEXTURES + 10 {
+            let key = Key {
+                url: format!("https://images.example.test/shown-{index}.jpg"),
+                edge: 96,
+            };
+            // The first ones were scrolled away long ago.
+            let frame = if index < 4 { 1 } else { 50 };
+            cache.entries.insert(
+                key.clone(),
+                Entry {
+                    state: State::Pending,
+                    touched: index as u64,
+                    asked: Asked::new(frame, true),
+                },
+            );
+            sender
+                .send(Reply {
+                    key,
+                    image: Some(ColorImage::filled([2, 2], Color32::RED)),
+                    color: None,
+                    stand_in: false,
+                    vk_stand_in: false,
+                })
+                .unwrap();
+        }
+        cache.receive(&ctx);
+        for index in 0..MAX_TEXTURES + 10 {
+            let kept = cache.entries.contains_key(&Key {
+                url: format!("https://images.example.test/shown-{index}.jpg"),
+                edge: 96,
+            });
+            assert_eq!(kept, index >= 4, "cover {index}");
+        }
     }
 }

@@ -852,6 +852,21 @@ impl Shared {
     }
 }
 
+impl Shared {
+    /// iTunes does not answer for now: what waits for it goes on without it
+    /// and is asked about again later, once drawn.
+    fn itunes_refused(&self, key: (i64, i64)) {
+        let waiting = self
+            .queue
+            .lock()
+            .map(|mut queue| std::mem::take(&mut queue.itunes))
+            .unwrap_or_default();
+        for key in std::iter::once(key).chain(waiting.iter().map(|query| query.key)) {
+            self.settle(key, ITUNES_RANK, Lane::Failed);
+        }
+    }
+}
+
 fn deezer_worker(shared: Arc<Shared>) {
     // Drawn rows first, then tracks Deezer lacked, then the list ahead.
     while let Some((query, niche)) = shared.next(|queue| {
@@ -906,10 +921,7 @@ fn itunes_worker(shared: Arc<Shared>) {
                 thread::sleep(ITUNES_GAP);
             }
             Err(wait) => {
-                // Asked again after a pause; the other lanes go on.
-                if let Ok(mut queue) = shared.queue.lock() {
-                    queue.itunes.push_front(query);
-                }
+                shared.itunes_refused(query.key);
                 thread::sleep(wait);
             }
         }
@@ -1577,6 +1589,24 @@ mod tests {
         shared.settle(key, ITUNES_RANK, Lane::Missing);
         shared.settle(key, NETEASE_RANK, Lane::Missing);
         assert_eq!(replies(&receiver), ["done Missing"]);
+    }
+
+    #[test]
+    fn a_source_that_refuses_holds_no_track_back() {
+        let (shared, receiver) = shared();
+        shared.after_deezer(query());
+        let mut other = query();
+        other.key = (other.key.0, other.key.1 + 1);
+        shared.after_deezer(other.clone());
+        let first = shared.queue.lock().unwrap().itunes.pop_front().unwrap();
+        shared.itunes_refused(first.key);
+        assert!(shared.queue.lock().unwrap().itunes.is_empty());
+        shared.settle(query().key, SOUNDCLOUD_RANK, Lane::Missing);
+        shared.settle(other.key, SOUNDCLOUD_RANK, Lane::Found("sc".into()));
+        assert_eq!(
+            replies(&receiver),
+            ["done MissingForNow", "better sc", "done Found(\"sc\")"]
+        );
     }
 
     #[test]

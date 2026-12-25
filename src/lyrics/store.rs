@@ -108,19 +108,30 @@ impl Config {
     /// Musixmatch token — and keeps the choices made here (source,
     /// fallbacks), which may have changed while it ran.
     pub(super) fn adopt_service_state(&mut self, learned: &Config) {
-        self.genius_retry_after = learned.genius_retry_after;
-        self.lrclib_retry_after = learned.lrclib_retry_after;
-        self.netease_retry_after = learned.netease_retry_after;
-        self.vk_retry_after = learned.vk_retry_after;
-        self.anonymous_retry_after = learned.anonymous_retry_after;
-        self.token_retry_after = learned.token_retry_after;
+        // Several searches may run: each knows only the pauses it began with
+        // or started itself.
+        let later = |kept: &mut u64, learned: u64| *kept = (*kept).max(learned);
+        later(&mut self.genius_retry_after, learned.genius_retry_after);
+        later(&mut self.lrclib_retry_after, learned.lrclib_retry_after);
+        later(&mut self.netease_retry_after, learned.netease_retry_after);
+        later(&mut self.vk_retry_after, learned.vk_retry_after);
+        if learned.token_created < self.token_created {
+            // Begun before the token there is now.
+            return;
+        }
+        later(
+            &mut self.anonymous_retry_after,
+            learned.anonymous_retry_after,
+        );
+        later(&mut self.token_retry_after, learned.token_retry_after);
+        let rejected = self.token_rejected && self.user_token == learned.user_token;
         if self.user_token != learned.user_token {
             self.user_token.zeroize();
             self.user_token = learned.user_token.clone();
         }
         self.token_app_id = learned.token_app_id.clone();
         self.token_created = learned.token_created;
-        self.token_rejected = learned.token_rejected;
+        self.token_rejected = learned.token_rejected || rejected;
     }
 }
 
@@ -482,5 +493,23 @@ mod tests {
         assert!(load_at(&path).is_err());
         assert_eq!(fs::read(&path).unwrap(), b"invalid synthetic record");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A search that a skipped track left behind ends after a newer one got
+    /// the token: it must not take the token away, or start a pause.
+    #[test]
+    fn an_older_search_does_not_take_a_newer_token_away() {
+        let mut now = Config::default();
+        now.user_token = "synthetic-new-token".into();
+        now.token_created = 2000;
+        now.genius_retry_after = 5000;
+        let mut learned = Config::default();
+        learned.token_retry_after = 2300;
+        learned.lrclib_retry_after = 6000;
+        now.adopt_service_state(&learned);
+        assert_eq!(now.user_token, "synthetic-new-token");
+        assert_eq!((now.token_created, now.token_retry_after), (2000, 0));
+        assert_eq!(now.genius_retry_after, 5000);
+        assert_eq!(now.lrclib_retry_after, 6000);
     }
 }

@@ -62,7 +62,7 @@ struct Fetch {
 }
 #[derive(Default)]
 struct Jobs {
-    config: Option<ConfigAction>,
+    config: VecDeque<ConfigAction>,
     fetch: Option<Fetch>,
     cancel: Option<Arc<AtomicBool>>,
     /// The settings are read: fetches may start.
@@ -173,7 +173,7 @@ impl Service {
             if let Some(cancel) = jobs.cancel.take() {
                 cancel.store(true, Ordering::Release);
             }
-            jobs.config = Some(action);
+            jobs.config.push_back(action);
             jobs.fetch = None;
         }
         let _ = self.wake.try_send(());
@@ -257,15 +257,18 @@ fn settings_thread(shared: &Shared, wakes: &Receiver<()>) {
         completed: false,
     });
     let shutdown = || shared.canceled.load(Ordering::Acquire);
-    while wakes.recv().is_ok() && !shutdown() {
-        let Some(action) = shared
-            .jobs
-            .lock()
-            .ok()
-            .and_then(|mut jobs| jobs.config.take())
-        else {
+    let next = || shared.jobs.lock().ok()?.config.pop_front();
+    loop {
+        // One wake may stand for several changes.
+        let Some(action) = next() else {
+            if wakes.recv().is_err() || shutdown() {
+                return;
+            }
             continue;
         };
+        if shutdown() {
+            return;
+        }
         let Ok(mut guard) = shared.config.lock() else {
             continue;
         };
@@ -1176,7 +1179,7 @@ mod tests {
         service.configure(ConfigAction::Source(Source::Genius));
         assert!(jobs.lock().unwrap().fetch.is_none());
         assert!(matches!(
-            jobs.lock().unwrap().config,
+            jobs.lock().unwrap().config.back(),
             Some(ConfigAction::Source(Source::Genius))
         ));
     }
@@ -1252,5 +1255,30 @@ mod tests {
         let public = format!("{:?}", config.status());
         assert!(!public.contains("synthetic"));
         assert_eq!(config.user_token, "synthetic-current-token");
+    }
+
+    /// Two switches changed while the settings thread is busy: both count.
+    #[test]
+    fn settings_changed_one_right_after_another_all_apply() {
+        let service = Service::new(&eframe::egui::Context::default()).unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        while service.shared.config.lock().unwrap().is_none() && Instant::now() < until {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let busy = service.shared.config.lock().unwrap();
+        service.configure(ConfigAction::Reload);
+        thread::sleep(Duration::from_millis(50));
+        service.configure(ConfigAction::Fallback(Source::Lrclib, false));
+        service.configure(ConfigAction::Fallback(Source::NetEase, false));
+        drop(busy);
+        let off = || {
+            let config = service.shared.config.lock().unwrap();
+            let config = config.as_ref().unwrap().as_ref().unwrap();
+            !config.fallback_to_lrclib && !config.fallback_to_netease
+        };
+        while !off() && Instant::now() < until {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(off());
     }
 }
