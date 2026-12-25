@@ -2474,6 +2474,7 @@ impl MusicApp {
         self.last_history_frame = None;
         self.search.swipe.clear();
         self.scrolling.stop();
+        self.autoscroll = Default::default();
         self.seek_position = None;
         self.time_slots = None;
         ctx.request_repaint();

@@ -328,7 +328,9 @@ pub fn drag_region(ui: &egui::Ui, rect: Rect, id: Id) -> Response {
         let last_key = id.with("last-press");
         let last: Option<(f64, egui::Pos2)> = ui.ctx().data(|data| data.get_temp(last_key));
         let double = last.zip(pointer).is_some_and(|((at, from), point)| {
-            now - at <= DOUBLE_PRESS_SECONDS && from.distance(point) <= DOUBLE_PRESS_DISTANCE
+            // Never with a press in a window closed since: its clock was ahead.
+            (0.0..=DOUBLE_PRESS_SECONDS).contains(&(now - at))
+                && from.distance(point) <= DOUBLE_PRESS_DISTANCE
         });
         if double {
             ui.ctx()

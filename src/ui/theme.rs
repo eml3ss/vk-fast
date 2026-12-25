@@ -850,7 +850,13 @@ fn scrollbar_scope<R>(
         visuals.widgets.active.bg_fill = toward_text(0.6);
         let key = ui.id().with("fading-scroll-bar");
         let now = ui.input(|input| input.time);
-        let seen = ui.ctx().data(|data| data.get_temp::<FadingBar>(key));
+        let mut seen = ui.ctx().data(|data| data.get_temp::<FadingBar>(key));
+        if let Some(bar) = &mut seen
+            && bar.moved_at > now
+        {
+            // Moved in a window closed since, whose clock was ahead.
+            bar.moved_at = f64::NEG_INFINITY;
+        }
         let opacity = seen.map_or(0.0, |bar| bar_opacity(now - bar.moved_at));
         let solid = ui.spacing().scroll;
         ui.spacing_mut().scroll = egui::style::ScrollStyle {
