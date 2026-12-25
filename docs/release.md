@@ -17,6 +17,7 @@
    - на Ubuntu 24.04 — Flatpak-пакет `VK-Fast-X.Y.Z-linux-x86_64.flatpak` из `flatpak/` ([flatpak.md](flatpak.md)), затем ставит его и проверяет запуск (`--help`, `--check-tls`) в песочнице;
    - на Windows Server 2022 нативным MSVC — `scripts/build-windows.sh --installer`: portable ZIP (только `vk-fast.exe` в корне, это проверяется) и установщик NSIS, затем проверяет запуск `vk-fast.exe --print-data-paths`.
    - на `macos-latest` — `VK-Fast-X.Y.Z-macos-universal.dmg`: обе архитектуры, `lipo`, бандл с помощником ссылок, ad-hoc подпись, окно установщика dmgbuild ([macos.md](macos.md)), затем проверяет запуск (`--help`, `--check-tls`).
+   Все пакеты собираются с `lto = "thin"` и `codegen-units = 1`: файл меньше и быстрее, но сборка дольше. Это задано только переменными `CARGO_PROFILE_RELEASE_*` в workflow и манифесте Flatpak; в `Cargo.toml` их не переносите, чтобы локальная release-сборка оставалась быстрой.
 4. Когда все сборки прошли, workflow сверяет тег с версией `Cargo.toml`, проверяет, что файлов ровно шесть с ожидаемыми именами, и создаёт **черновик** релиза `VK Fast X.Y.Z` с описанием из раздела `CHANGELOG.md`. Черновик не виден OTA и пользователям.
 5. Опубликуйте черновик:
 
