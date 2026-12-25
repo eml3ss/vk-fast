@@ -2111,7 +2111,13 @@ impl MusicApp {
 
     #[cfg(test)]
     pub fn new(ctx: &egui::Context, demo: bool, language: Language) -> Self {
-        Self::new_with_preferences(ctx, demo, language, &preferences::load_snapshot())
+        Self::new_with_preferences(
+            ctx,
+            demo,
+            language,
+            &preferences::load_snapshot(),
+            &RepaintTarget::default(),
+        )
     }
 
     pub fn new_with_preferences(
@@ -2119,6 +2125,7 @@ impl MusicApp {
         demo: bool,
         language: Language,
         prefs: &preferences::Snapshot,
+        repaint_target: &RepaintTarget,
     ) -> Self {
         // Before the first frame, so the window never shows another theme.
         // Tests keep the default theme: it is one global for all of them.
@@ -2488,7 +2495,7 @@ impl MusicApp {
             left_sidebar_collapsed: false,
             left_sidebar_drag: None,
             ui_context: ctx.clone(),
-            repaint_target: RepaintTarget::new(ctx),
+            repaint_target: repaint_target.with_context(ctx),
             instance_activation: None,
             audio_cache,
             cache_limit_mb,

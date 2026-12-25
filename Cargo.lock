@@ -1229,6 +1229,7 @@ dependencies = [
  "glutin-winit",
  "image",
  "js-sys",
+ "libc",
  "log",
  "memmap2",
  "objc2 0.6.5",

@@ -18,6 +18,8 @@ mod vk;
 use eframe::egui;
 
 fn main() -> eframe::Result {
+    // Before any other thread exists.
+    eframe::return_freed_memory();
     let args: Vec<String> = std::env::args().skip(1).collect();
     #[cfg(any(windows, target_os = "macos"))]
     if args.first().is_some_and(|arg| arg == "--apply-update") {
@@ -260,12 +262,20 @@ fn main() -> eframe::Result {
     if diagnostics::init(prefs.logging_enabled()).is_err() {
         eprintln!("Could not enable VK Fast diagnostic logging.");
     }
-    ui::themes::initialize();
-    let language = language_override.unwrap_or_else(|| prefs.language());
     let demo = args.iter().any(|arg| arg == "--demo");
     let qr_sign_in = args
         .iter()
         .any(|arg| arg == "--login" || arg == "--qr-login");
+    // The keyring, the saved sign-in and the library take their time and need
+    // no window: they are read while it opens.
+    let repaint = ui::repaint_target::RepaintTarget::default();
+    let restore = if demo || qr_sign_in {
+        None
+    } else {
+        app::MusicApp::restore_ahead(&repaint)
+    };
+    ui::themes::initialize();
+    let language = language_override.unwrap_or_else(|| prefs.language());
     let system_titlebar = prefs.system_titlebar();
     ui::ui_fonts::preload();
     #[cfg(windows)]
@@ -287,10 +297,13 @@ fn main() -> eframe::Result {
         "vk-fast",
         options,
         Box::new(move |cc: &eframe::CreationContext<'_>| {
-            let mut app = app::MusicApp::new_with_preferences(&cc.egui_ctx, demo, language, &prefs);
+            let mut app =
+                app::MusicApp::new_with_preferences(&cc.egui_ctx, demo, language, &prefs, &repaint);
             app.attach_instance(activation);
             if qr_sign_in {
                 app.connect_qr(&cc.egui_ctx);
+            } else if let Some(restore) = restore {
+                app.follow_restore(restore);
             } else if !demo {
                 app.restore_session(&cc.egui_ctx);
             }

@@ -104,16 +104,19 @@ impl MediaControls {
         let (event_channel, rx) = mpsc::channel();
 
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
-        let thread = thread::spawn(move || {
-            // Surface initialization failures without a detached panic.
-            let _ = pollster::block_on(run_service(
-                dbus_name,
-                friendly_name,
-                event_handler,
-                rx,
-                ready_tx,
-            ));
-        });
+        let thread = thread::Builder::new()
+            .name("vk-mpris".into())
+            .spawn(move || {
+                // Surface initialization failures without a detached panic.
+                let _ = pollster::block_on(run_service(
+                    dbus_name,
+                    friendly_name,
+                    event_handler,
+                    rx,
+                    ready_tx,
+                ));
+            })
+            .map_err(|error| Error::Startup(error.to_string()))?;
         match ready_rx.recv_timeout(Duration::from_secs(2)) {
             Ok(Ok(())) => {
                 self.thread = Some(ServiceThreadHandle {
@@ -553,64 +556,65 @@ async fn run_service(
         }
     };
 
-    loop {
-        if let Ok(event) = event_channel.recv_timeout(Duration::from_millis(10)) {
-            if event == InternalEvent::Kill {
-                break;
-            }
+    // zbus answers D-Bus calls on its own executor thread, so this one only
+    // publishes the player's state and sleeps until there is some. A dropped
+    // sender ends it like `Kill`.
+    while let Ok(event) = event_channel.recv() {
+        if event == InternalEvent::Kill {
+            break;
+        }
 
-            let interface_ref = connection
-                .object_server()
-                .interface::<_, PlayerInterface>(&path)
-                .await?;
-            let mut interface = interface_ref.get_mut().await;
-            let ctxt = SignalEmitter::new(&connection, &path)?;
+        let interface_ref = connection
+            .object_server()
+            .interface::<_, PlayerInterface>(&path)
+            .await?;
+        let mut interface = interface_ref.get_mut().await;
+        let ctxt = SignalEmitter::new(&connection, &path)?;
 
-            let explicit_seek = matches!(&event, InternalEvent::SeekPlayback(_));
-            match event {
-                InternalEvent::ChangeMetadata(metadata) => {
-                    interface.state.track_changed =
-                        interface.state.metadata.track_id != metadata.track_id;
-                    interface.state.metadata = metadata;
-                    interface.metadata_changed(&ctxt).await?;
-                }
-                InternalEvent::ChangePlayback(playback) | InternalEvent::SeekPlayback(playback) => {
-                    let old_status = interface.playback_status();
-                    let old_position = interface.position();
-                    interface.state.playback_status = playback;
-                    interface.state.playback_updated_at = Instant::now();
-                    let new_status = interface.playback_status();
-                    let new_position = interface.position();
-                    if old_status != new_status {
-                        interface.playback_status_changed(&ctxt).await?;
-                    }
-                    if explicit_seek
-                        || (old_status == new_status
-                            && !interface.state.track_changed
-                            && old_position.abs_diff(new_position) > 750_000)
-                    {
-                        PlayerInterface::seeked(&ctxt, new_position).await?;
-                    }
-                    interface.state.track_changed = false;
-                }
-                InternalEvent::ChangeVolume(volume) => {
-                    interface.state.volume = volume;
-                    interface.volume_changed(&ctxt).await?;
-                }
-                InternalEvent::ChangeShuffle(shuffle) => {
-                    if interface.state.shuffle != shuffle {
-                        interface.state.shuffle = shuffle;
-                        interface.shuffle_changed(&ctxt).await?;
-                    }
-                }
-                InternalEvent::ChangeRepeat(repeat) => {
-                    if interface.state.repeat != repeat {
-                        interface.state.repeat = repeat;
-                        interface.loop_status_changed(&ctxt).await?;
-                    }
-                }
-                InternalEvent::Kill => (),
+        let explicit_seek = matches!(&event, InternalEvent::SeekPlayback(_));
+        match event {
+            InternalEvent::ChangeMetadata(metadata) => {
+                interface.state.track_changed =
+                    interface.state.metadata.track_id != metadata.track_id;
+                interface.state.metadata = metadata;
+                interface.metadata_changed(&ctxt).await?;
             }
+            InternalEvent::ChangePlayback(playback) | InternalEvent::SeekPlayback(playback) => {
+                let old_status = interface.playback_status();
+                let old_position = interface.position();
+                interface.state.playback_status = playback;
+                interface.state.playback_updated_at = Instant::now();
+                let new_status = interface.playback_status();
+                let new_position = interface.position();
+                if old_status != new_status {
+                    interface.playback_status_changed(&ctxt).await?;
+                }
+                if explicit_seek
+                    || (old_status == new_status
+                        && !interface.state.track_changed
+                        && old_position.abs_diff(new_position) > 750_000)
+                {
+                    PlayerInterface::seeked(&ctxt, new_position).await?;
+                }
+                interface.state.track_changed = false;
+            }
+            InternalEvent::ChangeVolume(volume) => {
+                interface.state.volume = volume;
+                interface.volume_changed(&ctxt).await?;
+            }
+            InternalEvent::ChangeShuffle(shuffle) => {
+                if interface.state.shuffle != shuffle {
+                    interface.state.shuffle = shuffle;
+                    interface.shuffle_changed(&ctxt).await?;
+                }
+            }
+            InternalEvent::ChangeRepeat(repeat) => {
+                if interface.state.repeat != repeat {
+                    interface.state.repeat = repeat;
+                    interface.loop_status_changed(&ctxt).await?;
+                }
+            }
+            InternalEvent::Kill => (),
         }
     }
 

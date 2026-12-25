@@ -267,6 +267,7 @@ mod platform {
     use super::*;
     use std::{
         fs::{self, File, OpenOptions, TryLockError},
+        net::Shutdown,
         os::unix::{
             fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
             net::UnixDatagram,
@@ -284,10 +285,24 @@ mod platform {
     }
 
     impl Control {
+        /// Ends the worker's `recv`. A datagram gets there only through the
+        /// socket file, which may be deleted or replaced by now; on Linux
+        /// shutting the socket down wakes its reader without the file.
         pub fn wake(&self) {
+            if cfg!(target_os = "linux") && self.socket.shutdown(Shutdown::Both).is_ok() {
+                return;
+            }
             let _ = self.socket.send_to(b"STOP", &self.path);
         }
     }
+
+    /// How long the worker sleeps before it checks the stop flag itself: only
+    /// where nothing but the datagram above can wake it.
+    const STOP_CHECK: Option<Duration> = if cfg!(target_os = "linux") {
+        None
+    } else {
+        Some(Duration::from_secs(1))
+    };
 
     impl Drop for Control {
         fn drop(&mut self) {
@@ -381,7 +396,7 @@ mod platform {
                     }
                     let socket = Arc::new(UnixDatagram::bind(&path)?);
                     fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-                    socket.set_read_timeout(Some(Duration::from_millis(100)))?;
+                    socket.set_read_timeout(STOP_CHECK)?;
                     let metadata = fs::symlink_metadata(&path)?;
                     let receive = socket.clone();
                     return primary(
@@ -431,6 +446,8 @@ mod platform {
                                 io::ErrorKind::NotFound
                                     | io::ErrorKind::ConnectionRefused
                                     | io::ErrorKind::WouldBlock
+                                    // Its owner is closing: take its place.
+                                    | io::ErrorKind::BrokenPipe
                             ) => {}
                         Err(error) => return Err(error),
                     }
@@ -932,6 +949,74 @@ mod tests {
         assert!(calls.load(Ordering::Relaxed) > 0);
         assert!(activation.take_pending());
         assert!(!activation.take_pending());
+    }
+
+    /// The worker has no other way to notice the exit on Linux: it waits for
+    /// a message without a timeout, and the stop message needs the file.
+    #[cfg(unix)]
+    #[test]
+    fn exit_does_not_hang_when_the_socket_file_is_deleted_or_replaced() {
+        use std::{os::unix::net::UnixDatagram, sync::mpsc};
+        for round in 0..20 {
+            let namespace = Namespace::new();
+            let path = namespace.0.join("instance.sock");
+            let primary = primary_at(&namespace);
+            // Its worker is past its first message, mostly waiting again.
+            UnixDatagram::unbound()
+                .unwrap()
+                .send_to(ACTIVATE, &path)
+                .unwrap();
+            let activation = primary.activations();
+            wait(|| activation.take_pending());
+            fs::remove_file(&path).unwrap();
+            let replacement = (round % 2 == 1).then(|| UnixDatagram::bind(&path).unwrap());
+            let (sender, closed) = mpsc::channel();
+            thread::spawn(move || {
+                drop(primary);
+                let _ = sender.send(());
+            });
+            closed
+                .recv_timeout(Duration::from_secs(20))
+                .expect("exit hangs");
+            // Someone else's file is not this instance's to delete.
+            assert_eq!(path.exists(), replacement.is_some());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_launch_during_the_exit_of_the_first_takes_its_place() {
+        use std::{
+            fs::OpenOptions,
+            net::Shutdown,
+            os::unix::{fs::OpenOptionsExt, net::UnixDatagram},
+        };
+        let namespace = Namespace::new();
+        let lock = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(namespace.0.join("instance.lock"))
+            .unwrap();
+        lock.try_lock().unwrap();
+        let path = namespace.0.join("instance.sock");
+        let closing = UnixDatagram::bind(&path).unwrap();
+        closing.shutdown(Shutdown::Both).unwrap();
+        // What the new launch meets until the first one lets go of the lock.
+        let refused = UnixDatagram::unbound()
+            .unwrap()
+            .send_to(ACTIVATE, &path)
+            .unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::BrokenPipe);
+        let address = namespace.address();
+        let launch = thread::spawn(move || platform::acquire(&address, &|_| {}, ACTIVATE));
+        thread::sleep(Duration::from_millis(60));
+        assert!(!launch.is_finished());
+        drop(lock);
+        assert!(matches!(
+            launch.join().unwrap().unwrap(),
+            Acquisition::Primary(_)
+        ));
     }
 
     #[cfg(unix)]

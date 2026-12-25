@@ -1,5 +1,60 @@
 use super::*;
 
+/// A worker of the `pending` request and the channel its answer comes through.
+pub struct RunningJob {
+    reply: Receiver<Result<Reply, UiError>>,
+    worker: thread::JoinHandle<()>,
+}
+
+fn spawn_job(
+    repaint: RepaintTarget,
+    job: impl FnOnce() -> Result<Reply, UiError> + Send + 'static,
+) -> std::io::Result<RunningJob> {
+    let (sender, reply) = mpsc::sync_channel(1);
+    let worker = thread::Builder::new()
+        .name("vk-api".into())
+        .spawn(move || {
+            let _ = sender.send(job());
+            repaint.request_repaint();
+        })?;
+    Ok(RunningJob { reply, worker })
+}
+
+/// The saved sign-in with this account's saved library, history and playback
+/// position. Never on the UI thread: the keyring may ask to be unlocked.
+fn saved_sign_in() -> Result<Reply, UiError> {
+    music_session_store::remove_retired_logins();
+    let saved = music_session_store::restore_session().map_err(|error| {
+        if music_session_store::is_key_unavailable(&error) {
+            UiError::SessionLocked
+        } else {
+            UiError::MusicStorage
+        }
+    })?;
+    let Some((profile, tokens)) = saved else {
+        return Ok(Reply::NoSavedSession);
+    };
+    let music = ApiClient::new_token(tokens).map_err(UiError::Music)?;
+    let cached = library_cache::load(profile.id)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let recent = read_recent_snapshot(profile.id);
+    let resume = read_playback_resume(profile.id);
+    Ok(Reply::Connected(
+        Box::new(Session {
+            profile,
+            cache_warning: false,
+            music: Some(music),
+        }),
+        None,
+        false,
+        cached,
+        recent,
+        resume.map(Box::new),
+    ))
+}
+
 impl MusicApp {
     pub(super) fn reset(&mut self) {
         if let Some(request) = self.link_track.take() {
@@ -348,16 +403,8 @@ impl MusicApp {
         job: impl FnOnce() -> Result<Reply, UiError> + Send + 'static,
     ) {
         self.workers.retain(|worker| !worker.is_finished());
-        let (sender, receiver) = mpsc::sync_channel(1);
-        let ctx = self.repaint_target.with_context(ctx);
-        match thread::Builder::new().name("vk-api".into()).spawn(move || {
-            let _ = sender.send(job());
-            ctx.request_repaint();
-        }) {
-            Ok(worker) => {
-                self.workers.push(worker);
-                self.pending = Some(receiver);
-            }
+        match spawn_job(self.repaint_target.with_context(ctx), job) {
+            Ok(job) => self.follow_job(job),
             Err(_) => {
                 let message = UiError::WorkerStart;
                 if self.session.is_some() {
@@ -369,41 +416,27 @@ impl MusicApp {
         }
     }
 
+    fn follow_job(&mut self, job: RunningJob) {
+        self.workers.push(job.worker);
+        self.pending = Some(job.reply);
+    }
+
     pub fn restore_session(&mut self, ctx: &egui::Context) {
         self.restoring = true;
-        self.start_job(ctx, move || {
-            music_session_store::remove_retired_logins();
-            match music_session_store::restore_session().map_err(|error| {
-                if music_session_store::is_key_unavailable(&error) {
-                    UiError::SessionLocked
-                } else {
-                    UiError::MusicStorage
-                }
-            })? {
-                Some((profile, tokens)) => {
-                    let music = ApiClient::new_token(tokens).map_err(UiError::Music)?;
-                    let cached = library_cache::load(profile.id)
-                        .ok()
-                        .flatten()
-                        .unwrap_or_default();
-                    let recent = read_recent_snapshot(profile.id);
-                    let resume = read_playback_resume(profile.id);
-                    Ok(Reply::Connected(
-                        Box::new(Session {
-                            profile,
-                            cache_warning: false,
-                            music: Some(music),
-                        }),
-                        None,
-                        false,
-                        cached,
-                        recent,
-                        resume.map(Box::new),
-                    ))
-                }
-                None => Ok(Reply::NoSavedSession),
-            }
-        });
+        self.start_job(ctx, saved_sign_in);
+    }
+
+    /// Starts restoring the saved sign-in while there is no window yet: none
+    /// of it needs one. `None` if the thread did not start. `repaint` is the
+    /// one the application is then created with.
+    pub fn restore_ahead(repaint: &RepaintTarget) -> Option<RunningJob> {
+        spawn_job(repaint.clone(), saved_sign_in).ok()
+    }
+
+    /// Goes on with [`Self::restore_ahead`] as if it had started here.
+    pub fn follow_restore(&mut self, job: RunningJob) {
+        self.restoring = true;
+        self.follow_job(job);
     }
 
     /// Persists renewed OAuth tokens off the UI thread.
@@ -1026,5 +1059,81 @@ impl MusicApp {
             }
             None => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::Language;
+    use std::sync::atomic::AtomicUsize;
+
+    /// An application created with `repaint` that goes on with `job`.
+    fn app_after(ctx: &egui::Context, repaint: &RepaintTarget, job: RunningJob) -> MusicApp {
+        let prefs = preferences::Snapshot::default();
+        let mut app =
+            MusicApp::new_with_preferences(ctx, false, Language::Russian, &prefs, repaint);
+        app.follow_restore(job);
+        app
+    }
+
+    #[test]
+    fn a_restore_that_ended_before_the_window_shows_on_the_first_poll() {
+        let repaint = RepaintTarget::default();
+        let job = spawn_job(repaint.clone(), || Err(UiError::SessionLocked)).unwrap();
+        while !job.worker.is_finished() {
+            thread::sleep(Duration::from_millis(1));
+        }
+        let ctx = egui::Context::default();
+        let mut app = app_after(&ctx, &repaint, job);
+        assert!(app.restoring && app.pending.is_some());
+        app.poll(&ctx);
+        assert!(!app.restoring && app.pending.is_none());
+        assert!(matches!(app.auth_error, Some(UiError::SessionLocked)));
+    }
+
+    #[test]
+    fn a_restore_that_ends_later_wakes_the_window_the_app_has_by_then() {
+        let repaint = RepaintTarget::default();
+        let (release, held) = mpsc::channel::<()>();
+        let job = spawn_job(repaint.clone(), move || {
+            let _ = held.recv();
+            Ok(Reply::NoSavedSession)
+        })
+        .unwrap();
+        let ctx = egui::Context::default();
+        let mut app = app_after(&ctx, &repaint, job);
+        app.poll(&ctx);
+        assert!(app.restoring && app.pending.is_some());
+        // The window was recreated meanwhile.
+        let next = egui::Context::default();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let observed = wakes.clone();
+        next.set_request_repaint_callback(move |_| {
+            observed.fetch_add(1, Ordering::Relaxed);
+        });
+        app.repaint_target.set_context(&next);
+        release.send(()).unwrap();
+        app.workers.pop().unwrap().join().unwrap();
+        assert_eq!(wakes.load(Ordering::Relaxed), 1);
+        app.poll(&next);
+        assert!(!app.restoring && app.pending.is_none() && app.auth_error.is_none());
+    }
+
+    /// The keyring may be asking for its password all this time.
+    #[test]
+    fn the_application_exits_without_waiting_for_a_restore() {
+        let repaint = RepaintTarget::default();
+        let (release, held) = mpsc::channel::<()>();
+        let (ended, end) = mpsc::channel();
+        let job = spawn_job(repaint.clone(), move || {
+            let released = held.recv_timeout(Duration::from_secs(20)).is_ok();
+            let _ = ended.send(released);
+            Ok(Reply::NoSavedSession)
+        })
+        .unwrap();
+        drop(app_after(&egui::Context::default(), &repaint, job));
+        release.send(()).unwrap();
+        assert!(end.recv().unwrap(), "exit waited for the restore");
     }
 }

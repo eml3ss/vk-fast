@@ -50,6 +50,21 @@ fn received(media: &mut SystemMedia) -> Vec<Command> {
     commands
 }
 
+/// How often the MPRIS thread went to sleep, and so woke, until now.
+fn service_sleeps() -> u64 {
+    std::fs::read_dir("/proc/self/task")
+        .unwrap()
+        .filter_map(|task| std::fs::read_to_string(task.unwrap().path().join("status")).ok())
+        .find(|status| status.lines().next() == Some("Name:\tvk-mpris"))
+        .expect("the MPRIS thread")
+        .lines()
+        .find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}
+
 #[test]
 #[ignore = "run explicitly with dbus-run-session; registers a test-only media player"]
 fn isolated_mpris_roundtrip_metadata_commands_stale_seeks_and_cleanup() {
@@ -149,6 +164,11 @@ fn isolated_mpris_roundtrip_metadata_commands_stale_seeks_and_cleanup() {
     wait(|| property("PlaybackStatus").contains("Paused"));
     assert_eq!(property("Position").trim(), "x 13000000");
 
+    // Nothing to publish: the service sleeps (it used to wake 100 times a
+    // second) and still passes a media key on.
+    let sleeps = service_sleeps();
+    thread::sleep(Duration::from_millis(500));
+    assert!(service_sleeps() - sleeps < 10);
     call("PlayPause", &[]);
     assert_eq!(received(&mut media), [Command::Toggle]);
     call("Next", &[]);
