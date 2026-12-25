@@ -22,6 +22,7 @@ impl ApiClient {
             state: Arc::new(Mutex::new(State::default())),
             mix_gate: Arc::new(Mutex::new(())),
             key_gate: Arc::new(Mutex::new(())),
+            renew_gate: Arc::new(Mutex::new(())),
         })
     }
 
@@ -32,6 +33,14 @@ impl ApiClient {
             exchange_token: None,
         })
         .expect("synthetic token client")
+    }
+
+    /// Verified for `account`: requests for any other one fail unsent.
+    #[cfg(test)]
+    pub(crate) fn synthetic_for(account: i64) -> Self {
+        let client = Self::synthetic();
+        client.accept_profile(account).expect("synthetic account");
+        client
     }
 
     #[cfg(test)]
@@ -75,31 +84,53 @@ impl ApiClient {
             state.token_needs_refresh = false;
         }
         crate::diagnostics::event("session", "token_renewed");
-        Ok(MixSession {
-            token,
-            expires: now() + 3600,
-            api_host: tokens::API_HOST,
-            previous_batch: Vec::new(),
-            previous_source: MixSource::Personal,
-        })
+        Ok(MixSession::with_token(token))
     }
 
     pub(super) fn refresh_token_session(&self, owner: i64) -> Result<MixSession, ApiError> {
+        let rejected = self.current_token_session()?.access_token;
+        // Workers that find the token expired at once renew it once.
+        let _renewing = self.renew_gate.lock().map_err(|_| ApiError::Unverified)?;
         let current = self.current_token_session()?;
+        if current.access_token != rejected {
+            return Ok(MixSession::with_token(current.access_token));
+        }
         let Some(exchange) = current.exchange_token.as_deref() else {
             return Err(ApiError::Expired);
         };
-        let renewed = tokens::refresh_access_token(exchange, owner).map_err(|error| {
-            let mapped = token_error_to_web(error);
-            if mapped == ApiError::Expired
-                && let Ok(mut guard) = self.token_session.write()
-            {
-                // Revoked/invalid exchange token cannot succeed on a recheck.
-                guard.exchange_token = None;
+        match tokens::refresh_access_token(exchange, owner) {
+            Ok(renewed) => self.apply_renewed_tokens(renewed),
+            Err(error) => {
+                let mapped = token_error_to_web(error);
+                if mapped == ApiError::Expired
+                    && let Ok(mut guard) = self.token_session.write()
+                {
+                    if guard.access_token != current.access_token {
+                        return Ok(MixSession::with_token(guard.access_token.clone()));
+                    }
+                    // Revoked/invalid exchange token cannot succeed on a recheck.
+                    guard.exchange_token = None;
+                }
+                Err(mapped)
             }
-            mapped
-        })?;
-        self.apply_renewed_tokens(renewed)
+        }
+    }
+
+    /// The session for the next request once one was turned down as expired:
+    /// a renewed token, or the same one when it cannot be renewed and VK
+    /// still knows the account by it. Only then is the sign-in over.
+    pub(super) fn renew_or_confirm(&self, owner: i64) -> Result<MixSession, ApiError> {
+        match self.refresh_token_session(owner) {
+            Err(ApiError::Expired) => {}
+            other => return other,
+        }
+        let token = self.current_token_session()?.access_token;
+        tokens::fetch_profile(&token, owner).map_err(token_error_to_web)?;
+        if let Ok(mut state) = self.state.lock() {
+            state.token_needs_refresh = false;
+        }
+        crate::diagnostics::event("session", "token_not_renewed; still works");
+        Ok(MixSession::with_token(token))
     }
 
     pub(super) fn fetch_token_profile(&self, expected_id: i64) -> Result<Profile, ApiError> {
@@ -109,11 +140,13 @@ impl ApiClient {
         let current = self.current_token_session()?;
         match tokens::fetch_profile(&current.access_token, expected_id) {
             Ok(profile) => Ok(profile),
-            Err(crate::vk::qr_auth::Error::Api(5)) if current.exchange_token.is_some() => {
-                let renewed = self.refresh_token_session(expected_id)?;
-                tokens::fetch_profile(&renewed.token, expected_id).map_err(token_error_to_web)
-            }
-            Err(error) => Err(token_error_to_web(error)),
+            Err(error) => match token_error_to_web(error) {
+                ApiError::Expired if current.exchange_token.is_some() => {
+                    let renewed = self.refresh_token_session(expected_id)?;
+                    tokens::fetch_profile(&renewed.token, expected_id).map_err(token_error_to_web)
+                }
+                other => Err(other),
+            },
         }
     }
 
@@ -132,13 +165,7 @@ impl ApiClient {
         if let Ok(mut state) = self.state.lock()
             && state.verified_owner == Some(profile.id)
         {
-            state.mix = Some(MixSession {
-                token: tokens.access_token,
-                expires: now() + 3600,
-                api_host: tokens::API_HOST,
-                previous_batch: Vec::new(),
-                previous_source: MixSource::Personal,
-            });
+            state.mix = Some(MixSession::with_token(tokens.access_token));
         }
         Ok(())
     }

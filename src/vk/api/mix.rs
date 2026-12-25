@@ -52,14 +52,23 @@ pub(super) struct MixSession {
     pub(super) previous_source: MixSource,
 }
 
+impl MixSession {
+    /// A session that starts its mixes anew.
+    pub(super) fn with_token(token: Zeroizing<String>) -> Self {
+        Self {
+            token,
+            expires: now() + 3600,
+            api_host: tokens::API_HOST,
+            previous_batch: Vec::new(),
+            previous_source: MixSource::Personal,
+        }
+    }
+}
+
 pub(super) fn parse_mix_settings(text: &str) -> Result<MixSettings, ApiError> {
     let value: Value = serde_json::from_str(text).map_err(|_| ApiError::Format)?;
     if let Some(error) = value.get("error") {
-        log_api_error(error);
-        return Err(match error.get("error_code").and_then(number) {
-            Some(5 | 27 | 28 | 1114 | 1116 | 1117 | 3610) => ApiError::TokenExpired,
-            _ => ApiError::Rejected,
-        });
+        return Err(method_error(error));
     }
     let settings = value
         .get("response")
@@ -139,11 +148,7 @@ pub(super) fn parse_mix_settings(text: &str) -> Result<MixSettings, ApiError> {
 pub(super) fn parse_mix_page(text: &str) -> Result<HomeTracks, ApiError> {
     let value: Value = serde_json::from_str(text).map_err(|_| ApiError::Format)?;
     if let Some(error) = value.get("error") {
-        log_api_error(error);
-        return Err(match error.get("error_code").and_then(number) {
-            Some(5 | 27 | 28 | 1114 | 1116 | 1117 | 3610) => ApiError::TokenExpired,
-            _ => ApiError::Rejected,
-        });
+        return Err(method_error(error));
     }
     let audios = value
         .get("response")
@@ -386,21 +391,29 @@ impl ApiClient {
         // VK now and then answers a continuation with the batch it just sent;
         // its own player simply asks again, so one more request follows.
         let mut asked = 0;
+        let mut renewed = false;
         let (mut tracks, streams, keys) = loop {
             asked += 1;
-            let text = request(&session, source.params()).inspect_err(|error| {
-                if *error == ApiError::TokenExpired {
-                    self.forget_mix_session(expected_owner, generation, &session);
-                }
-            })?;
+            let answer = request(&session, source.params()).and_then(|text| parse_mix_page(&text));
             if canceled.load(Ordering::Acquire) {
                 return Err(ApiError::Canceled);
             }
-            let (tracks, streams) = parse_mix_page(&text).inspect_err(|error| {
-                if *error == ApiError::TokenExpired {
+            let (tracks, streams) = match answer {
+                Err(ApiError::TokenExpired) => {
                     self.forget_mix_session(expected_owner, generation, &session);
+                    if renewed {
+                        return Err(ApiError::TokenExpired);
+                    }
+                    // As other reads do: once more, with a renewed token.
+                    renewed = true;
+                    asked -= 1;
+                    let fresh = self.fetch_mix_session(expected_owner, canceled)?;
+                    session.token = fresh.token;
+                    session.expires = fresh.expires;
+                    continue;
                 }
-            })?;
+                other => other?,
+            };
             let keys: Vec<_> = tracks.iter().map(Track::key).collect();
             if keys.is_empty() || keys != session.previous_batch {
                 break (tracks, streams, keys);
@@ -463,16 +476,10 @@ impl ApiClient {
             .ok()
             .is_some_and(|state| state.token_needs_refresh);
         if needs_refresh {
-            return self.refresh_token_session(owner);
+            return self.renew_or_confirm(owner);
         }
-        let tokens = self.current_token_session()?;
-        Ok(MixSession {
-            token: tokens.access_token,
-            expires: now() + 3600,
-            api_host: tokens::API_HOST,
-            previous_batch: Vec::new(),
-            previous_source: MixSource::Personal,
-        })
+        self.current_token_session()
+            .map(|tokens| MixSession::with_token(tokens.access_token))
     }
 }
 

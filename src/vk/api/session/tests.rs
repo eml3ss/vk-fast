@@ -272,4 +272,97 @@ mod anti_bot_pause {
             assert!(client.take_token_update().is_none());
         }
     }
+
+    /// One rejected request is no proof of a sign-out, also for a session
+    /// that has nothing to renew its token with.
+    #[test]
+    fn a_rejected_token_that_still_works_never_signs_out() {
+        hold_vk_for(None);
+        for renewable in [false, true] {
+            let client = client();
+            if !renewable {
+                client.token_session.write().unwrap().exchange_token = None;
+            }
+            client.state.lock().unwrap().token_needs_refresh = true;
+            let sent = record(|method| match method {
+                "auth.refreshTokens" => Err(Error::Api(5)),
+                _ => Ok(json!([{"id": 42, "first_name": "Synthetic"}])),
+            });
+            let canceled = AtomicBool::new(false);
+            let session = client.fetch_mix_session(42, &canceled).ok().unwrap();
+            assert_eq!(session.token.as_str(), "vk1.a.old");
+            assert!(!client.state.lock().unwrap().token_needs_refresh);
+            assert_eq!(sent.borrow().last().unwrap(), "users.get");
+        }
+    }
+
+    /// Two workers renew at once: the one VK turns down must not throw away
+    /// what the other one just got.
+    #[test]
+    fn a_lost_race_to_renew_keeps_the_new_tokens() {
+        hold_vk_for(None);
+        let client = client();
+        let other = client.clone();
+        let _sent = record(move |_| {
+            other
+                .apply_renewed_tokens(TokenSession {
+                    access_token: Zeroizing::new("vk1.a.newer".into()),
+                    exchange_token: Some(Zeroizing::new("newer-exchange".into())),
+                })
+                .ok()
+                .unwrap();
+            Err(Error::Api(5))
+        });
+        let session = client.refresh_token_session(42).ok().unwrap();
+        assert_eq!(session.token.as_str(), "vk1.a.newer");
+        let kept = client.current_token_session().unwrap();
+        assert_eq!(
+            kept.exchange_token.as_deref().map(String::as_str),
+            Some("newer-exchange")
+        );
+    }
+
+    #[test]
+    fn every_code_of_an_expired_token_renews_it() {
+        for code in [5, 1114, 1116, 1117, 3610] {
+            hold_vk_for(None);
+            let client = client();
+            let mut asked = 0;
+            let _sent = record(move |method| {
+                if method == "auth.refreshTokens" {
+                    return Ok(renewal());
+                }
+                asked += 1;
+                if asked == 1 {
+                    Err(Error::Api(code))
+                } else {
+                    Ok(json!([{"id": 42, "first_name": "Synthetic"}]))
+                }
+            });
+            assert_eq!(client.refresh_profile(42).map(|profile| profile.id), Ok(42));
+        }
+    }
+
+    /// The connection drops for a moment right after the sign-in.
+    #[test]
+    fn the_exchange_token_is_asked_for_again_after_a_failure_that_may_pass() {
+        hold_vk_for(None);
+        let mut failures = vec![Error::Http(502), Error::Network];
+        let sent = record(move |_| match failures.pop() {
+            Some(error) => Err(error),
+            None => Ok(json!({"exchange_token": "synthetic-exchange"})),
+        });
+        let token = tokens::exchange_token_at_sign_in("vk1.a.new", 42);
+        assert_eq!(
+            token.as_deref().map(String::as_str),
+            Some("synthetic-exchange")
+        );
+        assert_eq!(sent.borrow().len(), 3);
+        // A refusal is an answer.
+        let sent = record(|_| Err(Error::Api(15)));
+        assert!(tokens::exchange_token_at_sign_in("vk1.a.new", 42).is_none());
+        assert_eq!(sent.borrow().len(), 1);
+        assert!(Error::Timeout.passing() && Error::Api(6).passing());
+        assert!(!Error::Held.passing() && !Error::Expired.passing());
+    }
 }

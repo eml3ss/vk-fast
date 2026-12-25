@@ -93,6 +93,15 @@ pub enum Error {
     IncorrectCode,
 }
 impl Error {
+    /// A failure the next request may not meet: a dropped connection, a
+    /// server error, "too many requests per second".
+    pub(crate) fn passing(&self) -> bool {
+        matches!(
+            self,
+            Self::Network | Self::Timeout | Self::Http(500..=599) | Self::Api(6)
+        )
+    }
+
     pub fn localized(&self, language: Language) -> String {
         let text = match self {
             Self::Canceled => language.text("Вход по QR отменён.", "QR sign-in canceled."),
@@ -257,6 +266,9 @@ pub(crate) fn network(error: crate::vk::http::Error) -> Error {
 }
 
 pub(crate) fn read(response: Response) -> Result<Zeroizing<String>, Error> {
+    if crate::vk::api::sent_to_check(&response) {
+        return Err(Error::Held);
+    }
     if !response.status().is_success() {
         return Err(Error::Http(response.status().as_u16()));
     }
@@ -440,7 +452,7 @@ pub fn start_token(control: Control, events: SyncSender<Event>) -> Result<Signed
             control.check()?;
             validation_feedback(&events, result)?;
         }
-        let response = api_call(
+        let response = match api_call(
             "auth.checkAuthCode",
             "5.126",
             &[
@@ -448,7 +460,15 @@ pub fn start_token(control: Control, events: SyncSender<Event>) -> Result<Signed
                 ("web_auth", "0"),
                 ("anonymous_token", &anonymous),
             ],
-        )?;
+        ) {
+            // The code is still good: asked again until it expires.
+            Err(error) if error.passing() => {
+                crate::diagnostics::event("qr", "check failed; asking again");
+                wait(&control, deadline)?;
+                continue;
+            }
+            other => other?,
+        };
         control.check()?;
         let stage = match response.get("status").and_then(Value::as_i64) {
             Some(0) => Stage::Waiting,
@@ -460,9 +480,7 @@ pub fn start_token(control: Control, events: SyncSender<Event>) -> Result<Signed
                 control.check()?;
                 let profile = tokens::fetch_profile(&access_token, user_id)?;
                 control.check()?;
-                let exchange_token = tokens::fetch_exchange_token(&access_token, user_id)
-                    .ok()
-                    .flatten();
+                let exchange_token = tokens::exchange_token_at_sign_in(&access_token, user_id);
                 crate::diagnostics::event(
                     "qr-tokens",
                     &format!("signed_in exchange={}", exchange_token.is_some()),

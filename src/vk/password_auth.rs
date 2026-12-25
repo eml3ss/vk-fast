@@ -598,9 +598,7 @@ pub fn start_token(
     control.check()?;
     emit(&events, &control, Event::Status(Stage::Finishing))?;
     let profile = tokens::fetch_profile(&access_token, user_id)?;
-    let exchange_token = tokens::fetch_exchange_token(&access_token, user_id)
-        .ok()
-        .flatten();
+    let exchange_token = tokens::exchange_token_at_sign_in(&access_token, user_id);
     log(&format!(
         "token session ready exchange={}",
         exchange_token.is_some()

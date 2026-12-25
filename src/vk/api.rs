@@ -81,6 +81,10 @@ impl SendVk for crate::vk::http::RequestBuilder {
             return Err(crate::vk::http::Error::held());
         }
         crate::vk::pace::wait();
+        // The pause may have begun while this request waited its turn.
+        if vk_hold_left().is_some() {
+            return Err(crate::vk::http::Error::held());
+        }
         self.send_logged("vk-http", what)
     }
 }
@@ -187,6 +191,8 @@ pub struct ApiClient {
     mix_gate: Arc<Mutex<()>>,
     /// Parallel requests refresh an expired music key once, not each.
     key_gate: Arc<Mutex<()>>,
+    /// One renewal of the token at a time.
+    renew_gate: Arc<Mutex<()>>,
 }
 
 #[derive(Default)]
@@ -310,6 +316,13 @@ impl ApiClient {
             .form(form)
             .send_vk(&format!("api {method}"))
             .map_err(network)
+            .and_then(|response| {
+                if sent_to_check(&response) {
+                    Err(ApiError::Temporary)
+                } else {
+                    Ok(response)
+                }
+            })
     }
 
     fn detail_request(
@@ -470,25 +483,30 @@ fn log_api_error(error: &Value) {
     crate::diagnostics::event("vk-http", &format!("api error code={code} ({meaning})"));
 }
 
+/// What the error in a method's answer means for the app.
+fn method_error(error: &Value) -> ApiError {
+    log_api_error(error);
+    match error.get("error_code").and_then(number) {
+        Some(5 | 27 | 28 | 1114 | 1116 | 1117 | 3610) => ApiError::TokenExpired,
+        // "Too many requests per second": slow down pacer and pause briefly.
+        Some(6) => {
+            crate::vk::pace::cool_down();
+            ApiError::Temporary
+        }
+        // Flood control (9), captcha (14), rate limit reached (29): pause
+        // VK traffic before background loops escalate it to `/challenge.html`.
+        Some(9 | 14 | 29) => {
+            note_challenge();
+            ApiError::Temporary
+        }
+        _ => ApiError::Rejected,
+    }
+}
+
 fn detail_response(text: &str) -> Result<Value, ApiError> {
     let mut value: Value = serde_json::from_str(text).map_err(|_| ApiError::Format)?;
     if let Some(error) = value.get("error") {
-        log_api_error(error);
-        return Err(match error.get("error_code").and_then(number) {
-            Some(5 | 27 | 28 | 1114 | 1116 | 1117 | 3610) => ApiError::TokenExpired,
-            // "Too many requests per second": slow down pacer and pause briefly.
-            Some(6) => {
-                crate::vk::pace::cool_down();
-                ApiError::Temporary
-            }
-            // Flood control (9), captcha (14), rate limit reached (29): pause
-            // VK traffic before background loops escalate it to `/challenge.html`.
-            Some(9 | 14 | 29) => {
-                note_challenge();
-                ApiError::Temporary
-            }
-            _ => ApiError::Rejected,
-        });
+        return Err(method_error(error));
     }
     value
         .get_mut("response")

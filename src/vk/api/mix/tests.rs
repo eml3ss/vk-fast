@@ -289,6 +289,58 @@ mod track {
         hold_vk_for(None);
     }
 
+    /// Two requests go out together: one is sent to the check, the other,
+    /// already on its way, is still answered.
+    #[test]
+    fn an_answer_to_an_earlier_request_does_not_end_the_pause() {
+        hold_vk_for(None);
+        note_challenge();
+        clear_challenge();
+        assert!(vk_hold_left().is_some());
+        // Over by itself, VK answers: the next check counts anew.
+        with_hold(|slot| {
+            *slot = Some(Hold {
+                until: Instant::now() - Duration::from_secs(1),
+                strikes: 2,
+            })
+        });
+        clear_challenge();
+        assert!(with_hold(|slot| *slot).flatten().is_none());
+    }
+
+    #[test]
+    fn a_redirect_to_the_check_and_too_many_requests_begin_the_pause() {
+        for (status, location, check) in [
+            (
+                302,
+                Some("https://vk.ru/challenge.html?hash=synthetic"),
+                true,
+            ),
+            (302, Some("/429.html"), true),
+            (429, None, true),
+            (302, Some("https://vk.ru/login"), false),
+            (302, None, false),
+            (200, Some("/challenge.html"), false),
+            (503, None, false),
+        ] {
+            assert_eq!(is_check(status, location), check, "{status} {location:?}");
+        }
+    }
+
+    #[test]
+    fn a_mix_asked_to_slow_down_starts_the_pause_like_other_requests() {
+        for code in [9, 14, 29] {
+            let text = format!(r#"{{"error":{{"error_code":{code}}}}}"#);
+            hold_vk_for(None);
+            assert_eq!(parse_mix_page(&text).err(), Some(ApiError::Temporary));
+            assert!(vk_hold_left().is_some());
+            hold_vk_for(None);
+            assert_eq!(parse_mix_settings(&text).err(), Some(ApiError::Temporary));
+            assert!(vk_hold_left().is_some());
+        }
+        hold_vk_for(None);
+    }
+
     #[test]
     fn requests_held_back_during_a_pause_report_a_temporary_failure() {
         assert_eq!(network(crate::vk::http::Error::held()), ApiError::Temporary);

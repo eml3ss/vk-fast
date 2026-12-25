@@ -78,8 +78,11 @@ pub(super) fn note_challenge() {
     }
 }
 
+/// VK answers again after a pause. An answer during one is to a request sent
+/// before it began, and ends nothing.
 pub(super) fn clear_challenge() {
-    if with_hold(|slot| slot.take().is_some()) == Some(true) {
+    let now = Instant::now();
+    if with_hold(|slot| slot.take_if(|hold| hold.until <= now).is_some()) == Some(true) {
         crate::diagnostics::event("session", "VK lets the app in again");
     }
 }
@@ -101,4 +104,26 @@ pub fn hold_vk_for(length: Option<Duration>) {
             strikes: 1,
         })
     });
+}
+
+/// VK answered with its anti-bot check, or with "too many requests", instead
+/// of what was asked: the pause begins.
+pub fn sent_to_check(response: &crate::vk::http::Response) -> bool {
+    let location = response
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|header| header.to_str().ok());
+    let check = is_check(response.status().as_u16(), location);
+    if check {
+        note_challenge();
+    }
+    check
+}
+
+pub(super) fn is_check(status: u16, location: Option<&str>) -> bool {
+    let page = |location: &str| {
+        let path = location.split(['?', '#']).next().unwrap_or_default();
+        path.ends_with("/challenge.html") || path.ends_with("/429.html")
+    };
+    status == 429 || (300..400).contains(&status) && location.is_some_and(page)
 }

@@ -228,6 +228,22 @@ pub fn fetch_exchange_token(
     Ok(parse_exchange_token(&response, owner_id))
 }
 
+/// The exchange token of a session that has just begun. It is asked for only
+/// now, and without it the session ends with its access token: a failure that
+/// may pass is not the last word.
+pub fn exchange_token_at_sign_in(access_token: &str, owner_id: i64) -> Option<Zeroizing<String>> {
+    for attempt in 0..3 {
+        if attempt > 0 && !cfg!(test) {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        match fetch_exchange_token(access_token, owner_id) {
+            Err(error) if error.passing() => {}
+            other => return other.ok().flatten(),
+        }
+    }
+    None
+}
+
 fn parse_exchange_token(response: &Value, owner_id: i64) -> Option<Zeroizing<String>> {
     let direct = response.get("exchange_token").and_then(Value::as_str);
     let by_owner = response

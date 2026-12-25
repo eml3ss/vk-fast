@@ -207,6 +207,9 @@ enum KeyUse {
 struct Keys {
     secrets: Box<dyn Secrets>,
     cached: Mutex<Option<Zeroizing<[u8; 32]>>>,
+    /// A new key and a deletion wait for each other; taken after
+    /// `WRITE_LOCK` by whoever needs both.
+    changing: Mutex<()>,
 }
 
 static SYSTEM_KEYS: LazyLock<Keys> = LazyLock::new(|| {
@@ -220,6 +223,7 @@ impl Keys {
         Self {
             secrets,
             cached: Mutex::new(None),
+            changing: Mutex::new(()),
         }
     }
 
@@ -250,6 +254,7 @@ impl Keys {
     /// The keyring's key, or a new one put there and read back first, so a
     /// keyring that quietly drops it never seals a file nobody can open.
     fn existing_or_new(&self) -> io::Result<Zeroizing<[u8; 32]>> {
+        let _changing = self.changing();
         if let Some(key) = self.existing()? {
             return Ok(key);
         }
@@ -272,10 +277,8 @@ impl Keys {
         }
     }
 
-    /// Delete the key from the keyring and from memory.
-    fn forget(&self) -> io::Result<()> {
-        *self.cached.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        self.secrets.delete()
+    fn changing(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.changing.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -756,11 +759,16 @@ pub fn clear() -> io::Result<()> {
 
 /// Delete the sealing key, if there is still no session file to open.
 fn forget_key_at(path: &Path, keys: &Keys) -> io::Result<()> {
-    let _write = WRITE_LOCK.lock().map_err(|_| invalid())?;
+    let write = WRITE_LOCK.lock().map_err(|_| invalid())?;
     if check_target(path)?.is_some() {
         return Ok(());
     }
-    let forgotten = keys.forget();
+    let _changing = keys.changing();
+    *keys.cached.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    // The keyring may ask before it deletes: saves do not wait for that, and
+    // a sign-in gets its new key after it.
+    drop(write);
+    let forgotten = keys.secrets.delete();
     crate::diagnostics::event(
         "session",
         if forgotten.is_ok() {
@@ -1369,5 +1377,49 @@ mod tests {
                 .is_none()
         );
         assert!(!cookie_path.exists());
+    }
+
+    /// The keyring may ask before it deletes: a sign-in right after the
+    /// sign-out saves its session meanwhile, on the interface's thread.
+    #[test]
+    fn a_keyring_that_takes_its_time_to_delete_holds_up_no_save() {
+        struct Slow(
+            std::sync::mpsc::Sender<()>,
+            Mutex<std::sync::mpsc::Receiver<()>>,
+        );
+        impl Secrets for Slow {
+            fn read(&self) -> io::Result<Option<Zeroizing<String>>> {
+                Ok(None)
+            }
+            fn write(&self, _: &str) -> io::Result<()> {
+                Ok(())
+            }
+            fn delete(&self) -> io::Result<()> {
+                let _ = self.0.send(());
+                let _ = self
+                    .1
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(std::time::Duration::from_secs(5));
+                Ok(())
+            }
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("music-session.json");
+        let (asked, asking) = std::sync::mpsc::channel();
+        let (answer, answered) = std::sync::mpsc::channel();
+        let keys = Keys::new(Box::new(Slow(asked, Mutex::new(answered))));
+        std::thread::scope(|scope| {
+            scope.spawn(|| forget_key_at(&path, &keys));
+            asking
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            let free = (0..100).any(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                WRITE_LOCK.try_lock().is_ok()
+            });
+            answer.send(()).unwrap();
+            assert!(free, "a save would wait for the keyring");
+        });
     }
 }
