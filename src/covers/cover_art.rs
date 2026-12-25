@@ -5,9 +5,9 @@ use std::{
     collections::HashMap,
     io::{Cursor, Read},
     sync::{
-        Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, SyncSender, TrySendError},
+        Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc::{self, Receiver, SyncSender},
     },
     thread::{self, JoinHandle},
     time::Duration,
@@ -29,6 +29,14 @@ const WORKERS: usize = 3;
 /// download, so what was seen before shows at once on the next start.
 const DISK_WORKERS: usize = 2;
 const MAX_PENDING: usize = 48;
+/// Covers loading ahead of a scroll stop here, so the ones on screen always
+/// find room beside them.
+const MAX_PENDING_AHEAD: usize = MAX_PENDING / 2;
+/// A waiting job nobody asked for in this many drawn frames may give way.
+const FORGOTTEN_FRAMES: u64 = 4;
+/// Every so many jobs, one that must not be lost (`Asked::keep`) goes first,
+/// however many newer covers keep coming.
+const KEPT_TURN: u32 = 4;
 const MAX_TEXTURES: usize = 128;
 const MAX_HIGH_RES_TEXTURES: usize = 2;
 const MAX_ENTRIES: usize = 256;
@@ -55,6 +63,161 @@ struct Job {
     context: RepaintTarget,
     /// Only to have the picture on disk (`preload`): no texture, no reply.
     preload: bool,
+    /// Asked again for a cover showing a smaller stand-in, since then.
+    stand_in_since: Option<std::time::Instant>,
+    asked: Arc<Asked>,
+}
+
+/// When a cover was last asked for, shared by its entry and its jobs. Counted
+/// in drawn frames, never in time: every cover on screen is asked for in each
+/// frame drawn, and while nothing is drawn nothing grows old.
+#[derive(Default)]
+struct Asked {
+    /// The frame, and in the lowest bit whether the cover was on screen in
+    /// it rather than loading ahead of a scroll: greater goes first.
+    rank: AtomicU64,
+    /// Fetched for later (`preload`), when nobody asks for it on screen:
+    /// it never gives way.
+    keep: AtomicBool,
+}
+
+impl Asked {
+    fn new(frame: u64, visible: bool) -> Arc<Self> {
+        let asked = Self::default();
+        asked.renew(frame, visible);
+        Arc::new(asked)
+    }
+
+    fn renew(&self, frame: u64, visible: bool) {
+        self.rank
+            .fetch_max((frame << 1) | u64::from(visible), Ordering::Relaxed);
+    }
+
+    fn rank(&self) -> u64 {
+        self.rank.load(Ordering::Relaxed)
+    }
+
+    fn kept(&self) -> bool {
+        self.keep.load(Ordering::Relaxed)
+    }
+
+    fn forgotten(&self, frame: u64) -> bool {
+        !self.kept() && frame.saturating_sub(self.rank() >> 1) >= FORGOTTEN_FRAMES
+    }
+}
+
+/// What a waiting job needs next.
+#[derive(Clone, Copy)]
+enum Stage {
+    Disk,
+    Network,
+}
+
+/// Jobs waiting for a loader thread: the covers asked for last go first, so
+/// after a fast scroll the rows on screen do not wait behind the ones that
+/// flew by.
+#[derive(Default)]
+struct Queue {
+    waiting: Mutex<Waiting>,
+    /// Wakes the threads of a stage.
+    ready: [Condvar; 2],
+}
+
+#[derive(Default)]
+struct Waiting {
+    jobs: [Vec<Job>; 2],
+    turns: [u32; 2],
+    closed: bool,
+}
+
+impl Waiting {
+    fn next(&mut self, stage: Stage) -> Option<Job> {
+        let jobs = &mut self.jobs[stage as usize];
+        if jobs.is_empty() {
+            return None;
+        }
+        let turn = &mut self.turns[stage as usize];
+        *turn = (*turn + 1) % KEPT_TURN;
+        let kept = (*turn == 0)
+            .then(|| jobs.iter().position(|job| job.asked.kept()))
+            .flatten();
+        // Of equals, the one that came first: a page fills from its top.
+        let index = kept.or_else(|| {
+            jobs.iter()
+                .enumerate()
+                .rev()
+                .max_by_key(|(_, job)| job.asked.rank())
+                .map(|(index, _)| index)
+        })?;
+        Some(jobs.remove(index))
+    }
+}
+
+impl Queue {
+    fn lock(&self) -> MutexGuard<'_, Waiting> {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn push(&self, stage: Stage, job: Job) {
+        self.lock().jobs[stage as usize].push(job);
+        self.ready[stage as usize].notify_one();
+    }
+
+    /// Sleeps until there is a job; `None` once the app is closing.
+    fn take(&self, stage: Stage) -> Option<Job> {
+        let mut waiting = self.lock();
+        loop {
+            if waiting.closed {
+                return None;
+            }
+            if let Some(job) = waiting.next(stage) {
+                return Some(job);
+            }
+            waiting = self.ready[stage as usize]
+                .wait(waiting)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    #[cfg(test)]
+    fn try_take(&self, stage: Stage) -> Option<Job> {
+        self.lock().next(stage)
+    }
+
+    /// Takes out the job asked for the longest ago, if it is forgotten.
+    fn give_way(&self, frame: u64) -> Option<Job> {
+        self.lock()
+            .jobs
+            .iter_mut()
+            .filter_map(|jobs| {
+                let (index, rank) = jobs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, job)| job.asked.forgotten(frame))
+                    .map(|(index, job)| (index, job.asked.rank()))
+                    .min_by_key(|(_, rank)| *rank)?;
+                Some((rank, index, jobs))
+            })
+            .min_by_key(|(rank, ..)| *rank)
+            .map(|(_, index, jobs)| jobs.remove(index))
+    }
+
+    fn preloads(&self) -> usize {
+        let waiting = self.lock();
+        waiting
+            .jobs
+            .iter()
+            .flatten()
+            .filter(|job| job.preload)
+            .count()
+    }
+
+    fn close(&self) {
+        self.lock().closed = true;
+        for ready in &self.ready {
+            ready.notify_all();
+        }
+    }
 }
 
 struct Reply {
@@ -83,17 +246,22 @@ const FAILED_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
 struct Entry {
     state: State,
     touched: u64,
+    asked: Arc<Asked>,
 }
 
 pub struct CoverCache {
     entries: HashMap<Key, Entry>,
     disk: Arc<DiskCache>,
-    jobs: Option<SyncSender<Job>>,
+    jobs: Option<Arc<Queue>>,
     replies: Receiver<Reply>,
     canceled: Arc<AtomicBool>,
     workers: Vec<JoinHandle<()>>,
     pending: usize,
     clock: u64,
+    /// Frames drawn that asked for covers (`Asked`), and the window's own
+    /// number of the last one.
+    frame: u64,
+    drawn: Option<u64>,
     repaint_target: RepaintTarget,
     /// The one cover whose pixels are kept in memory for `ready_image`.
     kept: Option<Key>,
@@ -140,9 +308,8 @@ impl CoverCache {
     }
 
     pub fn new() -> Self {
-        let (sender, receiver) = mpsc::sync_channel::<Job>(MAX_PENDING);
+        let queue = Arc::new(Queue::default());
         let (reply_sender, replies) = mpsc::sync_channel::<Reply>(MAX_PENDING);
-        let receiver = Arc::new(Mutex::new(receiver));
         let canceled = Arc::new(AtomicBool::new(false));
         // Synthetic app/UI tests must never read the user's files or contact
         // arbitrary artwork URLs supplied by fixtures.
@@ -155,52 +322,53 @@ impl CoverCache {
             DiskCache::at(None, 0)
         });
         let mut workers = Vec::new();
+        // Whether both stages have a thread: else no job would ever end.
+        let mut running = false;
         if enabled {
             // Every request is looked up on disk first; only misses queue for
             // the network.
-            let (network_sender, network) = mpsc::sync_channel::<Job>(MAX_PENDING);
-            let network = Arc::new(Mutex::new(network));
             for index in 0..DISK_WORKERS {
-                let receiver = receiver.clone();
-                let network = network_sender.clone();
+                let queue = queue.clone();
                 let replies = reply_sender.clone();
                 let canceled = canceled.clone();
                 let disk = disk.clone();
                 if let Ok(worker) = thread::Builder::new()
                     .name(format!("vk-cover-disk-{index}"))
-                    .spawn(move || disk_worker(receiver, network, replies, canceled, disk))
+                    .spawn(move || disk_worker(&queue, replies, canceled, disk))
                 {
                     workers.push(worker);
                 }
             }
-            drop(network_sender);
+            let disk_workers = workers.len();
             for index in 0..WORKERS {
-                let receiver = network.clone();
+                let queue = queue.clone();
                 let replies = reply_sender.clone();
                 let canceled = canceled.clone();
                 let client = client.clone();
                 let disk = disk.clone();
                 if let Ok(worker) = thread::Builder::new()
                     .name(format!("vk-cover-{index}"))
-                    .spawn(move || worker(receiver, replies, canceled, client, disk))
+                    .spawn(move || worker(&queue, replies, canceled, client, disk))
                 {
                     workers.push(worker);
                 }
+            }
+            running = disk_workers > 0 && workers.len() > disk_workers;
+            if !running {
+                queue.close();
             }
         }
         Self {
             entries: HashMap::new(),
             disk,
-            jobs: if workers.is_empty() {
-                None
-            } else {
-                Some(sender)
-            },
+            jobs: running.then_some(queue),
             replies,
             canceled,
             workers,
             pending: 0,
             clock: 0,
+            frame: 0,
+            drawn: None,
             repaint_target: RepaintTarget::default(),
             kept: None,
             stand_ins: HashMap::new(),
@@ -284,6 +452,8 @@ impl CoverCache {
     /// disk cache when next shown. Pending requests remain untouched.
     pub fn rebind_context(&mut self, context: &egui::Context) {
         self.repaint_target.set_context(context);
+        // The new window counts its frames from the start.
+        self.drawn = None;
         self.entries.retain(|_, entry| match &mut entry.state {
             State::Ready(texture, _, Some(image)) => {
                 *texture =
@@ -319,33 +489,87 @@ impl CoverCache {
         }
     }
 
-    fn request(&mut self, context: &egui::Context, key: Key) {
+    /// Whether one more cover may wait for the loaders. With no place left,
+    /// the job asked for the longest ago gives way if its cover is on screen
+    /// no more; should its row come back, the cover is asked for again.
+    fn room(&mut self, visible: bool) -> bool {
+        let limit = if visible {
+            MAX_PENDING
+        } else {
+            MAX_PENDING_AHEAD
+        };
+        if self.pending < limit {
+            return true;
+        }
+        let Some(job) = self
+            .jobs
+            .as_ref()
+            .and_then(|jobs| jobs.give_way(self.frame))
+        else {
+            return false;
+        };
+        self.pending = self.pending.saturating_sub(1);
+        if let Some(since) = job.stand_in_since {
+            // Its stand-in is still there: the retry is due as before.
+            if let Some(asking) = self.stand_ins.get_mut(&job.key) {
+                asking.get_or_insert(since);
+            }
+        } else if self
+            .entries
+            .get(&job.key)
+            .is_some_and(|entry| matches!(entry.state, State::Pending))
+        {
+            self.entries.remove(&job.key);
+        }
+        true
+    }
+
+    /// Asks for a cover drawn in this frame: `visible`, or only near the view
+    /// and loading ahead of a scroll.
+    fn request(&mut self, context: &egui::Context, key: Key, visible: bool) {
+        let drawn = context.cumulative_frame_nr();
+        if self.drawn != Some(drawn) {
+            self.drawn = Some(drawn);
+            self.frame += 1;
+        }
         if self.entries.get(&key).is_some_and(
             |entry| matches!(entry.state, State::Failed(at) if at.elapsed() >= FAILED_RETRY),
         ) {
             self.entries.remove(&key);
         }
+        let asked = match self.entries.get(&key) {
+            Some(entry) => {
+                entry.asked.renew(self.frame, visible);
+                entry.asked.clone()
+            }
+            None => Asked::new(self.frame, visible),
+        };
         // A smaller copy stood in for this picture: ask the network again
         // after a while. It stays on screen until the answer comes.
-        if self.pending < MAX_PENDING
-            && self
-                .stand_ins
-                .get(&key)
-                .is_some_and(|since| since.is_some_and(|at| at.elapsed() >= FAILED_RETRY))
+        if let Some(since) = self
+            .stand_ins
+            .get(&key)
+            .copied()
+            .flatten()
+            .filter(|at| at.elapsed() >= FAILED_RETRY)
+            && self.room(visible)
             && let Some(jobs) = &self.jobs
-            && jobs
-                .try_send(Job {
+        {
+            jobs.push(
+                Stage::Disk,
+                Job {
                     key: key.clone(),
                     context: self.repaint_target.with_context(context),
                     preload: false,
-                })
-                .is_ok()
-        {
+                    stand_in_since: Some(since),
+                    asked,
+                },
+            );
             self.pending += 1;
             self.stand_ins.insert(key, None);
             return;
         }
-        if self.entries.contains_key(&key) || self.pending >= MAX_PENDING {
+        if self.entries.contains_key(&key) || !self.room(visible) {
             return;
         }
         if self.entries.len() >= MAX_ENTRIES && !self.evict_oldest(false, false) {
@@ -354,30 +578,29 @@ impl CoverCache {
         let valid = key.url.len() <= 16_384
             && Url::parse(&key.url)
                 .is_ok_and(|url| valid_url(&url) || crate::audio::local_music::cover_allowed(&url));
-        let state = if valid {
-            match &self.jobs {
-                Some(jobs) => match jobs.try_send(Job {
-                    key: key.clone(),
-                    context: self.repaint_target.with_context(context),
-                    preload: false,
-                }) {
-                    Ok(()) => {
-                        self.pending += 1;
-                        State::Pending
-                    }
-                    Err(TrySendError::Full(_)) => return,
-                    Err(TrySendError::Disconnected(_)) => State::Failed(std::time::Instant::now()),
-                },
-                None => State::Failed(std::time::Instant::now()),
+        let state = match &self.jobs {
+            Some(jobs) if valid => {
+                jobs.push(
+                    Stage::Disk,
+                    Job {
+                        key: key.clone(),
+                        context: self.repaint_target.with_context(context),
+                        preload: false,
+                        stand_in_since: None,
+                        asked: asked.clone(),
+                    },
+                );
+                self.pending += 1;
+                State::Pending
             }
-        } else {
-            State::Failed(std::time::Instant::now())
+            _ => State::Failed(std::time::Instant::now()),
         };
         self.entries.insert(
             key,
             Entry {
                 state,
                 touched: self.clock,
+                asked,
             },
         );
     }
@@ -394,17 +617,32 @@ impl CoverCache {
             edge: HIGH_RES_TEXTURE_SIZE,
         };
         let valid = url.len() <= 16_384 && Url::parse(url).is_ok_and(|url| valid_url(&url));
-        if !valid || self.entries.contains_key(&key) {
+        if !valid {
             return;
         }
-        if let Some(jobs) = &self.jobs {
-            // A full queue skips it: the cover then loads when fullscreen
-            // opens, as it did before.
-            let _ = jobs.try_send(Job {
-                key,
-                context: self.repaint_target.with_context(context),
-                preload: true,
-            });
+        if let Some(entry) = self.entries.get(&key) {
+            // Already on its way to the screen: that job is the preload now,
+            // so it stays even if fullscreen closes meanwhile.
+            entry.asked.keep.store(true, Ordering::Relaxed);
+            return;
+        }
+        if let Some(jobs) = &self.jobs
+            // Too many already (the network is gone): the cover then loads
+            // when fullscreen opens, as it did before.
+            && jobs.preloads() < MAX_PENDING
+        {
+            let asked = Asked::new(self.frame, true);
+            asked.keep.store(true, Ordering::Relaxed);
+            jobs.push(
+                Stage::Disk,
+                Job {
+                    key,
+                    context: self.repaint_target.with_context(context),
+                    preload: true,
+                    stand_in_since: None,
+                    asked,
+                },
+            );
         }
     }
 
@@ -514,7 +752,7 @@ impl CoverCache {
                 url: url.to_owned(),
                 edge,
             };
-            self.request(ui.ctx(), key.clone());
+            self.request(ui.ctx(), key.clone(), visible);
             if !visible {
                 // Loading ahead of a scroll: nothing to paint yet.
                 return response;
@@ -584,7 +822,7 @@ impl CoverCache {
             url: url.to_owned(),
             edge: texture_edge(size),
         };
-        self.request(context, key.clone());
+        self.request(context, key.clone(), true);
         let shown = self
             .header
             .as_ref()
@@ -624,7 +862,7 @@ impl CoverCache {
             };
             let place = egui::Rect::from_min_size(ui.cursor().min, egui::Vec2::splat(size));
             if ui.is_rect_visible(place) {
-                self.request(ui.ctx(), key.clone());
+                self.request(ui.ctx(), key.clone(), true);
             }
             if self.resident(&key, None).is_some() {
                 return self.show_rounded(ui, Some(url), size, (size * 0.5) as u8);
@@ -833,7 +1071,7 @@ impl CoverCache {
             url: url.to_owned(),
             edge: edge | KEEP_ASPECT,
         };
-        self.request(ui.ctx(), key.clone());
+        self.request(ui.ctx(), key.clone(), ui.is_rect_visible(rect));
         let clock = self.clock;
         let (texture, color) = self
             .entries
@@ -869,7 +1107,7 @@ impl CoverCache {
             url: url.to_owned(),
             edge: texture_edge(size),
         };
-        self.request(context, key.clone());
+        self.request(context, key.clone(), true);
         // The colour of the copy shown meanwhile.
         let key = self.resident(&key, None).unwrap_or(key);
         let entry = self.entries.get_mut(&key)?;
@@ -911,7 +1149,7 @@ impl CoverCache {
                 self.entries.remove(&key);
             }
         }
-        self.request(context, key.clone());
+        self.request(context, key.clone(), true);
         let entry = self.entries.get_mut(&key)?;
         entry.touched = self.clock;
         match &entry.state {
@@ -940,6 +1178,7 @@ impl CoverCache {
             Entry {
                 state: State::Ready(texture, color, Some(image)),
                 touched: self.clock,
+                asked: Arc::default(),
             },
         );
     }
@@ -1053,7 +1292,9 @@ fn paint_account_outline(painter: &egui::Painter, rect: egui::Rect, color: egui:
 impl Drop for CoverCache {
     fn drop(&mut self) {
         self.canceled.store(true, Ordering::Release);
-        self.jobs = None;
+        if let Some(jobs) = self.jobs.take() {
+            jobs.close();
+        }
         // Active downloads have an eight-second timeout. Detaching avoids
         // blocking window close; cancellation prevents queued work from running.
         self.workers.clear();
@@ -1061,27 +1302,14 @@ impl Drop for CoverCache {
 }
 
 fn disk_worker(
-    jobs: Arc<Mutex<Receiver<Job>>>,
-    network: SyncSender<Job>,
+    jobs: &Queue,
     replies: SyncSender<Reply>,
     canceled: Arc<AtomicBool>,
     disk: Arc<DiskCache>,
 ) {
-    loop {
-        if canceled.load(Ordering::Acquire) {
-            break;
-        }
-        let job = match jobs.lock() {
-            Ok(receiver) => match receiver.recv() {
-                Ok(job) => job,
-                Err(_) => break,
-            },
-            Err(_) => break,
-        };
+    while let Some(job) = jobs.take(Stage::Disk) {
         let Some(image) = load_cached(&disk, &job.key.url, job.key.edge) else {
-            if network.send(job).is_err() {
-                break;
-            }
+            jobs.push(Stage::Network, job);
             continue;
         };
         if job.preload {
@@ -1118,26 +1346,13 @@ fn disk_worker(
 }
 
 fn worker(
-    jobs: Arc<Mutex<Receiver<Job>>>,
+    jobs: &Queue,
     replies: SyncSender<Reply>,
     canceled: Arc<AtomicBool>,
     client: Arc<OnceLock<Option<Client>>>,
     disk: Arc<DiskCache>,
 ) {
-    loop {
-        if canceled.load(Ordering::Acquire) {
-            break;
-        }
-        let job = match jobs.lock() {
-            Ok(receiver) => match receiver.recv() {
-                Ok(job) => job,
-                Err(_) => break,
-            },
-            Err(_) => break,
-        };
-        if canceled.load(Ordering::Acquire) {
-            break;
-        }
+    while let Some(job) = jobs.take(Stage::Network) {
         let started = std::time::Instant::now();
         let loaded = if let Some(local) = local_cover(&job.key.url, job.key.edge) {
             local
@@ -1742,6 +1957,310 @@ fn jpeg(image: &ColorImage) -> Result<Vec<u8>, ()> {
 mod tests {
     use super::*;
 
+    /// The test's own job list in place of the loaders.
+    fn own_queue(cache: &mut CoverCache) -> Arc<Queue> {
+        let queue = Arc::new(Queue::default());
+        cache.jobs = Some(queue.clone());
+        queue
+    }
+
+    fn cover_key(name: &str, edge: u32) -> Key {
+        Key {
+            url: format!("https://images.example.test/{name}.jpg"),
+            edge,
+        }
+    }
+
+    /// One drawn frame asking for these covers, on screen or only near it.
+    fn draw(context: &egui::Context, cache: &mut CoverCache, covers: &[(&Key, bool)]) {
+        let mut output = context.run_ui(egui::RawInput::default(), |ui| {
+            cache.receive(ui.ctx());
+            for (key, visible) in covers {
+                cache.request(ui.ctx(), (*key).clone(), *visible);
+            }
+        });
+        output.textures_delta.clear();
+    }
+
+    /// The names of the waiting covers, in the order the loaders take them.
+    fn order(queue: &Queue) -> Vec<String> {
+        std::iter::from_fn(|| queue.try_take(Stage::Disk))
+            .map(|job| {
+                let (_, name) = job.key.url.rsplit_once('/').unwrap();
+                name.trim_end_matches(".jpg").to_owned()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn covers_on_screen_load_before_the_ones_ahead_and_the_ones_scrolled_past() {
+        let context = egui::Context::default();
+        let mut cache = CoverCache::new();
+        let queue = own_queue(&mut cache);
+        let [past, gone, ahead, top, below, back] =
+            ["past", "gone", "ahead", "top", "below", "back"].map(|name| cover_key(name, 96));
+        draw(
+            &context,
+            &mut cache,
+            &[(&past, true), (&gone, true), (&back, true)],
+        );
+        // The scroll went on; one of the first rows is still on screen.
+        draw(
+            &context,
+            &mut cache,
+            &[
+                (&ahead, false),
+                (&top, true),
+                (&below, true),
+                (&back, true),
+                (&top, false),
+            ],
+        );
+        assert_eq!(cache.pending, 6, "asked for once each");
+        assert_eq!(
+            order(&queue),
+            ["back", "top", "below", "ahead", "past", "gone"]
+        );
+        // The same order among the ones that missed the disk.
+        let (old, new) = (Asked::new(1, true), Asked::new(2, false));
+        for (name, asked) in [("old", &old), ("new", &new)] {
+            queue.push(
+                Stage::Network,
+                Job {
+                    key: cover_key(name, 96),
+                    context: RepaintTarget::default(),
+                    preload: false,
+                    stand_in_since: None,
+                    asked: asked.clone(),
+                },
+            );
+        }
+        // The old one's row is back before its turn came.
+        old.renew(3, true);
+        let first = queue.try_take(Stage::Network).unwrap();
+        assert!(first.key == cover_key("old", 96));
+    }
+
+    #[test]
+    fn a_forgotten_cover_gives_way_and_loads_when_its_row_comes_back() {
+        let context = egui::Context::default();
+        let mut cache = CoverCache::new();
+        let queue = own_queue(&mut cache);
+        let old: Vec<Key> = (0..MAX_PENDING)
+            .map(|index| cover_key(&format!("old-{index}"), 96))
+            .collect();
+        let all: Vec<_> = old.iter().map(|key| (key, true)).collect();
+        draw(&context, &mut cache, &all);
+        assert_eq!(cache.pending, MAX_PENDING);
+        // Only the first cover's picture stays, larger, in a header, and the
+        // second one's row. Asked for in the same frame however often,
+        // nothing grows old: only drawn frames count.
+        let header = cover_key("old-0", 256);
+        let new = cover_key("new", 96);
+        let screen = [(&old[1], true), (&header, true), (&new, true)];
+        for _ in 0..100 {
+            for (key, visible) in screen {
+                cache.request(&context, key.clone(), visible);
+            }
+        }
+        for _ in 1..FORGOTTEN_FRAMES {
+            draw(&context, &mut cache, &screen);
+            assert!(!cache.entries.contains_key(&new), "no place yet");
+            assert_eq!(cache.pending, MAX_PENDING);
+        }
+        draw(&context, &mut cache, &screen);
+        assert!(cache.entries.contains_key(&header) && cache.entries.contains_key(&new));
+        assert_eq!(cache.pending, MAX_PENDING, "one out, one in");
+        // The longest forgotten ones went, not the one still on screen, nor
+        // another size of a picture that is.
+        assert!(cache.entries.contains_key(&old[1]));
+        assert!(!cache.entries.contains_key(&old[0]) && !cache.entries.contains_key(&old[2]));
+        assert_eq!(cache.entries.len(), MAX_PENDING);
+        // Its row comes back: asked for again, first in line.
+        draw(&context, &mut cache, &[(&old[2], true)]);
+        assert!(matches!(
+            cache.entries.get(&old[2]).map(|entry| &entry.state),
+            Some(State::Pending)
+        ));
+        assert_eq!(cache.pending, MAX_PENDING);
+        let waiting = order(&queue);
+        assert_eq!(waiting[0], "old-2");
+        assert_eq!(waiting.len(), MAX_PENDING, "every place has its job");
+    }
+
+    #[test]
+    fn covers_drawn_in_every_frame_are_never_dropped() {
+        let context = egui::Context::default();
+        let mut cache = CoverCache::new();
+        let queue = own_queue(&mut cache);
+        let keys: Vec<Key> = (0..MAX_PENDING + 5)
+            .map(|index| cover_key(&format!("row-{index}"), 96))
+            .collect();
+        let screen: Vec<_> = keys.iter().map(|key| (key, true)).collect();
+        for _ in 0..FORGOTTEN_FRAMES * 3 {
+            draw(&context, &mut cache, &screen);
+        }
+        assert!(
+            keys[..MAX_PENDING]
+                .iter()
+                .all(|key| cache.entries.contains_key(key))
+        );
+        assert_eq!(cache.pending, MAX_PENDING);
+        // The window is recreated: its frames are counted anew.
+        let reopened = egui::Context::default();
+        cache.rebind_context(&reopened);
+        for _ in 0..FORGOTTEN_FRAMES * 3 {
+            draw(&reopened, &mut cache, &screen);
+        }
+        assert_eq!(order(&queue).len(), MAX_PENDING);
+        assert_eq!(cache.entries.len(), MAX_PENDING);
+    }
+
+    #[test]
+    fn covers_loading_ahead_leave_room_for_the_ones_on_screen() {
+        let context = egui::Context::default();
+        let mut cache = CoverCache::new();
+        let queue = own_queue(&mut cache);
+        let ahead: Vec<Key> = (0..MAX_PENDING)
+            .map(|index| cover_key(&format!("ahead-{index}"), 96))
+            .collect();
+        let shown = cover_key("shown", 96);
+        let mut covers: Vec<_> = ahead.iter().map(|key| (key, false)).collect();
+        covers.push((&shown, true));
+        draw(&context, &mut cache, &covers);
+        assert_eq!(cache.pending, MAX_PENDING_AHEAD + 1);
+        assert_eq!(order(&queue)[0], "shown");
+    }
+
+    #[test]
+    fn a_preload_is_neither_dropped_nor_kept_waiting_by_newer_covers() {
+        let context = egui::Context::default();
+        let mut cache = CoverCache::new();
+        let queue = own_queue(&mut cache);
+        cache.preload(&context, &cover_key("next", 0).url);
+        // This one's large cover is already loading for fullscreen lyrics,
+        // which close at once.
+        let playing = cover_key("playing", HIGH_RES_TEXTURE_SIZE);
+        draw(&context, &mut cache, &[(&playing, true)]);
+        cache.preload(&context, &playing.url);
+        let rows: Vec<Key> = (0..MAX_PENDING * 4)
+            .map(|index| cover_key(&format!("row-{index}"), 96))
+            .collect();
+        for (index, _) in rows.iter().enumerate() {
+            let last = index.saturating_sub(20);
+            let screen: Vec<_> = rows[last..=index].iter().map(|key| (key, true)).collect();
+            draw(&context, &mut cache, &screen);
+        }
+        assert!(cache.pending <= MAX_PENDING);
+        assert!(cache.entries.contains_key(&playing));
+        // Newer rows keep coming before every job taken.
+        let mut taken = Vec::new();
+        for index in 0..KEPT_TURN * 2 {
+            queue.push(
+                Stage::Disk,
+                Job {
+                    key: cover_key(&format!("newer-{index}"), 96),
+                    context: RepaintTarget::default(),
+                    preload: false,
+                    stand_in_since: None,
+                    asked: Asked::new(1_000_000 + u64::from(index), true),
+                },
+            );
+            taken.push(queue.try_take(Stage::Disk).unwrap());
+        }
+        let loaded = |name: &str| {
+            let url = cover_key(name, 0).url;
+            taken.iter().any(|job| job.key.url == url)
+        };
+        assert!(loaded("next") && loaded("playing"));
+        assert!(taken.iter().any(|job| job.preload));
+    }
+
+    #[test]
+    fn a_dropped_retry_of_a_stand_in_is_asked_for_again_later() {
+        let context = egui::Context::default();
+        let mut cache = CoverCache::new();
+        let queue = own_queue(&mut cache);
+        let (answer, replies) = mpsc::sync_channel(4);
+        cache.replies = replies;
+        let large = cover_key("large", HIGH_RES_TEXTURE_SIZE);
+        draw(&context, &mut cache, &[(&large, true)]);
+        assert_eq!(order(&queue), ["large"]);
+        answer
+            .send(Reply {
+                key: large.clone(),
+                image: Some(ColorImage::filled([8, 8], Color32::RED)),
+                color: None,
+                stand_in: true,
+                vk_stand_in: false,
+            })
+            .unwrap();
+        cache.receive(&context);
+        let long_ago = std::time::Instant::now() - FAILED_RETRY - Duration::from_secs(1);
+        cache.stand_ins.insert(large.clone(), Some(long_ago));
+        draw(&context, &mut cache, &[(&large, true)]);
+        assert!(cache.stand_ins.get(&large) == Some(&None), "asked again");
+        assert_eq!(cache.pending, 1);
+        // Closed meanwhile, and a whole screen of covers asks for its place.
+        let rows: Vec<Key> = (0..MAX_PENDING)
+            .map(|index| cover_key(&format!("row-{index}"), 96))
+            .collect();
+        let screen: Vec<_> = rows.iter().map(|key| (key, true)).collect();
+        for _ in 0..=FORGOTTEN_FRAMES {
+            draw(&context, &mut cache, &screen);
+        }
+        assert_eq!(cache.pending, MAX_PENDING);
+        assert!(rows.iter().all(|key| cache.entries.contains_key(key)));
+        assert!(cache.ready(&large), "the stand-in is still there");
+        assert!(cache.stand_ins.get(&large) == Some(&Some(long_ago)));
+        assert_eq!(order(&queue).len(), MAX_PENDING);
+        cache.pending = 0;
+        draw(&context, &mut cache, &[(&large, true)]);
+        assert_eq!(order(&queue), ["large"]);
+    }
+
+    #[test]
+    fn idle_loaders_sleep_until_a_job_comes_and_stop_with_the_app() {
+        let fixture = CacheFixture::new();
+        let disk = Arc::new(fixture.disk());
+        let stored = cover_key("stored", 96);
+        disk.save(
+            &stored.url,
+            96,
+            &jpeg(&ColorImage::filled([96, 96], Color32::RED)).unwrap(),
+        )
+        .unwrap();
+        let context = egui::Context::default();
+        let mut cache = CoverCache::new();
+        let queue = own_queue(&mut cache);
+        let (answer, replies) = mpsc::sync_channel(MAX_PENDING);
+        cache.replies = replies;
+        let (stopped, stops) = mpsc::channel();
+        for _ in 0..DISK_WORKERS {
+            let (queue, answer, disk) = (queue.clone(), answer.clone(), disk.clone());
+            let (canceled, stopped) = (cache.canceled.clone(), stopped.clone());
+            thread::spawn(move || {
+                disk_worker(&queue, answer, canceled, disk);
+                let _ = stopped.send(());
+            });
+        }
+        let missing = cover_key("missing", 96);
+        draw(&context, &mut cache, &[(&stored, true), (&missing, true)]);
+        // Found on disk: answered. Not found: handed on to the network.
+        let reply = cache.replies.recv_timeout(Duration::from_secs(60)).unwrap();
+        assert!(reply.key == stored && reply.image.is_some());
+        let job = queue.take(Stage::Network).unwrap();
+        assert!(job.key == missing);
+        assert!(stops.try_recv().is_err(), "waiting for more");
+        drop(cache);
+        for _ in 0..DISK_WORKERS {
+            stops
+                .recv_timeout(Duration::from_secs(60))
+                .expect("a sleeping loader stops with the app");
+        }
+        assert!(queue.take(Stage::Network).is_none());
+    }
+
     #[test]
     fn artwork_palette_recognizes_dominant_hues_and_ignores_bright_outliers() {
         for color in [
@@ -1796,17 +2315,17 @@ mod tests {
             url: "ftp://images.example.test/cover.jpg".into(),
             edge: HIGH_RES_TEXTURE_SIZE,
         };
-        cache.request(&context, key.clone());
+        cache.request(&context, key.clone(), true);
         let failed_at = |cache: &CoverCache| match cache.entries[&key].state {
             State::Failed(at) => at,
             _ => panic!("failed"),
         };
         let first = failed_at(&cache);
-        cache.request(&context, key.clone());
+        cache.request(&context, key.clone(), true);
         assert_eq!(failed_at(&cache), first, "not again at once");
         let long_ago = std::time::Instant::now() - FAILED_RETRY - Duration::from_secs(1);
         cache.entries.get_mut(&key).unwrap().state = State::Failed(long_ago);
-        cache.request(&context, key.clone());
+        cache.request(&context, key.clone(), true);
         assert!(failed_at(&cache) > long_ago, "asked again");
     }
 
@@ -1814,16 +2333,15 @@ mod tests {
     fn a_preload_asks_for_the_fullscreen_size_without_a_texture() {
         let context = egui::Context::default();
         let mut cache = CoverCache::new();
-        let (jobs, asked) = mpsc::sync_channel(4);
-        cache.jobs = Some(jobs);
+        let asked = own_queue(&mut cache);
         cache.preload(&context, "https://images.example.test/cover.jpg");
-        let job = asked.try_recv().expect("sent to the loaders");
+        let job = asked.try_take(Stage::Disk).expect("sent to the loaders");
         assert!(job.preload);
         assert_eq!(job.key.edge, HIGH_RES_TEXTURE_SIZE);
         assert!(cache.entries.is_empty(), "no texture, nothing shown");
         assert_eq!(cache.pending, 0, "takes no place among shown covers");
         cache.preload(&context, "file:///private/cover.jpg");
-        assert!(asked.try_recv().is_err(), "only public HTTPS");
+        assert!(asked.try_take(Stage::Disk).is_none(), "only public HTTPS");
     }
 
     #[test]
@@ -1831,9 +2349,8 @@ mod tests {
         let context = egui::Context::default();
         let mut cache = CoverCache::new();
         // This test's own queues in place of the loaders.
-        let (jobs, _asked) = mpsc::sync_channel(8);
+        own_queue(&mut cache);
         let (answer, replies) = mpsc::sync_channel(8);
-        cache.jobs = Some(jobs);
         cache.replies = replies;
         let [card, page, refreshed, other] = ["card", "page", "refreshed", "other"]
             .map(|name| format!("https://images.example.test/{name}.jpg"));
@@ -1875,8 +2392,7 @@ mod tests {
     fn an_avatar_waits_for_its_picture_as_a_person_not_as_headphones() {
         let context = egui::Context::default();
         let mut cache = CoverCache::new();
-        let (jobs, asked) = mpsc::sync_channel(4);
-        cache.jobs = Some(jobs);
+        let asked = own_queue(&mut cache);
         let url = "https://images.example.test/avatar.jpg";
         let shapes = |cache: &mut CoverCache, url| {
             let mut output = context.run_ui(egui::RawInput::default(), |ui| {
@@ -1888,7 +2404,10 @@ mod tests {
         shapes(&mut cache, None);
         let nobody = shapes(&mut cache, None);
         assert_eq!(shapes(&mut cache, Some(url)), nobody);
-        assert!(asked.try_recv().is_ok(), "the picture is asked for");
+        assert!(
+            asked.try_take(Stage::Disk).is_some(),
+            "the picture is asked for"
+        );
         let image = ColorImage::filled([8, 8], Color32::RED);
         cache.seed_image_for_test(&context, url, 128.0, image);
         assert_ne!(shapes(&mut cache, Some(url)), nobody);
@@ -1899,9 +2418,8 @@ mod tests {
         let context = egui::Context::default();
         let mut cache = CoverCache::new();
         // This test's own queues in place of the loaders.
-        let (jobs, asked) = mpsc::sync_channel(4);
+        let asked = own_queue(&mut cache);
         let (answer, replies) = mpsc::sync_channel(4);
-        cache.jobs = Some(jobs);
         cache.replies = replies;
         let key = Key {
             url: "https://images.example.test/large.jpg".into(),
@@ -1918,19 +2436,19 @@ mod tests {
             stand_in,
             vk_stand_in: false,
         };
-        cache.request(&context, key.clone());
-        assert!(asked.try_recv().is_ok());
+        cache.request(&context, key.clone(), true);
+        assert!(asked.try_take(Stage::Disk).is_some());
         // The network failed: a kept 512-pixel copy stands in.
         answer.send(reply(512, true)).unwrap();
         cache.receive(&context);
         assert_eq!(texture_edge(&cache), 512);
-        cache.request(&context, key.clone());
-        assert!(asked.try_recv().is_err(), "not again at once");
+        cache.request(&context, key.clone(), true);
+        assert!(asked.try_take(Stage::Disk).is_none(), "not again at once");
         // A while later it is asked for again, the stand-in still shown.
         let long_ago = std::time::Instant::now() - FAILED_RETRY - Duration::from_secs(1);
         cache.stand_ins.insert(key.clone(), Some(long_ago));
-        cache.request(&context, key.clone());
-        assert!(asked.try_recv().is_ok(), "asked again");
+        cache.request(&context, key.clone(), true);
+        assert!(asked.try_take(Stage::Disk).is_some(), "asked again");
         assert_eq!(texture_edge(&cache), 512);
         // Still failing: the stand-in stays, for another while.
         answer.send(reply(512, true)).unwrap();
@@ -1939,15 +2457,15 @@ mod tests {
         assert!(matches!(cache.stand_ins.get(&key), Some(Some(at)) if *at > long_ago));
         // Then the large cover comes and replaces it for good.
         cache.stand_ins.insert(key.clone(), Some(long_ago));
-        cache.request(&context, key.clone());
-        assert!(asked.try_recv().is_ok());
+        cache.request(&context, key.clone(), true);
+        assert!(asked.try_take(Stage::Disk).is_some());
         answer.send(reply(2048, false)).unwrap();
         cache.receive(&context);
         assert_eq!(texture_edge(&cache), 2048);
         assert!(!cache.stand_ins.contains_key(&key));
-        cache.request(&context, key.clone());
+        cache.request(&context, key.clone(), true);
         assert!(
-            asked.try_recv().is_err(),
+            asked.try_take(Stage::Disk).is_none(),
             "a real cover is not asked for again"
         );
     }
@@ -2011,6 +2529,7 @@ mod tests {
             Entry {
                 state: State::Pending,
                 touched: 0,
+                asked: Arc::default(),
             },
         );
         cache.pending = 1;
@@ -2077,6 +2596,7 @@ mod tests {
                 Entry {
                     state: State::Pending,
                     touched: 0,
+                    asked: Arc::default(),
                 },
             );
             cache.pending += 1;
@@ -2434,6 +2954,7 @@ mod tests {
                 Entry {
                     state: State::Pending,
                     touched: index as u64,
+                    asked: Arc::default(),
                 },
             );
             sender
@@ -2544,6 +3065,7 @@ mod tests {
                 Entry {
                     state: State::Pending,
                     touched: index as u64,
+                    asked: Arc::default(),
                 },
             );
             sender
