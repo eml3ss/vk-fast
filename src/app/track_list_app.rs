@@ -1095,22 +1095,14 @@ impl MusicApp {
                 let text = detail.text(track);
                 if !text.is_empty() {
                     ctx.copy_text(text);
-                    self.track_menu_notice = Some((
-                        self.language.text("Скопировано", "Copied").into(),
-                        Instant::now() + Duration::from_secs(3),
-                    ));
+                    self.playlist_notice(self.language.text("Скопировано", "Copied"));
                 }
             }
         }
     }
 
     pub(super) fn link_copied_notice(&mut self) {
-        self.track_menu_notice = Some((
-            self.language
-                .text("Ссылка скопирована", "Link copied")
-                .into(),
-            Instant::now() + Duration::from_secs(3),
-        ));
+        self.playlist_notice(self.language.text("Ссылка скопирована", "Link copied"));
     }
 
     pub(super) fn track_row(

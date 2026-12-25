@@ -1044,17 +1044,13 @@ impl MusicApp {
                 self.blocked_artists.len()
             ),
         );
-        self.track_menu_notice = Some((
-            if blocked {
-                self.language
-                    .text("Исполнитель заблокирован", "Artist blocked")
-            } else {
-                self.language
-                    .text("Исполнитель разблокирован", "Artist unblocked")
-            }
-            .into(),
-            Instant::now() + Duration::from_secs(3),
-        ));
+        self.playlist_notice(if blocked {
+            self.language
+                .text("Исполнитель заблокирован", "Artist blocked")
+        } else {
+            self.language
+                .text("Исполнитель разблокирован", "Artist unblocked")
+        });
         if !cfg!(test) {
             let list = self.blocked_artists.clone();
             if let Ok(worker) = thread::Builder::new()

@@ -241,12 +241,7 @@ impl MusicApp {
                 self.playlist_error = None;
                 self.load_playlists(ctx, true);
                 self.navigate_music(ctx, MusicPage::Playlist(reference));
-                self.track_menu_notice = Some((
-                    self.language
-                        .text("Плейлист создан", "Playlist created")
-                        .into(),
-                    Instant::now() + Duration::from_secs(3),
-                ));
+                self.playlist_notice(self.language.text("Плейлист создан", "Playlist created"));
             }
             Err(ApiError::Canceled) => {}
             Err(error @ (ApiError::Expired | ApiError::NoSession | ApiError::WrongAccount)) => {
@@ -579,12 +574,10 @@ impl MusicApp {
                 }
                 // A confirmed mutation is a reason to update the sidebar once.
                 self.load_playlists(ctx, true);
-                self.track_menu_notice = Some((
+                self.playlist_notice(
                     self.language
-                        .text("Трек добавлен в плейлист", "Track added to playlist")
-                        .into(),
-                    Instant::now() + Duration::from_secs(3),
-                ));
+                        .text("Трек добавлен в плейлист", "Track added to playlist"),
+                );
             }
             Err(ApiError::Canceled) => {}
             Err(error @ (ApiError::Expired | ApiError::NoSession | ApiError::WrongAccount)) => {

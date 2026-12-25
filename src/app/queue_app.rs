@@ -108,22 +108,17 @@ impl MusicApp {
             self.queued_tracks.insert(track.key(), track);
             self.prune_queued_tracks();
         }
-        self.track_menu_notice = Some((
-            self.language
-                .text(
-                    match (added, at_end) {
-                        (false, _) => "Очередь заполнена",
-                        (true, true) => "Трек добавлен в конец очереди",
-                        (true, false) => "Трек сыграет следующим",
-                    },
-                    match (added, at_end) {
-                        (false, _) => "Queue is full",
-                        (true, true) => "Added to the end of the queue",
-                        (true, false) => "Playing next",
-                    },
-                )
-                .into(),
-            Instant::now() + Duration::from_secs(3),
+        self.playlist_notice(self.language.text(
+            match (added, at_end) {
+                (false, _) => "Очередь заполнена",
+                (true, true) => "Трек добавлен в конец очереди",
+                (true, false) => "Трек сыграет следующим",
+            },
+            match (added, at_end) {
+                (false, _) => "Queue is full",
+                (true, true) => "Added to the end of the queue",
+                (true, false) => "Playing next",
+            },
         ));
         ctx.request_repaint();
     }

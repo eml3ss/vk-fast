@@ -379,17 +379,13 @@ impl MusicApp {
                 self.local.likes.len()
             ),
         );
-        self.track_menu_notice = Some((
-            if liked {
-                self.language
-                    .text("Трек добавлен в мою музыку", "Added to My music")
-            } else {
-                self.language
-                    .text("Трек удалён из моей музыки", "Removed from My music")
-            }
-            .into(),
-            Instant::now() + Duration::from_secs(3),
-        ));
+        self.playlist_notice(if liked {
+            self.language
+                .text("Трек добавлен в мою музыку", "Added to My music")
+        } else {
+            self.language
+                .text("Трек удалён из моей музыки", "Removed from My music")
+        });
         self.save_local_likes();
         self.track_view_cache.invalidate();
         self.sort_cache = None;

@@ -211,12 +211,10 @@ impl MusicApp {
             Ok(track) => {
                 self.audio_upload = State::default();
                 self.apply_library_change(ctx, &track, LibraryChange::Added(track.key()));
-                self.track_menu_notice = Some((
+                self.playlist_notice(
                     self.language
-                        .text("Трек загружен в VK", "Track uploaded to VK")
-                        .into(),
-                    Instant::now() + Duration::from_secs(3),
-                ));
+                        .text("Трек загружен в VK", "Track uploaded to VK"),
+                );
             }
             Err(error) => {
                 if let Some(form) = &mut self.audio_upload.form {
