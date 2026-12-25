@@ -83,6 +83,18 @@ fn parses_track_artwork_from_raw_pair_and_web_object() {
 }
 
 #[test]
+fn one_odd_row_does_not_lose_the_page() {
+    let good = serde_json::json!([7, 42, "", "Title", "Artist", 120]);
+    let odd = serde_json::json!({"id": 8, "owner_id": 42, "title": null});
+    let (tracks, streams) = home_tracks(&[odd.clone(), good.clone()]).unwrap();
+    assert_eq!((tracks.len(), streams.len()), (1, 1));
+    assert_eq!(tracks[0].key(), (42, 7));
+    assert!(home_tracks(&[]).unwrap().0.is_empty());
+    // Nothing readable at all is another format, not an empty list.
+    assert_eq!(home_tracks(&[odd]).err(), Some(ApiError::Format));
+}
+
+#[test]
 fn raw_and_object_audio_restrictions_keep_blocked_rows_without_guessing_from_the_url() {
     let base = serde_json::json!([7, 42, "", "Title", "Artist", 120]);
     assert_eq!(parse_track(&base).unwrap().unavailable, None);

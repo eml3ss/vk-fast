@@ -46,11 +46,17 @@ pub(super) fn home_tracks(list: &[Value]) -> Result<HomeTracks, ApiError> {
     let mut tracks = Vec::new();
     let mut streams = HashMap::new();
     for raw in list {
-        let track = parse_track(raw)?;
+        // One odd row must not take the whole list away.
+        let Ok(track) = parse_track(raw) else {
+            continue;
+        };
         streams.insert(track.key(), stream_info(raw, track.key()));
         if seen.insert(track.key()) {
             tracks.push(track);
         }
+    }
+    if tracks.is_empty() && !list.is_empty() {
+        return Err(ApiError::Format);
     }
     Ok((tracks, streams))
 }
