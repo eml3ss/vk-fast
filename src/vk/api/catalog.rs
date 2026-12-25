@@ -579,6 +579,21 @@ pub(super) fn album_stats(value: &Value) -> AlbumStats {
     }
 }
 
+/// Rows of an album or playlist asked for at a time. Requests go three a
+/// second, so a long list has to fit in few of them.
+const COLLECTION_ROWS: usize = 1000;
+
+/// The same after a reply that was too large to accept.
+const COLLECTION_ROWS_SMALL: usize = 100;
+
+fn collection_identity(album: &AlbumRef) -> Vec<(&'static str, String)> {
+    vec![
+        ("owner_id", album.owner_id.to_string()),
+        ("playlist_id", album.id.to_string()),
+        ("access_key", album.access_key.clone().unwrap_or_default()),
+    ]
+}
+
 impl ApiClient {
     /// Current first-party catalog.getAudioArtist returns the canonical banner,
     /// popular block and release references independently of library pagination.
@@ -863,14 +878,7 @@ impl ApiClient {
             return Err(ApiError::Format);
         }
         let generation = self.home_owner(expected_owner, canceled)?;
-        let identity = |album: &AlbumRef| {
-            vec![
-                ("owner_id", album.owner_id.to_string()),
-                ("playlist_id", album.id.to_string()),
-                ("access_key", album.access_key.clone().unwrap_or_default()),
-            ]
-        };
-        let mut metadata_params = identity(reference);
+        let mut metadata_params = collection_identity(reference);
         // First-party getPlaylistByIdExtended asks for owner side tables using
         // extra_fields, not a different method or the public extended flag.
         metadata_params.push(("extra_fields", "owner,duration".into()));
@@ -887,8 +895,30 @@ impl ApiClient {
         if page.creator.is_none() && kind == CollectionKind::Playlist {
             page.creator = self.playlist_creator(expected_owner, generation, &value, canceled)?;
         }
+        self.collection_tracks_request(
+            expected_owner,
+            generation,
+            &mut page,
+            canceled,
+            |params| self.detail_request(expected_owner, generation, "audio.get", params, canceled),
+        )?;
+        Ok((page, kind))
+    }
+
+    /// Reads every track of the album or playlist into `page`, however many
+    /// rows VK puts in one reply.
+    pub(super) fn collection_tracks_request(
+        &self,
+        expected_owner: i64,
+        generation: u64,
+        page: &mut AlbumPage,
+        canceled: &AtomicBool,
+        mut request: impl FnMut(Vec<(&'static str, String)>) -> Result<Value, ApiError>,
+    ) -> Result<(), ApiError> {
+        let mut asked = COLLECTION_ROWS;
         let mut offset = 0;
         let mut seen = HashSet::new();
+        let mut starts = HashSet::new();
         loop {
             if canceled.load(Ordering::Acquire) {
                 return Err(ApiError::Canceled);
@@ -896,16 +926,24 @@ impl ApiClient {
             if offset >= MAX_QUEUED_TRACKS {
                 return Err(ApiError::TooLarge);
             }
-            let mut params = identity(&page.album);
-            params.extend([("count", "100".into()), ("offset", offset.to_string())]);
-            let response =
-                self.detail_request(expected_owner, generation, "audio.get", params, canceled)?;
+            let mut params = collection_identity(&page.album);
+            params.extend([("count", asked.to_string()), ("offset", offset.to_string())]);
+            let response = match request(params) {
+                Err(ApiError::TooLarge) if asked > COLLECTION_ROWS_SMALL => {
+                    asked = COLLECTION_ROWS_SMALL;
+                    continue;
+                }
+                response => response?,
+            };
             let rows = response
                 .get("items")
                 .and_then(Value::as_array)
                 .ok_or(ApiError::Format)?;
             let (tracks, streams) = home_tracks(rows)?;
             let before = page.tracks.len();
+            let sent_before = tracks
+                .first()
+                .is_some_and(|first| !starts.insert(first.key()));
             for mut track in tracks {
                 if seen.insert(track.key()) {
                     track.url = None;
@@ -916,14 +954,19 @@ impl ApiClient {
             offset += rows.len();
             let count = response.get("count").and_then(Value::as_u64);
             page.observe_track_count(count.and_then(|count| usize::try_from(count).ok()));
-            if rows.is_empty()
-                || count.is_some_and(|count| offset as u64 >= count)
-                || (count.is_none() && rows.len() < 100)
-            {
-                return Ok((page, kind));
+            if rows.is_empty() || count.is_some_and(|count| offset as u64 >= count) {
+                return Ok(());
             }
+            // A short page is not the end: VK may limit one reply. The list
+            // ends where nothing new comes, also when VK counts rows it does
+            // not send. An earlier page again while more is left is an error.
             if page.tracks.len() == before {
-                return Err(ApiError::Pagination);
+                let more = count.is_some() || rows.len() >= asked;
+                return if more && sent_before {
+                    Err(ApiError::Pagination)
+                } else {
+                    Ok(())
+                };
             }
         }
     }

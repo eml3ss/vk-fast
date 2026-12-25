@@ -826,8 +826,9 @@ struct HomeRequest {
     receiver: Receiver<Result<HomeReply, ApiError>>,
 }
 
-/// VK's catalog Home blocks load beside the legacy Home, so neither waits
-/// for the other.
+/// Home's genres, moods, friends and artist mixes. They come with the same
+/// VK reply as its collections, but opening a collection meanwhile, which
+/// takes over `HomeRequest`, must not cancel them.
 struct CatalogRequest {
     owner: i64,
     canceled: Arc<AtomicBool>,
@@ -3720,7 +3721,6 @@ fn read_only_worker(name: Option<&str>) -> bool {
         Some(
             "vk-api"
                 | "vk-home"
-                | "vk-home-catalog"
                 | "vk-home-playlist"
                 | "vk-search"
                 | "vk-artist-album"

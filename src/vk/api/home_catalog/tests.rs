@@ -224,6 +224,124 @@ fn home_collections_picks_only_recomms_slider_and_prefers_tall_photo_1200() {
     );
 }
 
+/// A Home reply with both parts: blocks and one collection.
+fn home_reply() -> Value {
+    let mut reply = catalog();
+    let playlist = json!({"owner_id": -2000123, "id": 99, "title": "Daily Mix"});
+    reply["playlists"].as_array_mut().unwrap().push(playlist);
+    let block = json!({"data_type": "music_playlists", "playlists_ids": ["-2000123_99"]});
+    reply["catalog"]["sections"][1]["blocks"]
+        .as_array_mut()
+        .unwrap()
+        .push(block);
+    reply
+}
+
+fn verified_client() -> ApiClient {
+    let client = ApiClient::synthetic();
+    client.accept_profile(42).unwrap();
+    client
+}
+
+#[test]
+fn one_request_fills_the_blocks_first_and_then_the_collections() {
+    let client = verified_client();
+    let canceled = AtomicBool::new(false);
+    let blocks = std::cell::RefCell::new(None);
+    let mut asked = Vec::new();
+    let collections = client
+        .home_with(
+            42,
+            &canceled,
+            &canceled,
+            |catalog| *blocks.borrow_mut() = Some(catalog),
+            |_, method, params, _| {
+                asked.push(method);
+                match method {
+                    "catalog.getAudio" => {
+                        assert_eq!(params, [("need_blocks", "1".to_owned())]);
+                        Ok(home_reply())
+                    }
+                    "audio.getPlaylistById" => {
+                        assert!(blocks.borrow().is_some(), "the blocks do not wait for it");
+                        Ok(json!({"owner_id": 42, "id": -21, "title": "For you"}))
+                    }
+                    _ => panic!("unexpected request {method}"),
+                }
+            },
+        )
+        .expect("collections");
+    assert_eq!(asked, ["catalog.getAudio", "audio.getPlaylistById"]);
+    assert_eq!(
+        collections
+            .iter()
+            .map(|collection| collection.title.as_str())
+            .collect::<Vec<_>>(),
+        ["For you", "Daily Mix"]
+    );
+    let blocks = blocks.into_inner().unwrap().expect("blocks");
+    assert_eq!((blocks.genres.len(), blocks.moods.len()), (1, 1));
+    assert!(
+        client.state.lock().unwrap().streams.contains_key(&(7, 1)),
+        "previews become playable"
+    );
+}
+
+#[test]
+fn giving_up_the_collections_keeps_the_blocks_that_came_with_them() {
+    let client = verified_client();
+    let (reply_canceled, canceled) = (AtomicBool::new(false), AtomicBool::new(false));
+    let mut blocks = None;
+    let result = client.home_with(
+        42,
+        &reply_canceled,
+        &canceled,
+        |catalog| blocks = Some(catalog),
+        |_, method, _, request_canceled| {
+            assert_eq!(method, "catalog.getAudio", "nothing more is asked");
+            // A collection was opened while VK was answering.
+            canceled.store(true, Ordering::Release);
+            assert!(!request_canceled.load(Ordering::Acquire));
+            Ok(home_reply())
+        },
+    );
+    assert!(matches!(result, Err(ApiError::Canceled)));
+    assert_eq!(blocks.unwrap().expect("blocks").genres.len(), 1);
+}
+
+#[test]
+fn a_failed_home_request_reaches_both_parts_and_a_missing_for_you_neither() {
+    let client = verified_client();
+    let canceled = AtomicBool::new(false);
+    for error in [ApiError::Temporary, ApiError::Expired] {
+        let mut blocks = None;
+        let result = client.home_with(
+            42,
+            &canceled,
+            &canceled,
+            |catalog| blocks = Some(catalog),
+            |_, _, _, _| Err(error.clone()),
+        );
+        assert_eq!(result.err(), Some(error.clone()));
+        assert_eq!(blocks.unwrap().err(), Some(error));
+    }
+    let mut blocks = None;
+    let collections = client
+        .home_with(
+            42,
+            &canceled,
+            &canceled,
+            |catalog| blocks = Some(catalog),
+            |_, method, _, _| match method {
+                "catalog.getAudio" => Ok(home_reply()),
+                _ => Err(ApiError::Rejected),
+            },
+        )
+        .expect("collections");
+    assert_eq!(collections.len(), 1);
+    assert!(blocks.unwrap().is_ok());
+}
+
 /// Opt-in, read-only check of Home collections, genres, moods, friends and
 /// artist mixes against VK; prints only counts and non-sensitive flags.
 #[test]
@@ -235,10 +353,13 @@ fn home_and_catalog_readonly() {
     let client = ApiClient::new_token(tokens).expect("valid token session");
     client.verify_owner(profile.id).expect("verify owner");
     let canceled = AtomicBool::new(false);
-    let collections = client.home(profile.id, &canceled).expect("home");
-    let catalog = client
-        .home_catalog(profile.id, &canceled)
-        .expect("home_catalog");
+    let mut catalog = None;
+    let collections = client
+        .home(profile.id, &canceled, &canceled, |blocks| {
+            catalog = Some(blocks)
+        })
+        .expect("home");
+    let catalog = catalog.unwrap().expect("home catalog");
     println!(
         "collections={} (first_has_cover={}), genres={} (first_has_img={}), moods={} (first_has_img={}), friends={}, artist_mixes={} (first_has_photo={}, first_has_bg={})",
         collections.len(),

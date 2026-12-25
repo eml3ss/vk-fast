@@ -22,8 +22,26 @@ impl MusicApp {
         self.home_requested = true;
         self.home_error = None;
         self.start_screen_cache(ctx);
-        self.load_home_catalog(ctx, client.clone(), owner);
+        // The catalog's blocks come with the same reply, unless an earlier
+        // load is still bringing them.
+        let (catalog_sender, catalog_request) = self
+            .catalog_request
+            .is_none()
+            .then(|| {
+                let (sender, receiver) = mpsc::sync_channel(1);
+                let request = CatalogRequest {
+                    owner,
+                    canceled: Arc::new(AtomicBool::new(false)),
+                    receiver,
+                };
+                (sender, request)
+            })
+            .unzip();
         let canceled = Arc::new(AtomicBool::new(false));
+        let reply_cancel = catalog_request
+            .as_ref()
+            .map_or(&canceled, |request| &request.canceled)
+            .clone();
         let worker_cancel = canceled.clone();
         let (sender, receiver) = mpsc::sync_channel(1);
         let ctx = self.repaint_target.with_context(ctx);
@@ -31,7 +49,12 @@ impl MusicApp {
             .name("vk-home".into())
             .spawn(move || {
                 let result = client
-                    .home(owner, &worker_cancel)
+                    .home(owner, &reply_cancel, &worker_cancel, |catalog| {
+                        if let Some(sender) = catalog_sender {
+                            let _ = sender.send(catalog);
+                            ctx.request_repaint();
+                        }
+                    })
                     .map(HomeReply::Catalog)
                     .map_err(|error| client.confirm_expired(owner, error));
                 let _ = sender.send(result);
@@ -39,6 +62,9 @@ impl MusicApp {
             }) {
             Ok(worker) => {
                 self.workers.push(worker);
+                if catalog_request.is_some() {
+                    self.catalog_request = catalog_request;
+                }
                 self.home_request = Some(HomeRequest {
                     owner,
                     collection: None,
@@ -209,35 +235,6 @@ impl MusicApp {
                 });
             }
             Err(_) => self.home_error = Some(ApiError::Network),
-        }
-    }
-
-    fn load_home_catalog(
-        &mut self,
-        ctx: &egui::Context,
-        client: crate::vk::api::ApiClient,
-        owner: i64,
-    ) {
-        if self.catalog_request.is_some() {
-            return;
-        }
-        let canceled = Arc::new(AtomicBool::new(false));
-        let worker_cancel = canceled.clone();
-        let (sender, receiver) = mpsc::sync_channel(1);
-        let ctx = self.repaint_target.with_context(ctx);
-        if let Ok(worker) = thread::Builder::new()
-            .name("vk-home-catalog".into())
-            .spawn(move || {
-                let _ = sender.send(client.home_catalog(owner, &worker_cancel));
-                ctx.request_repaint();
-            })
-        {
-            self.workers.push(worker);
-            self.catalog_request = Some(CatalogRequest {
-                owner,
-                canceled,
-                receiver,
-            });
         }
     }
 

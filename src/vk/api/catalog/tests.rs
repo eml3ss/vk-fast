@@ -733,3 +733,145 @@ mod track_count {
         }
     }
 }
+
+mod collection_tracks {
+    use super::*;
+    use serde_json::json;
+
+    fn row(id: usize) -> Value {
+        json!({"id": id, "owner_id": -200, "artist": "Artist", "title": "Song", "duration": 120,
+            "url": "https://audio.example.test/file.mp3"})
+    }
+
+    /// The result, the track IDs, and each request's `count` and `offset`.
+    type Loaded = (Result<(), ApiError>, Vec<i64>, Vec<(usize, usize)>);
+
+    /// Loads a playlist from `answer`, which gets `count` and `offset`.
+    fn load(mut answer: impl FnMut(usize, usize) -> Result<Value, ApiError>) -> Loaded {
+        let client = ApiClient::synthetic();
+        client.accept_profile(42).unwrap();
+        let canceled = AtomicBool::new(false);
+        let generation = client.home_owner(42, &canceled).unwrap();
+        let reference = AlbumRef {
+            id: 71,
+            owner_id: 42,
+            title: "Fixture".into(),
+            access_key: Some("synthetic-key".into()),
+            cover_url: None,
+        };
+        let source = json!({"id": 71, "owner_id": 42, "title": "Fixture"});
+        let mut page = parse_album_page(&source, &reference).unwrap();
+        let mut asked = Vec::new();
+        let result =
+            client.collection_tracks_request(42, generation, &mut page, &canceled, |params| {
+                assert_eq!(
+                    params[..3],
+                    [
+                        ("owner_id", "42".to_owned()),
+                        ("playlist_id", "71".to_owned()),
+                        ("access_key", "synthetic-key".to_owned()),
+                    ]
+                );
+                let value = |name| {
+                    let found = params.iter().find(|(key, _)| *key == name).unwrap();
+                    found.1.parse::<usize>().unwrap()
+                };
+                asked.push((value("count"), value("offset")));
+                assert!(asked.len() < 50, "the list must end");
+                answer(value("count"), value("offset"))
+            });
+        assert!(page.tracks.iter().all(|track| track.url.is_none()));
+        let state = client.state.lock().unwrap();
+        assert!(
+            page.tracks
+                .iter()
+                .all(|track| state.streams.contains_key(&track.key()))
+        );
+        drop(state);
+        let ids = page.tracks.iter().map(|track| track.id).collect();
+        (result, ids, asked)
+    }
+
+    /// The rows VK sends for one request of a list of `total` tracks.
+    fn rows(total: usize, limit: usize, offset: usize) -> Vec<Value> {
+        (offset..total.min(offset + limit))
+            .map(|index| row(index + 1))
+            .collect()
+    }
+
+    fn ids(total: usize) -> Vec<i64> {
+        (1..=total as i64).collect()
+    }
+
+    #[test]
+    fn a_long_playlist_takes_one_request_per_thousand_tracks() {
+        let (result, tracks, asked) =
+            load(|count, offset| Ok(json!({"count": 2300, "items": rows(2300, count, offset)})));
+        assert_eq!(result, Ok(()));
+        assert_eq!(tracks, ids(2300));
+        assert_eq!(asked, [(1000, 0), (1000, 1000), (1000, 2000)]);
+    }
+
+    #[test]
+    fn fewer_rows_than_asked_do_not_end_the_list_early() {
+        for limit in [100, 200] {
+            for total in [30, 200, 350] {
+                let (result, tracks, _) = load(|count, offset| {
+                    Ok(json!({"count": total, "items": rows(total, count.min(limit), offset)}))
+                });
+                assert_eq!((result, tracks), (Ok(()), ids(total)));
+
+                // Without a count the end is an empty page...
+                let (result, tracks, asked) = load(|count, offset| {
+                    Ok(json!({"items": rows(total, count.min(limit), offset)}))
+                });
+                assert_eq!((result, tracks), (Ok(()), ids(total)));
+                assert_eq!(asked.last(), Some(&(1000, total)));
+
+                // ...or VK's last page once more.
+                let (result, tracks, _) = load(|count, offset| {
+                    let offset = offset.min((total - 1) / limit * limit);
+                    Ok(json!({"items": rows(total, count.min(limit), offset)}))
+                });
+                assert_eq!((result, tracks), (Ok(()), ids(total)));
+            }
+        }
+    }
+
+    #[test]
+    fn a_reply_that_is_too_large_is_asked_again_in_small_pages() {
+        let (result, tracks, asked) = load(|count, offset| {
+            if offset >= 1000 && count > 100 {
+                return Err(ApiError::TooLarge);
+            }
+            Ok(json!({"count": 1150, "items": rows(1150, count, offset)}))
+        });
+        assert_eq!(result, Ok(()));
+        assert_eq!(tracks, ids(1150));
+        assert_eq!(asked, [(1000, 0), (1000, 1000), (100, 1000), (100, 1100)]);
+
+        let (result, _, asked) = load(|_, _| Err(ApiError::TooLarge));
+        assert_eq!(result, Err(ApiError::TooLarge));
+        assert_eq!(asked, [(1000, 0), (100, 0)]);
+    }
+
+    #[test]
+    fn rows_vk_counts_but_does_not_send_end_the_list_and_a_repeated_page_is_an_error() {
+        // Tracks 4, 8 and 10 of ten are not sent.
+        let (result, tracks, _) = load(|count, offset| {
+            let rows: Vec<_> = rows(10, count, offset)
+                .into_iter()
+                .filter(|row| ![4, 8, 10].contains(&row["id"].as_u64().unwrap()))
+                .collect();
+            Ok(json!({"count": 10, "items": rows}))
+        });
+        assert_eq!((result, tracks), (Ok(()), vec![1, 2, 3, 5, 6, 7, 9]));
+
+        // VK has more but keeps sending the first page.
+        let (result, _, asked) = load(|_, _| Ok(json!({"count": 500, "items": rows(500, 200, 0)})));
+        assert_eq!(result, Err(ApiError::Pagination));
+        assert_eq!(asked, [(1000, 0), (1000, 200)]);
+        let (result, _, _) = load(|count, _| Ok(json!({"items": rows(5000, count, 0)})));
+        assert_eq!(result, Err(ApiError::Pagination));
+    }
+}

@@ -624,7 +624,7 @@ fn check_home() -> Result<(), String> {
         .map_err(|error| error.localized(language))?;
     let canceled = std::sync::atomic::AtomicBool::new(false);
     let collections = client
-        .home(profile.id, &canceled)
+        .home(profile.id, &canceled, &canceled, |_| {})
         .map_err(|error| error.localized(language))?;
     println!("Подборок VK получено: {}", collections.len());
     if let Some(collection) = collections.first() {

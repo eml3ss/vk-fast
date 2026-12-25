@@ -1115,6 +1115,57 @@ fn a_late_catalog_hides_duplicate_genre_cards_and_keeps_loaded_tracks() {
 }
 
 #[test]
+fn playing_a_collection_while_home_loads_keeps_the_genres_and_moods_coming() {
+    let ctx = egui::Context::default();
+    let mut app = account_ui_app(&ctx, Language::English);
+    app.session = Some(Session {
+        profile: Profile {
+            id: 42,
+            first_name: "Test".into(),
+            last_name: "User".into(),
+            avatar_url: None,
+        },
+        // Never verified, so its workers wait and send nothing.
+        music: Some(ApiClient::synthetic()),
+        cache_warning: false,
+    });
+    app.home_sources = vec![crate::vk::api::HomeCollection {
+        id: "for-you".into(),
+        owner_id: 42,
+        playlist_id: 5,
+        title: "For you".into(),
+        subtitle: String::new(),
+        cover_url: None,
+        access_key: None,
+        tracks: Vec::new(),
+    }];
+    app.rebuild_home_collections();
+    app.load_home(&ctx);
+    assert_eq!(app.workers.len(), 1, "both parts come with one reply");
+    let home = app.home_request.as_ref().unwrap().canceled.clone();
+    let catalog = app.catalog_request.as_ref().unwrap().canceled.clone();
+
+    app.play_home_collection(&ctx, "for-you".into());
+    assert_eq!(
+        app.home_request.as_ref().unwrap().collection.as_deref(),
+        Some("for-you")
+    );
+    assert!(home.load(Ordering::Acquire));
+    assert!(!catalog.load(Ordering::Acquire));
+
+    // Another load of Home leaves the blocks to the one that is bringing them.
+    app.home_request = None;
+    app.load_home(&ctx);
+    assert!(Arc::ptr_eq(
+        &app.catalog_request.as_ref().unwrap().canceled,
+        &catalog
+    ));
+    let home = app.home_request.as_ref().unwrap().canceled.clone();
+    app.reset();
+    assert!(home.load(Ordering::Acquire) && catalog.load(Ordering::Acquire));
+}
+
+#[test]
 fn home_play_button_starts_a_collection_without_opening_its_page() {
     let ctx = egui::Context::default();
     let mut app = account_ui_app(&ctx, Language::English);
