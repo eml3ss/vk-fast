@@ -34,6 +34,13 @@ pub enum Event {
         result: Result<Status, Error>,
         completed: bool,
     },
+    /// Plain lyrics to show while the other sources are asked for timed
+    /// ones. `Lyrics` always follows, unless the search is canceled.
+    Provisional {
+        id: u64,
+        query: Query,
+        lyrics: Arc<Lyrics>,
+    },
     Lyrics {
         id: u64,
         query: Query,
@@ -350,6 +357,61 @@ fn run_fetch(
     if stop() {
         return;
     }
+    let displayed = answer(shared, &request, &stop, |provisional| {
+        // The settings as they are when the search starts: a change cancels
+        // it and starts another.
+        let config = shared
+            .config
+            .lock()
+            .ok()
+            .and_then(|config| config.clone())
+            .unwrap_or(Err(Error::Storage));
+        match (provider, config) {
+            (Ok(provider), Ok(mut config)) => {
+                let result = resolve_sources(
+                    config.source,
+                    config.status().fallbacks,
+                    &stop,
+                    provisional,
+                    |source| {
+                        fetch_source(
+                            provider,
+                            &mut config,
+                            source,
+                            &request,
+                            &stop,
+                            shutdown,
+                            &|learned| shared.persist(learned),
+                        )
+                    },
+                );
+                config.user_token.zeroize();
+                if let Some(status) = shared.status() {
+                    shared.send(Event::Settings {
+                        result: status,
+                        completed: false,
+                    });
+                }
+                result
+            }
+            (Err(error), _) => Err(*error),
+            (_, Err(error)) => Err(error),
+        }
+    });
+    if let (Ok(provider), Some(lyrics)) = (provider, displayed) {
+        provider.record_display(&lyrics, &stop);
+    }
+}
+
+/// Answers `request` with the recent lyrics kept in memory, or with what
+/// `search` finds. Lyrics it hands over on the way are only shown; what it
+/// ends with is kept, answered and returned.
+fn answer(
+    shared: &Shared,
+    request: &Fetch,
+    stop: &impl Fn() -> bool,
+    search: impl FnOnce(&dyn Fn(Arc<Lyrics>)) -> Result<Arc<Lyrics>, Error>,
+) -> Option<Arc<Lyrics>> {
     let owner = request.vk.as_ref().map(|vk| vk.owner);
     let cached = shared.cache.lock().ok().and_then(|mut cache| {
         let index = cache.iter().position(|(query, at, _, account)| {
@@ -366,43 +428,18 @@ fn run_fetch(
     let result = if let Some(lyrics) = cached {
         Ok(lyrics)
     } else {
-        // The settings as they are when the search starts: a change cancels
-        // it and starts another.
-        let config = shared
-            .config
-            .lock()
-            .ok()
-            .and_then(|config| config.clone())
-            .unwrap_or(Err(Error::Storage));
-        match (provider, config) {
-            (Ok(provider), Ok(mut config)) => {
-                let result =
-                    resolve_sources(config.source, config.status().fallbacks, &stop, |source| {
-                        fetch_source(
-                            provider,
-                            &mut config,
-                            source,
-                            &request,
-                            &stop,
-                            shutdown,
-                            &|learned| shared.persist(learned),
-                        )
-                    });
-                config.user_token.zeroize();
-                if let Some(status) = shared.status() {
-                    shared.send(Event::Settings {
-                        result: status,
-                        completed: false,
-                    });
-                }
-                result
+        search(&|lyrics| {
+            if !stop() {
+                shared.send(Event::Provisional {
+                    id: request.id,
+                    query: request.query.clone(),
+                    lyrics,
+                });
             }
-            (Err(error), _) => Err(*error),
-            (_, Err(error)) => Err(error),
-        }
+        })
     };
     if stop() {
-        return;
+        return None;
     }
     if let Ok(lyrics) = &result
         && let Ok(mut cache) = shared.cache.lock()
@@ -416,12 +453,10 @@ fn run_fetch(
     let displayed = result.as_ref().ok().cloned();
     shared.send(Event::Lyrics {
         id: request.id,
-        query: request.query,
+        query: request.query.clone(),
         result,
     });
-    if let (Ok(provider), Some(lyrics)) = (provider, displayed) {
-        provider.record_display(&lyrics, &stop);
-    }
+    displayed
 }
 
 /// Timed lyrics first, plain ones only when no source has timing: the
@@ -429,10 +464,13 @@ fn run_fetch(
 /// once and kept if its lyrics are timed (or an instrumental). With none
 /// timed, the first plain lyrics in that order, and only then Genius, which
 /// never has timing. With nothing found, the chosen source's error is kept.
+/// The first plain lyrics go to `provisional` at once, unless no source is
+/// left to ask: only timed ones (or an instrumental) can still replace them.
 fn resolve_sources(
     source: Source,
     fallbacks: [bool; 5],
     canceled: &impl Fn() -> bool,
+    provisional: &dyn Fn(Arc<Lyrics>),
     mut fetch: impl FnMut(Source) -> Result<Arc<Lyrics>, Error>,
 ) -> Result<Arc<Lyrics>, Error> {
     let enabled = |other: Source| other != source && fallbacks[other.index()];
@@ -444,7 +482,8 @@ fn resolve_sources(
     let genius = source == Source::Genius || enabled(Source::Genius);
     let mut first = None;
     let mut plain = None;
-    for source in order {
+    let mut left = order.into_iter();
+    while let Some(source) = left.next() {
         if canceled() {
             return Err(Error::Canceled);
         }
@@ -455,7 +494,12 @@ fn resolve_sources(
             }
             Ok(lyrics) if lyrics.synced || lyrics.instrumental => return Ok(lyrics),
             Ok(lyrics) => {
-                plain.get_or_insert(lyrics);
+                if plain.is_none() {
+                    if left.len() > 0 {
+                        provisional(lyrics.clone());
+                    }
+                    plain = Some(lyrics);
+                }
             }
         }
     }
@@ -767,7 +811,7 @@ mod tests {
     #[test]
     fn genius_fallback_is_opt_in_runs_once_and_respects_cancellation() {
         let mut calls = Vec::new();
-        let result = resolve_sources(Source::Vk, only(true), &|| false, |source| {
+        let result = resolve_sources(Source::Vk, only(true), &|| false, &|_| {}, |source| {
             calls.push(source);
             match source {
                 Source::Vk => Err(Error::NotFound),
@@ -784,7 +828,7 @@ mod tests {
         ] {
             calls.clear();
             assert_eq!(
-                resolve_sources(source, only(fallback), &|| false, |source| {
+                resolve_sources(source, only(fallback), &|| false, &|_| {}, |source| {
                     calls.push(source);
                     Err(error)
                 })
@@ -794,7 +838,7 @@ mod tests {
             assert_eq!(calls, expected);
         }
         assert_eq!(
-            resolve_sources(Source::Vk, ALL, &|| true, |_| panic!(
+            resolve_sources(Source::Vk, ALL, &|| true, &|_| {}, |_| panic!(
                 "canceled work must not fetch"
             ))
             .unwrap_err(),
@@ -826,7 +870,7 @@ mod tests {
             // ones after it are not.
             for (index, timed) in synced_order.iter().enumerate() {
                 let mut calls = Vec::new();
-                let found = resolve_sources(source, ALL, &|| false, |asked| {
+                let found = resolve_sources(source, ALL, &|| false, &|_| {}, |asked| {
                     calls.push(asked);
                     if asked == *timed {
                         Ok(Arc::new(super::super::test_data(2, true)))
@@ -840,7 +884,7 @@ mod tests {
             }
             // None timed: the first plain lyrics in that order, Genius unasked.
             let mut calls = Vec::new();
-            let found = resolve_sources(source, ALL, &|| false, |asked| {
+            let found = resolve_sources(source, ALL, &|| false, &|_| {}, |asked| {
                 calls.push(asked);
                 if asked == other {
                     Ok(Arc::new(super::super::test_data(3, false)))
@@ -855,7 +899,7 @@ mod tests {
             assert_eq!(calls, synced_order);
             // Nothing anywhere but Genius: Genius last; the chosen error kept.
             calls.clear();
-            let found = resolve_sources(source, ALL, &|| false, |asked| {
+            let found = resolve_sources(source, ALL, &|| false, &|_| {}, |asked| {
                 calls.push(asked);
                 match asked {
                     Source::Genius => Ok(Arc::new(super::super::test_data(6, false))),
@@ -866,7 +910,7 @@ mod tests {
             .unwrap();
             assert_eq!(found.lines.len(), 6);
             assert_eq!(calls.last(), Some(&Source::Genius));
-            let error = resolve_sources(source, ALL, &|| false, |asked| {
+            let error = resolve_sources(source, ALL, &|| false, &|_| {}, |asked| {
                 if asked == source {
                     Err(Error::Restricted)
                 } else {
@@ -882,6 +926,7 @@ mod tests {
             Source::Vk,
             [true, true, false, true, true],
             &|| false,
+            &|_| {},
             |asked| {
                 calls.push(asked);
                 Err(Error::NotFound)
@@ -896,6 +941,172 @@ mod tests {
                 Source::Genius
             ]
         );
+    }
+
+    /// Runs a search over fake sources, as a fetch thread would; returns
+    /// what the window is told. `track_changes` cancels it at that source.
+    fn search(
+        fresh: bool,
+        source: Source,
+        shared: &Shared,
+        replies: &Receiver<Event>,
+        track_changes: Option<Source>,
+        mut found: impl FnMut(Source) -> Result<Arc<Lyrics>, Error>,
+    ) -> Vec<Event> {
+        let request = Fetch {
+            id: shared.latest.load(Ordering::Acquire),
+            query: synthetic_query(),
+            vk: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+            fresh,
+        };
+        let stop = || shared.latest.load(Ordering::Acquire) != request.id;
+        answer(shared, &request, &stop, |provisional| {
+            resolve_sources(source, ALL, &stop, provisional, |asked| {
+                if track_changes == Some(asked) {
+                    shared.latest.fetch_add(1, Ordering::AcqRel);
+                    return Err(Error::Canceled);
+                }
+                found(asked)
+            })
+        });
+        replies.try_iter().collect()
+    }
+
+    fn synthetic_query() -> Query {
+        Query {
+            key: (42, 1),
+            title: "Synthetic".into(),
+            artist: "Test".into(),
+            artists: "Test".into(),
+            album: String::new(),
+            duration: 180,
+            speed_variant: false,
+        }
+    }
+
+    fn synthetic_shared() -> (Shared, Receiver<Event>) {
+        let (reply, replies) = mpsc::channel();
+        let shared = Shared {
+            jobs: Mutex::new(Jobs::default()),
+            ready: Condvar::new(),
+            config: Mutex::new(None),
+            cache: Mutex::new(VecDeque::new()),
+            latest: AtomicU64::new(1),
+            canceled: AtomicBool::new(false),
+            reply: Mutex::new(reply),
+            repaint: RepaintTarget::default(),
+        };
+        (shared, replies)
+    }
+
+    #[test]
+    fn plain_lyrics_show_at_once_and_only_the_final_ones_are_kept() {
+        let plain = Arc::new(super::super::test_data(5, false));
+        let later = Arc::new(super::super::test_data(6, false));
+        let timed = Arc::new(super::super::test_data(7, true));
+        let kept = |shared: &Shared| -> Vec<Arc<Lyrics>> {
+            let cache = shared.cache.lock().unwrap();
+            cache.iter().map(|entry| entry.2.clone()).collect()
+        };
+        // Plain first, then a source with timing: shown at once, replaced.
+        let (shared, replies) = synthetic_shared();
+        let events = search(false, Source::Vk, &shared, &replies, None, |asked| {
+            assert!(kept(&shared).is_empty(), "nothing kept before the end");
+            match asked {
+                Source::Vk => Ok(plain.clone()),
+                Source::Musixmatch => Err(Error::NotFound),
+                Source::Lrclib => Ok(timed.clone()),
+                other => panic!("{other:?} asked after timed lyrics"),
+            }
+        });
+        let [
+            Event::Provisional { id: 1, lyrics, .. },
+            Event::Lyrics {
+                id: 1,
+                result: Ok(result),
+                ..
+            },
+        ] = events.as_slice()
+        else {
+            panic!("plain, then timed")
+        };
+        assert!(Arc::ptr_eq(lyrics, &plain) && Arc::ptr_eq(result, &timed));
+        let cache = kept(&shared);
+        assert!(cache.len() == 1 && Arc::ptr_eq(&cache[0], &timed));
+        // Kept: no source is asked, nothing provisional.
+        let events = search(false, Source::Vk, &shared, &replies, None, |_| {
+            panic!("kept lyrics ask no source")
+        });
+        assert!(
+            matches!(events.as_slice(), [Event::Lyrics { result: Ok(result), .. }]
+            if Arc::ptr_eq(result, &timed))
+        );
+
+        // Nothing better anywhere: the same lyrics end the search, once,
+        // whatever other plain ones were found; Genius is not asked.
+        let (shared, replies) = synthetic_shared();
+        let events = search(
+            true,
+            Source::Musixmatch,
+            &shared,
+            &replies,
+            None,
+            |asked| match asked {
+                Source::Musixmatch => Err(Error::NotFound),
+                Source::Vk => Ok(plain.clone()),
+                Source::Lrclib => Ok(later.clone()),
+                Source::NetEase => Err(Error::Network),
+                Source::Genius => panic!("Genius asked after plain lyrics"),
+            },
+        );
+        let [
+            Event::Provisional { lyrics, .. },
+            Event::Lyrics {
+                result: Ok(result), ..
+            },
+        ] = events.as_slice()
+        else {
+            panic!("shown once, then settled")
+        };
+        assert!(Arc::ptr_eq(lyrics, &plain) && Arc::ptr_eq(result, &plain));
+        let cache = kept(&shared);
+        assert!(cache.len() == 1 && Arc::ptr_eq(&cache[0], &plain));
+
+        // Timed at once, or plain from the last source: nothing provisional.
+        for (first, last) in [(Some(&timed), None), (None, Some(&later))] {
+            let (shared, replies) = synthetic_shared();
+            let events = search(false, Source::Vk, &shared, &replies, None, |asked| {
+                match asked {
+                    Source::Vk => first.cloned(),
+                    Source::NetEase => last.cloned(),
+                    _ => None,
+                }
+                .ok_or(Error::NotFound)
+            });
+            assert!(matches!(
+                events.as_slice(),
+                [Event::Lyrics { result: Ok(_), .. }]
+            ));
+        }
+
+        // The track changes while timed lyrics are looked for: no answer,
+        // nothing kept.
+        let (shared, replies) = synthetic_shared();
+        let changes = Some(Source::Musixmatch);
+        let events = search(false, Source::Vk, &shared, &replies, changes, |asked| {
+            assert_eq!(asked, Source::Vk);
+            Ok(plain.clone())
+        });
+        assert!(matches!(events.as_slice(), [Event::Provisional { .. }]));
+        assert!(kept(&shared).is_empty());
+        // It changed while the plain ones were on their way: not even those.
+        let (shared, replies) = synthetic_shared();
+        let events = search(false, Source::Vk, &shared, &replies, None, |_| {
+            shared.latest.fetch_add(1, Ordering::AcqRel);
+            Ok(plain.clone())
+        });
+        assert!(events.is_empty() && kept(&shared).is_empty());
     }
 
     #[test]

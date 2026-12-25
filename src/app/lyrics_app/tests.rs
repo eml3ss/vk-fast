@@ -709,6 +709,244 @@ fn richer_metadata_for_the_same_track_keeps_its_lyrics_and_their_search() {
     assert!(app.lyrics.data.is_none() && app.lyrics.service.is_none());
 }
 
+fn searching(ctx: &egui::Context) -> (MusicApp, Query) {
+    let mut app = prepared(ctx, Language::English);
+    app.lyrics.open = true;
+    app.lyrics.active = true;
+    app.lyrics.data = None;
+    app.lyrics.pending = Some(8);
+    let query = app.lyrics.query.clone().unwrap();
+    (app, query)
+}
+
+fn plain(query: &Query, lyrics: &Arc<lyrics::Lyrics>) -> Event {
+    Event::Provisional {
+        id: 8,
+        query: query.clone(),
+        lyrics: lyrics.clone(),
+    }
+}
+
+fn answered(query: &Query, lyrics: &Arc<lyrics::Lyrics>) -> Event {
+    Event::Lyrics {
+        id: 8,
+        query: query.clone(),
+        result: Ok(lyrics.clone()),
+    }
+}
+
+#[test]
+fn plain_lyrics_show_while_timed_ones_are_looked_for_and_give_way_to_them() {
+    for fullscreen in [false, true] {
+        let ctx = egui::Context::default();
+        let (mut app, query) = searching(&ctx);
+        app.lyrics.fullscreen = fullscreen;
+        app.resume_position = Some(300.0);
+        let size = egui::vec2(1200.0, 760.0);
+        let mut frame = 0;
+        let mut frames = |app: &mut MusicApp, count: u32| {
+            let mut output = account_ui_frame(&ctx, app, size, &mut frame, Vec::new());
+            for _ in 1..count {
+                output = account_ui_frame(&ctx, app, size, &mut frame, Vec::new());
+            }
+            output
+        };
+        let output = frames(&mut app, 3);
+        assert!(account_ui_text_rect(&output, "Loading lyrics…").is_some());
+        app.receive_lyrics_event(&ctx, plain(&query, &Arc::new(lyrics::test_data(80, false))));
+        assert_eq!(app.lyrics.pending, Some(8), "still searching");
+        let output = frames(&mut app, 3);
+        // From the top, with no sign of the search left.
+        assert!(account_ui_text_rect(&output, "Loading lyrics…").is_none());
+        assert!(account_ui_text_rect(&output, "Synthetic lyric line 0").is_some());
+        // Metadata filled in meanwhile does not lose the final answer.
+        app.playing.as_mut().unwrap().artist = "Synthetic artist, credited".into();
+        frames(&mut app, 1);
+        app.receive_lyrics_event(
+            &ctx,
+            answered(&query, &Arc::new(lyrics::test_data(80, true))),
+        );
+        assert!(app.lyrics.pending.is_none() && !app.lyrics.provisional);
+        assert!(app.lyrics.data.as_ref().unwrap().synced);
+        // The usual timed view: at the current line, which it follows.
+        let output = frames(&mut app, 12);
+        let line = account_ui_text_rect(&output, "Synthetic lyric line 30").unwrap();
+        assert!(
+            (200.0..560.0).contains(&line.center().y),
+            "fullscreen {fullscreen}: {line:?}"
+        );
+        assert!(account_ui_text_rect(&output, "Follow current line").is_none());
+        assert_eq!(
+            app.lyrics.query.as_ref().unwrap().artists,
+            "Synthetic artist, credited"
+        );
+    }
+}
+
+#[test]
+fn nothing_moves_when_no_better_lyrics_are_found() {
+    let ctx = egui::Context::default();
+    let (mut app, query) = searching(&ctx);
+    let found = Arc::new(lyrics::test_data(80, false));
+    app.receive_lyrics_event(&ctx, plain(&query, &found));
+    let size = egui::vec2(1200.0, 760.0);
+    let mut frame = 0;
+    account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    // Read further down meanwhile.
+    let over = egui::pos2(size.x - 120.0, size.y * 0.5);
+    account_ui_frame(
+        &ctx,
+        &mut app,
+        size,
+        &mut frame,
+        vec![
+            egui::Event::PointerMoved(over),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -600.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    let mut output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    for _ in 0..20 {
+        output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    }
+    assert!(account_ui_text_rect(&output, "Synthetic lyric line 0").is_none());
+    let label = (1..80)
+        .map(|index| format!("Synthetic lyric line {index}"))
+        .find(|label| {
+            account_ui_text_rect(&output, label).is_some_and(|rect| rect.top() > size.y * 0.3)
+        })
+        .expect("scrolled further down");
+    let line = account_ui_text_rect(&output, &label);
+    // The same lyrics end the search, or the same found anew by a search
+    // started again.
+    for result in [found.clone(), Arc::new(lyrics::test_data(80, false))] {
+        app.lyrics.pending = Some(8);
+        app.lyrics.provisional = true;
+        app.receive_lyrics_event(&ctx, answered(&query, &result));
+        assert!(app.lyrics.pending.is_none() && !app.lyrics.provisional);
+        for _ in 0..3 {
+            output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+            assert_eq!(account_ui_text_rect(&output, &label), line);
+        }
+    }
+}
+
+#[test]
+fn provisional_lyrics_never_outlive_their_track_nor_replace_lyrics_on_screen() {
+    let ctx = egui::Context::default();
+    let (mut app, query) = searching(&ctx);
+    let found = Arc::new(lyrics::test_data(5, false));
+    // An older search, or another track's.
+    app.lyrics.pending = Some(9);
+    app.receive_lyrics_event(&ctx, plain(&query, &found));
+    assert!(app.lyrics.data.is_none());
+    app.lyrics.pending = Some(8);
+    app.receive_lyrics_event(&ctx, plain(&query, &found));
+    assert!(app.lyrics.provisional);
+    // The track changes: neither these nor their final answer stay.
+    app.lyrics.settings_busy = true;
+    app.playing.as_mut().unwrap().id += 1;
+    app.poll_lyrics(&ctx);
+    assert!(app.lyrics.data.is_none() && !app.lyrics.provisional);
+    app.receive_lyrics_event(&ctx, plain(&query, &found));
+    app.receive_lyrics_event(&ctx, answered(&query, &found));
+    assert!(app.lyrics.data.is_none());
+
+    // Reloading timed lyrics: they stay until the final answer.
+    let (mut app, query) = searching(&ctx);
+    app.lyrics.data = Some(Arc::new(lyrics::test_data(18, true)));
+    app.receive_lyrics_event(&ctx, plain(&query, &found));
+    assert!(app.lyrics.data.as_ref().unwrap().synced && !app.lyrics.provisional);
+    app.receive_lyrics_event(&ctx, answered(&query, &found));
+    assert!(!app.lyrics.data.as_ref().unwrap().synced);
+}
+
+#[test]
+fn a_search_canceled_after_plain_lyrics_starts_again() {
+    let ctx = egui::Context::default();
+    let (mut app, query) = searching(&ctx);
+    app.receive_lyrics_event(&ctx, plain(&query, &Arc::new(lyrics::test_data(5, false))));
+    app.handle_lyrics_action(&ctx, lyrics_ui::Action::Close);
+    assert!(app.lyrics.pending.is_none());
+    // Opened again: the plain lyrics still show, timed ones are looked for.
+    app.toggle_lyrics(&ctx);
+    assert!(app.lyrics.open && app.lyrics.pending.is_some());
+    assert_eq!(app.lyrics.data.as_ref().unwrap().lines.len(), 5);
+    // Once it has ended, reopening asks nothing.
+    app.lyrics.pending = Some(8);
+    app.receive_lyrics_event(
+        &ctx,
+        answered(&query, &Arc::new(lyrics::test_data(5, false))),
+    );
+    app.toggle_lyrics(&ctx);
+    app.toggle_lyrics(&ctx);
+    assert!(app.lyrics.open && app.lyrics.pending.is_none());
+}
+
+#[test]
+fn timed_lyrics_wait_for_the_selection_in_the_plain_ones_to_end() {
+    let ctx = egui::Context::default();
+    let (mut app, query) = searching(&ctx);
+    app.receive_lyrics_event(&ctx, plain(&query, &Arc::new(lyrics::test_data(18, false))));
+    let size = egui::vec2(1200.0, 760.0);
+    let mut frame = 0;
+    let mut output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    for _ in 0..3 {
+        output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    }
+    let line = |index: usize| {
+        account_ui_text_rect(&output, &format!("Synthetic lyric line {index}")).unwrap()
+    };
+    let (start, end) = (line(2).left_center(), line(4).right_center());
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let press = vec![egui::Event::PointerMoved(start), button(start, true)];
+    account_ui_frame(&ctx, &mut app, size, &mut frame, press);
+    let timed = Arc::new(lyrics::test_data(12, true));
+    app.receive_lyrics_event(&ctx, answered(&query, &timed));
+    let drag = vec![egui::Event::PointerMoved(end)];
+    account_ui_frame(&ctx, &mut app, size, &mut frame, drag);
+    assert!(
+        !app.lyrics.data.as_ref().unwrap().synced,
+        "not mid-selection"
+    );
+    let released = vec![button(end, false)];
+    let output = account_ui_frame(&ctx, &mut app, size, &mut frame, released);
+    let copied = output.platform_output.commands.iter().any(|command| {
+        matches!(command, egui::OutputCommand::CopyText(text) if text.lines().count() == 3)
+    });
+    assert!(copied, "the selection is copied whole");
+    assert!(!app.lyrics.data.as_ref().unwrap().synced);
+    // Copied and faded: the timed ones come by themselves, the window woken
+    // for each frame until then.
+    for _ in 0..12 {
+        if app.lyrics.held.is_none() {
+            break;
+        }
+        let output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        let delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        assert!(app.lyrics.held.is_none() || delay.is_zero());
+    }
+    assert!(Arc::ptr_eq(app.lyrics.data.as_ref().unwrap(), &timed));
+    assert!(app.lyrics.held.is_none() && app.lyrics.pending.is_none());
+
+    // Waiting for a selection, they are still dropped with their track.
+    let (mut app, query) = searching(&ctx);
+    app.lyrics.provisional = true;
+    app.lyrics.data = Some(Arc::new(lyrics::test_data(18, false)));
+    app.lyrics.held = Some(answered(&query, &timed));
+    app.lyrics.clear_track();
+    assert!(app.lyrics.held.is_none());
+}
+
 #[test]
 fn every_track_playing_in_fullscreen_fetches_its_large_cover_once_even_if_fetched_before() {
     let ctx = egui::Context::default();

@@ -333,6 +333,16 @@ impl State {
             ..Self::default()
         };
     }
+
+    /// Text is being selected, or what was copied still fades: replacing
+    /// the lyrics now would take it from under the pointer.
+    pub fn selecting(&self, ctx: &egui::Context) -> bool {
+        self.selection.copied_at.is_some()
+            || (self.selection.anchor.is_some()
+                && ctx.input(|input| {
+                    input.pointer.primary_down() || input.pointer.primary_released()
+                }))
+    }
 }
 
 #[derive(Default)]

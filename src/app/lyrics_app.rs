@@ -22,6 +22,12 @@ pub(super) struct State {
     query: Option<Query>,
     pending: Option<u64>,
     data: Option<Arc<lyrics::Lyrics>>,
+    /// `data` is plain lyrics shown while the search for timed ones goes on
+    /// (or has to be started again, if it was canceled).
+    provisional: bool,
+    /// The answer that replaces provisional lyrics, waiting for a text
+    /// selection in them to end.
+    held: Option<Event>,
     error: Option<Error>,
     status: Option<Status>,
     settings_busy: bool,
@@ -54,7 +60,7 @@ pub(super) const PLAYER_BAR_HEIGHT: f32 = 80.0 + 2.0 * super::PLAYER_PADDING_Y a
 impl State {
     /// For the diagnostic log: what the lyrics panel holds, by kind only.
     pub(super) fn diagnostic(&self) -> String {
-        if self.pending.is_some() {
+        if self.pending.is_some() && !self.provisional {
             return "loading".into();
         }
         if let Some(error) = self.error {
@@ -64,8 +70,39 @@ impl State {
             None => "none".into(),
             Some(data) if data.instrumental => "instrumental".into(),
             Some(data) if data.synced => format!("synced, {} lines", data.lines.len()),
+            Some(data) if self.pending.is_some() => {
+                format!("plain, {} lines, looking for timed", data.lines.len())
+            }
             Some(data) => format!("plain, {} lines", data.lines.len()),
         }
+    }
+
+    /// Whether `lyrics` are the ones on screen, found anew or not.
+    fn shows(&self, lyrics: &Arc<lyrics::Lyrics>) -> bool {
+        self.data.as_ref().is_some_and(|shown| {
+            Arc::ptr_eq(shown, lyrics)
+                || (shown.synced == lyrics.synced
+                    && shown.instrumental == lyrics.instrumental
+                    && shown.lines == lyrics.lines)
+        })
+    }
+
+    /// Text is being selected in the lyrics on screen.
+    fn selecting(&self, ctx: &egui::Context) -> bool {
+        let view = if self.fullscreen {
+            &self.full_view
+        } else {
+            &self.view
+        };
+        self.open && self.active && view.selecting(ctx)
+    }
+
+    /// `event` replaces provisional lyrics, but text in them is being
+    /// selected right now.
+    fn holds(&self, ctx: &egui::Context, event: &Event) -> bool {
+        matches!(event, Event::Lyrics { id, result: Ok(lyrics), .. }
+            if self.provisional && self.pending == Some(*id) && !self.shows(lyrics))
+            && self.selecting(ctx)
     }
 
     fn cancel_pending(&mut self) {
@@ -73,14 +110,13 @@ impl State {
             service.cancel_fetch();
         }
         self.pending = None;
+        self.held = None;
     }
     pub(super) fn clear_track(&mut self) {
-        if let Some(service) = &self.service {
-            service.cancel_fetch();
-        }
+        self.cancel_pending();
         self.query = None;
-        self.pending = None;
         self.data = None;
+        self.provisional = false;
         self.error = None;
         self.reset_views();
     }
@@ -153,6 +189,7 @@ impl MusicApp {
                                 self.lyrics.settings_error = None;
                                 self.lyrics.error = None;
                                 self.lyrics.data = None;
+                                self.lyrics.provisional = false;
                                 self.lyrics.reset_views();
                             }
                         }
@@ -165,10 +202,24 @@ impl MusicApp {
                     }
                 }
             }
+            Event::Provisional { id, query, lyrics } => {
+                // Lyrics on screen (a reload) wait for the final ones.
+                if self.lyrics.pending == Some(id)
+                    && self.lyrics.query.as_ref() == Some(&query)
+                    && self.lyrics.data.is_none()
+                {
+                    self.lyrics.data = Some(lyrics);
+                    self.lyrics.provisional = true;
+                    self.lyrics.reset_views();
+                }
+            }
             Event::Lyrics { id, query, result } => {
                 if self.lyrics.pending == Some(id) && self.lyrics.query.as_ref() == Some(&query) {
                     self.lyrics.pending = None;
+                    let provisional = std::mem::take(&mut self.lyrics.provisional);
                     match result {
+                        // Nothing better was found: the view stays as it is.
+                        Ok(lyrics) if provisional && self.lyrics.shows(&lyrics) => {}
                         Ok(lyrics) => {
                             self.lyrics.data = Some(lyrics);
                             self.lyrics.error = None;
@@ -180,9 +231,21 @@ impl MusicApp {
             }
         }
     }
-    pub(super) fn poll_lyrics(&mut self, ctx: &egui::Context) {
-        while let Some(event) = self.lyrics.service.as_ref().and_then(Service::poll) {
+
+    fn receive_lyrics_event(&mut self, ctx: &egui::Context, event: Event) {
+        if self.lyrics.holds(ctx, &event) {
+            self.lyrics.held = Some(event);
+        } else {
             self.apply_lyrics_event(event);
+        }
+    }
+
+    pub(super) fn poll_lyrics(&mut self, ctx: &egui::Context) {
+        if let Some(event) = self.lyrics.held.take() {
+            self.receive_lyrics_event(ctx, event);
+        }
+        while let Some(event) = self.lyrics.service.as_ref().and_then(Service::poll) {
+            self.receive_lyrics_event(ctx, event);
         }
         if self.tray_background_requested()
             || ctx.input(|input| input.viewport().minimized == Some(true))
@@ -199,13 +262,13 @@ impl MusicApp {
         if query != self.lyrics.query {
             let same_track = query.as_ref().map(|query| query.key)
                 == self.lyrics.query.as_ref().map(|query| query.key);
-            if same_track && self.lyrics.data.is_some() {
+            if same_track && self.lyrics.pending.is_some() {
+                // The search under way answers for this recording too; its
+                // reply is matched against the query it was asked with.
+            } else if same_track && self.lyrics.data.is_some() {
                 // Richer metadata for the same recording (opening fullscreen
                 // asks for it) keeps the lyrics already found.
                 self.lyrics.query = query;
-            } else if same_track && self.lyrics.pending.is_some() {
-                // The search under way answers for this recording too; its
-                // reply is matched against the query it was asked with.
             } else {
                 self.lyrics.clear_track();
                 self.lyrics.query = query;
@@ -213,7 +276,7 @@ impl MusicApp {
         }
         if self.lyrics.open
             && self.lyrics.active
-            && self.lyrics.data.is_none()
+            && (self.lyrics.data.is_none() || self.lyrics.provisional)
             && self.lyrics.error.is_none()
             && self.lyrics.pending.is_none()
             && !self.lyrics.settings_busy
@@ -487,7 +550,7 @@ impl MusicApp {
         } else {
             None
         };
-        lyrics_ui::show(
+        let action = lyrics_ui::show(
             ui,
             if fullscreen {
                 &mut self.lyrics.full_view
@@ -521,7 +584,13 @@ impl MusicApp {
                     0.0
                 },
             },
-        )
+        );
+        // The selection the final lyrics waited for is over: nothing else
+        // may wake the window to show them.
+        if self.lyrics.held.is_some() && !self.lyrics.selecting(ui.ctx()) {
+            ui.ctx().request_repaint();
+        }
+        action
     }
 
     /// While the cover flies to or from fullscreen lyrics, their scene over
