@@ -314,7 +314,10 @@ pub fn scan(root: &Path, canceled: &AtomicBool, memo: &mut Memo) -> Scan {
             .filter(|(len, modified, _)| (*len, *modified) == stamp && modified.is_some());
         let track = match known {
             Some((.., track)) => Some(track),
-            None => read_track(&path, covers),
+            // A damaged file that trips the tag reader is skipped alone.
+            None => std::panic::catch_unwind(|| read_track(&path, covers))
+                .ok()
+                .flatten(),
         };
         match track {
             Some((track, album)) => {
@@ -602,28 +605,42 @@ pub enum Update {
 pub struct Library {
     updates: std::sync::mpsc::Receiver<Update>,
     canceled: std::sync::Arc<AtomicBool>,
-    _watcher: Option<notify::RecommendedWatcher>,
+    /// Wakes the worker, which sleeps until the folder changes.
+    wake: std::sync::mpsc::Sender<()>,
 }
 
 impl Library {
     /// Starts on `root`; `repaint` wakes the window when an update is in.
     pub fn start(root: PathBuf, repaint: impl Fn() + Send + 'static) -> Option<Self> {
+        Self::start_with(root, repaint, watch)
+    }
+
+    fn start_with(
+        root: PathBuf,
+        repaint: impl Fn() + Send + 'static,
+        watch: impl FnOnce(&Path, std::sync::mpsc::Sender<()>) -> Option<notify::RecommendedWatcher>
+        + Send
+        + 'static,
+    ) -> Option<Self> {
         use std::sync::{Arc, mpsc};
         let canceled = Arc::new(AtomicBool::new(false));
         let (changes, changed) = mpsc::channel::<()>();
         let (send, updates) = mpsc::channel();
-        let watcher = watch(&root, changes);
-        if watcher.is_none() {
-            crate::diagnostics::event("local music", "folder not watched");
-        }
+        let wake = changes.clone();
         let worker_canceled = canceled.clone();
         std::thread::Builder::new()
             .name("vk-local-music".into())
             .spawn(move || {
                 let mut memo = Memo::new();
+                let _ = send.send(Update::Scanning);
+                repaint();
+                // Before the first scan, so no change is missed. On Linux
+                // this walks every folder inside, so it takes a while.
+                let watcher = watch(&root, changes);
+                if watcher.is_none() {
+                    crate::diagnostics::event("local music", "folder not watched");
+                }
                 loop {
-                    let _ = send.send(Update::Scanning);
-                    repaint();
                     let started = std::time::Instant::now();
                     let update = if root.is_dir() {
                         let scan = scan(&root, &worker_canceled, &mut memo);
@@ -653,20 +670,25 @@ impl Library {
                     repaint();
                     // Asleep until the system reports a change, then until
                     // the folder settles.
-                    if changed.recv().is_err() {
+                    if watcher.is_none()
+                        || changed.recv().is_err()
+                        || worker_canceled.load(Ordering::Acquire)
+                    {
                         return;
                     }
                     while changed.recv_timeout(SETTLE).is_ok() {}
                     if worker_canceled.load(Ordering::Acquire) {
                         return;
                     }
+                    let _ = send.send(Update::Scanning);
+                    repaint();
                 }
             })
             .ok()?;
         Some(Self {
             updates,
             canceled,
-            _watcher: watcher,
+            wake,
         })
     }
 
@@ -679,6 +701,7 @@ impl Library {
 impl Drop for Library {
     fn drop(&mut self) {
         self.canceled.store(true, Ordering::Release);
+        let _ = self.wake.send(());
     }
 }
 
@@ -714,6 +737,27 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use symphonia::core::meta::{MetadataBuilder, MetadataInfo, RawTag, Tag};
+
+    /// Watching a folder walks all of it on Linux: seconds for a large one
+    /// on a slow disk, and the interface thread starts the scan.
+    #[test]
+    fn starting_on_a_folder_never_waits_for_its_watch() {
+        let root = tempfile::tempdir().unwrap();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let (ended, end) = std::sync::mpsc::channel();
+        let library = Library::start_with(
+            root.path().into(),
+            || {},
+            move |_, _| {
+                let released = held.recv_timeout(std::time::Duration::from_secs(5)).is_ok();
+                let _ = ended.send(released);
+                None
+            },
+        );
+        let _ = release.send(());
+        assert!(end.recv().unwrap(), "the start waited for the watch");
+        drop(library);
+    }
 
     #[test]
     fn local_keys_are_stable_negative_and_apart_from_vk_ones() {
