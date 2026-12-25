@@ -7,7 +7,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -361,6 +361,11 @@ fn suffix() -> io::Result<String> {
         .map_err(|_| io::Error::other("Cache temporary name unavailable"))?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
+/// What this run's unfinished chunks are called: only those of an earlier,
+/// crashed run are leftovers.
+static CHUNK_PREFIX: LazyLock<String> =
+    LazyLock::new(|| format!(".chunk-{}.", suffix().unwrap_or_default()));
+
 fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     private_file(path)?;
     let parent = path.parent().ok_or_else(invalid)?;
@@ -791,7 +796,11 @@ impl AudioCache {
             }
             if name.starts_with(".trash-") && kind.is_dir() {
                 let _ = fs::remove_dir_all(entry.path());
-            } else if name.starts_with(".chunk-") && name.ends_with(".tmp") && kind.is_file() {
+            } else if name.starts_with(".chunk-")
+                && !name.starts_with(CHUNK_PREFIX.as_str())
+                && name.ends_with(".tmp")
+                && kind.is_file()
+            {
                 let _ = fs::remove_file(entry.path());
             }
         }
@@ -1120,7 +1129,10 @@ impl AudioCache {
             }
         }
         private_dir(&self.0.root, false)?;
-        let temporary = self.0.root.join(format!(".chunk-{}.tmp", suffix()?));
+        let temporary = self
+            .0
+            .root
+            .join(format!("{}{}.tmp", *CHUNK_PREFIX, suffix()?));
         let mut trash = Trash::new();
         let result = (|| {
             let mut file = options().write(true).create_new(true).open(&temporary)?;
@@ -1955,8 +1967,12 @@ mod tests {
         atomic_write(&root.join(".chunk-crashed.tmp"), &[1]).unwrap();
         drop(cache);
         let lazy = AudioCache::test_at_lazy(root.clone(), 2 * MEDIA_CHUNK).unwrap();
+        // One this run is still writing stays.
+        let writing = root.join(format!("{}now.tmp", *CHUNK_PREFIX));
+        atomic_write(&writing, &[1]).unwrap();
         lazy.maintain_startup(None).unwrap();
-        assert_eq!(leftovers(&root), 0);
+        assert_eq!(leftovers(&root), 1);
+        assert!(writing.exists());
     }
 
     #[test]

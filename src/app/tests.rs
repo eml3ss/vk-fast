@@ -8701,6 +8701,25 @@ fn a_session_that_ends_saves_the_place_in_the_track() {
     );
 }
 
+/// A cache that cannot be put in order is not tried on every frame.
+#[cfg(unix)]
+#[test]
+fn a_cache_that_cannot_start_is_not_tried_over_and_over() {
+    use std::os::unix::fs::PermissionsExt;
+    let (directory, ctx, mut app, _) = cache_schedule_app();
+    let lock = directory.0.join("audio").join(".lock");
+    std::fs::write(&lock, []).unwrap();
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let cache = AudioCache::test_at_lazy(directory.0.join("audio"), 4096).unwrap();
+    app.audio_cache = Some(cache.clone());
+    app.cache_jobs = 0;
+    for _ in 0..3 {
+        app.sweep_audio_cache(&ctx);
+        finish_cache_schedule_job(&mut app, &ctx);
+    }
+    assert!(cache.needs_startup(), "the start must fail here");
+    assert_eq!(app.cache_jobs, 1);
+}
 /// Undoing an unlike fills the heart of the row it was pressed on, too, and
 /// so does VK's word that the track is already in My music.
 #[test]

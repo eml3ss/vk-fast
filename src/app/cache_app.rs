@@ -46,6 +46,7 @@ impl MusicApp {
     /// thread.
     pub(super) fn sweep_audio_cache(&mut self, ctx: &egui::Context) {
         const EVERY: Duration = Duration::from_secs(12 * 3600);
+        const STARTUP_AGAIN: Duration = Duration::from_secs(10 * 60);
         let Some(cache) = &self.audio_cache else {
             return;
         };
@@ -53,6 +54,13 @@ impl MusicApp {
             return;
         }
         if cache.needs_startup() {
+            // One that failed (a damaged folder, a full disk) waits, too.
+            if self
+                .cache_swept_at
+                .is_some_and(|at| at.elapsed() < STARTUP_AGAIN)
+            {
+                return;
+            }
             self.cache_swept_at = Some(Instant::now());
             self.start_cache_job(ctx, CacheAction::Startup(self.cache_max_age_days));
             return;
