@@ -110,13 +110,6 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
-    if args.iter().any(|arg| arg == "--check-track-versions") {
-        if let Err(message) = check_track_versions() {
-            eprintln!("{message}");
-            std::process::exit(1);
-        }
-        return Ok(());
-    }
     if args.iter().any(|arg| arg == "--check-mix") {
         if let Err(message) = check_mix() {
             eprintln!("{message}");
@@ -451,69 +444,6 @@ fn check_search() -> Result<(), String> {
         );
     }
     println!("Аудиоссылка результата поиска доступна.");
-    Ok(())
-}
-
-fn check_track_versions() -> Result<(), String> {
-    let language = i18n::Language::Russian;
-    let (profile, client) = restored_client(language)?;
-    client
-        .verify_owner(profile.id)
-        .map_err(|error| error.localized(language))?;
-    let canceled = std::sync::atomic::AtomicBool::new(false);
-    let page = client
-        .page_batch(profile.id, 0, 100)
-        .map_err(|error| error.localized(language))?;
-    let keys: Vec<_> = page.items.iter().map(model::Track::key).collect();
-    if keys.is_empty() {
-        return Err("В библиотеке нет треков для проверки.".into());
-    }
-    let native = client
-        .tracks_metadata(profile.id, &keys, &canceled)
-        .map_err(|error| error.localized(language))?;
-    let legacy_versions = page
-        .items
-        .iter()
-        .filter(|track| track.subtitle.is_some())
-        .count();
-    let native_versions = native
-        .iter()
-        .filter(|track| track.subtitle.is_some())
-        .count();
-    let matching = page
-        .items
-        .iter()
-        .filter(|track| {
-            track.subtitle.is_some()
-                && native
-                    .iter()
-                    .any(|other| other.key() == track.key() && other.subtitle == track.subtitle)
-        })
-        .count();
-    println!(
-        "Проверено треков: {}. Версий в веб-ответе: {legacy_versions}; в API: {native_versions}; совпадающих: {matching}.",
-        page.items.len()
-    );
-    // Check only the reported release if it occurs in this one library batch.
-    // No broad catalog search, playback or credential output is involved.
-    if let Some(album) = native
-        .iter()
-        .find(|track| track.title.eq_ignore_ascii_case("CICADATEKK"))
-        .and_then(|track| track.album.as_ref())
-    {
-        let album = client
-            .album_page(profile.id, album, &canceled)
-            .map_err(|error| error.localized(language))?;
-        let versions = album
-            .tracks
-            .iter()
-            .filter(|track| track.subtitle.is_some())
-            .count();
-        println!(
-            "Проверенный релиз: {} треков, пометок версии: {versions}.",
-            album.tracks.len()
-        );
-    }
     Ok(())
 }
 
