@@ -10,6 +10,10 @@ pub(super) struct PanelState {
     pub(super) open: bool,
     stamp: Option<(u64, Option<TrackKey>, bool)>,
     upcoming: Vec<Upcoming>,
+    /// The identities of `upcoming`'s rows, and where the source started in
+    /// it when they were made; `None` until they are.
+    row_keys: Vec<u64>,
+    keyed_from: Option<usize>,
     source_stamp: Option<(usize, usize, u64)>,
     source_indices: HashMap<TrackKey, usize>,
     /// The queue's share of the height when lyrics are open below it.
@@ -32,6 +36,29 @@ enum Adoption {
     Remove(u64),
     /// Carried back out: it leaves the queue and is a card again.
     Revert(u64, Box<Track>, egui::Rect),
+}
+
+/// Each row's identity for dragging and sliding. A track can be listed twice,
+/// say once played ahead and once in the source: a row's comes from its block
+/// (the source begins at `source_start`) and its repeat in it.
+fn row_keys(upcoming: &[Upcoming], source_start: usize) -> Vec<u64> {
+    let mut seen: HashMap<(u8, TrackKey), u64> = HashMap::new();
+    upcoming
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            if let Some(id) = entry.queued_id {
+                return row_drag::track_key((1, id as i64));
+            }
+            let block = u8::from(index >= source_start);
+            let repeat = seen.entry((block, entry.key)).or_insert(0);
+            *repeat += 1;
+            row_drag::track_key((
+                i64::from(block) + 2,
+                row_drag::track_key(entry.key) as i64 ^ (*repeat as i64),
+            ))
+        })
+        .collect()
 }
 
 enum Action {
@@ -271,6 +298,7 @@ impl MusicApp {
             } else {
                 self.play_order.upcoming(current, stamp.2)
             };
+            panel.keyed_from = None;
             panel.stamp = Some(stamp);
         }
         // Captions and rows of the queue are not text to select.
@@ -433,34 +461,15 @@ impl MusicApp {
                                 }
                             };
                             let stride = 50.0 + ui.spacing().item_spacing.y;
-                            // A track can be listed twice, say once played
-                            // ahead and once in the source: each row gets its
-                            // own identity from its block and its repeat.
-                            let row_keys: Vec<u64> = {
-                                let mut seen: HashMap<(u8, TrackKey), u64> = HashMap::new();
-                                panel
-                                    .upcoming
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(index, entry)| {
-                                        if let Some(id) = entry.queued_id {
-                                            return row_drag::track_key((1, id as i64));
-                                        }
-                                        let block = u8::from(index >= source_start);
-                                        let repeat = seen.entry((block, entry.key)).or_insert(0);
-                                        *repeat += 1;
-                                        row_drag::track_key((
-                                            i64::from(block) + 2,
-                                            row_drag::track_key(entry.key) as i64
-                                                ^ (*repeat as i64),
-                                        ))
-                                    })
-                                    .collect()
-                            };
+                            // Kept with the rows they name.
+                            if panel.keyed_from != Some(source_start) {
+                                panel.row_keys = row_keys(&panel.upcoming, source_start);
+                                panel.keyed_from = Some(source_start);
+                            }
                             // The mix after the queue follows, never dragged.
                             let total = len + extra.len();
                             let row_key = |index: usize| {
-                                row_keys.get(index).copied().unwrap_or_else(|| {
+                                panel.row_keys.get(index).copied().unwrap_or_else(|| {
                                     row_drag::track_key((
                                         4,
                                         row_drag::track_key(extra[index - len].key()) as i64,

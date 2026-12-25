@@ -716,6 +716,8 @@ impl MusicApp {
                     self.local.resume = None;
                     self.local.tracks = Arc::default();
                     self.track_view_cache.invalidate();
+                    // Its weak pointer would keep the old list's memory.
+                    self.page_order = None;
                 }
                 crate::audio::local_music::Update::Done {
                     tracks,
@@ -728,6 +730,7 @@ impl MusicApp {
                     self.local.albums = albums;
                     self.track_view_cache.invalidate();
                     self.sort_cache = None;
+                    self.page_order = None;
                     self.resume_local_file();
                 }
             }
@@ -758,6 +761,7 @@ impl MusicApp {
             self.local.tracks = Arc::default();
             self.local.scan = Scan::Idle;
             self.track_view_cache.invalidate();
+            self.page_order = None;
         }
     }
 
@@ -1053,16 +1057,11 @@ impl MusicApp {
                     ui.ctx().request_repaint();
                 }
                 let shuffle = track_sort::shuffle_row(ui, language, index_width);
-                let sort = self.current_sort();
-                let sorted = sort.active().then(|| {
-                    track_sort::order(&tracks, 0..tracks.len(), sort)
-                        .into_iter()
-                        .map(|index| tracks[index].clone())
-                        .collect::<Vec<_>>()
-                });
-                track_action = self.clipped_track_rows(
+                let sorted = self.sorted_page_rows(track_sort::PageList::Local(&tracks));
+                track_action = self.ordered_track_rows(
                     ui,
-                    sorted.as_deref().unwrap_or(&tracks),
+                    &tracks,
+                    sorted.as_deref(),
                     1,
                     active,
                     "local-track-rows",

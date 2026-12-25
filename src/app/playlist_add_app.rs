@@ -96,11 +96,19 @@ impl AddTracks {
     }
 }
 
+/// Where a listed track is: only the rows on screen look theirs up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Place {
+    /// An index in My music.
+    Library(usize),
+    /// An index in VK's search results.
+    Found(usize),
+}
+
 enum Entry {
     Heading(&'static str),
     Note(String),
-    /// A track, and whether it came from VK's search (else My music).
-    Track(Box<Track>, bool),
+    Track(Place),
 }
 
 /// What a click on a track's row asked for.
@@ -288,39 +296,32 @@ impl MusicApp {
         ));
     }
 
-    /// The window; returns whether it closes.
-    fn draw_add_tracks(&mut self, ctx: &egui::Context, dialog: &mut AddTracks) -> bool {
+    /// What the window lists for `query`, trimmed and in lower case.
+    fn add_tracks_entries(&self, dialog: &AddTracks, query: &str) -> Vec<Entry> {
         let language = self.language;
         let t = |ru, en| language.text(ru, en);
-        let content = ctx.content_rect();
-        let width = (content.width() - 128.0).clamp(420.0, 640.0);
-        let height = (content.height() - 220.0).clamp(320.0, 620.0);
-        let query = dialog.query.trim().to_lowercase();
-        let mut entries = Vec::new();
-        entries.push(Entry::Heading(t("Моя музыка", "My music")));
-        let mine: Vec<Track> = if query.is_empty() {
-            self.library.tracks.clone()
+        let mut entries = vec![Entry::Heading(t("Моя музыка", "My music"))];
+        let library = &self.library.tracks;
+        if query.is_empty() {
+            entries.extend((0..library.len()).map(|index| Entry::Track(Place::Library(index))));
         } else {
-            self.library
-                .tracks
-                .iter()
-                .filter(|track| {
-                    track.title.to_lowercase().contains(&query)
-                        || track.artist.to_lowercase().contains(&query)
-                })
-                .take(LIBRARY_MATCHES)
-                .cloned()
-                .collect()
-        };
-        if mine.is_empty() {
+            entries.extend(
+                library
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, track)| {
+                        track.title.to_lowercase().contains(query)
+                            || track.artist.to_lowercase().contains(query)
+                    })
+                    .take(LIBRARY_MATCHES)
+                    .map(|(index, _)| Entry::Track(Place::Library(index))),
+            );
+        }
+        if entries.len() == 1 {
             entries.push(Entry::Note(
                 t("Ничего не найдено.", "Nothing found.").to_owned(),
             ));
         }
-        entries.extend(
-            mine.iter()
-                .map(|track| Entry::Track(Box::new(track.clone()), false)),
-        );
         if !query.is_empty() {
             entries.push(Entry::Heading(t("Поиск VK", "VK search")));
             if let Some(error) = &dialog.search_error {
@@ -332,13 +333,27 @@ impl MusicApp {
                     t("Ничего не найдено.", "Nothing found.").to_owned(),
                 ));
             }
-            entries.extend(
-                dialog
-                    .found
-                    .iter()
-                    .map(|track| Entry::Track(Box::new(track.clone()), true)),
-            );
+            entries.extend((0..dialog.found.len()).map(|index| Entry::Track(Place::Found(index))));
         }
+        entries
+    }
+
+    fn add_tracks_track<'a>(&'a self, found: &'a [Track], place: Place) -> Option<&'a Track> {
+        match place {
+            Place::Library(index) => self.library.tracks.get(index),
+            Place::Found(index) => found.get(index),
+        }
+    }
+
+    /// The window; returns whether it closes.
+    fn draw_add_tracks(&mut self, ctx: &egui::Context, dialog: &mut AddTracks) -> bool {
+        let language = self.language;
+        let t = |ru, en| language.text(ru, en);
+        let content = ctx.content_rect();
+        let width = (content.width() - 128.0).clamp(420.0, 640.0);
+        let height = (content.height() - 220.0).clamp(320.0, 620.0);
+        let query = dialog.query.trim().to_lowercase();
+        let entries = self.add_tracks_entries(dialog, &query);
         let mut close = false;
         let mut chosen = None;
         let mut play: Option<((i64, i64), bool)> = None;
@@ -485,15 +500,23 @@ impl MusicApp {
                                         theme::muted(),
                                     );
                                 }
-                                Entry::Track(track, from_vk) => {
+                                Entry::Track(place) => {
+                                    let Some(track) =
+                                        self.add_tracks_track(&dialog.found, *place).cloned()
+                                    else {
+                                        continue;
+                                    };
                                     let state = if dialog.present.contains(&track.key()) {
                                         Some(None)
                                     } else {
                                         dialog.states.get(&track.key()).copied().map(Some)
                                     };
-                                    match self.add_tracks_row(ui, rect, track, state, index) {
-                                        RowClick::Add => chosen = Some(track.as_ref().clone()),
-                                        RowClick::Play => play = Some((track.key(), *from_vk)),
+                                    match self.add_tracks_row(ui, rect, &track, state, index) {
+                                        RowClick::Add => chosen = Some(track),
+                                        RowClick::Play => {
+                                            let from_vk = matches!(place, Place::Found(_));
+                                            play = Some((track.key(), from_vk));
+                                        }
                                         RowClick::None => {}
                                     }
                                 }
@@ -516,6 +539,15 @@ impl MusicApp {
             } else if query.is_empty() {
                 (None, "library".to_owned())
             } else {
+                let mine = entries
+                    .iter()
+                    .filter_map(|entry| match entry {
+                        Entry::Track(Place::Library(index)) => {
+                            self.library.tracks.get(*index).cloned()
+                        }
+                        _ => None,
+                    })
+                    .collect();
                 (Some(mine), format!("library-search:{query}"))
             };
             self.play_from_add_tracks(ctx, key, tracks, origin);

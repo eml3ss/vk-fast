@@ -1,6 +1,7 @@
 //! Sorting a track list from its column header: title, date added (only
 //! where VK reports it) and duration. A third click returns VK's order.
 use super::*;
+use std::sync::Weak;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Column {
@@ -21,6 +22,71 @@ pub(super) struct Sort {
 /// A sorted row order and what it was built from: list origin, sort,
 /// view revision, list length and filter.
 pub(super) type Cached = (String, Sort, u64, usize, String, Arc<[usize]>);
+
+/// The whole list of a page that sorts it: a VK page or the local files.
+#[derive(Clone, Copy)]
+pub(super) enum PageList<'a> {
+    Detail(&'a Arc<DetailPage>),
+    Local(&'a Arc<[Track]>),
+}
+
+impl<'a> PageList<'a> {
+    fn tracks(self) -> &'a [Track] {
+        match self {
+            Self::Detail(page) => page.tracks(),
+            Self::Local(tracks) => tracks,
+        }
+    }
+}
+
+enum PageSource {
+    Detail(Weak<DetailPage>),
+    Local(Weak<[Track]>),
+}
+
+/// A sorted page's row order and the list it was made from.
+///
+/// The weak pointer is a stamp that cannot go stale: while it lives, its
+/// address is not given to another list, and a change in place
+/// (`Arc::make_mut`) moves a list with weak pointers to a new address. So
+/// the same address means the same, unchanged tracks, whoever edits them.
+pub(super) struct PageOrder {
+    source: PageSource,
+    sort: Sort,
+    rows: Arc<[usize]>,
+}
+
+impl PageOrder {
+    pub(super) fn new(list: PageList, sort: Sort) -> Self {
+        let tracks = list.tracks();
+        Self {
+            source: match list {
+                PageList::Detail(page) => PageSource::Detail(Arc::downgrade(page)),
+                PageList::Local(tracks) => PageSource::Local(Arc::downgrade(tracks)),
+            },
+            sort,
+            rows: order(tracks, 0..tracks.len(), sort).into(),
+        }
+    }
+
+    /// The kept rows, if they are of this very list in this sort.
+    pub(super) fn rows_of(&self, list: PageList, sort: Sort) -> Option<Arc<[usize]>> {
+        let same = match (&self.source, list) {
+            (PageSource::Detail(kept), PageList::Detail(page)) => {
+                std::ptr::addr_eq(kept.as_ptr(), Arc::as_ptr(page))
+            }
+            (PageSource::Local(kept), PageList::Local(tracks)) => {
+                std::ptr::addr_eq(kept.as_ptr(), Arc::as_ptr(tracks))
+            }
+            _ => false,
+        };
+        (same && self.sort == sort).then(|| self.rows.clone())
+    }
+
+    pub(super) fn rows(&self) -> Arc<[usize]> {
+        self.rows.clone()
+    }
+}
 
 /// Width of the date column in a track row: wide enough for its Russian
 /// header and sort arrow to stay clear of the row buttons.
@@ -703,6 +769,61 @@ mod tests {
         assert_eq!(by(sort), [2, 1, 0], "# lists from the end");
         sort = sort.clicked(Column::Original);
         assert!(!sort.active());
+    }
+
+    #[test]
+    fn a_kept_page_order_is_only_for_its_own_unchanged_list() {
+        let tracks = |first: i64| -> Vec<Track> {
+            (first..first + 5)
+                .map(|id| track(id, &format!("{}", id % 3), id as u32, None))
+                .collect()
+        };
+        let sort = Sort::default().clicked(Column::Title);
+        let local: Arc<[Track]> = tracks(1).into();
+        let kept = PageOrder::new(PageList::Local(&local), sort);
+        let list = PageList::Local(&local);
+        assert_eq!(
+            kept.rows_of(list, sort).as_deref(),
+            Some(&order(&local, 0..5, sort)[..])
+        );
+        assert!(kept.rows_of(list, sort.clicked(Column::Title)).is_none());
+        // A list freed and another made in its place, as after a scan: the
+        // allocator likes to give the same address again.
+        let mut local = local;
+        for first in 2..200 {
+            let kept = PageOrder::new(PageList::Local(&local), sort);
+            drop(std::mem::take(&mut local));
+            local = tracks(first).into();
+            assert!(kept.rows_of(PageList::Local(&local), sort).is_none());
+        }
+        // Every edit of a stored page goes through `make_mut`, whether or
+        // not something else holds the page then.
+        let mut page = Arc::new(DetailPage::Album(crate::vk::api::AlbumPage {
+            kind: Default::default(),
+            album: AlbumRef {
+                id: 1,
+                owner_id: 1,
+                title: String::new(),
+                access_key: None,
+                cover_url: None,
+            },
+            artists: Vec::new(),
+            year: None,
+            description: None,
+            creator: None,
+            tracks: tracks(1),
+            total_tracks: None,
+            stats: Default::default(),
+        }));
+        for held in [false, true] {
+            let kept = PageOrder::new(PageList::Detail(&page), sort);
+            assert!(kept.rows_of(PageList::Detail(&page), sort).is_some());
+            let _held = held.then(|| page.clone());
+            if let DetailPage::Album(album) = Arc::make_mut(&mut page) {
+                album.tracks[0].title = "9".into();
+            }
+            assert!(kept.rows_of(PageList::Detail(&page), sort).is_none());
+        }
     }
 
     #[test]

@@ -269,3 +269,137 @@ fn a_release_growing_above_the_view_moves_the_view_with_it() {
     app.release_page_arrived((1, 2), page);
     assert!((app.discography.shift - grown).abs() < 0.01);
 }
+
+#[test]
+fn every_release_keeps_its_place_and_only_those_near_the_view_load() {
+    let ctx = egui::Context::default();
+    let mut app = account_ui_app(&ctx, Language::English);
+    let artist = ArtistRef {
+        id: "long-disco".into(),
+        name: "Artist".into(),
+    };
+    const RELEASES: i64 = 40;
+    let releases: Vec<Release> = (0..RELEASES)
+        .map(|id| {
+            let kind = [Kind::Album, Kind::Single, Kind::Ep][id as usize % 3];
+            release(id + 1, &format!("Release {id}"), kind, 2026 - id as u32)
+        })
+        .collect();
+    app.details.insert(
+        MusicPage::Artist(artist.clone()).detail_key().unwrap(),
+        Arc::new(DetailPage::Artist(crate::vk::api::ArtistPage {
+            artist: artist.clone(),
+            image_url: None,
+            tracks: Vec::new(),
+            popular_source: Default::default(),
+            latest_releases: Vec::new(),
+            discography: releases.clone(),
+            releases_error: None,
+            releases_pending: false,
+            related: Vec::new(),
+            featuring: Vec::new(),
+        })),
+    );
+    // Every release was opened before, one of them empty: no request is
+    // needed, and a loaded page shows the view came near it.
+    for (index, release) in releases.iter().enumerate() {
+        let titles: Vec<String> = (0..if index == 4 { 0 } else { 2 + index % 5 })
+            .map(|row| format!("Row {index} {row}"))
+            .collect();
+        let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+        app.details.insert(
+            MusicPage::Album(release.album.clone())
+                .detail_key()
+                .unwrap(),
+            Arc::new(DetailPage::Album(album_page(
+                release,
+                &titles,
+                1000 + index as i64 * 10,
+            ))),
+        );
+    }
+    let key = |release: &Release| (release.album.owner_id, release.album.id);
+    let size = egui::vec2(1040.0, 900.0);
+    let mut frame = 0;
+    app.navigate_music(&ctx, MusicPage::ArtistDiscography(artist));
+    // One that failed keeps its waiting row and is not asked for again.
+    account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    app.discography.failed.insert(key(&releases[2]));
+    app.discography.pages.remove(&key(&releases[2]));
+    /// Each block against its place counted from every release's tracks.
+    fn check(app: &MusicApp, releases: &[Release]) {
+        let state = &app.discography;
+        let arranged = discography_ui::arrange(releases, state.filter, state.oldest_first);
+        assert_eq!(state.blocks.len(), arranged.len());
+        let block = |release: &Release| state.blocks[&(release.album.owner_id, release.album.id)];
+        // The list's own space between two releases.
+        let first = block(arranged[0]);
+        let gap = block(arranged[1]).0 - first.0 - first.1;
+        let mut top = 0.0;
+        for release in arranged {
+            let album = &release.album;
+            let count = state
+                .tracks((album.owner_id, album.id))
+                .map(|tracks| tracks.to_vec().len());
+            let height = block_height(state.header, count);
+            let (at, tall) = block(release);
+            assert!(
+                (at - top).abs() < 0.1 && (tall - height).abs() < 0.01,
+                "{}: {at}+{tall}, not {top}+{height}",
+                album.title
+            );
+            top += height + gap;
+        }
+    }
+    let mut output = egui::FullOutput::default();
+    for _ in 0..4 {
+        output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    }
+    check(&app, &releases);
+    let loaded = |app: &MusicApp| -> Vec<bool> {
+        releases
+            .iter()
+            .map(|release| app.discography.pages.contains_key(&key(release)))
+            .collect()
+    };
+    let near = loaded(&app);
+    assert!(near[0] && near[1] && !near[2], "{near:?}");
+    assert!(!near[20] && !near[39], "far releases wait: {near:?}");
+    assert!(account_ui_text_rect(&output, "Row 0 1").is_some());
+
+    // To the end, again once the releases there have grown: what is passed
+    // over fast is not loaded, the end is.
+    for _ in 0..3 {
+        app.discography.shift = 1e6;
+        for _ in 0..4 {
+            output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        }
+    }
+    check(&app, &releases);
+    let now = loaded(&app);
+    assert!(now[39] && now[38] && !now[15], "{now:?}");
+    let row = account_ui_text_rect(&output, "Row 39 1").expect("the last release's track");
+    let expected: Vec<_> = app
+        .discography
+        .tracks(key(&releases[39]))
+        .unwrap()
+        .iter()
+        .map(Track::key)
+        .collect();
+    account_ui_click(&ctx, &mut app, size, &mut frame, row.center());
+    let queue: Vec<_> = app.play_queue.iter().flatten().map(Track::key).collect();
+    assert_eq!(queue, expected, "the release is the queue");
+
+    for (filter, oldest_first) in [
+        (Filter::Singles, false),
+        (Filter::Albums, true),
+        (Filter::All, true),
+    ] {
+        app.discography.filter = filter;
+        app.discography.oldest_first = oldest_first;
+        for _ in 0..4 {
+            account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        }
+        check(&app, &releases);
+    }
+}

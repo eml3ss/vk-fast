@@ -615,3 +615,145 @@ fn liked_local_track_keeps_heart_and_duration_aligned_with_vk_tracks() {
         "vk-only buttons: local={local_left}, vk={vk_left}"
     );
 }
+
+#[test]
+fn the_sorted_local_files_follow_every_scan_and_play_the_row_clicked() {
+    use crate::app::track_sort::{Column, Sort};
+    const COUNT: i64 = 23;
+    // The folder as scan `round` finds it: the same files with other tags.
+    let scan = |round: i64| -> Arc<[Track]> {
+        page(COUNT as usize, &(1..=COUNT).collect::<Vec<_>>())
+            .items
+            .into_iter()
+            .map(|mut track| {
+                let path = format!("/synthetic/music/{}.mp3", track.id);
+                let id = track.id + round;
+                (track.owner_id, track.id) = crate::audio::local_music::key_of(&path);
+                track.url = Some(format!("local-file:{path}"));
+                track.title = format!("File {:02}", id * 7 % COUNT);
+                track.duration = (60 + id * 11 % COUNT) as u32;
+                track.added = Some(1_700_000_000 + (id * 5 % COUNT) * 86_400);
+                track
+            })
+            .collect()
+    };
+    let ctx = egui::Context::default();
+    let mut app = account_ui_app(&ctx, Language::English);
+    app.local.enabled = true;
+    app.local.dir = "/synthetic/music".into();
+    app.local.scan = Scan::Done {
+        unreadable: 0,
+        capped: false,
+    };
+    app.local.tracks = scan(0);
+    app.page = MusicPage::LocalFiles;
+    app.double_click_to_play = false;
+    let mut tick = 0;
+    let mut frame = |app: &mut MusicApp, events| {
+        tick += 1;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100.0, 900.0),
+                )),
+                time: Some(f64::from(tick) * 0.1),
+                events,
+                ..Default::default()
+            },
+            |ui| app.local_files_content(ui),
+        );
+        output.textures_delta.clear();
+        let mut rows: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text().starts_with("File ") => {
+                    Some((text.galley.text().to_owned(), text.visual_bounding_rect()))
+                }
+                _ => None,
+            })
+            .collect();
+        rows.sort_by(|a, b| a.1.top().total_cmp(&b.1.top()));
+        rows
+    };
+    let sorted_anew = |app: &MusicApp| -> Vec<Track> {
+        let tracks = &app.local.tracks;
+        track_sort::order(tracks, 0..tracks.len(), app.current_sort())
+            .into_iter()
+            .map(|index| tracks[index].clone())
+            .collect()
+    };
+    let check = |app: &MusicApp, rows: &[(String, egui::Rect)], when: &str| {
+        let expected: Vec<_> = sorted_anew(app)
+            .into_iter()
+            .map(|track| track.title)
+            .collect();
+        let titles: Vec<_> = rows.iter().map(|row| row.0.clone()).collect();
+        assert!(
+            titles.len() > 3 && expected.starts_with(&titles),
+            "{when}: {titles:?} of {expected:?}"
+        );
+    };
+    frame(&mut app, Vec::new());
+    for column in [Column::Title, Column::Added, Column::Duration] {
+        for descending in [false, true] {
+            app.track_sorts
+                .insert("local".into(), Sort { column, descending });
+            let rows = frame(&mut app, Vec::new());
+            check(&app, &rows, "sorted");
+            let kept = app.page_order.as_ref().unwrap().rows();
+            frame(&mut app, Vec::new());
+            assert!(
+                Arc::ptr_eq(&kept, &app.page_order.as_ref().unwrap().rows()),
+                "a frame without a change sorted the files again"
+            );
+            // Scans of as many files, one after another: the old list goes
+            // before the new one comes, and only its tags differ.
+            for round in 1..8 {
+                app.local.tracks = Arc::default();
+                app.local.tracks = scan(round);
+                let rows = frame(&mut app, Vec::new());
+                check(&app, &rows, "after a scan");
+            }
+            // The heart leaves the list and its order alone.
+            let liked = app.local.tracks[3].clone();
+            app.toggle_local_like(&ctx, &liked);
+            let rows = frame(&mut app, Vec::new());
+            check(&app, &rows, "after a like");
+        }
+    }
+    // A row of the folder's own order dragged, then the same sort again.
+    let sort = app.track_sorts.remove("local").unwrap();
+    frame(&mut app, Vec::new());
+    assert!(app.page_order.is_none());
+    app.reorder_local_files(&ctx, row_drag::Move { from: 0, to: 9 });
+    app.track_sorts.insert("local".into(), sort);
+    let rows = frame(&mut app, Vec::new());
+    check(&app, &rows, "after a dragged row");
+
+    let expected = sorted_anew(&app);
+    let pos = rows[2].1.center();
+    for pressed in [true, false] {
+        frame(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    assert_eq!(
+        app.playing.as_ref().map(Track::key),
+        Some(expected[2].key())
+    );
+    let queue: Vec<_> = app.play_queue.iter().flatten().map(Track::key).collect();
+    assert_eq!(queue, expected.iter().map(Track::key).collect::<Vec<_>>());
+    app.set_local_music(false, app.local.dir.clone());
+    assert!(app.page_order.is_none());
+}

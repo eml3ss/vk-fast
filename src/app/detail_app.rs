@@ -1,6 +1,17 @@
 use super::*;
 use crate::ui::owner_ui::{self, Tab};
 
+#[cfg(test)]
+mod tests;
+
+/// A stored page as a community's or user's.
+fn owner_page(stored: Option<&Arc<DetailPage>>) -> Option<&crate::vk::api::OwnerPage> {
+    match stored?.as_ref() {
+        DetailPage::Owner(page) => Some(page),
+        _ => None,
+    }
+}
+
 impl MusicApp {
     pub(super) fn ensure_detail(&mut self, ctx: &egui::Context, reload: bool) {
         let Some(key) = self.page.data_key() else {
@@ -748,20 +759,18 @@ impl MusicApp {
                         ui.ctx().request_repaint();
                     }
                     shuffle = track_sort::shuffle_row(ui, language, index_width);
-                    let sort = self.current_sort();
-                    sort.active().then(|| {
-                        track_sort::order(tracks, 0..tracks.len(), sort)
-                            .into_iter()
-                            .map(|index| tracks[index].clone())
-                            .collect::<Vec<_>>()
-                    })
+                    stored
+                        .as_ref()
+                        .and_then(|page| self.sorted_page_rows(track_sort::PageList::Detail(page)))
                 } else {
                     None
                 };
                 let reorder = artist.is_none() && sorted.is_none() && self.playlist_reorderable();
-                track_action = self.clipped_track_rows(
+                track_action = self.ordered_track_rows(
                     ui,
-                    &sorted.as_deref().unwrap_or(tracks)[..count],
+                    // Shortened only for an artist, whose tracks never sort.
+                    &tracks[..count],
+                    sorted.as_deref(),
                     columns,
                     active,
                     "detail-track-rows",
@@ -1009,10 +1018,7 @@ impl MusicApp {
             .detail_key()
             .and_then(|key| self.details.get(&key))
             .cloned();
-        let page = stored.as_deref().and_then(|page| match page {
-            DetailPage::Owner(page) => Some(page),
-            _ => None,
-        });
+        let page = owner_page(stored.as_ref());
         let playback = self.cover_playback();
         let language = self.language;
         let loading = self.detail_request.is_some();
@@ -1043,7 +1049,9 @@ impl MusicApp {
                     &mut swipe,
                     "owner-tab-contents",
                     tab as usize,
-                    |ui, index| self.owner_tab(ui, page, loading, playback, Tab::ALL[index]),
+                    |ui, index| {
+                        self.owner_tab(ui, stored.as_ref(), loading, playback, Tab::ALL[index])
+                    },
                 )
                 .unwrap_or_default();
                 if matches!(action, Some(owner_ui::Action::ShowAll)) {
@@ -1087,12 +1095,13 @@ impl MusicApp {
     fn owner_tab(
         &mut self,
         ui: &mut egui::Ui,
-        page: Option<&crate::vk::api::OwnerPage>,
+        stored: Option<&Arc<DetailPage>>,
         loading: bool,
         playback: crate::ui::cover_play::Playback,
         tab: Tab,
     ) -> (Option<owner_ui::Action>, Option<TrackAction>) {
         let language = self.language;
+        let page = owner_page(stored);
         let action =
             owner_ui::playlists(ui, &mut self.covers, language, page, loading, playback, tab);
         if tab == Tab::Playlists {
@@ -1152,18 +1161,14 @@ impl MusicApp {
             ui.ctx().request_repaint();
         }
         let shuffle = track_sort::shuffle_row(ui, language, index_width);
-        let sort = self.current_sort();
-        let sorted = sort.active().then(|| {
-            track_sort::order(tracks, 0..tracks.len(), sort)
-                .into_iter()
-                .map(|index| tracks[index].clone())
-                .collect::<Vec<_>>()
-        });
+        let sorted =
+            stored.and_then(|page| self.sorted_page_rows(track_sort::PageList::Detail(page)));
         let active = self.shows_pause();
         ui.spacing_mut().item_spacing.y = 4.0;
-        let mut track_action = self.clipped_track_rows(
+        let mut track_action = self.ordered_track_rows(
             ui,
-            sorted.as_deref().unwrap_or(tracks),
+            tracks,
+            sorted.as_deref(),
             1,
             active,
             "owner-track-rows",

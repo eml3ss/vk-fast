@@ -1857,6 +1857,8 @@ pub struct MusicApp {
     track_sorts: HashMap<String, track_sort::Sort>,
     /// The last sorted row order and what it was built from.
     sort_cache: Option<track_sort::Cached>,
+    /// The same for the open playlist, album, owner's page or local files.
+    page_order: Option<track_sort::PageOrder>,
     /// My music read from its end for a reversed list: tracks in VK's order
     /// starting at `library_tail_start`.
     library_tail: Vec<Track>,
@@ -2469,6 +2471,7 @@ impl MusicApp {
             playlist_dates: HashMap::new(),
             track_sorts: HashMap::new(),
             sort_cache: None,
+            page_order: None,
             library_tail: Vec::new(),
             library_tail_start: None,
             library_tail_request: None,

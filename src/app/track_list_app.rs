@@ -131,11 +131,34 @@ impl MusicApp {
         show_date: track_sort::Extra,
         reorder: bool,
     ) -> Option<TrackAction> {
-        if tracks.is_empty() {
+        self.ordered_track_rows(ui, tracks, None, columns, active, id, show_date, reorder)
+    }
+
+    /// The same rows in a sorted page's `order` (display row to index in
+    /// `tracks`), so only the rows on screen touch their tracks. The number
+    /// and the widget IDs of a row come from its display row either way.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn ordered_track_rows(
+        &mut self,
+        ui: &mut egui::Ui,
+        tracks: &[Track],
+        order: Option<&[usize]>,
+        columns: usize,
+        active: bool,
+        id: &'static str,
+        show_date: track_sort::Extra,
+        reorder: bool,
+    ) -> Option<TrackAction> {
+        let count = order.map_or(tracks.len(), <[usize]>::len);
+        if count == 0 {
             return None;
         }
+        let track_at = |row: usize| match order {
+            Some(order) => tracks.get(*order.get(row)?),
+            None => tracks.get(row),
+        };
         let stride = 58.0;
-        let rows = tracks.len().div_ceil(columns);
+        let rows = count.div_ceil(columns);
         let (rect, _) = ui.allocate_exact_size(
             egui::vec2(ui.available_width(), rows as f32 * stride - 4.0),
             Sense::hover(),
@@ -190,8 +213,9 @@ impl MusicApp {
                     let row_id = ui.make_persistent_id(("clipped-track-row", row));
                     ui.scope_builder(egui::UiBuilder::new().id(row_id), |ui| {
                         if columns == 1 {
-                            if let Some(intent) =
-                                self.track_row(ui, &tracks[row], row, active, show_date)
+                            if let Some(track) = track_at(row)
+                                && let Some(intent) =
+                                    self.track_row(ui, track, row, active, show_date)
                             {
                                 action = Some(intent);
                             }
@@ -199,7 +223,7 @@ impl MusicApp {
                             ui.columns(columns, |uis| {
                                 for (column, column_ui) in uis.iter_mut().enumerate() {
                                     let index = row * columns + column;
-                                    if let Some(track) = tracks.get(index)
+                                    if let Some(track) = track_at(index)
                                         && let Some(intent) = self.track_row(
                                             column_ui,
                                             track,

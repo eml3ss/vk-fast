@@ -1032,3 +1032,141 @@ fn media_controls_set_shuffle_and_repeat_like_the_player_buttons_and_publish_the
     app.handle_system_media_command(&ctx, Command::SetShuffle(false));
     assert!(!app.play_order.shuffle());
 }
+
+#[test]
+fn kept_row_identities_equal_fresh_ones_after_every_change_of_the_queue() {
+    /// The identities as every frame once made them.
+    fn fresh(app: &MusicApp) -> Vec<u64> {
+        let current = app.playing.as_ref().map(Track::key).or(app.selected);
+        let upcoming = app.play_order.upcoming(current, app.allow_queue_wrap());
+        let mut seen: HashMap<(u8, TrackKey), u64> = HashMap::new();
+        let queued_start = app.play_order.history_ahead(current).min(upcoming.len());
+        let added = upcoming[queued_start..]
+            .iter()
+            .take_while(|entry| entry.queued_id.is_some() && !entry.at_end)
+            .count();
+        upcoming
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                if let Some(id) = entry.queued_id {
+                    return row_drag::track_key((1, id as i64));
+                }
+                let block = u8::from(index >= queued_start + added);
+                let repeat = seen.entry((block, entry.key)).or_insert(0);
+                *repeat += 1;
+                row_drag::track_key((
+                    i64::from(block) + 2,
+                    row_drag::track_key(entry.key) as i64 ^ (*repeat as i64),
+                ))
+            })
+            .collect()
+    }
+    let ctx = egui::Context::default();
+    let mut app = prepared(&ctx);
+    // Stopped, so stepping through the queue only changes its rows.
+    app.resume_position = None;
+    app.library.tracks = page(6, &[1, 2, 3, 4, 5, 6]).items;
+    app.play_queue = Some(app.library.tracks.clone());
+    app.synchronize_order();
+    app.page = MusicPage::Library;
+    app.queue_ui.open = true;
+    let size = egui::vec2(1280.0, 900.0);
+    let mut frame = 0;
+    let source: Vec<_> = app.library.tracks.iter().map(Track::key).collect();
+    type Change = (&'static str, fn(&egui::Context, &mut MusicApp));
+    let changes: [Change; 17] = [
+        ("nothing", |_, _| {}),
+        ("a track added twice", |ctx, app| {
+            for _ in 0..2 {
+                app.add_to_queue(ctx, external(), false);
+            }
+        }),
+        ("a source track added", |ctx, app| {
+            let track = app.library.tracks[3].clone();
+            app.add_to_queue(ctx, track.clone(), false);
+            app.add_to_queue(ctx, track, true);
+        }),
+        ("added tracks reordered", |_, app| {
+            assert!(app.play_order.move_queued(2, 0));
+        }),
+        ("source tracks reordered", |_, app| {
+            app.move_upcoming_source((1, 5), row_drag::Neighbour::Before((1, 2)));
+        }),
+        ("two steps ahead", |ctx, app| {
+            app.handle_system_media_command(ctx, Command::Next);
+            app.handle_system_media_command(ctx, Command::Next);
+        }),
+        // The rows ahead now retrace history, the same track among them.
+        ("a step back", |ctx, app| {
+            app.handle_system_media_command(ctx, Command::Previous);
+        }),
+        ("another step back", |ctx, app| {
+            app.handle_system_media_command(ctx, Command::Previous);
+        }),
+        ("repeat all", |_, app| {
+            app.play_order.set_repeat(RepeatMode::All);
+        }),
+        ("repeat one", |_, app| {
+            app.play_order.set_repeat(RepeatMode::One);
+        }),
+        ("repeat off", |_, app| {
+            app.play_order.set_repeat(RepeatMode::Off);
+        }),
+        ("one added track removed", |_, app| {
+            let id = app.play_order.queued()[0].id;
+            app.play_order.remove_queued(id);
+        }),
+        ("shuffle", |_, app| {
+            let keys = app.playback_keys();
+            let current = app.playing.as_ref().map(Track::key);
+            app.play_order.set_shuffle(true, &keys, current);
+        }),
+        ("a shuffled pick moved", |_, app| {
+            let rows: Vec<_> = app
+                .play_order
+                .upcoming(app.playing.as_ref().map(Track::key), false)
+                .into_iter()
+                .filter(|entry| entry.queued_id.is_none())
+                .collect();
+            let (first, last) = (rows[rows.len() - 2].key, rows[rows.len() - 1].key);
+            app.move_upcoming_source(last, row_drag::Neighbour::Before(first));
+        }),
+        ("added tracks cleared", |_, app| {
+            app.play_order.clear_queued();
+        }),
+        ("a new source", |_, app| {
+            let mut tracks = app.library.tracks.clone();
+            tracks.reverse();
+            app.replace_play_queue_from(Some(tracks), "playlist:42_10".into());
+        }),
+        ("the closed and opened drawer", |ctx, app| {
+            app.queue_ui.open = false;
+            app.add_to_queue(ctx, external(), false);
+            app.queue_ui.open = true;
+        }),
+    ];
+    let mut history = 0;
+    let mut different = 0;
+    for (name, change) in changes {
+        let before = app.queue_ui.row_keys.clone();
+        change(&ctx, &mut app);
+        account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        let expected = fresh(&app);
+        assert_eq!(app.queue_ui.row_keys, expected, "after {name}");
+        let distinct: HashSet<_> = expected.iter().collect();
+        assert_eq!(distinct.len(), expected.len(), "shared identity: {name}");
+        different += usize::from(before != expected);
+        let current = app.playing.as_ref().map(Track::key);
+        history = history.max(app.play_order.history_ahead(current));
+        // Frames without a change keep the very same list.
+        let kept = app.queue_ui.row_keys.as_ptr();
+        account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        assert_eq!(app.queue_ui.row_keys.as_ptr(), kept, "after {name}");
+        assert_eq!(app.queue_ui.row_keys, expected);
+    }
+    assert!(history > 0, "no row retraced history");
+    assert!(different > 10, "the changes hardly changed the rows");
+    let library: Vec<_> = app.library.tracks.iter().map(Track::key).collect();
+    assert_eq!(library, source, "My music keeps its own order");
+}

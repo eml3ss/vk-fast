@@ -288,3 +288,232 @@ fn headings_keep_even_gaps_and_a_hovered_cover_offers_play() {
     assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape,
         egui::Shape::Circle(circle) if (circle.center - covers[1].center()).length() < 1.0)));
 }
+
+fn dialog_for(found: Vec<Track>) -> (AddTracks, mpsc::Receiver<Track>, mpsc::Sender<Reply>) {
+    let (mut dialog, work, reply) = AddTracks::new(
+        AlbumRef {
+            id: 14,
+            owner_id: 42,
+            title: "Own playlist".into(),
+            access_key: None,
+            cover_url: None,
+        },
+        HashSet::new(),
+    );
+    dialog.found = found;
+    (dialog, work, reply)
+}
+
+#[test]
+fn the_window_lists_what_copying_every_track_listed() {
+    #[derive(Debug, PartialEq)]
+    enum Line {
+        Heading(String),
+        Note(String),
+        Track((i64, i64), String, bool),
+    }
+    /// The list as every frame once made it, with copies of the tracks.
+    fn copied(app: &MusicApp, dialog: &AddTracks, query: &str) -> Vec<Line> {
+        let mut lines = vec![Line::Heading("My music".into())];
+        let mine: Vec<Track> = if query.is_empty() {
+            app.library.tracks.clone()
+        } else {
+            app.library
+                .tracks
+                .iter()
+                .filter(|track| {
+                    track.title.to_lowercase().contains(query)
+                        || track.artist.to_lowercase().contains(query)
+                })
+                .take(LIBRARY_MATCHES)
+                .cloned()
+                .collect()
+        };
+        if mine.is_empty() {
+            lines.push(Line::Note("Nothing found.".into()));
+        }
+        lines.extend(
+            mine.into_iter()
+                .map(|track| Line::Track(track.key(), track.title, false)),
+        );
+        if !query.is_empty() {
+            lines.push(Line::Heading("VK search".into()));
+            if let Some(error) = &dialog.search_error {
+                lines.push(Line::Note(error.localized(Language::English)));
+            } else if dialog.search_due.is_some() {
+                lines.push(Line::Note("Searching…".into()));
+            } else if dialog.found.is_empty() {
+                lines.push(Line::Note("Nothing found.".into()));
+            }
+            lines.extend(
+                dialog
+                    .found
+                    .iter()
+                    .map(|track| Line::Track(track.key(), track.title.clone(), true)),
+            );
+        }
+        lines
+    }
+    let ctx = egui::Context::default();
+    let mut app = search_test_app(&ctx);
+    let mut tracks = page(120, &(1..=120).collect::<Vec<_>>()).items;
+    for (index, track) in tracks.iter_mut().enumerate() {
+        track.title = format!("Song {index}");
+        track.artist = if index % 7 == 0 { "Band" } else { "Choir" }.into();
+    }
+    let found = page(3, &[501, 502, 503]).items;
+    for library in [Vec::new(), tracks] {
+        app.library.tracks = library;
+        for found in [Vec::new(), found.clone()] {
+            let (mut dialog, _work, _reply) = dialog_for(found);
+            for state in 0..3 {
+                dialog.search_error = (state == 1).then_some(ApiError::Network);
+                dialog.search_due = (state == 2).then(Instant::now);
+                for query in ["", "song", "band", "song 11", "missing"] {
+                    let listed: Vec<_> = app
+                        .add_tracks_entries(&dialog, query)
+                        .into_iter()
+                        .map(|entry| match entry {
+                            Entry::Heading(text) => Line::Heading(text.into()),
+                            Entry::Note(text) => Line::Note(text),
+                            Entry::Track(place) => {
+                                let track = app.add_tracks_track(&dialog.found, place).unwrap();
+                                let from_vk = matches!(place, Place::Found(_));
+                                Line::Track(track.key(), track.title.clone(), from_vk)
+                            }
+                        })
+                        .collect();
+                    assert_eq!(listed, copied(&app, &dialog, query), "{query}, {state}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn rows_far_down_my_music_and_in_the_search_play_and_add_their_own_track() {
+    let ctx = egui::Context::default();
+    let mut app = search_test_app(&ctx);
+    app.demo = false;
+    app.double_click_to_play = false;
+    let mut tracks = page(400, &(1..=400).collect::<Vec<_>>()).items;
+    for (index, track) in tracks.iter_mut().enumerate() {
+        track.title = format!("Song {index}");
+    }
+    app.library.tracks = tracks.clone();
+    let mut found = page(2, &[501, 502]).items;
+    for (track, title) in found.iter_mut().zip(["Found 0", "Found 1"]) {
+        track.title = title.into();
+    }
+    let (dialog, work, _reply) = dialog_for(found.clone());
+    app.add_tracks = Some(dialog);
+    let mut tick = 0;
+    let rows = |output: &egui::FullOutput, prefix: &str| {
+        let mut rows: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => {
+                    let index = text.galley.text().strip_prefix(prefix)?.parse().ok()?;
+                    Some((index, text.visual_bounding_rect().center()))
+                }
+                _ => None,
+            })
+            .collect::<Vec<(usize, egui::Pos2)>>();
+        rows.sort_by(|a, b| a.1.y.total_cmp(&b.1.y));
+        rows
+    };
+    let click = |app: &mut MusicApp, tick: &mut u32, pos: egui::Pos2| {
+        for pressed in [true, false] {
+            frame(
+                &ctx,
+                app,
+                tick,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+    };
+    for _ in 0..3 {
+        frame(&ctx, &mut app, &mut tick, Vec::new());
+    }
+    frame(
+        &ctx,
+        &mut app,
+        &mut tick,
+        vec![
+            egui::Event::PointerMoved(egui::pos2(520.0, 400.0)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -9000.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    for _ in 0..30 {
+        frame(&ctx, &mut app, &mut tick, Vec::new());
+    }
+    let output = frame(&ctx, &mut app, &mut tick, Vec::new());
+    let songs = rows(&output, "Song ");
+    assert!(
+        songs.len() > 3 && songs[0].0 > 50,
+        "not scrolled: {songs:?}"
+    );
+    assert!(
+        songs
+            .windows(2)
+            .all(|pair| pair[1].0 == pair[0].0 + 1 && pair[1].1.y - pair[0].1.y > 57.0),
+        "{songs:?}"
+    );
+    let (index, place) = songs[2];
+    click(&mut app, &mut tick, place);
+    assert_eq!(
+        app.playing.as_ref().map(Track::key),
+        Some(tracks[index].key())
+    );
+    assert!(app.play_queue.is_none(), "My music itself plays on");
+    let (index, place) = songs[3];
+    let output = frame(&ctx, &mut app, &mut tick, Vec::new());
+    let duration = output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text)
+                if text.galley.text() == tracks[index].duration_label()
+                    && (text.visual_bounding_rect().center().y - place.y).abs() < 16.0 =>
+            {
+                Some(text.visual_bounding_rect())
+            }
+            _ => None,
+        })
+        .unwrap();
+    let plus = egui::pos2(duration.right() + 21.0, duration.center().y);
+    click(&mut app, &mut tick, plus);
+    assert_eq!(work.try_recv().unwrap().key(), tracks[index].key());
+    assert!(work.try_recv().is_err());
+
+    // VK's results under a query: theirs is the list that plays.
+    let dialog = app.add_tracks.as_mut().unwrap();
+    dialog.query = "found".into();
+    dialog.searched = "found".into();
+    for _ in 0..30 {
+        frame(&ctx, &mut app, &mut tick, Vec::new());
+    }
+    let output = frame(&ctx, &mut app, &mut tick, Vec::new());
+    assert!(text(&output, "Nothing found.").is_some());
+    let listed = rows(&output, "Found ");
+    assert_eq!(listed.len(), 2);
+    click(&mut app, &mut tick, listed[1].1);
+    assert_eq!(app.playing.as_ref().map(Track::key), Some(found[1].key()));
+    let queue: Vec<_> = app.play_queue.iter().flatten().map(Track::key).collect();
+    assert_eq!(queue, found.iter().map(Track::key).collect::<Vec<_>>());
+    assert_eq!(app.queue_origin.as_deref(), Some("search:found"));
+}

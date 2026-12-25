@@ -33,8 +33,9 @@ pub(super) struct State {
     /// The artist page (`MusicPage::data_key`) whose releases are kept.
     artist: Option<String>,
     owner: i64,
-    /// The releases' own pages: their tracks and artists.
-    pages: HashMap<Key, AlbumPage>,
+    /// The releases' own pages: their tracks and artists. Shared, so a frame
+    /// draws them without copying their tracks.
+    pages: HashMap<Key, Arc<AlbumPage>>,
     failed: HashSet<Key>,
     request: Option<Request>,
     filter: Filter,
@@ -207,11 +208,7 @@ impl MusicApp {
             }
             return;
         };
-        let releases: Vec<Release> =
-            discography_ui::arrange(&artist_page.discography, filter, oldest_first)
-                .into_iter()
-                .cloned()
-                .collect();
+        let releases = discography_ui::arrange(&artist_page.discography, filter, oldest_first);
         if releases.is_empty() {
             theme::inset_heading(ui, |ui| {
                 if artist_page.releases_pending {
@@ -261,20 +258,23 @@ impl MusicApp {
             let near = ui
                 .clip_rect()
                 .expand2(egui::vec2(0.0, ui.clip_rect().height() * 1.5));
-            for release in &releases {
+            for &release in &releases {
                 let album = &release.album;
                 let release_key = (album.owner_id, album.id);
-                let tracks = self.discography.tracks(release_key).map(<[Track]>::to_vec);
-                let height = block_height(header_height, tracks.as_ref().map(Vec::len));
+                // Every release needs its height; only a visible one its page.
+                let rows = self.discography.tracks(release_key).map(<[Track]>::len);
+                let height = block_height(header_height, rows);
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
                 blocks.insert(release_key, (rect.top() - top, height));
                 let failed = self.discography.failed.contains(&release_key);
-                if tracks.is_none() && !failed && near.intersects(rect) {
+                if rows.is_none() && !failed && near.intersects(rect) {
                     wanted.push(album.clone());
                 }
                 if !ui.is_rect_visible(rect) {
                     continue;
                 }
+                let loaded = self.discography.pages.get(&release_key).cloned();
+                let tracks = loaded.as_deref().map(|page| page.tracks.as_slice());
                 let mut block = ui.new_child(
                     egui::UiBuilder::new()
                         .id_salt(("discography-release", release_key))
@@ -287,20 +287,17 @@ impl MusicApp {
                 block.add_space(RELEASE_GAP);
                 // The album page's header, its kicker naming the kind.
                 let fallback = [artist_page.artist.clone()];
-                let artists = self
-                    .discography
-                    .pages
-                    .get(&release_key)
+                let artists = loaded
+                    .as_deref()
                     .map(|page| page.artists.as_slice())
                     .filter(|artists| !artists.is_empty())
-                    .unwrap_or(&fallback)
-                    .to_vec();
+                    .unwrap_or(&fallback);
                 let subtitle = release
                     .year
                     .map_or_else(String::new, |year| year.to_string());
                 let kicker = discography_ui::kicker(release.kind, language);
                 let follow = self.playlist_follow_view(album);
-                let more = self.more_view(tracks.as_deref().unwrap_or_default(), false);
+                let more = self.more_view(tracks.unwrap_or_default(), false);
                 let covers = &mut self.covers;
                 let header = block.scope(|ui| {
                     ui.spacing_mut().item_spacing.y = spacing;
@@ -315,11 +312,11 @@ impl MusicApp {
                             } else {
                                 &album.title
                             },
-                            artists: &artists,
+                            artists,
                             creator: None,
                             image_url: album.cover_url.as_deref(),
                             subtitle: &subtitle,
-                            track_count: tracks.as_ref().map_or(0, Vec::len),
+                            track_count: rows.unwrap_or(0),
                             loading: tracks.is_none() && !failed,
                             playing: playback.state(release_key)
                                 == crate::ui::cover_play::PlayState::Playing,
@@ -335,14 +332,13 @@ impl MusicApp {
                     intent = Some(Intent::Header(release.clone(), action));
                 }
                 block.add_space(HEADER_GAP);
-                let count = tracks.as_ref().map_or(1, Vec::len);
-                let index_width = track_index_width(&block, count);
+                let index_width = track_index_width(&block, rows.unwrap_or(1));
                 let buttons = self.list_buttons(block.available_width());
                 let controls = download_app::controls_width(buttons);
                 track_sort::plain_header(&mut block, language, index_width, controls);
                 block.spacing_mut().item_spacing.y = 4.0;
-                match &tracks {
-                    Some(tracks) if tracks.is_empty() => {
+                match tracks {
+                    Some([]) => {
                         note_row(&mut block, |ui| {
                             ui.label(
                                 RichText::new(language.text(
@@ -570,7 +566,7 @@ impl MusicApp {
                 .detail_key()
                 .and_then(|detail| self.details.get(&detail))
                 .and_then(|page| match page.as_ref() {
-                    DetailPage::Album(page) => Some(page.clone()),
+                    DetailPage::Album(page) => Some(Arc::new(page.clone())),
                     _ => None,
                 });
             match known {
@@ -679,7 +675,7 @@ impl MusicApp {
             state.shift += block_height(state.header, Some(page.tracks.len())) - height;
         }
         state.failed.remove(&key);
-        state.pages.insert(key, page);
+        state.pages.insert(key, Arc::new(page));
     }
 }
 
