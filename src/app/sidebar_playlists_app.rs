@@ -404,7 +404,10 @@ impl MusicApp {
             .is_none_or(|session| session.music.is_none())
         {
             // Without VK there is no library list: local files stand alone.
+            // While the saved sign-in is restored, their place in that list
+            // is not known yet, and shown here the row would jump there.
             if self.local.enabled
+                && !self.restoring
                 && Self::nav_item(
                     ui,
                     Icon::Folder,

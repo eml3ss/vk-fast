@@ -264,6 +264,66 @@ fn the_local_files_row_keeps_its_place_among_collections_and_is_pinned_and_moved
     assert!(app.local.sidebar.is_none());
 }
 
+/// The first frame drew the row alone at the top; the saved list came a frame
+/// later and moved it under the pinned playlists.
+#[test]
+fn the_local_files_row_is_in_its_place_from_the_first_frame_of_a_start() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::search_test_app(&ctx);
+    app.demo = false;
+    app.local.enabled = true;
+    app.playlist_items = vec![collection(1), collection(2)];
+    app.sync_playlist_pins();
+    let pin = playlist_ui::Action::TogglePin(collection(2).reference);
+    app.playlist_sidebar_action(&ctx, pin);
+    let local = crate::ui::playlist_ui::LOCAL_FILES;
+    let place = [(42, 2), local, (42, 1)];
+    assert_eq!(sidebar_keys(&mut app), place);
+
+    // The next start: no list yet, the sign-in is still being restored.
+    app.playlist_items.clear();
+    app.sync_playlist_pins();
+    let session = app.session.take().unwrap();
+    app.restoring = true;
+    let shown = |app: &mut MusicApp| {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.sidebar(ui));
+        output.textures_delta.clear();
+        let shown = texts(&output);
+        shown
+            .iter()
+            .any(|text| text == "Локальные треки" || text == "Local tracks")
+    };
+    assert!(!shown(&mut app), "its place is not known yet");
+    let saved = |id| crate::storage::screen_cache::SidebarItem {
+        owner_id: 42,
+        id,
+        title: format!("Playlist {id}"),
+        ..Default::default()
+    };
+    let library = crate::storage::screen_cache::Library {
+        playlists: vec![saved(1), saved(2)],
+        artists: Vec::new(),
+    };
+    let (sender, receiver) = mpsc::sync_channel(1);
+    app.pending = Some(receiver);
+    let reply = Reply::Connected(
+        Box::new(session),
+        Some(UiError::Music(ApiError::Network)),
+        false,
+        Vec::new(),
+        Vec::new(),
+        None,
+        Some(Box::new((None, Some(library), None, None))),
+    );
+    assert!(sender.send(Ok(reply)).is_ok());
+    app.poll(&ctx);
+    assert_eq!(sidebar_keys(&mut app), place);
+
+    // Not signed in at all, the row stands on its own.
+    app.session = None;
+    assert!(shown(&mut app));
+}
+
 #[test]
 fn a_local_track_goes_into_the_queue_next_or_at_the_end() {
     let ctx = egui::Context::default();

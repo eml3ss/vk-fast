@@ -20,8 +20,8 @@ fn spawn_job(
     Ok(RunningJob { reply, worker })
 }
 
-/// The saved sign-in with this account's saved library, history and playback
-/// position. Never on the UI thread: the keyring may ask to be unlocked.
+/// The saved sign-in with this account's saved library, history, playback
+/// position, Home and sidebar. Never on the UI thread: the keyring may ask to be unlocked.
 fn saved_sign_in() -> Result<Reply, UiError> {
     music_session_store::remove_retired_logins();
     let saved = music_session_store::restore_session().map_err(|error| {
@@ -41,6 +41,7 @@ fn saved_sign_in() -> Result<Reply, UiError> {
         .unwrap_or_default();
     let recent = read_recent_snapshot(profile.id);
     let resume = read_playback_resume(profile.id);
+    let screens = screen_cache_app::read_saved_screens(profile.id);
     Ok(Reply::Connected(
         Box::new(Session {
             profile,
@@ -52,6 +53,7 @@ fn saved_sign_in() -> Result<Reply, UiError> {
         cached,
         recent,
         resume.map(Box::new),
+        Some(Box::new(screens)),
     ))
 }
 
@@ -733,7 +735,15 @@ impl MusicApp {
         self.restoring = false;
         match result {
             Ok(Reply::NoSavedSession) => {}
-            Ok(Reply::Connected(session, music_error, explicit_login, cached, recent, resume)) => {
+            Ok(Reply::Connected(
+                session,
+                music_error,
+                explicit_login,
+                cached,
+                recent,
+                resume,
+                screens,
+            )) => {
                 self.track_view_cache.invalidate();
                 if explicit_login {
                     self.avatar_refresh_ready = true;
@@ -741,12 +751,13 @@ impl MusicApp {
                 }
                 self.recent = self.restored_recent(session.profile.id, recent);
                 self.library = self.restored_library(session.profile.id, cached);
+                let owner = session.profile.id;
                 self.session = Some(*session);
                 self.restore_mix_tuning();
-                self.restore_playback_resume(
-                    self.session.as_ref().unwrap().profile.id,
-                    resume.map(|resume| *resume),
-                );
+                self.restore_playback_resume(owner, resume.map(|resume| *resume));
+                if let Some(screens) = screens {
+                    self.show_saved_screens(owner, *screens);
+                }
                 self.auth_error = None;
                 if let Some(error) = music_error {
                     self.audio_error = Some(error);

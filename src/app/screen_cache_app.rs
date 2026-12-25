@@ -11,6 +11,16 @@ pub(super) type Snapshot = (
     Option<screen_cache::AlbumNames>,
 );
 
+/// Reads `owner`'s saved screens; off the UI thread.
+pub(super) fn read_saved_screens(owner: i64) -> Snapshot {
+    (
+        screen_cache::load_home(owner).ok().flatten(),
+        screen_cache::load_library(owner).ok().flatten(),
+        screen_cache::load_playlist_dates(owner).ok().flatten(),
+        screen_cache::load_album_names(owner).ok().flatten(),
+    )
+}
+
 /// A friend's card track from the snapshot: what it shows, nothing to play
 /// it with; VK's fresh answer replaces it.
 fn friend_track(track: screen_cache::FriendTrack) -> Track {
@@ -87,11 +97,7 @@ impl MusicApp {
         if let Ok(worker) = thread::Builder::new()
             .name("vk-screen-cache".into())
             .spawn(move || {
-                let home = screen_cache::load_home(owner).ok().flatten();
-                let library = screen_cache::load_library(owner).ok().flatten();
-                let dates = screen_cache::load_playlist_dates(owner).ok().flatten();
-                let albums = screen_cache::load_album_names(owner).ok().flatten();
-                let _ = sender.send((home, library, dates, albums));
+                let _ = sender.send(read_saved_screens(owner));
                 ctx.request_repaint();
             })
         {
@@ -100,13 +106,20 @@ impl MusicApp {
         }
     }
 
-    /// Cached content fills only what VK has not answered yet.
+    /// The saved screens came with the restored sign-in: they are there from
+    /// the first frame, so nothing moves to make room for them later.
+    pub(super) fn show_saved_screens(&mut self, owner: i64, screens: Snapshot) {
+        self.screen_cache_owner = Some(owner);
+        self.screen_cache = None;
+        self.apply_screen_cache(screens);
+    }
+
     pub(super) fn poll_screen_cache(&mut self) {
         let Some((owner, receiver)) = &self.screen_cache else {
             return;
         };
         let owner = *owner;
-        let (home, library, dates, albums) = match receiver.try_recv() {
+        let screens = match receiver.try_recv() {
             Ok(snapshot) => snapshot,
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => (None, None, None, None),
@@ -119,6 +132,11 @@ impl MusicApp {
         {
             return;
         }
+        self.apply_screen_cache(screens);
+    }
+
+    /// Cached content fills only what VK has not answered yet.
+    fn apply_screen_cache(&mut self, (home, library, dates, albums): Snapshot) {
         if let Some(albums) = albums {
             self.album_titles.restore(albums);
         }

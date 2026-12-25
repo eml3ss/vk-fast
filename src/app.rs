@@ -313,6 +313,8 @@ enum Reply {
         Vec<Track>,
         Vec<Track>,
         Option<Box<playback_resume::Snapshot>>,
+        /// The saved Home and sidebar, with a saved sign-in.
+        Option<Box<screen_cache_app::Snapshot>>,
     ),
     NoSavedSession,
     Audio(AudioPage, bool, Option<RefreshedProfile>),

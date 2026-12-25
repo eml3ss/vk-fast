@@ -3196,6 +3196,7 @@ fn playback_resume_is_applied_only_after_accepting_the_saved_account_reply() {
                 Vec::new(),
                 Vec::new(),
                 Some(Box::new(resume_test_saved(42.75))),
+                None,
             )))
             .is_ok()
     );
