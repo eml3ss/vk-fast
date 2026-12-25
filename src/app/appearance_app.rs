@@ -109,6 +109,7 @@ impl MusicApp {
     /// Make `theme` the app's theme, with its own accent, and remember it.
     pub(super) fn choose_theme(&mut self, ctx: &egui::Context, theme: theme::Theme) {
         self.theme = theme;
+        self.theme_missing = None;
         // Another theme comes with its own accent (blue for the built-in
         // ones); only the current theme's accent is kept, across restarts,
         // until the theme changes.
@@ -117,8 +118,8 @@ impl MusicApp {
             self.save_accent_now();
         }
         theme::apply(ctx, self.theme, self.accent);
-        self.theme_save_failed =
-            self.theme_save_failed || (!cfg!(test) && preferences::save_theme(self.theme).is_err());
+        let failed = !cfg!(test) && preferences::save_theme(self.theme).is_err();
+        self.theme_save_failed |= failed;
     }
 
     pub(super) fn open_theme_editor(&mut self, ctx: &egui::Context, editing: Option<theme::Theme>) {
@@ -214,26 +215,35 @@ impl MusicApp {
     }
 
     /// Use the themes just read from disk, keeping the chosen theme (its
-    /// colours as the file has them now), or the dark one if it is gone.
+    /// colours as the file has them now), or the dark one while it is gone.
     #[cfg_attr(test, allow(dead_code))]
     fn take_theme_catalog(
         &mut self,
         ctx: &egui::Context,
         catalog: Vec<crate::ui::themes::Definition>,
     ) {
-        let chosen = self.theme.code().to_owned();
+        let chosen = self.chosen_theme();
         crate::ui::themes::replace(catalog);
         crate::diagnostics::event(
             "appearance",
             &format!("themes reloaded count={}", crate::ui::themes::count()),
         );
-        match theme::Theme::from_code(&chosen) {
-            Some(kept) => {
-                self.theme = kept;
-                theme::apply(ctx, self.theme, self.accent);
-            }
-            None => self.choose_theme(ctx, theme::Theme::default()),
-        }
+        self.show_chosen_theme(chosen);
+        theme::apply(ctx, self.theme, self.accent);
+    }
+
+    pub(super) fn chosen_theme(&self) -> String {
+        self.theme_missing
+            .clone()
+            .unwrap_or_else(|| self.theme.code().to_owned())
+    }
+
+    /// A file being edited is broken for a while: the choice and its accent
+    /// stay saved, and the theme returns with its file.
+    pub(super) fn show_chosen_theme(&mut self, chosen: String) {
+        let found = theme::Theme::from_code(&chosen);
+        self.theme = found.unwrap_or_default();
+        self.theme_missing = found.is_none().then_some(chosen);
     }
 
     /// Delete the user's `deleted` theme, its file in the background. The

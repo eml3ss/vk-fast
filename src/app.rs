@@ -1642,6 +1642,8 @@ pub struct MusicApp {
     /// «Выйти без сохранения?» is asked before leaving an edited theme.
     theme_leave: bool,
     /// The themes folder being read again for «Оформление».
+    /// The chosen theme while its file is gone or broken; the dark one shows.
+    theme_missing: Option<String>,
     theme_reload: Option<std::sync::mpsc::Receiver<Vec<crate::ui::themes::Definition>>>,
     /// Kept for as long as the app runs: it reports changes to theme files.
     #[allow(dead_code)]
@@ -2297,6 +2299,7 @@ impl MusicApp {
             theme_file_failed: Arc::default(),
             theme_delete: None,
             theme_leave: false,
+            theme_missing: None,
             theme_reload: None,
             theme_watcher,
             theme_reveal: Default::default(),

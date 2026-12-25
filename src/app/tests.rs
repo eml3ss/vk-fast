@@ -516,6 +516,7 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         theme_file_failed: Arc::default(),
         theme_delete: None,
         theme_leave: false,
+        theme_missing: None,
         theme_reload: None,
         theme_watcher: None,
         theme_reveal: Default::default(),
@@ -8720,6 +8721,22 @@ fn a_cache_that_cannot_start_is_not_tried_over_and_over() {
     assert!(cache.needs_startup(), "the start must fail here");
     assert_eq!(app.cache_jobs, 1);
 }
+
+/// A theme's file is broken while it is being edited: the dark theme shows
+/// meanwhile, and the choice with its accent is not lost.
+#[test]
+fn a_theme_whose_file_is_broken_for_a_while_stays_chosen() {
+    let ctx = egui::Context::default();
+    let mut app = search_test_app(&ctx);
+    app.accent = egui::Color32::from_rgb(1, 2, 3);
+    app.show_chosen_theme("synthetic-broken".into());
+    assert_eq!(app.theme, theme::Theme::default());
+    assert_eq!(app.accent, egui::Color32::from_rgb(1, 2, 3));
+    assert_eq!(app.chosen_theme(), "synthetic-broken");
+    app.choose_theme(&ctx, theme::Theme::default());
+    assert_eq!(app.chosen_theme(), theme::Theme::default().code());
+}
+
 /// Undoing an unlike fills the heart of the row it was pressed on, too, and
 /// so does VK's word that the track is already in My music.
 #[test]
