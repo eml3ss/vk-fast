@@ -48,7 +48,7 @@ static WRITES: Mutex<()> = Mutex::new(());
 #[derive(Deserialize, Serialize)]
 #[serde(default)]
 struct Preferences {
-    #[serde(deserialize_with = "deserialize_shuffle")]
+    #[serde(deserialize_with = "deserialize_off")]
     shuffle: bool,
     #[serde(deserialize_with = "deserialize_repeat")]
     repeat: RepeatMode,
@@ -57,7 +57,7 @@ struct Preferences {
     /// `volume` is the slider's position on the cubic loudness curve.
     /// Files from before it hold a linear gain and lack the key (false);
     /// `load_at` converts that gain to the position that plays as loud.
-    #[serde(default, deserialize_with = "deserialize_cubic_volume")]
+    #[serde(default, deserialize_with = "deserialize_off")]
     cubic_volume: bool,
     #[serde(deserialize_with = "deserialize_cache_limit")]
     cache_limit_mb: u32,
@@ -79,19 +79,19 @@ struct Preferences {
         skip_serializing_if = "String::is_empty"
     )]
     accent: String,
-    #[serde(deserialize_with = "deserialize_compact_seek_bar")]
+    #[serde(deserialize_with = "deserialize_on")]
     compact_seek_bar: bool,
-    #[serde(deserialize_with = "deserialize_system_titlebar")]
+    #[serde(deserialize_with = "deserialize_off")]
     system_titlebar: bool,
-    #[serde(deserialize_with = "deserialize_double_click_to_play")]
+    #[serde(deserialize_with = "deserialize_on")]
     double_click_to_play: bool,
-    #[serde(deserialize_with = "deserialize_minimize_to_tray")]
+    #[serde(deserialize_with = "deserialize_off")]
     minimize_to_tray: bool,
-    #[serde(deserialize_with = "deserialize_logging_enabled")]
+    #[serde(deserialize_with = "deserialize_off")]
     logging_enabled: bool,
-    #[serde(deserialize_with = "deserialize_discord_rpc_enabled")]
+    #[serde(deserialize_with = "deserialize_on")]
     discord_rpc_enabled: bool,
-    #[serde(deserialize_with = "deserialize_auto_updates")]
+    #[serde(deserialize_with = "deserialize_on")]
     auto_updates: bool,
     #[serde(deserialize_with = "deserialize_update_channel")]
     update_channel: UpdateChannel,
@@ -106,14 +106,14 @@ struct Preferences {
     vk_mix: Option<SavedMix>,
     #[serde(deserialize_with = "deserialize_update_check_hours")]
     update_check_hours: u16,
-    #[serde(deserialize_with = "deserialize_search_on_enter")]
+    #[serde(deserialize_with = "deserialize_on")]
     search_on_enter: bool,
-    #[serde(deserialize_with = "deserialize_middle_autoscroll")]
+    #[serde(deserialize_with = "deserialize_off")]
     middle_autoscroll: bool,
-    #[serde(deserialize_with = "deserialize_mix_after_queue")]
+    #[serde(deserialize_with = "deserialize_on")]
     mix_after_queue: bool,
     /// Off unless turned on.
-    #[serde(deserialize_with = "deserialize_crossfade")]
+    #[serde(deserialize_with = "deserialize_off")]
     crossfade: bool,
     #[serde(deserialize_with = "deserialize_crossfade_seconds")]
     crossfade_seconds: u8,
@@ -121,7 +121,7 @@ struct Preferences {
     /// removed `normalize_volume`, which old files may still carry.
     #[serde(deserialize_with = "deserialize_off")]
     loudness_normalization: bool,
-    #[serde(deserialize_with = "deserialize_explicit_badge")]
+    #[serde(deserialize_with = "deserialize_on")]
     explicit_badge: bool,
     /// The playing track's bitrate next to its title; off unless turned on.
     #[serde(deserialize_with = "deserialize_off")]
@@ -165,9 +165,9 @@ struct Preferences {
     #[serde(deserialize_with = "deserialize_ui_scale")]
     ui_scale: u16,
     /// Off unless turned on: the scale follows the monitor's resolution.
-    #[serde(deserialize_with = "deserialize_crossfade")]
+    #[serde(deserialize_with = "deserialize_off")]
     auto_ui_scale: bool,
-    #[serde(deserialize_with = "deserialize_animated_backdrop")]
+    #[serde(deserialize_with = "deserialize_on")]
     animated_backdrop: bool,
     /// Off unless turned on: the player's cover opens fullscreen lyrics
     /// instead of the album.
@@ -192,10 +192,10 @@ struct Preferences {
     )]
     track_columns: TrackColumns,
     /// Off unless turned on: it takes Ctrl + volume keys from the system.
-    #[serde(deserialize_with = "deserialize_volume_keys")]
+    #[serde(deserialize_with = "deserialize_off")]
     volume_keys: bool,
     /// Off unless the user turns it on: it changes the account's page.
-    #[serde(deserialize_with = "deserialize_broadcast")]
+    #[serde(deserialize_with = "deserialize_off")]
     broadcast: bool,
     /// The browser that receives non-music links while VK Fast handles web
     /// links: a desktop entry id on Linux, a ProgId on Windows.
@@ -294,14 +294,6 @@ fn deserialize_link_browser<'de, D: serde::Deserializer<'de>>(
         .to_owned())
 }
 
-fn deserialize_shuffle<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<bool, D::Error> {
-    Ok(serde_json::Value::deserialize(deserializer)?
-        .as_bool()
-        .unwrap_or(false))
-}
-
 fn deserialize_repeat<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<RepeatMode, D::Error> {
@@ -316,13 +308,6 @@ fn deserialize_volume<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Resu
         .map(|volume| volume as f32)
         .filter(|volume| valid_volume(*volume))
         .unwrap_or(DEFAULT_VOLUME))
-}
-
-fn deserialize_cubic_volume<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<bool, D::Error> {
-    let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(value.as_bool().unwrap_or(false))
 }
 
 fn deserialize_cache_limit<'de, D: serde::Deserializer<'de>>(
@@ -414,48 +399,6 @@ fn deserialize_language<'de, D: serde::Deserializer<'de>>(
         .to_owned())
 }
 
-fn deserialize_compact_seek_bar<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<bool, D::Error> {
-    let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(value.as_bool().unwrap_or(DEFAULT_COMPACT_SEEK_BAR))
-}
-
-fn deserialize_system_titlebar<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<bool, D::Error> {
-    let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(value.as_bool().unwrap_or(DEFAULT_SYSTEM_TITLEBAR))
-}
-
-fn deserialize_double_click_to_play<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<bool, D::Error> {
-    let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(value.as_bool().unwrap_or(DEFAULT_DOUBLE_CLICK_TO_PLAY))
-}
-
-fn deserialize_minimize_to_tray<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<bool, D::Error> {
-    let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(value.as_bool().unwrap_or(DEFAULT_MINIMIZE_TO_TRAY))
-}
-
-fn deserialize_logging_enabled<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<bool, D::Error> {
-    let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(value.as_bool().unwrap_or(DEFAULT_LOGGING_ENABLED))
-}
-
-fn deserialize_discord_rpc_enabled<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<bool, D::Error> {
-    let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(value.as_bool().unwrap_or(DEFAULT_DISCORD_RPC_ENABLED))
-}
-
 fn valid_volume(volume: f32) -> bool {
     volume.is_finite() && (0.0..=1.0).contains(&volume)
 }
@@ -527,38 +470,6 @@ fn deserialize_update_channel<'de, D: serde::Deserializer<'de>>(
 ) -> Result<UpdateChannel, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).unwrap_or_default())
-}
-
-fn deserialize_auto_updates<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<bool, D::Error> {
-    Ok(serde_json::Value::deserialize(deserializer)?
-        .as_bool()
-        .unwrap_or(DEFAULT_AUTO_UPDATES))
-}
-
-fn deserialize_search_on_enter<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<bool, D::Error> {
-    Ok(serde_json::Value::deserialize(deserializer)?
-        .as_bool()
-        .unwrap_or(DEFAULT_SEARCH_ON_ENTER))
-}
-
-fn deserialize_mix_after_queue<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<bool, D::Error> {
-    Ok(serde_json::Value::deserialize(deserializer)?
-        .as_bool()
-        .unwrap_or(DEFAULT_MIX_AFTER_QUEUE))
-}
-
-fn deserialize_crossfade<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<bool, D::Error> {
-    Ok(serde_json::Value::deserialize(deserializer)?
-        .as_bool()
-        .unwrap_or(false))
 }
 
 fn deserialize_crossfade_seconds<'de, D: serde::Deserializer<'de>>(
@@ -635,48 +546,8 @@ fn deserialize_on<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<b
         .unwrap_or(true))
 }
 
-fn deserialize_explicit_badge<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<bool, D::Error> {
-    Ok(serde_json::Value::deserialize(deserializer)?
-        .as_bool()
-        .unwrap_or(DEFAULT_EXPLICIT_BADGE))
-}
-
 /// A switch that is off unless explicitly turned on.
 fn deserialize_off<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
-    Ok(serde_json::Value::deserialize(deserializer)?
-        .as_bool()
-        .unwrap_or(false))
-}
-
-fn deserialize_volume_keys<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<bool, D::Error> {
-    Ok(serde_json::Value::deserialize(deserializer)?
-        .as_bool()
-        .unwrap_or(false))
-}
-
-fn deserialize_animated_backdrop<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<bool, D::Error> {
-    Ok(serde_json::Value::deserialize(deserializer)?
-        .as_bool()
-        .unwrap_or(DEFAULT_ANIMATED_BACKDROP))
-}
-
-fn deserialize_broadcast<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<bool, D::Error> {
-    Ok(serde_json::Value::deserialize(deserializer)?
-        .as_bool()
-        .unwrap_or(false))
-}
-
-fn deserialize_middle_autoscroll<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<bool, D::Error> {
     Ok(serde_json::Value::deserialize(deserializer)?
         .as_bool()
         .unwrap_or(false))
