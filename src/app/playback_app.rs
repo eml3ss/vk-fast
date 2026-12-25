@@ -1,5 +1,17 @@
 use super::*;
 
+#[cfg(test)]
+mod tests;
+
+/// A preloaded track as its start takes it over: the cancel flag and result
+/// channel of a regular search.
+struct TakenPreload {
+    cancel: Arc<AtomicBool>,
+    receiver: ResolveReceiver,
+    /// The player holds it, paused and ready.
+    opened: bool,
+}
+
 impl MusicApp {
     pub(super) fn stop_playback(&mut self) {
         let ctx = self.ui_context.clone();
@@ -14,6 +26,7 @@ impl MusicApp {
         }
         self.playback_pending = None;
         self.pause_after_resolve = false;
+        self.drop_preload();
         self.player.stop();
         self.playing = None;
         self.play_queue = None;
@@ -146,8 +159,12 @@ impl MusicApp {
         self.crossfade_skipped = (self.crossfade && position >= starts_at).then(|| track.key());
         // A seek ends a crossfade under way outright: the next track, if it
         // is still loading, starts without one, and nothing stays preloaded.
+        // Without crossfades the end stays where it is: a seek within the
+        // last seconds keeps the next track, one back before them drops it.
         self.crossfade_until = None;
-        self.drop_crossfade_preload();
+        if self.crossfade || position + PRELOAD_SECONDS < f64::from(track.duration) {
+            self.drop_preload();
+        }
         self.system_media.position_changed();
         if self.resume_position.is_some() {
             self.resume_position = Some(position);
@@ -238,11 +255,8 @@ impl MusicApp {
         if self.demo {
             return;
         }
-        // A local file plays without VK.
-        let account_id = match &self.session {
-            Some(session) => session.profile.id,
-            None if crate::audio::local_music::is_local_key(key) => 0,
-            None => return,
+        let Some(account_id) = self.playback_account(key) else {
+            return;
         };
         let Some(track) = self.known_track(key) else {
             return;
@@ -273,15 +287,18 @@ impl MusicApp {
         if let Some(cancel) = self.playback_cancel.take() {
             cancel.store(true, Ordering::Release);
         }
-        // Resolved ahead for a crossfade into this very track: no new request.
-        let preloaded = self.take_crossfade_preload(key);
+        // Resolved ahead for this very track to follow: no new request.
+        let preloaded = self.take_preload(key);
         let cancel = preloaded.as_ref().map_or_else(
             || Arc::new(AtomicBool::new(false)),
-            |(cancel, _)| cancel.clone(),
+            |preloaded| preloaded.cancel.clone(),
         );
         self.playback_cancel = Some(cancel.clone());
-        // A crossfade keeps the ending track audible while this one loads.
-        if !self.crossfading() {
+        // A crossfade keeps the ending track audible while this one loads,
+        // and one the player holds ready replaces the ended track by itself:
+        // a stop would close it.
+        let opened = preloaded.as_ref().is_some_and(|preloaded| preloaded.opened);
+        if !self.crossfading() && !opened {
             self.player.stop();
         }
         self.playback_pending = None;
@@ -299,8 +316,8 @@ impl MusicApp {
         self.finished_handled = false;
         self.crossfade_skipped = None;
         self.advance_on_load = false;
-        if let Some((_, receiver)) = preloaded {
-            self.playback_pending = Some(receiver);
+        if let Some(preloaded) = preloaded {
+            self.playback_pending = Some(preloaded.receiver);
             ctx.request_repaint();
             return;
         }
@@ -310,6 +327,14 @@ impl MusicApp {
         match self.spawn_resolve(ctx, track, cache_key, cancel, retry) {
             Some(receiver) => self.playback_pending = Some(receiver),
             None => self.playback_error = Some(UiError::WorkerStart),
+        }
+    }
+
+    /// The account `key` plays under. A local file plays without VK.
+    fn playback_account(&self, key: (i64, i64)) -> Option<i64> {
+        match &self.session {
+            Some(session) => Some(session.profile.id),
+            None => crate::audio::local_music::is_local_key(key).then_some(0),
         }
     }
 
@@ -1139,6 +1164,44 @@ impl MusicApp {
     }
 
     pub(super) fn poll_playback(&mut self, ctx: &egui::Context) {
+        self.poll_resolved(ctx);
+        self.preload_next(ctx);
+        self.start_crossfade(ctx);
+        if self.playback_pending.is_none()
+            && self.playing.is_some()
+            && matches!(self.player.snapshot().state, PlaybackState::Ended)
+            && !self.finished_handled
+            && self.home_autoplay.is_none()
+            && !self.newer_source_loading()
+        {
+            self.finished_handled = true;
+            crate::diagnostics::event("playback", "track ended; advancing");
+            let opened = self
+                .crossfade_preload
+                .as_ref()
+                .is_some_and(|preload| preload.resolved.is_some());
+            self.playback_retry.advancing(true);
+            self.advance_track(ctx, true);
+            self.playback_retry.advancing(false);
+            if opened {
+                // The next track is at hand: it starts now, not a frame later.
+                self.poll_resolved(ctx);
+            }
+        }
+        self.recover_failed_playback(ctx);
+    }
+
+    /// Another playlist or mix, chosen by the user, is about to play.
+    fn newer_source_loading(&self) -> bool {
+        self.playlist_controls.loading_play()
+            || self
+                .mix_request
+                .as_ref()
+                .is_some_and(|request| request.start)
+    }
+
+    /// Starts the track whose audio has been found.
+    fn poll_resolved(&mut self, ctx: &egui::Context) {
         if let Some(receiver) = &self.playback_pending {
             let result = match receiver.try_recv() {
                 Ok(result) => Some(result),
@@ -1230,30 +1293,10 @@ impl MusicApp {
                 }
             }
         }
-        self.preload_crossfade(ctx);
-        self.start_crossfade(ctx);
-        if self.playback_pending.is_none()
-            && self.playing.is_some()
-            && matches!(self.player.snapshot().state, PlaybackState::Ended)
-            && !self.finished_handled
-            && self.home_autoplay.is_none()
-            && !self.playlist_controls.loading_play()
-            && !self
-                .mix_request
-                .as_ref()
-                .is_some_and(|request| request.start)
-        {
-            self.finished_handled = true;
-            crate::diagnostics::event("playback", "track ended; advancing");
-            self.playback_retry.advancing(true);
-            self.advance_track(ctx, true);
-            self.playback_retry.advancing(false);
-        }
-        self.recover_failed_playback(ctx);
     }
 
-    /// Drops the next track found or opened ahead of a crossfade.
-    fn drop_crossfade_preload(&mut self) {
+    /// Drops the next track found or opened ahead of its start.
+    fn drop_preload(&mut self) {
         if let Some(preload) = self.crossfade_preload.take() {
             preload.cancel.store(true, Ordering::Release);
             if preload.resolved.is_some() {
@@ -1262,40 +1305,64 @@ impl MusicApp {
         }
     }
 
-    /// The resolve of `key` made ahead of its crossfade, as the cancel flag
-    /// and result channel of a regular one; anything else is dropped.
-    fn take_crossfade_preload(
-        &mut self,
-        key: (i64, i64),
-    ) -> Option<(Arc<AtomicBool>, ResolveReceiver)> {
+    /// What was made ahead for `key`, when it now follows the playing track:
+    /// under a crossfade, or after its end. A track started any other way
+    /// drops it.
+    fn take_preload(&mut self, key: (i64, i64)) -> Option<TakenPreload> {
+        let follows = self.crossfading()
+            || (!self.crossfade && self.player.snapshot().state == PlaybackState::Ended);
         if self
             .crossfade_preload
             .as_ref()
-            .is_none_or(|preload| preload.key != key || !self.crossfading())
+            .is_none_or(|preload| preload.key != key || !follows)
         {
-            self.drop_crossfade_preload();
+            self.drop_preload();
             return None;
         }
         let preload = self.crossfade_preload.take()?;
         if let Some(resolved) = preload.resolved {
             let (sender, receiver) = mpsc::sync_channel(1);
             let _ = sender.send(Ok(resolved));
-            return Some((preload.cancel, receiver));
+            return Some(TakenPreload {
+                cancel: preload.cancel,
+                receiver,
+                opened: true,
+            });
         }
-        preload.receiver.map(|receiver| (preload.cancel, receiver))
+        // Without a receiver the search failed: this start tries afresh.
+        preload.receiver.map(|receiver| TakenPreload {
+            cancel: preload.cancel,
+            receiver,
+            opened: false,
+        })
     }
 
-    /// `CROSSFADE_PRELOAD_SECONDS` before a crossfade begins, finds the next
-    /// track and has the player open it paused, so the crossfade starts on
-    /// time; only its first seconds are decoded until then.
-    fn preload_crossfade(&mut self, ctx: &egui::Context) {
+    /// `PRELOAD_SECONDS` before a crossfade begins, or before the track's end
+    /// without crossfades, finds the next track and has the player prepare it
+    /// paused, so it starts on time; only its first seconds are decoded until
+    /// then. Nothing of a start (history, status, player bar) happens yet.
+    fn preload_next(&mut self, ctx: &egui::Context) {
         let current = self.playing.as_ref().map(Track::key);
         let crossfading = self.crossfading();
-        if let Some(preload) = &mut self.crossfade_preload {
-            if Some(preload.from) != current && !crossfading {
-                self.drop_crossfade_preload();
+        let snapshot = self.player.snapshot();
+        if let Some(preload) = &self.crossfade_preload
+            && !crossfading
+        {
+            let (from, key) = (preload.from, preload.key);
+            // Stopped or failed, the track has no end to follow; and without
+            // crossfades the queue may have changed since.
+            let stale = Some(from) != current
+                || matches!(
+                    snapshot.state,
+                    PlaybackState::Stopped | PlaybackState::Failed(_)
+                )
+                || (!self.crossfade && self.follower(from) != Some(key));
+            if stale {
+                self.drop_preload();
                 return;
             }
+        }
+        if let Some(preload) = &mut self.crossfade_preload {
             let result = match &preload.receiver {
                 Some(receiver) => match receiver.try_recv() {
                     Ok(result) => Some(result),
@@ -1311,58 +1378,54 @@ impl MusicApp {
                     preload.receiver = None;
                     preload.resolved = Some(resolved);
                 }
-                // The crossfade then loads it the usual way.
-                Some(Err(_)) => self.drop_crossfade_preload(),
+                // The track then loads the usual way, at its start. What is
+                // left here keeps VK from being asked again until then.
+                Some(Err(_)) => preload.receiver = None,
                 None => {}
             }
             return;
         }
-        if !self.crossfade
-            || self.finished_handled
+        if self.finished_handled
             || self.playback_pending.is_some()
             || self.resume_position.is_some()
             || self.seek_position.is_some()
             || self.home_autoplay.is_some()
+            || self.newer_source_loading()
             || self.unavailable_playback.active()
         {
             return;
         }
         let Some(track) = &self.playing else { return };
         let from = track.key();
-        if self.crossfade_skipped == Some(from) {
+        if self.crossfade && self.crossfade_skipped == Some(from) {
             return;
         }
-        let snapshot = self.player.snapshot();
-        let fade = f64::from(self.crossfade_seconds);
         let duration = f64::from(track.duration);
         let left = duration - snapshot.position;
+        let fade = if self.crossfade {
+            f64::from(self.crossfade_seconds)
+        } else {
+            0.0
+        };
         if snapshot.state != PlaybackState::Playing
-            || duration < fade * 2.0 + 5.0
-            || left <= fade
-            || left > fade + CROSSFADE_PRELOAD_SECONDS
-            || self.play_order.repeats(Some(from)).is_some()
+            // Without a known length there is no telling when it ends.
+            || track.duration == 0
+            || (self.crossfade && (duration < fade * 2.0 + 5.0 || left <= fade))
+            || left > fade + PRELOAD_SECONDS
         {
             return;
         }
-        // What the end would play, asked of a copy: the queue itself moves
-        // only when the crossfade begins.
-        self.synchronize_order();
-        let mut order = self.play_order.clone();
-        let Some(key) = order
-            .advance_next(from, self.allow_queue_wrap(), true)
-            .filter(|key| *key != from)
-        else {
+        let Some(key) = self.follower(from) else {
             return;
         };
-        let Some(next) = self
-            .known_track(key)
-            .filter(|next| next.unavailable != Some(true))
-        else {
+        let Some(next) = self.known_track(key).filter(|next| !self.unplayable(next)) else {
             return;
         };
-        let Some(session) = &self.session else { return };
+        let Some(account_id) = self.playback_account(key) else {
+            return;
+        };
         let cache_key = CacheKey {
-            account_id: session.profile.id,
+            account_id,
             owner_id: key.0,
             track_id: key.1,
             duration: next.duration,
@@ -1373,7 +1436,7 @@ impl MusicApp {
         };
         crate::diagnostics::event(
             "playback",
-            &format!("crossfade: preloading the next track {left:.1}s before the end"),
+            &format!("preloading the next track {left:.1}s before the end"),
         );
         self.crossfade_preload = Some(CrossfadePreload {
             from,
@@ -1382,6 +1445,15 @@ impl MusicApp {
             receiver: Some(receiver),
             resolved: None,
         });
+    }
+
+    /// The other track that plays by itself once `from` ends, without moving
+    /// the queue. None when `from` repeats or nothing is loaded after it.
+    fn follower(&mut self, from: (i64, i64)) -> Option<(i64, i64)> {
+        self.synchronize_order();
+        self.play_order
+            .next_on_end(from, self.allow_queue_wrap())
+            .filter(|key| *key != from)
     }
 
     /// The next track is being started under a crossfade.
@@ -1401,11 +1473,7 @@ impl MusicApp {
             || self.resume_position.is_some()
             || self.seek_position.is_some()
             || self.home_autoplay.is_some()
-            || self.playlist_controls.loading_play()
-            || self
-                .mix_request
-                .as_ref()
-                .is_some_and(|request| request.start)
+            || self.newer_source_loading()
         {
             return;
         }

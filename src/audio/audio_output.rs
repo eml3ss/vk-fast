@@ -1,5 +1,5 @@
 //! Native PipeWire (Linux), WASAPI (Windows) and Core Audio (macOS) output. Backend objects stay on their owning thread;
-//! callers only hold a stop flag and the thread's join handle.
+//! callers only hold a stop flag, a way to ask that thread for something and its join handle.
 //! API references: pipewire-rs 0.10.1 stream/main-loop documentation and the
 //! PipeWire raw-audio stream format contract. No ALSA/Pulse compatibility path.
 
@@ -14,15 +14,57 @@ use std::{
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: u16 = 2;
 
+/// What the owner of a stream asks of the stream's thread, which sleeps
+/// until then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Request {
+    Stop,
+    /// Whether the stream runs; while it does not, the device may sleep.
+    Active(bool),
+}
+
 pub struct OutputStream {
+    /// Read by the audio callbacks, which look at no channel.
     stop: Arc<AtomicBool>,
+    /// Hands a request to the thread; false if it can never get there.
+    ask: Box<dyn Fn(Request) -> bool + Send>,
     worker: Option<JoinHandle<()>>,
+}
+
+impl OutputStream {
+    /// Lets the sound device sleep, or wakes it: an inactive stream asks for
+    /// no audio. Only PipeWire does it; elsewhere the stream just runs.
+    pub fn set_active(&self, active: bool) {
+        (self.ask)(Request::Active(active));
+    }
+
+    /// A stream without a device or a thread. `asked` gets each `set_active`,
+    /// and `None` when the stream closes.
+    #[cfg(test)]
+    pub(crate) fn fake(asked: impl Fn(Option<bool>) + Send + 'static) -> Self {
+        Self {
+            stop: Arc::default(),
+            ask: Box::new(move |request| {
+                asked(match request {
+                    Request::Active(active) => Some(active),
+                    Request::Stop => None,
+                });
+                true
+            }),
+            worker: None,
+        }
+    }
 }
 
 impl Drop for OutputStream {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        if let Some(worker) = self.worker.take() {
+        let asked = (self.ask)(Request::Stop);
+        if let Some(worker) = self.worker.take()
+            // A thread that cannot be asked to stop is left behind, silent:
+            // waiting for it would never end.
+            && (asked || worker.is_finished())
+        {
             let _ = worker.join();
         }
     }
@@ -58,7 +100,7 @@ mod windows_status;
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 mod windows {
     use std::{
-        sync::mpsc::{self, SyncSender},
+        sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
         thread,
         time::{Duration, Instant},
     };
@@ -73,7 +115,7 @@ mod windows {
 
     const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
     const ACTIVATE_TIMEOUT: Duration = Duration::from_secs(4);
-    const STOP_INTERVAL: Duration = Duration::from_millis(20);
+    const START_INTERVAL: Duration = Duration::from_millis(20);
     const START_TIMEOUT: Duration = Duration::from_secs(3);
     const ROUTE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
     /// WASAPI's default shared buffer is only ~10–20 ms, and a fully loaded
@@ -129,25 +171,33 @@ mod windows {
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = stop.clone();
         let (sender, receiver) = mpsc::sync_channel(1);
+        let (stop_sender, stop_receiver) = mpsc::channel();
         let worker = thread::Builder::new()
             .name(format!("vk-{LOG}"))
             .spawn(move || {
-                if run(render, on_error, worker_stop, &sender).is_err() {
+                if run(render, on_error, worker_stop, &stop_receiver, &sender).is_err() {
                     let _ = sender.try_send(Err(()));
                 }
             })
             .map_err(|error| {
                 crate::diagnostics::event(LOG, &format!("worker_spawn: {error}"));
             })?;
-        match receiver.recv_timeout(OPEN_TIMEOUT) {
-            Ok(Ok(())) => Ok(OutputStream {
-                stop,
-                worker: Some(worker),
+        let stream = OutputStream {
+            stop,
+            ask: Box::new(move |request| {
+                if request == Request::Stop {
+                    // A thread that is gone no longer listens.
+                    let _ = stop_sender.send(());
+                }
+                true
             }),
+            worker: Some(worker),
+        };
+        match receiver.recv_timeout(OPEN_TIMEOUT) {
+            Ok(Ok(())) => Ok(stream),
             _ => {
-                stop.store(true, Ordering::Release);
                 crate::diagnostics::event(LOG, "open_failed_or_timed_out");
-                let _ = worker.join();
+                // Dropping it stops the thread and waits for it.
                 Err(())
             }
         }
@@ -157,6 +207,7 @@ mod windows {
         mut render: impl FnMut(&mut [f32]) + Send + 'static,
         on_error: impl Fn() + Send + Sync + 'static,
         stop: Arc<AtomicBool>,
+        stop_requests: &Receiver<()>,
         ready: &SyncSender<Result<(), ()>>,
     ) -> Result<(), ()> {
         let on_error = Arc::new(on_error);
@@ -260,7 +311,7 @@ mod windows {
                 crate::diagnostics::event(LOG, "stream_start_timeout: no_output_callback");
                 return Err(());
             }
-            thread::sleep(STOP_INTERVAL);
+            thread::sleep(START_INTERVAL);
         }
         if status.failed() {
             crate::diagnostics::event(LOG, &format!("stream_start_failed {}", status.diagnostic()));
@@ -268,19 +319,17 @@ mod windows {
         }
         crate::diagnostics::event(LOG, "stream_started: output_callback_confirmed");
         let _ = ready.try_send(Ok(()));
-        let mut route_check = Instant::now();
-        while !stop.load(Ordering::Acquire) && !status.failed() {
-            if route_check.elapsed() >= ROUTE_CHECK_INTERVAL {
-                route_check = Instant::now();
-                if default.id().ok().as_ref() != Some(&endpoint_id) {
-                    crate::diagnostics::event(LOG, "default_endpoint_changed");
-                    if status.fail(2, None) {
-                        on_error();
-                    }
-                    break;
+        // Between checks of the default device the thread sleeps; closing the
+        // stream wakes it at once.
+        while !status.failed()
+            && stop_requests.recv_timeout(ROUTE_CHECK_INTERVAL) == Err(RecvTimeoutError::Timeout)
+        {
+            if !status.failed() && default.id().ok().as_ref() != Some(&endpoint_id) {
+                crate::diagnostics::event(LOG, "default_endpoint_changed");
+                if status.fail(2, None) {
+                    on_error();
                 }
             }
-            thread::sleep(STOP_INTERVAL);
         }
         if status.failed() {
             crate::diagnostics::event(
@@ -301,14 +350,13 @@ mod linux {
         rc::Rc,
         sync::mpsc::{self, SyncSender},
         thread,
-        time::{Duration, Instant},
+        time::Duration,
     };
 
-    use pipewire::{self as pw, properties::properties, spa};
+    use pipewire::{self as pw, main_loop::MainLoopRc, properties::properties, spa};
 
     use super::*;
 
-    const STOP_INTERVAL: Duration = Duration::from_millis(20);
     const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
     const STRIDE: usize = CHANNELS as usize * std::mem::size_of::<f32>();
     const SCRATCH_SAMPLES: usize = 65_536;
@@ -344,9 +392,21 @@ mod linux {
         render: impl FnMut(&mut [f32]) + Send + 'static,
         on_error: impl Fn() + Send + 'static,
     ) -> Result<OutputStream, ()> {
+        open_at(None, OPEN_TIMEOUT, render, on_error)
+    }
+
+    /// Opens the stream on the PipeWire server `remote`, the user's own by
+    /// default, or fails within `timeout`.
+    fn open_at(
+        remote: Option<String>,
+        timeout: Duration,
+        render: impl FnMut(&mut [f32]) + Send + 'static,
+        on_error: impl Fn() + Send + 'static,
+    ) -> Result<OutputStream, ()> {
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = stop.clone();
         let (sender, receiver) = mpsc::sync_channel(1);
+        let (request_sender, requests) = pw::channel::channel();
         let worker = thread::Builder::new()
             .name("vk-pipewire".into())
             .spawn(move || {
@@ -357,10 +417,14 @@ mod linux {
                     connected: Cell::new(false),
                 });
                 if run(
+                    remote.as_deref(),
+                    // The thread gives up a little before its owner does.
+                    timeout.mul_f32(0.98),
                     render,
                     on_error.clone(),
                     status.clone(),
                     worker_stop.clone(),
+                    requests,
                 )
                 .is_err()
                     && !worker_stop.load(Ordering::Acquire)
@@ -369,35 +433,51 @@ mod linux {
                 }
             })
             .map_err(|_| ())?;
-        match receiver.recv_timeout(OPEN_TIMEOUT) {
-            Ok(Ok(())) => Ok(OutputStream {
-                stop,
-                worker: Some(worker),
-            }),
-            _ => {
-                stop.store(true, Ordering::Release);
-                let _ = worker.join();
-                Err(())
-            }
+        let stream = OutputStream {
+            stop,
+            ask: Box::new(move |request| request_sender.send(request).is_ok()),
+            worker: Some(worker),
+        };
+        match receiver.recv_timeout(timeout) {
+            Ok(Ok(())) => Ok(stream),
+            // Dropping the stream stops its thread and waits for it.
+            _ => Err(()),
         }
     }
 
+    /// Has `mainloop` follow the owner's requests while it runs. One made
+    /// before that waits in the channel, so none is ever missed.
+    fn follow_requests(
+        mainloop: &MainLoopRc,
+        requests: pw::channel::Receiver<Request>,
+        set_active: impl Fn(bool) + 'static,
+    ) -> pw::channel::AttachedReceiver<'_, Request> {
+        let quit_loop = mainloop.clone();
+        requests.attach(mainloop.loop_(), move |request| match request {
+            Request::Stop => quit_loop.quit(),
+            Request::Active(active) => set_active(active),
+        })
+    }
+
     fn run(
+        remote: Option<&str>,
+        connect_within: Duration,
         mut render: impl FnMut(&mut [f32]) + Send + 'static,
         on_error: Rc<dyn Fn()>,
         status: Rc<Status>,
         stop: Arc<AtomicBool>,
+        requests: pw::channel::Receiver<Request>,
     ) -> Result<(), ()> {
-        let mainloop = Rc::new(pw::main_loop::MainLoopBox::new(None).map_err(|_| ())?);
-        let context = pw::context::ContextBox::new(
-            mainloop.loop_(),
-            Some(properties! {
-                *pw::keys::APP_NAME => "VK Fast",
-                *pw::keys::APP_ID => "vk-fast",
-            }),
-        )
-        .map_err(|_| ())?;
-        let core = context.connect(None).map_err(|_| ())?;
+        let mainloop = MainLoopRc::new(None).map_err(|_| ())?;
+        let mut client = properties! {
+            *pw::keys::APP_NAME => "VK Fast",
+            *pw::keys::APP_ID => "vk-fast",
+        };
+        if let Some(remote) = remote {
+            client.insert(*pw::keys::REMOTE_NAME, remote);
+        }
+        let context = pw::context::ContextRc::new(&mainloop, Some(client)).map_err(|_| ())?;
+        let core = context.connect_rc(None).map_err(|_| ())?;
 
         let errors_loop = mainloop.clone();
         let errors_status = status.clone();
@@ -413,8 +493,8 @@ mod linux {
             })
             .register();
 
-        let stream = pw::stream::StreamBox::new(
-            &core,
+        let stream = pw::stream::StreamRc::new(
+            core.clone(),
             "vk-fast-player",
             properties! {
                 *pw::keys::APP_NAME => "VK Fast",
@@ -445,6 +525,8 @@ mod linux {
         let _stream_listener = stream
             .add_local_listener::<()>()
             .state_changed(move |_, _, _, new| match new {
+                // Paused is also where `set_active(false)` leaves the stream:
+                // it is connected, not lost.
                 pw::stream::StreamState::Paused | pw::stream::StreamState::Streaming => {
                     state_status.ready()
                 }
@@ -537,23 +619,31 @@ mod linux {
             )
             .map_err(|_| ())?;
 
+        // Goes off once, for a server that never answers.
         let timer_loop = mainloop.clone();
-        let timer_stop = stop.clone();
         let timer_status = status.clone();
         let timer_error = on_error.clone();
-        let deadline = Instant::now() + OPEN_TIMEOUT - Duration::from_millis(100);
         let timer = mainloop.loop_().add_timer(move |_| {
-            if timer_stop.load(Ordering::Acquire) {
-                timer_loop.quit();
-            } else if !timer_status.connected.get() && Instant::now() >= deadline {
+            if !timer_status.connected.get() {
                 timer_status.fail(timer_error.as_ref());
                 timer_loop.quit();
             }
         });
         timer
-            .update_timer(Some(STOP_INTERVAL), Some(STOP_INTERVAL))
+            .update_timer(Some(connect_within), None)
             .into_result()
             .map_err(|_| ())?;
+        let active_loop = mainloop.clone();
+        let active_stream = stream.clone();
+        let _requests = follow_requests(&mainloop, requests, move |active| {
+            // A stream that cannot run again is as good as a lost device.
+            if active_stream.set_active(active).is_err() && active {
+                if !stop.load(Ordering::Acquire) {
+                    status.fail(on_error.as_ref());
+                }
+                active_loop.quit();
+            }
+        });
         mainloop.run();
         let _ = stream.disconnect();
         Ok(())
@@ -577,6 +667,66 @@ mod linux {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        /// Runs `work` on its own thread and fails the test if it hangs.
+        fn finishes<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+            let (sender, receiver) = mpsc::channel();
+            thread::spawn(move || sender.send(work()));
+            receiver
+                .recv_timeout(Duration::from_secs(30))
+                .expect("The audio thread hangs")
+        }
+
+        #[test]
+        fn a_stop_asked_before_the_loop_runs_still_ends_it() {
+            finishes(|| {
+                let mainloop = MainLoopRc::new(None).unwrap();
+                let (sender, requests) = pw::channel::channel();
+                assert!(sender.send(Request::Stop).is_ok());
+                let _requests = follow_requests(&mainloop, requests, |_| {});
+                mainloop.run();
+            });
+        }
+
+        #[test]
+        fn the_loop_sleeps_until_asked_and_follows_requests_in_order() {
+            let (sender, requests) = pw::channel::channel();
+            let (seen, active) = mpsc::channel();
+            let worker = thread::spawn(move || {
+                let mainloop = MainLoopRc::new(None).unwrap();
+                let _requests = follow_requests(&mainloop, requests, move |active| {
+                    let _ = seen.send(active);
+                });
+                mainloop.run();
+            });
+            let next = || active.recv_timeout(Duration::from_secs(30)).unwrap();
+            for wanted in [false, true, false] {
+                assert!(sender.send(Request::Active(wanted)).is_ok());
+                assert_eq!(next(), wanted);
+            }
+            let stream = OutputStream {
+                stop: Arc::default(),
+                ask: Box::new(move |request| sender.send(request).is_ok()),
+                worker: Some(worker),
+            };
+            finishes(move || drop(stream));
+        }
+
+        #[test]
+        fn a_server_that_never_answers_fails_the_open_and_closing_it_does_not_hang() {
+            let mut suffix = [0_u8; 8];
+            getrandom::fill(&mut suffix).unwrap();
+            let name = format!("vk-fast-pipewire-{}", u64::from_le_bytes(suffix));
+            let socket = std::env::temp_dir().join(name);
+            let server = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+            let remote = socket.to_str().unwrap().to_owned();
+            let opened = finishes(move || {
+                open_at(Some(remote), Duration::from_millis(500), |_| {}, || {}).is_ok()
+            });
+            assert!(!opened);
+            drop(server);
+            std::fs::remove_file(&socket).unwrap();
+        }
 
         #[test]
         fn native_buffers_respect_quantum_channels_and_scratch_capacity() {

@@ -9,9 +9,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Decodes as the player does VK's files.
+fn pipeline(input: Box<dyn MediaSource>, origin: f64, offset: f64) -> Pipeline {
+    let running = Arc::new(AtomicBool::new(false));
+    Pipeline::new(input, origin, offset, running, vk_probe()).unwrap()
+}
 fn decode(input: Box<dyn MediaSource>, origin: f64, offset: f64) -> Vec<f32> {
-    let mut decoder =
-        Pipeline::new(input, origin, offset, Arc::new(AtomicBool::new(false))).unwrap();
+    let mut decoder = pipeline(input, origin, offset);
     let mut bytes = Vec::new();
     decoder.read_to_end(&mut bytes).unwrap();
     assert!(bytes.len().is_multiple_of(8));
@@ -401,8 +405,7 @@ fn a_missing_hls_segment_is_logged_with_where_and_why_but_no_address() {
             )
             .unwrap();
         let stream = hls::Hls::new(net, reply.url, reply.data, 0.0).unwrap();
-        let mut decoder =
-            Pipeline::new(Box::new(stream), 0.0, 0.0, Arc::new(AtomicBool::new(false))).unwrap();
+        let mut decoder = pipeline(Box::new(stream), 0.0, 0.0);
         let mut bytes = Vec::new();
         decoder.read_to_end(&mut bytes).map(|_| bytes.len())
     });
@@ -517,8 +520,7 @@ fn a_far_seek_fetches_only_that_place_of_a_constant_bitrate_mp3() {
     ]));
     // A second and a half from `offset`, enough to compare.
     let some = |input: Box<dyn MediaSource>, origin: f64, offset: f64| {
-        let decoder =
-            Pipeline::new(input, origin, offset, Arc::new(AtomicBool::new(false))).unwrap();
+        let decoder = pipeline(input, origin, offset);
         let mut bytes = Vec::new();
         decoder.take(72_000 * 8).read_to_end(&mut bytes).unwrap();
         let samples = bytes.as_chunks::<4>().0.iter();
@@ -562,6 +564,120 @@ fn a_far_seek_fetches_only_that_place_of_a_constant_bitrate_mp3() {
     same(&pcm, 114.0);
     assert!(!log.contains("media_http initial"), "{log}");
     assert!(!store.has_byte(chunk) && store.has_byte(file.len() as u64 - 1));
+}
+
+/// `even_mp3` as VK may send it: bare, without its Info frame, and with tags
+/// before and after the sound.
+fn tagged_mp3s() -> Vec<(&'static str, Vec<u8>)> {
+    let file = even_mp3();
+    let sound = crate::audio::loudness::frame(&file).unwrap().length;
+    // Two thousand bytes of padding in the tag before the sound.
+    let mut id3v2 = b"ID3\x04\x00\x00\x00\x00\x0f\x50".to_vec();
+    id3v2.resize(10 + 2000, 0);
+    let mut ape = b"APETAGEX\xd0\x07\x00\x00\x20\x00\x00\x00".to_vec();
+    ape.resize(32, 0);
+    let mut id3v1 = b"TAG".to_vec();
+    id3v1.resize(128, 0);
+    vec![
+        ("bare", file.clone()),
+        ("untagged", file[sound..].to_vec()),
+        ("id3v2", [&id3v2[..], &file].concat()),
+        ("trailing", [&file[..], &ape, &id3v1].concat()),
+        ("both", [&id3v2[..], &file, &ape, &id3v1].concat()),
+    ]
+}
+/// A seekable file that notes the range of every read.
+struct Noted {
+    file: Cursor<Vec<u8>>,
+    reads: Arc<std::sync::Mutex<Vec<(u64, u64)>>>,
+}
+impl Read for Noted {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let start = self.file.position();
+        let count = self.file.read(out)?;
+        self.reads
+            .lock()
+            .unwrap()
+            .push((start, start + count as u64));
+        Ok(count)
+    }
+}
+impl io::Seek for Noted {
+    fn seek(&mut self, from: io::SeekFrom) -> io::Result<u64> {
+        self.file.seek(from)
+    }
+}
+impl MediaSource for Noted {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+    fn byte_len(&self) -> Option<u64> {
+        self.file.byte_len()
+    }
+}
+#[test]
+fn the_first_sound_of_a_vk_file_reads_only_its_beginning_and_only_once() {
+    let chunk = crate::audio::audio_cache::MEDIA_CHUNK;
+    for (kind, file) in tagged_mp3s() {
+        assert!(file.len() as u64 > 4 * chunk);
+        let reads = Arc::default();
+        let input = Noted {
+            file: Cursor::new(file),
+            reads: Arc::clone(&reads),
+        };
+        let mut first = [0; 8];
+        pipeline(Box::new(input), 0.0, 0.0)
+            .read_exact(&mut first)
+            .unwrap();
+        let mut end = 0;
+        for &(from, to) in reads.lock().unwrap().iter() {
+            assert_eq!(from, end, "{kind}: a jump or a second read");
+            end = to;
+        }
+        assert!(end > 0 && end <= chunk, "{kind}: read up to {end}");
+    }
+}
+#[test]
+fn the_first_sound_from_vk_takes_one_request() {
+    let server = Server::new(HashMap::from([("/track.mp3".into(), even_mp3())]));
+    let ((), log) = crate::diagnostics::capture_for_test(|| {
+        let url = server.url.join("track.mp3").unwrap();
+        let (input, origin) = source::from_net(server.net(), url, 0.0, None).unwrap();
+        pipeline(input, origin, 0.0)
+            .read_exact(&mut [0; 8])
+            .unwrap();
+    });
+    assert_eq!(log.matches("media_http initial").count(), 1, "{log}");
+    assert!(!log.contains("media_http range"), "{log}");
+}
+#[test]
+fn a_vk_file_plays_the_same_without_a_look_at_its_last_tags() {
+    // Half a second, and the line telling the format, length and delay.
+    let play = |file: &[u8], offset: f64, probe: &Probe| {
+        crate::diagnostics::capture_for_test(|| {
+            let input = Box::new(Cursor::new(file.to_vec()));
+            let running = Arc::new(AtomicBool::new(false));
+            let decoder = Pipeline::new(input, 0.0, offset, running, probe).unwrap();
+            let mut bytes = Vec::new();
+            decoder.take(24_000 * 8).read_to_end(&mut bytes).unwrap();
+            bytes
+        })
+    };
+    // Without the time at the start of each line.
+    let lines = |log: &str| {
+        let texts = log.lines().filter_map(|line| line.split_once(' '));
+        texts.map(|(_, text)| text.to_owned()).collect::<Vec<_>>()
+    };
+    for (kind, file) in tagged_mp3s() {
+        for offset in [0.0, 61.37] {
+            let (pcm, log) = play(&file, offset, vk_probe());
+            let (expected, default) = play(&file, offset, symphonia::default::get_probe());
+            assert_eq!(pcm.len(), 24_000 * 8, "{kind} from {offset} s");
+            assert!(pcm == expected, "{kind} from {offset} s");
+            assert!(log.contains("length_s="), "{log}");
+            assert_eq!(lines(&log), lines(&default), "{kind} from {offset} s");
+        }
+    }
 }
 
 #[test]
@@ -631,13 +747,8 @@ fn a_stored_track_is_saved_byte_for_byte_and_named_by_its_content() {
 }
 #[test]
 fn decoding_measures_the_bitrate_from_the_packets() {
-    let mut decoder = Pipeline::new(
-        Box::new(File::open(fixture("tone.mp3")).unwrap()),
-        0.0,
-        0.0,
-        Arc::new(AtomicBool::new(false)),
-    )
-    .unwrap();
+    let input = Box::new(File::open(fixture("tone.mp3")).unwrap());
+    let mut decoder = pipeline(input, 0.0, 0.0);
     let bitrate = decoder.bitrate.clone();
     assert_eq!(bitrate.kbps(), None, "nothing before a second is decoded");
     let mut bytes = Vec::new();

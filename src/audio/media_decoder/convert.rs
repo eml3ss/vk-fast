@@ -2,15 +2,110 @@
 //! format. Neither allocation nor filter work enters the native audio callback.
 use super::net::invalid;
 use audioadapter_buffers::direct::InterleavedSlice;
-use rubato::{Async, FixedAsync, Indexing, Resampler, SincInterpolationParameters};
+use rubato::{
+    Async, FixedAsync, Indexing, Resampler, Sample, SincInterpolationParameters,
+    SincInterpolationType,
+};
 use std::io;
 use symphonia::core::audio::{AudioSpec, Channels, Position};
 const CHUNK: usize = 1024;
+/// Phases of the filter in its table, at least: they also set its delay, a
+/// small part of a sample.
+const PHASES: usize = 128;
+/// And at most: a larger table leaves the processor's cache and saves nothing.
+const MOST_PHASES: usize = 256;
+
+/// The largest number that divides both rates.
+pub(super) fn common_divisor(mut a: u32, mut b: u32) -> u32 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
+/// The band-limiting filter between two fixed rates, for stereo.
+enum Filter {
+    /// Every output sample falls on a phase of the table: at 44.1 to 48 kHz
+    /// there are 160. In f64, since one row of an f32 table is noisier than
+    /// four blended ones.
+    Exact(Async<f64>),
+    /// Rates with too many phases: each is blended from the four nearest.
+    Blended(Async<f32>),
+}
+impl Filter {
+    fn new(input: u32, output: u32) -> io::Result<Self> {
+        let steps = (output / common_divisor(input, output)) as usize;
+        if steps > MOST_PHASES {
+            return Self::blended(input, output);
+        }
+        let parameters = parameters()
+            .oversampling_factor(steps * PHASES.div_ceil(steps))
+            .interpolation(SincInterpolationType::Nearest);
+        sinc(input, output, &parameters).map(Self::Exact)
+    }
+    fn blended(input: u32, output: u32) -> io::Result<Self> {
+        sinc(input, output, &parameters()).map(Self::Blended)
+    }
+    fn delay(&self) -> usize {
+        match self {
+            Self::Exact(filter) => filter.output_delay(),
+            Self::Blended(filter) => filter.output_delay(),
+        }
+    }
+    /// Frames the next `run` takes.
+    fn needed(&self) -> usize {
+        match self {
+            Self::Exact(filter) => filter.input_frames_next(),
+            Self::Blended(filter) => filter.input_frames_next(),
+        }
+    }
+    /// Resamples stereo `frames`, at most `needed`; silence follows fewer.
+    fn run(&mut self, frames: &[f32]) -> io::Result<Vec<f32>> {
+        match self {
+            Self::Exact(filter) => run(filter, frames),
+            Self::Blended(filter) => run(filter, frames),
+        }
+    }
+}
+fn parameters() -> SincInterpolationParameters {
+    SincInterpolationParameters {
+        sinc_len: 256,
+        ..Default::default()
+    }
+}
+fn sinc<T: Sample>(
+    input: u32,
+    output: u32,
+    parameters: &SincInterpolationParameters,
+) -> io::Result<Async<T>> {
+    let ratio = f64::from(output) / f64::from(input);
+    Async::new_sinc(ratio, 1.0, parameters, CHUNK, 2, FixedAsync::Input).map_err(|_| invalid())
+}
+fn run<T: Sample + Into<f64>>(filter: &mut Async<T>, frames: &[f32]) -> io::Result<Vec<f32>> {
+    let needed = filter.input_frames_next();
+    let mut block = vec![T::coerce(0.0f32); needed * 2];
+    for (sample, &value) in block.iter_mut().zip(frames) {
+        *sample = T::coerce(value);
+    }
+    let input = InterleavedSlice::new(&block, 2, needed).map_err(|_| invalid())?;
+    let indexing = Indexing::new().partial_len(frames.len() / 2);
+    let output = filter
+        .process(&input, Some(&indexing))
+        .map_err(|_| invalid())?
+        .take_data();
+    Ok(output
+        .into_iter()
+        .map(|value| {
+            let value: f64 = value.into();
+            value as f32
+        })
+        .collect())
+}
 
 pub(super) struct Converter {
     spec: AudioSpec,
     matrix: Vec<[f32; 2]>,
-    resampler: Option<Async<f32>>,
+    filter: Option<Filter>,
     input: Vec<f32>,
     delay: usize,
     received: u64,
@@ -60,29 +155,14 @@ impl Converter {
                 row[i % 2] = 2.0 / count as f32;
             }
         }
-        let resampler = if spec.rate() != output_rate {
-            Some(
-                Async::<f32>::new_sinc(
-                    f64::from(output_rate) / f64::from(spec.rate()),
-                    1.0,
-                    &SincInterpolationParameters {
-                        sinc_len: 256,
-                        ..Default::default()
-                    },
-                    CHUNK,
-                    2,
-                    FixedAsync::Input,
-                )
-                .map_err(|_| invalid())?,
-            )
-        } else {
-            None
-        };
-        let delay = resampler.as_ref().map_or(0, Resampler::output_delay);
+        let filter = (spec.rate() != output_rate)
+            .then(|| Filter::new(spec.rate(), output_rate))
+            .transpose()?;
+        let delay = filter.as_ref().map_or(0, Filter::delay);
         Ok(Self {
             spec: spec.clone(),
             matrix,
-            resampler,
+            filter,
             input: Vec::new(),
             delay,
             received: 0,
@@ -113,7 +193,7 @@ impl Converter {
             }
             stereo.extend_from_slice(&mixed);
         }
-        if self.resampler.is_none() {
+        if self.filter.is_none() {
             self.produced += stereo.len() as u64 / 2;
             return Ok(stereo);
         }
@@ -121,7 +201,7 @@ impl Converter {
         self.process(false)
     }
     pub fn finish(&mut self) -> io::Result<Vec<f32>> {
-        if self.resampler.is_none() {
+        if self.filter.is_none() {
             return Ok(Vec::new());
         }
         self.process(true)
@@ -131,23 +211,16 @@ impl Converter {
         let target = (self.received as f64 * f64::from(self.output_rate)
             / f64::from(self.spec.rate()))
         .round() as u64;
-        let resampler = self.resampler.as_mut().ok_or_else(|| invalid())?;
+        let filter = self.filter.as_mut().ok_or_else(|| invalid())?;
         let mut offset = 0;
         loop {
-            let needed = resampler.input_frames_next();
+            let needed = filter.needed();
             let available = self.input.len() / 2 - offset;
             if available < needed && (!finish || self.produced >= target) {
                 break;
             }
             let used = available.min(needed);
-            let mut block = vec![0.0; needed * 2];
-            block[..used * 2].copy_from_slice(&self.input[offset * 2..(offset + used) * 2]);
-            let input = InterleavedSlice::new(&block, 2, needed).map_err(|_| invalid())?;
-            let indexing = Indexing::new().partial_len(used);
-            let block = resampler
-                .process(&input, Some(&indexing))
-                .map_err(|_| invalid())?
-                .take_data();
+            let block = filter.run(&self.input[offset * 2..(offset + used) * 2])?;
             offset += used;
             let skip = self.delay.min(block.len() / 2);
             self.delay -= skip;
@@ -165,3 +238,6 @@ impl Converter {
         Ok(out)
     }
 }
+
+#[cfg(test)]
+mod tests;

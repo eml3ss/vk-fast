@@ -11,15 +11,33 @@ use std::{
     io::Read,
     mem::size_of,
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use zeroize::Zeroizing;
+/// How often the controller looks at a track that loads, plays or fades.
 const TICK: Duration = Duration::from_millis(20);
+/// And at one that is paused or over, where only a command changes anything
+/// at once. With no track at all it sleeps until a command.
+const SETTLED_TICK: Duration = Duration::from_secs(1);
+/// How long the decoder sleeps once it is `BUFFER_SECONDS` ahead. The audio
+/// callback cannot wake it, so it looks by itself for what was played; this
+/// much less in the buffer still covers the longest crossfade.
+const TOP_UP: Duration = Duration::from_millis(500);
+const TOP_UP_PAUSED: Duration = Duration::from_secs(1);
+/// Nothing played for this long: the sound device may sleep (PipeWire).
+const DEVICE_SLEEP: Duration = Duration::from_secs(60);
+/// How long an ended track's output stays open: the device still plays the
+/// last samples it was given (WASAPI holds up to 100 ms of them).
+const TAIL: Duration = Duration::from_millis(300);
+/// How much of the playing track is left when the preloaded one gets its
+/// output. Opened with the rest, it would stand in the system's volume mixer
+/// as a second VK Fast near the end of every track.
+const OUTPUT_AHEAD: Duration = Duration::from_secs(1);
 const DEFAULT_VOLUME: f32 = 0.7;
 const BUFFER_SECONDS: usize = 15;
 /// Longest crossfade: the fading track plays out of its decoded buffer.
@@ -120,6 +138,11 @@ struct Control {
     decoder_starts: AtomicU64,
     underruns: Arc<AtomicU64>,
     paused: Arc<AtomicBool>,
+    /// Called when a track ends or fails (`Player::on_end`).
+    ended: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// How many times the controller looked at its track.
+    #[cfg(test)]
+    looks: AtomicU64,
 }
 impl Control {
     fn new_source(&self) -> Epoch {
@@ -150,8 +173,8 @@ enum Command {
         /// switches at once.
         crossfade: f32,
     },
-    /// Opens the next track paused, so a crossfade into it starts at once;
-    /// `None` drops it.
+    /// Prepares the next track, paused and without an output yet, so it
+    /// starts at once; `None` drops it.
     Preload(Option<Source>),
     Pause,
     Resume,
@@ -161,6 +184,31 @@ enum Command {
     },
     Stop(Epoch),
     Shutdown,
+}
+/// What a test's player has been told, by name. Dropped, it fails the player
+/// like a worker that is gone.
+#[cfg(test)]
+#[must_use]
+pub(crate) struct TestCommands(Receiver<Command>);
+#[cfg(test)]
+impl TestCommands {
+    /// The commands since the last call.
+    pub(crate) fn names(&self) -> Vec<&'static str> {
+        self.0
+            .try_iter()
+            .map(|command| match command {
+                Command::Play { crossfade, .. } if crossfade > 0.0 => "crossfade",
+                Command::Play { .. } => "play",
+                Command::Preload(Some(_)) => "preload",
+                Command::Preload(None) => "drop preload",
+                Command::Pause => "pause",
+                Command::Resume => "resume",
+                Command::Seek { .. } => "seek",
+                Command::Stop(_) => "stop",
+                Command::Shutdown => "shutdown",
+            })
+            .collect()
+    }
 }
 pub struct Player {
     commands: Sender<Command>,
@@ -175,7 +223,7 @@ pub struct Player {
 }
 impl Player {
     #[cfg(test)]
-    pub(crate) fn test_playing(duration: u32, position: f64) -> (Self, impl Send) {
+    pub(crate) fn test_playing(duration: u32, position: f64) -> (Self, TestCommands) {
         let (player, control) = Self::test_paused(duration, position);
         player.control.paused.store(false, Ordering::Relaxed);
         player.state.lock().unwrap().state = PlaybackState::Playing;
@@ -191,8 +239,17 @@ impl Player {
         (player, control)
     }
 
+    /// A player whose track has played to its end.
     #[cfg(test)]
-    pub(crate) fn test_paused(duration: u32, position: f64) -> (Self, impl Send) {
+    pub(crate) fn test_ended(duration: u32) -> (Self, TestCommands) {
+        let (player, commands) = Self::test_paused(duration, f64::from(duration));
+        player.control.paused.store(false, Ordering::Relaxed);
+        player.state.lock().unwrap().state = PlaybackState::Ended;
+        (player, commands)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_paused(duration: u32, position: f64) -> (Self, TestCommands) {
         let (commands, receiver) = mpsc::channel();
         let control = Arc::new(Control::default());
         control.new_source();
@@ -214,7 +271,7 @@ impl Player {
                 source_duration: Some(duration),
                 worker: None,
             },
-            receiver,
+            TestCommands(receiver),
         )
     }
 
@@ -226,6 +283,14 @@ impl Player {
         Self::create(Some(cache))
     }
     fn create(cache: Option<AudioCache>) -> Self {
+        let sleep_after = cfg!(target_os = "linux").then_some(DEVICE_SLEEP);
+        Self::with_device(cache, Arc::new(open_device), sleep_after)
+    }
+    fn with_device(
+        cache: Option<AudioCache>,
+        device: Device,
+        sleep_after: Option<Duration>,
+    ) -> Self {
         let (commands, receiver) = mpsc::channel();
         let state = Arc::new(Mutex::new(Snapshot::default()));
         let volume = Arc::new(AtomicU32::new(DEFAULT_VOLUME.to_bits()));
@@ -240,6 +305,8 @@ impl Player {
             levels: cache
                 .as_ref()
                 .map(|_| Arc::new(crate::audio::loudness::Levels::user())),
+            device,
+            sleep_after,
         };
         let worker = thread::Builder::new()
             .name("vk-audio".into())
@@ -260,6 +327,11 @@ impl Player {
             player.update_failure(PlaybackError::Worker);
         }
         player
+    }
+    /// Calls `wake` from the player's thread whenever a track has ended or
+    /// failed, so the next one starts without waiting for a poll. Set once.
+    pub fn on_end(&self, wake: impl Fn() + Send + Sync + 'static) {
+        let _ = self.control.ended.set(Box::new(wake));
     }
     fn update_failure(&self, error: PlaybackError) {
         if let Ok(mut s) = self.state.lock() {
@@ -285,8 +357,9 @@ impl Player {
         self.play_source_with(Source::new(url, key.duration, Some(key)), 0.0, seconds);
     }
 
-    /// Opens the next track paused and decodes its first seconds, so the
-    /// crossfade into it (`crossfade_cached` with the same key) starts at once.
+    /// Prepares the next track and decodes its first seconds, so it starts at
+    /// once: by a crossfade (`crossfade_cached` with the same key)
+    /// or after the playing one's end (`play_cached`).
     pub fn preload_cached(&mut self, key: CacheKey, url: Option<String>) {
         self.send(Command::Preload(Some(Source::new(
             url,
@@ -710,6 +783,13 @@ impl Pcm {
             normalize: Arc::default(),
         }
     }
+    /// Has `push_pcm` look again at what it waits for: call it after setting a
+    /// flag that ends the wait. Taking the lock first keeps the call from
+    /// falling between that look and the sleep, where it would be lost.
+    fn wake_producer(&self) {
+        drop(self.window.lock());
+        self.space.notify_all();
+    }
     /// Plays at full level from now on, whatever fade-in was under way.
     fn end_fade_in(&self) {
         self.fade_in_len.store(0, Ordering::Release);
@@ -1057,7 +1137,13 @@ fn push_pcm(bytes: &[u8], pcm: &Pcm, canceled: &AtomicBool) -> bool {
             && !canceled.load(Ordering::Acquire)
             && !pcm.canceled.load(Ordering::Acquire)
         {
-            let Ok((guard, _)) = pcm.space.wait_timeout(window, Duration::from_millis(20)) else {
+            // Resuming needs no wake: a second less is still plenty.
+            let nap = if pcm.is_paused() {
+                TOP_UP_PAUSED
+            } else {
+                TOP_UP
+            };
+            let Ok((guard, _)) = pcm.space.wait_timeout(window, nap) else {
                 return false;
             };
             window = guard;
@@ -1700,7 +1786,7 @@ impl Pump {
 impl Drop for Pump {
     fn drop(&mut self) {
         self.canceled.store(true, Ordering::Release);
-        self.pcm.space.notify_all();
+        self.pcm.wake_producer();
         if let Ok(mut guard) = self.decoder_slot.lock()
             && let Some(decoder_slot) = guard.as_mut()
         {
@@ -1718,7 +1804,10 @@ impl Drop for Pump {
 }
 struct Running {
     pump: Option<Pump>,
-    _stream: Option<OutputStream>,
+    /// None for a preloaded track until its turn is near.
+    stream: Option<OutputStream>,
+    /// The stream asks for no audio, so that the device can sleep.
+    asleep: bool,
     #[cfg(windows)]
     output_recoveries: u8,
     pcm: Arc<Pcm>,
@@ -1734,7 +1823,7 @@ struct Running {
 }
 impl Running {
     #[cfg(windows)]
-    fn recover_output(&mut self, control: &Control) -> Result<(), PlaybackError> {
+    fn recover_output(&mut self, device: &Device, control: &Control) -> Result<(), PlaybackError> {
         if self.output_recoveries >= 2 {
             return Err(PlaybackError::Device);
         }
@@ -1745,9 +1834,38 @@ impl Running {
         );
         // Join the old callbacks before clearing their error flag. The PCM
         // cursor, decoder, cache and pause intent belong to this same track.
-        self._stream = None;
-        self._stream = Some(open_output(&self.pcm, control)?);
+        self.stream = None;
+        self.stream = Some(open_output(&self.pcm, device, control)?);
         Ok(())
+    }
+
+    /// Gives a preloaded track its output, once. One try is enough: after a
+    /// failure the track starts the usual way, with all of its tries.
+    fn open_output(&mut self, device: &Device, control: &Control) -> Result<(), PlaybackError> {
+        if self.stream.is_none() {
+            self.stream = Some(connect_output(&self.pcm, control, 1, |pcm| device(pcm))?);
+        }
+        Ok(())
+    }
+
+    /// Lets the device sleep under this track, or wakes it.
+    fn set_asleep(&mut self, asleep: bool) {
+        let Some(stream) = &self.stream else {
+            return;
+        };
+        if self.asleep == asleep {
+            return;
+        }
+        self.asleep = asleep;
+        crate::diagnostics::event(
+            "playback",
+            if asleep {
+                "output: asleep"
+            } else {
+                "output: awake"
+            },
+        );
+        stream.set_active(!asleep);
     }
 
     fn seek_disk(
@@ -1866,6 +1984,66 @@ impl Running {
             && !pcm.read_failed.load(Ordering::Acquire)
             && !(pcm.eof.load(Ordering::Acquire) && read >= pcm.end_frame.load(Ordering::Acquire))
     }
+
+    /// Every sample was handed to the device.
+    fn played_out(&self) -> bool {
+        let pcm = &self.pcm;
+        pcm.eof.load(Ordering::Acquire)
+            && pcm.cursor.load(Ordering::Acquire) & PCM_FRAME_MASK
+                >= pcm.end_frame.load(Ordering::Acquire)
+    }
+
+    /// Plays its last `OUTPUT_AHEAD`, as counted to the end of its audio.
+    fn ending(&self) -> bool {
+        let pcm = &self.pcm;
+        let read = pcm.cursor.load(Ordering::Acquire) & PCM_FRAME_MASK;
+        let left = pcm.end_frame.load(Ordering::Acquire).saturating_sub(read);
+        pcm.eof.load(Ordering::Acquire)
+            && !pcm.is_paused()
+            && !self.failed()
+            && (1..=frame_at(OUTPUT_AHEAD.as_secs_f64())).contains(&left)
+    }
+
+    /// Lost its decoder or its device.
+    fn failed(&self) -> bool {
+        self.pcm.read_failed.load(Ordering::Acquire)
+            || self.pcm.device_failed.load(Ordering::Acquire)
+    }
+}
+
+/// The next track, prepared ahead of its start: paused, without an output
+/// until the playing track is about to end.
+struct Preloaded {
+    key: Option<CacheKey>,
+    /// Whether it was given a normalization level.
+    normalized: bool,
+    running: Running,
+}
+impl Preloaded {
+    /// Whether playing `key` from `offset` can take this track as it is.
+    fn serves(&self, key: Option<CacheKey>, offset: f64, normalize: bool) -> bool {
+        offset == 0.0
+            && key.is_some()
+            && self.key == key
+            && self.normalized == normalize
+            && !self.running.failed()
+    }
+}
+
+/// Whether the device may sleep: nothing has played since `quiet_since` for
+/// `after`. Any sound starts the count anew.
+fn rests(
+    quiet_since: &mut Option<Instant>,
+    quiet: bool,
+    now: Instant,
+    after: Option<Duration>,
+) -> bool {
+    if !quiet {
+        *quiet_since = None;
+        return false;
+    }
+    let since = *quiet_since.get_or_insert(now);
+    after.is_some_and(|after| now.saturating_duration_since(since) >= after)
 }
 
 /// One controller tick of a crossfade's outgoing track: once the new track is
@@ -1902,24 +2080,33 @@ fn crossfade_step(pcm: &Pcm, offset: f64, duration: u32, frames: u64, heard: boo
 impl Drop for Running {
     fn drop(&mut self) {
         self.pcm.canceled.store(true, Ordering::Release);
-        self.pcm.space.notify_all();
+        self.pcm.wake_producer();
         self.pump = None;
     }
 }
 
-fn open_output(pcm: &Arc<Pcm>, control: &Control) -> Result<OutputStream, PlaybackError> {
+/// Opens an output that plays a track's buffer: the system's, except in tests.
+type Device = Arc<dyn Fn(&Arc<Pcm>) -> Result<OutputStream, ()> + Send + Sync>;
+
+fn open_device(pcm: &Arc<Pcm>) -> Result<OutputStream, ()> {
+    let render_pcm = pcm.clone();
+    let errors = pcm.clone();
+    let mut equalizer = crate::audio::equalizer::Processor::new();
+    audio_output::open(
+        move |data| render_equalized(data, &render_pcm, &mut equalizer),
+        move || {
+            errors.device_failed.store(true, Ordering::Relaxed);
+        },
+    )
+}
+
+fn open_output(
+    pcm: &Arc<Pcm>,
+    device: &Device,
+    control: &Control,
+) -> Result<OutputStream, PlaybackError> {
     let attempts = if cfg!(windows) { 3 } else { 1 };
-    connect_output(pcm, control, attempts, |pcm| {
-        let render_pcm = pcm.clone();
-        let errors = pcm.clone();
-        let mut equalizer = crate::audio::equalizer::Processor::new();
-        audio_output::open(
-            move |data| render_equalized(data, &render_pcm, &mut equalizer),
-            move || {
-                errors.device_failed.store(true, Ordering::Relaxed);
-            },
-        )
-    })
+    connect_output(pcm, control, attempts, |pcm| device(pcm))
 }
 
 fn connect_output<T>(
@@ -1961,6 +2148,9 @@ struct Output {
     normalize: Arc<AtomicBool>,
     /// Measured loudness levels; none without an audio cache.
     levels: Option<Arc<crate::audio::loudness::Levels>>,
+    device: Device,
+    /// How long nothing plays before the device may sleep; `None`: never.
+    sleep_after: Option<Duration>,
 }
 
 fn start(
@@ -1968,7 +2158,8 @@ fn start(
     offset: f64,
     output: Output,
     fade_in: u64,
-    paused: bool,
+    // Only prepared: paused, with no output (`Running::open_output`).
+    ahead: bool,
     control: Arc<Control>,
     cache: Option<&AudioCache>,
 ) -> Result<Running, PlaybackError> {
@@ -2026,10 +2217,14 @@ fn start(
         fade_in_len: AtomicU64::new(fade_in),
         track_gain: source.gain.clone(),
         normalize: output.normalize,
-        ..Pcm::new(CHANNELS, SAMPLE_RATE, output.volume, paused)
+        ..Pcm::new(CHANNELS, SAMPLE_RATE, output.volume, ahead)
     });
     prefill(&pcm, &bytes, false);
-    let stream = open_output(&pcm, &control)?;
+    let stream = if ahead {
+        None
+    } else {
+        Some(open_output(&pcm, &output.device, &control)?)
+    };
     let prefetch = match &cache {
         Some(cache) => Prefetch::new(source, cache, frame, control.clone())?,
         None => None,
@@ -2048,7 +2243,8 @@ fn start(
     };
     Ok(Running {
         pump: Some(pump),
-        _stream: Some(stream),
+        stream,
+        asleep: false,
         #[cfg(windows)]
         output_recoveries: 0,
         pcm,
@@ -2069,13 +2265,26 @@ fn publish(
     playback: PlaybackState,
     range: (f64, f64),
 ) {
-    if let Ok(mut s) = state.lock() {
+    let over = matches!(playback, PlaybackState::Ended | PlaybackState::Failed(_));
+    let changed = {
+        let Ok(mut s) = state.lock() else {
+            return;
+        };
         if !control.current(epoch) {
             return;
         }
+        let changed = s.state != playback;
         s.state = playback;
         s.position = range.0;
         s.buffered_until = range.1.max(range.0);
+        changed
+    };
+    // With the state unlocked: whoever is woken reads it.
+    if over
+        && changed
+        && let Some(ended) = control.ended.get()
+    {
+        ended();
     }
 }
 
@@ -2116,10 +2325,26 @@ fn controller(
     let mut active = Epoch::default();
     // The track fading out under a crossfade, and the fade's length.
     let mut fading: Option<(Running, u64)> = None;
-    // The next track, opened paused ahead of its crossfade.
-    let mut ready: Option<(Option<CacheKey>, Running)> = None;
+    // The next track, prepared ahead of its start.
+    let mut ready: Option<Preloaded> = None;
+    // An ended track, and until when its output stays open.
+    let mut leaving: Option<(Running, Instant)> = None;
+    // Since when nothing plays.
+    let mut quiet_since: Option<Instant> = None;
+    // Where the track stood at the last look, if it was paused or over.
+    let mut still = None;
+    // How long to sleep unless a command comes; `None`: until one does.
+    let mut wait = Some(TICK);
     loop {
-        match commands.recv_timeout(TICK) {
+        let command = match wait {
+            Some(wait) => commands.recv_timeout(wait),
+            None => commands.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        #[cfg(test)]
+        control.looks.fetch_add(1, Ordering::Relaxed);
+        // The next look is soon, unless this one finds nothing under way.
+        wait = Some(TICK);
+        match command {
             Ok(Command::Play {
                 epoch,
                 source: selected,
@@ -2129,23 +2354,36 @@ fn controller(
                 if !control.current_source(epoch) {
                     continue;
                 }
+                // The preloaded next track, when this is it, starts at once.
+                // Without an output yet, it gets one before anything changes:
+                // the playing track plays on meanwhile. If it gets none, the
+                // usual start below tries anew and tells why.
+                let normalize = output.normalize.load(Ordering::Relaxed);
+                let preloaded = ready.take().and_then(|mut next| {
+                    let fits =
+                        control.current(epoch) && next.serves(selected.key, offset, normalize);
+                    let opened = fits && next.running.open_output(&output.device, &control).is_ok();
+                    opened.then_some(next)
+                });
                 let duration = selected.duration;
                 source = Some(prepare_gain(
                     attach_store(selected, cache.as_ref()),
                     &output,
                 ));
                 // A crossfade keeps the audible track playing on its own
-                // output until the new one is heard; anything else stops it.
+                // output until the new one is heard; anything else stops it,
+                // but an ended track is not cut short in the device.
                 let frames = (f64::from(crossfade) * f64::from(SAMPLE_RATE)) as u64;
-                fading = running
-                    .take()
-                    .filter(|old| frames > 0 && old.audible())
-                    .map(|old| (old, frames));
+                fading = None;
+                if let Some(old) = running.take() {
+                    if frames > 0 && old.audible() {
+                        fading = Some((old, frames));
+                    } else if old.played_out() {
+                        leaving = Some((old, Instant::now() + TAIL));
+                    }
+                }
                 let fade_in = if fading.is_some() { frames } else { 0 };
-                // The preloaded next track, when this is it, starts at once.
-                let preloaded = ready.take().filter(|(key, _)| {
-                    offset == 0.0 && key.is_some() && *key == source.as_ref().and_then(|s| s.key)
-                });
+                quiet_since = None;
                 active = epoch;
                 let paused = control.paused.load(Ordering::Acquire);
                 if !control.current(epoch) {
@@ -2163,8 +2401,12 @@ fn controller(
                     },
                     (offset, offset),
                 );
-                if let Some((_, new)) = preloaded {
-                    crate::diagnostics::event("playback", "crossfade: preloaded track starts");
+                if let Some(Preloaded {
+                    running: mut new, ..
+                }) = preloaded
+                {
+                    crate::diagnostics::event("playback", "preloaded track starts");
+                    new.set_asleep(false);
                     // Its level was measured while it waited; seeks keep it.
                     if let Some(source) = &mut source {
                         source.gain = new.pcm.track_gain.clone();
@@ -2194,6 +2436,7 @@ fn controller(
                 }
             }
             Ok(Command::Preload(next)) => {
+                let normalized = output.normalize.load(Ordering::Relaxed);
                 let next =
                     next.map(|next| prepare_gain(attach_store(next, cache.as_ref()), &output));
                 ready = next.and_then(|next| {
@@ -2207,20 +2450,22 @@ fn controller(
                         cache.as_ref(),
                     ) {
                         Ok(new) => {
-                            crate::diagnostics::event(
-                                "playback",
-                                "crossfade: next track preloaded",
-                            );
-                            Some((next.key, new))
+                            crate::diagnostics::event("playback", "next track preloaded");
+                            Some(Preloaded {
+                                key: next.key,
+                                normalized,
+                                running: new,
+                            })
                         }
                         Err(_) => {
-                            crate::diagnostics::event("playback", "crossfade: preload failed");
+                            crate::diagnostics::event("playback", "preload failed");
                             None
                         }
                     }
                 });
             }
             Ok(Command::Pause | Command::Resume) => {
+                quiet_since = None;
                 if control.paused.load(Ordering::Acquire) {
                     // A pause ends a crossfade outright: the old track is gone
                     // and the new one resumes at full level.
@@ -2234,10 +2479,15 @@ fn controller(
                 if !control.current(epoch) {
                     continue;
                 }
+                quiet_since = None;
                 // A seek ends a crossfade outright, both its sides.
                 fading = None;
-                if let Some(r) = &running {
+                if let Some(r) = &mut running {
                     r.pcm.end_fade_in();
+                    if !control.paused.load(Ordering::Acquire) {
+                        // The device wakes while the place is being found.
+                        r.set_asleep(false);
+                    }
                 }
                 active = epoch;
                 let Some(source) = &source else {
@@ -2309,7 +2559,11 @@ fn controller(
                     continue;
                 }
                 active = epoch;
-                running = None;
+                if let Some(old) = running.take()
+                    && old.played_out()
+                {
+                    leaving = Some((old, Instant::now() + TAIL));
+                }
                 fading = None;
                 ready = None;
                 source = None;
@@ -2326,17 +2580,50 @@ fn controller(
                 fading = None;
             }
         }
+        if leaving
+            .as_ref()
+            .is_some_and(|(_, until)| Instant::now() >= *until)
+        {
+            leaving = None;
+        }
         if !control.current_source(active) {
             running = None;
-            continue;
         }
+        // Paused, over or without a track for long, no output needs the
+        // device; anything about to play has it woken first.
+        let quiet = fading.is_none()
+            && running
+                .as_ref()
+                .is_none_or(|r| r.pcm.is_paused() || r.played_out());
+        let asleep = rests(&mut quiet_since, quiet, Instant::now(), output.sleep_after);
+        for track in running
+            .iter_mut()
+            .chain(ready.iter_mut().map(|next| &mut next.running))
+        {
+            track.set_asleep(asleep);
+        }
+        let resting = fading.is_none() && leaving.is_none();
         let Some(r) = &mut running else {
+            if resting {
+                // Only a command starts anything now.
+                wait = ready.is_some().then_some(SETTLED_TICK);
+            }
             continue;
         };
-        let (position, buffered_until, ready) = r.progress();
+        if r.ending()
+            && let Some(next) = &mut ready
+            && !next.running.failed()
+            && let Err(error) = next.running.open_output(&output.device, &control)
+            // A command came meanwhile: the track may still have its turn.
+            && error != PlaybackError::Worker
+        {
+            crate::diagnostics::event("playback", "preload dropped: no output");
+            ready = None;
+        }
+        let (position, buffered_until, buffered) = r.progress();
         let failure = if r.pcm.device_failed.load(Ordering::Relaxed) {
             #[cfg(windows)]
-            if control.current(active) && r.recover_output(&control).is_ok() {
+            if control.current(active) && r.recover_output(&output.device, &control).is_ok() {
                 continue;
             }
             Some(PlaybackError::Device)
@@ -2361,7 +2648,16 @@ fn controller(
             );
             continue;
         }
-        let finished = r.pcm.eof.load(Ordering::Acquire) && !ready;
+        let eof = r.pcm.eof.load(Ordering::Acquire);
+        let finished = eof && !buffered;
+        // Paused with enough to start from, or over, and not a frame further
+        // than at the last look: the callback is done with it too.
+        let place = (finished || (r.pcm.is_paused() && (eof || buffered_until - position >= 0.5)))
+            .then(|| r.pcm.cursor.load(Ordering::Acquire));
+        if resting && place.is_some() && place == still {
+            wait = Some(SETTLED_TICK);
+        }
+        still = place;
         let started = r.pcm.started.load(Ordering::Relaxed);
         if finished {
             // Keep EOF history and stream so backward seek can reuse decoded PCM.
@@ -2398,7 +2694,7 @@ fn controller(
             }
             let s = if paused {
                 PlaybackState::Paused
-            } else if started && ready && r.pcm.is_primed() {
+            } else if started && buffered && r.pcm.is_primed() {
                 PlaybackState::Playing
             } else {
                 PlaybackState::Loading
@@ -2816,6 +3112,8 @@ mod tests {
             wait_until(|| p.end_frame.load(Ordering::Acquire).saturating_sub(read) >= count as u64);
             let mut output = vec![0.0; count * 2];
             render(&mut output, &p);
+            // Played far faster than real time, the writer cannot sleep.
+            p.space.notify_one();
             for (index, frame) in output.as_chunks::<2>().0.iter().enumerate() {
                 assert_eq!(
                     *frame,
@@ -3838,6 +4136,479 @@ mod tests {
         assert_eq!(seek_position(f64::NAN, 60), 0.0);
         assert_eq!(seek_position(75.0, 60), 60.0);
         assert_eq!(seek_position(-5.0, 60), 0.0);
+    }
+
+    #[test]
+    fn stopping_a_waiting_producer_cannot_miss_its_wakeup() {
+        assert!(
+            BUFFER_SECONDS as f32 - TOP_UP.max(TOP_UP_PAUSED).as_secs_f32()
+                > MAX_CROSSFADE_SECONDS + 1.0,
+            "a crossfade needs its whole length decoded ahead"
+        );
+        let pcm = Arc::new(numbered_pcm());
+        // The producer is between its look at the flags and its sleep: it
+        // holds the window. A wakeup sent now would be lost.
+        let window = pcm.window.lock().unwrap();
+        let (sender, woken) = mpsc::channel();
+        let stopper = pcm.clone();
+        let worker = thread::spawn(move || {
+            stopper.canceled.store(true, Ordering::Release);
+            stopper.wake_producer();
+            sender.send(()).unwrap();
+        });
+        assert!(
+            woken.recv_timeout(Duration::from_millis(200)).is_err(),
+            "the wakeup must wait until the producer sleeps"
+        );
+        // What going to sleep does: it lets go of the window.
+        drop(window);
+        woken.recv_timeout(Duration::from_secs(30)).unwrap();
+        worker.join().unwrap();
+        // A producer asleep on a full, paused buffer ends when told to.
+        let pcm = Arc::new(Pcm {
+            ahead_capacity: 40,
+            capacity: 40,
+            ..numbered_pcm()
+        });
+        pcm.paused.store(true, Ordering::Release);
+        let canceled = Arc::new(AtomicBool::new(false));
+        let (producer_pcm, producer_canceled) = (pcm.clone(), canceled.clone());
+        let producer = thread::spawn(move || push_pcm(&[0; 64], &producer_pcm, &producer_canceled));
+        canceled.store(true, Ordering::Release);
+        pcm.wake_producer();
+        assert!(!producer.join().unwrap());
+        assert_eq!(pcm.end_frame.load(Ordering::Acquire), 20);
+    }
+
+    #[test]
+    fn the_device_may_sleep_only_after_a_minute_without_any_sound() {
+        let start = Instant::now();
+        let at = |seconds: u64| start + Duration::from_secs(seconds);
+        let mut since = None;
+        let mut look = |seconds, quiet| rests(&mut since, quiet, at(seconds), Some(DEVICE_SLEEP));
+        assert!(!look(0, false));
+        assert!(!look(10, true));
+        assert!(!look(69, true));
+        assert!(look(70, true));
+        assert!(look(500, true));
+        // Playing wakes it, and the next pause waits its own minute.
+        assert!(!look(501, false));
+        assert!(!look(502, true));
+        assert!(!look(561, true));
+        // Resumed and paused again just before the minute is over.
+        assert!(!look(561, false));
+        assert!(!look(562, true));
+        assert!(!look(621, true));
+        assert!(look(622, true));
+        // Never, where the system's output has no such state.
+        assert!(!rests(&mut Some(start), true, at(9_999), None));
+    }
+
+    /// Outputs a test plays by hand, numbered as they were opened.
+    #[derive(Clone, Default)]
+    struct Outputs {
+        opened: Arc<Mutex<Vec<Arc<Pcm>>>>,
+        asked: Arc<Mutex<Vec<Asked>>>,
+        /// How many of the next outputs fail to open.
+        failures: Arc<AtomicU64>,
+    }
+    /// The output's number and what it was asked: `set_active`, or `None`
+    /// when it closed.
+    type Asked = (usize, Option<bool>, Instant);
+    impl Outputs {
+        fn player(&self, sleep_after: Option<Duration>) -> Player {
+            let outputs = self.clone();
+            let device: Device = Arc::new(move |pcm| {
+                let failures = outputs.failures.load(Ordering::Acquire);
+                if failures > 0 {
+                    outputs.failures.store(failures - 1, Ordering::Release);
+                    return Err(());
+                }
+                let mut opened = outputs.opened.lock().unwrap();
+                let (number, asked) = (opened.len(), outputs.asked.clone());
+                opened.push(pcm.clone());
+                Ok(OutputStream::fake(move |request| {
+                    let mut asked = asked.lock().unwrap();
+                    asked.push((number, request, Instant::now()));
+                }))
+            });
+            let player = Player::with_device(None, device, sleep_after);
+            player.set_volume(1.0);
+            player
+        }
+        fn count(&self) -> usize {
+            self.opened.lock().unwrap().len()
+        }
+        /// The output `number`, once it is open and all of its track decoded.
+        fn decoded(&self, number: usize) -> Arc<Pcm> {
+            wait_until(|| self.count() > number);
+            let pcm = self.opened.lock().unwrap()[number].clone();
+            wait_until(|| pcm.eof.load(Ordering::Acquire));
+            pcm
+        }
+        fn asked(&self, number: usize) -> Vec<Option<bool>> {
+            let asked = self.asked.lock().unwrap();
+            asked
+                .iter()
+                .filter(|(output, ..)| *output == number)
+                .map(|(_, request, _)| *request)
+                .collect()
+        }
+        fn closed_at(&self, number: usize) -> Option<Instant> {
+            let asked = self.asked.lock().unwrap();
+            asked
+                .iter()
+                .find(|(output, request, _)| *output == number && request.is_none())
+                .map(|(.., at)| *at)
+        }
+    }
+    /// One quantum of the left channel.
+    fn quantum(pcm: &Pcm) -> Vec<f32> {
+        let mut output = [0.0; 1024 * 2];
+        render(&mut output, pcm);
+        output.iter().step_by(2).copied().collect()
+    }
+    /// A one-second file on disk whose frames are `sample`, as a local track.
+    fn local_track(
+        directory: &CacheDirectory,
+        number: i64,
+        sample: impl Fn(u32) -> i16,
+    ) -> (CacheKey, String) {
+        long_local_track(directory, number, 1, sample)
+    }
+    fn long_local_track(
+        directory: &CacheDirectory,
+        number: i64,
+        seconds: u32,
+        sample: impl Fn(u32) -> i16,
+    ) -> (CacheKey, String) {
+        let frames = 48_000 * seconds;
+        let size = frames * 4;
+        let mut bytes = b"RIFF".to_vec();
+        bytes.extend((36 + size).to_le_bytes());
+        bytes.extend(b"WAVEfmt ");
+        bytes.extend(16_u32.to_le_bytes());
+        for value in [1_u16, 2] {
+            bytes.extend(value.to_le_bytes());
+        }
+        bytes.extend(48_000_u32.to_le_bytes());
+        bytes.extend((48_000_u32 * 4).to_le_bytes());
+        for value in [4_u16, 16] {
+            bytes.extend(value.to_le_bytes());
+        }
+        bytes.extend(b"data");
+        bytes.extend(size.to_le_bytes());
+        for frame in 0..frames {
+            let sample = sample(frame).to_le_bytes();
+            bytes.extend(sample);
+            bytes.extend(sample);
+        }
+        let path = directory.0.join(format!("{number}.wav"));
+        std::fs::write(&path, bytes).unwrap();
+        let key = CacheKey {
+            account_id: 0,
+            owner_id: 0,
+            track_id: -number,
+            duration: seconds,
+        };
+        let prefix = crate::audio::local_music::PREFIX;
+        (key, format!("{prefix}{}", path.to_str().unwrap()))
+    }
+
+    #[test]
+    fn an_ended_track_hands_over_to_the_preloaded_one_without_a_cut_or_an_overlap() {
+        let directory = CacheDirectory::new();
+        let outputs = Outputs::default();
+        let mut player = outputs.player(None);
+        let ends = Arc::new(AtomicU64::new(0));
+        let counted = ends.clone();
+        player.on_end(move || {
+            counted.fetch_add(1, Ordering::Relaxed);
+        });
+        let (first, first_link) = local_track(&directory, 1, |_| 8_192);
+        let (next, next_link) = local_track(&directory, 2, |_| 16_384);
+        player.play_cached(first, Some(first_link), 0.0);
+        let playing = outputs.decoded(0);
+        player.preload_cached(next, Some(next_link.clone()));
+        let waiting = outputs.decoded(1);
+        // What is heard: both outputs together, a quantum at a time.
+        let mut heard = Vec::new();
+        let mut play_on = |player: &Player, ended: u64| {
+            wait_until(|| {
+                let (old, new) = (quantum(&playing), quantum(&waiting));
+                assert!(
+                    old.iter().all(|sample| *sample == 0.0)
+                        || new.iter().all(|sample| *sample == 0.0),
+                    "both tracks at once"
+                );
+                heard.extend(old.iter().zip(&new).map(|(old, new)| old + new));
+                ends.load(Ordering::Relaxed) == ended
+            });
+            assert_eq!(player.snapshot().state, PlaybackState::Ended);
+        };
+        play_on(&player, 1);
+        assert_eq!(read_frame(&waiting), 0, "the next track waits for its turn");
+        let handed_over = Instant::now();
+        player.play_cached(next, Some(next_link), 0.0);
+        play_on(&player, 2);
+        heard.retain(|sample| *sample != 0.0);
+        assert_eq!(heard.len(), 96_000);
+        assert!(heard[..48_000].iter().all(|sample| *sample == 0.25));
+        assert!(heard[48_000..].iter().all(|sample| *sample == 0.5));
+        assert_eq!(outputs.count(), 2, "nothing was opened anew");
+        // The device still holds the first track's last samples.
+        wait_until(|| outputs.closed_at(0).is_some());
+        assert!(outputs.closed_at(0).unwrap() - handed_over >= TAIL);
+    }
+
+    /// A three-second track playing by hand on output 0, and a one-second
+    /// one prepared to follow it, both decoded.
+    fn preloaded_after_a_long_track(
+        directory: &CacheDirectory,
+        outputs: &Outputs,
+        sleep_after: Option<Duration>,
+    ) -> (Player, Arc<Pcm>, CacheKey, String) {
+        let mut player = outputs.player(sleep_after);
+        let (first, first_link) = long_local_track(directory, 1, 3, |_| 8_192);
+        let (next, next_link) = local_track(directory, 2, |_| 16_384);
+        player.play_cached(first, Some(first_link), 0.0);
+        let playing = outputs.decoded(0);
+        player.preload_cached(next, Some(next_link.clone()));
+        wait_until(|| player.decoder_starts() == 2);
+        (player, playing, next, next_link)
+    }
+    /// Lets the controller look at its tracks a few more times.
+    fn more_looks(player: &Player) {
+        let looks = || player.control.looks.load(Ordering::Relaxed);
+        let before = looks();
+        wait_until(|| looks() >= before + 3);
+    }
+
+    #[test]
+    fn a_preloaded_track_gets_its_output_only_in_the_last_second() {
+        let directory = CacheDirectory::new();
+        let outputs = Outputs::default();
+        let (mut player, playing, next, next_link) =
+            preloaded_after_a_long_track(&directory, &outputs, Some(Duration::ZERO));
+        // Up to just before the last second there is one output only.
+        while read_frame(&playing) + 1024 < 2 * 48_000 {
+            quantum(&playing);
+        }
+        more_looks(&player);
+        assert_eq!(player.snapshot().state, PlaybackState::Playing);
+        assert_eq!(outputs.count(), 1);
+        // Paused in the last second, the track waits for its turn too.
+        player.pause();
+        player.seek(2.5);
+        more_looks(&player);
+        assert_eq!(player.snapshot().state, PlaybackState::Paused);
+        assert_eq!(outputs.count(), 1);
+        player.resume();
+        let waiting = outputs.decoded(1);
+        more_looks(&player);
+        assert_eq!(player.snapshot().state, PlaybackState::Playing);
+        assert!(quantum(&waiting).iter().all(|sample| *sample == 0.0));
+        assert_eq!(read_frame(&waiting), 0);
+        // The pause before did not leave it asleep; the next one takes both.
+        assert!(outputs.asked(1).is_empty());
+        player.pause();
+        wait_until(|| outputs.asked(1) == [Some(false)]);
+        player.resume();
+        // It starts on that output at the end.
+        wait_until(|| {
+            quantum(&playing);
+            player.snapshot().state == PlaybackState::Ended
+        });
+        player.play_cached(next, Some(next_link), 0.0);
+        wait_until(|| quantum(&waiting).contains(&0.5));
+        assert_eq!((outputs.count(), player.decoder_starts()), (2, 2));
+    }
+
+    #[test]
+    fn a_crossfade_opens_the_preloaded_track_at_once_under_the_playing_one() {
+        let directory = CacheDirectory::new();
+        let outputs = Outputs::default();
+        let (mut player, playing, next, next_link) =
+            preloaded_after_a_long_track(&directory, &outputs, None);
+        assert!(quantum(&playing).iter().all(|sample| *sample == 0.25));
+        assert_eq!(outputs.count(), 1);
+        player.crossfade_cached(next, Some(next_link), 1.0);
+        let new = outputs.decoded(1);
+        // The playing track has not lost its output, nor a sample.
+        assert!(outputs.closed_at(0).is_none());
+        assert!(quantum(&playing).iter().all(|sample| *sample == 0.25));
+        // It leaves once the new one has been heard and it has faded out.
+        wait_until(|| {
+            quantum(&new);
+            quantum(&playing);
+            outputs.closed_at(0).is_some()
+        });
+        assert!(read_frame(&new) > 0);
+        assert_eq!((outputs.count(), player.decoder_starts()), (2, 2));
+    }
+
+    #[test]
+    fn a_preloaded_track_without_an_output_starts_the_usual_way() {
+        let directory = CacheDirectory::new();
+        // No output in the last second: the preload is dropped, once.
+        let outputs = Outputs::default();
+        let (mut player, playing, next, next_link) =
+            preloaded_after_a_long_track(&directory, &outputs, None);
+        outputs.failures.store(1, Ordering::Release);
+        player.seek(2.5);
+        wait_until(|| outputs.failures.load(Ordering::Acquire) == 0);
+        more_looks(&player);
+        assert_eq!(outputs.count(), 1);
+        wait_until(|| {
+            quantum(&playing);
+            player.snapshot().state == PlaybackState::Ended
+        });
+        player.play_cached(next, Some(next_link), 0.0);
+        let opened = outputs.decoded(1);
+        assert!(quantum(&opened).iter().all(|sample| *sample == 0.5));
+        assert_eq!(player.decoder_starts(), 3);
+
+        // None at the crossfade: the playing track still fades under the
+        // usual start.
+        let outputs = Outputs::default();
+        let (mut player, playing, next, next_link) =
+            preloaded_after_a_long_track(&directory, &outputs, None);
+        quantum(&playing);
+        outputs.failures.store(1, Ordering::Release);
+        player.crossfade_cached(next, Some(next_link), 1.0);
+        outputs.decoded(1);
+        assert!(outputs.closed_at(0).is_none());
+        assert_eq!(player.decoder_starts(), 3);
+
+        // None at all: the usual start says so.
+        let outputs = Outputs::default();
+        let (mut player, _playing, next, next_link) =
+            preloaded_after_a_long_track(&directory, &outputs, None);
+        outputs.failures.store(u64::MAX, Ordering::Release);
+        player.play_cached(next, Some(next_link), 0.0);
+        let failed = PlaybackState::Failed(PlaybackError::Device);
+        wait_until(|| player.snapshot().state == failed);
+        assert_eq!(outputs.count(), 1);
+    }
+
+    #[test]
+    fn a_preloaded_track_that_no_longer_fits_is_opened_anew() {
+        let directory = CacheDirectory::new();
+        let (first, first_link) = local_track(&directory, 1, |_| 8_192);
+        let (next, next_link) = local_track(&directory, 2, |_| 16_384);
+        type Change = fn(&mut Player, &Pcm);
+        let changes: [Change; 3] = [
+            // Its level was chosen when it was opened.
+            |player, _| player.set_normalization(true),
+            |_, waiting| waiting.device_failed.store(true, Ordering::Release),
+            |player, _| player.drop_preload(),
+        ];
+        for change in changes {
+            let outputs = Outputs::default();
+            let mut player = outputs.player(None);
+            player.play_cached(first, Some(first_link.clone()), 0.0);
+            outputs.decoded(0);
+            player.preload_cached(next, Some(next_link.clone()));
+            let waiting = outputs.decoded(1);
+            change(&mut player, &waiting);
+            player.play_cached(next, Some(next_link.clone()), 0.0);
+            let opened = outputs.decoded(2);
+            assert!(quantum(&opened).iter().all(|sample| *sample == 0.5));
+            wait_until(|| outputs.closed_at(1).is_some());
+        }
+    }
+
+    #[test]
+    fn the_controller_sleeps_until_a_command_and_seldom_looks_at_a_settled_track() {
+        let directory = CacheDirectory::new();
+        let outputs = Outputs::default();
+        let mut player = outputs.player(None);
+        let control = player.control.clone();
+        let looks = move || control.looks.load(Ordering::Relaxed);
+        // Nothing to play: not a single look more.
+        wait_until(|| looks() > 0);
+        let before = looks();
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(looks(), before);
+        // A paused track with its audio ready, then one that has ended.
+        // Looking every 20 ms would make some thirty looks in this time.
+        let seldom = || {
+            thread::sleep(Duration::from_millis(200));
+            let before = looks();
+            thread::sleep(Duration::from_millis(600));
+            assert!(looks() - before <= 6, "{} looks", looks() - before);
+        };
+        let (key, link) = local_track(&directory, 1, |_| 8_192);
+        player.play_cached(key, Some(link), 0.0);
+        let pcm = outputs.decoded(0);
+        player.pause();
+        seldom();
+        assert_eq!(player.snapshot().state, PlaybackState::Paused);
+        // Commands are answered at once all the same.
+        player.resume();
+        wait_until(|| {
+            quantum(&pcm);
+            player.snapshot().state == PlaybackState::Ended
+        });
+        seldom();
+        player.seek(0.0);
+        wait_until(|| {
+            quantum(&pcm);
+            player.snapshot().state == PlaybackState::Playing
+        });
+        // Stopped, it sleeps again.
+        player.stop();
+        wait_until(|| outputs.closed_at(0).is_some());
+        seldom();
+    }
+
+    #[test]
+    fn a_long_pause_lets_the_device_sleep_and_playing_on_loses_nothing() {
+        let directory = CacheDirectory::new();
+        let outputs = Outputs::default();
+        // The minute is over at once.
+        let mut player = outputs.player(Some(Duration::ZERO));
+        // Every frame differs from the one before it, and none is silent.
+        let ramp = |frame: u32| 1_000 + (frame % 20_000) as i16;
+        let (first, first_link) = local_track(&directory, 1, ramp);
+        let (next, next_link) = local_track(&directory, 2, |_| 16_384);
+        player.play_cached(first, Some(first_link), 0.0);
+        let pcm = outputs.decoded(0);
+        player.preload_cached(next, Some(next_link.clone()));
+        let waiting = outputs.decoded(1);
+        let mut heard = quantum(&pcm);
+        assert!(outputs.asked(0).is_empty() && outputs.asked(1).is_empty());
+        player.pause();
+        wait_until(|| outputs.asked(1) == [Some(false)]);
+        assert_eq!(outputs.asked(0), [Some(false)]);
+        assert_eq!(player.snapshot().state, PlaybackState::Paused);
+        assert_eq!(read_frame(&pcm), 1024);
+        player.resume();
+        wait_until(|| outputs.asked(1) == [Some(false), Some(true)]);
+        assert_eq!(outputs.asked(0), [Some(false), Some(true)]);
+        heard.extend(quantum(&pcm));
+        for (frame, sample) in heard.iter().enumerate() {
+            assert_eq!(*sample, f32::from(ramp(frame as u32)) / 32_768.0);
+        }
+        // Over, it sleeps too, and playing from an earlier place wakes it.
+        wait_until(|| {
+            quantum(&pcm);
+            player.snapshot().state == PlaybackState::Ended && outputs.asked(0).len() == 3
+        });
+        player.seek(0.5);
+        wait_until(|| outputs.asked(0).len() == 4);
+        assert_eq!(outputs.asked(0)[2..], [Some(false), Some(true)]);
+        assert_eq!(
+            quantum(&pcm)[0],
+            f32::from(ramp(24_000)) / 32_768.0,
+            "exactly where the seek asked"
+        );
+        // The preloaded track is woken before it plays.
+        player.pause();
+        wait_until(|| outputs.asked(1).last() == Some(&Some(false)));
+        player.play_cached(next, Some(next_link), 0.0);
+        wait_until(|| quantum(&waiting).iter().any(|sample| *sample != 0.0));
+        assert_eq!(outputs.asked(1).last(), Some(&Some(true)));
     }
 
     #[test]

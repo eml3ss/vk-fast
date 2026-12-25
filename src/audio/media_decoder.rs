@@ -3,14 +3,17 @@
 use std::{
     io::{self, Cursor, Read},
     sync::{
-        Arc,
+        Arc, LazyLock,
         atomic::{AtomicBool, Ordering},
     },
 };
 use symphonia::core::{
     codecs::audio::{AudioDecoder, AudioDecoderOptions},
     errors::{Error as DecodeError, SeekErrorKind},
-    formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType, probe::Hint},
+    formats::{
+        FormatOptions, FormatReader, SeekMode, SeekTo, TrackType,
+        probe::{Hint, Probe},
+    },
     io::{MediaSource, MediaSourceStream},
     meta::MetadataOptions,
     units::Time,
@@ -208,12 +211,31 @@ impl ChunkReader {
         source::fetch_chunk(net, url, total, index, store)
     }
 }
+/// Recognises VK's files: the formats of Symphonia's default probe, but of the
+/// tags only ID3v2, which comes before the sound. The default one also looks
+/// for tags at the end of a file (ID3v1, APE), and over the network that
+/// fetches the last chunk, and then the first one again, before any sound.
+fn vk_probe() -> &'static Probe {
+    static PROBE: LazyLock<Probe> = LazyLock::new(|| {
+        use symphonia::default::{formats, meta};
+        let mut probe = Probe::default();
+        probe.register_format::<formats::AdtsReader<'_>>();
+        probe.register_format::<formats::FlacReader<'_>>();
+        probe.register_format::<formats::IsoMp4Reader<'_>>();
+        probe.register_format::<formats::MpaReader<'_>>();
+        probe.register_format::<formats::WavReader<'_>>();
+        probe.register_format::<formats::OggReader<'_>>();
+        probe.register_metadata::<meta::Id3v2Reader<'_>>();
+        probe
+    });
+    &PROBE
+}
 /// Decodes a piece cut from the middle of an MP3 file, from its first whole
 /// frame, into 48 kHz stereo PCM, without logging it as playback.
 pub fn decode_part(bytes: &[u8], cancellation: &Cancellation) -> io::Result<Vec<f32>> {
     let start = crate::audio::loudness::first_frame(bytes).ok_or_else(|| invalid())?;
     let input = Box::new(Cursor::new(bytes[start..].to_vec()));
-    let mut pipeline = Pipeline::quiet(input, cancellation.0.clone(), Some("mp3"))?;
+    let mut pipeline = Pipeline::quiet(input, cancellation.0.clone(), Some("mp3"), vk_probe())?;
     let mut pcm = Vec::new();
     drain(&mut pipeline, &mut |samples| pcm.extend_from_slice(samples))?;
     Ok(pcm)
@@ -226,7 +248,7 @@ pub fn decode_stored(
     mut each: impl FnMut(&[f32]),
 ) -> io::Result<()> {
     let input = source::stored_quietly(store.clone()).ok_or_else(|| invalid())?;
-    let mut pipeline = Pipeline::quiet(input, cancellation.0.clone(), None)?;
+    let mut pipeline = Pipeline::quiet(input, cancellation.0.clone(), None, vk_probe())?;
     drain(&mut pipeline, &mut each)
 }
 /// Decodes a file on this computer from its start for measuring, with
@@ -241,7 +263,12 @@ pub fn decode_file(
         .extension()
         .and_then(|extension| extension.to_str())
         .map(str::to_ascii_lowercase);
-    let mut pipeline = Pipeline::quiet(input, cancellation.0.clone(), extension.as_deref())?;
+    let mut pipeline = Pipeline::quiet(
+        input,
+        cancellation.0.clone(),
+        extension.as_deref(),
+        symphonia::default::get_probe(),
+    )?;
     drain(&mut pipeline, &mut each)
 }
 /// Reads a quiet decode to its end (at most an hour of audio).
@@ -392,7 +419,12 @@ impl Read for Lazy {
             if source.byte_len().is_some() {
                 self.plain_file.0.store(true, Ordering::Release);
             }
-            let mut pipeline = Pipeline::new(source, origin, self.offset, self.canceled.clone())?;
+            let probe = match self.file {
+                Some(_) => symphonia::default::get_probe(),
+                None => vk_probe(),
+            };
+            let mut pipeline =
+                Pipeline::new(source, origin, self.offset, self.canceled.clone(), probe)?;
             pipeline.bitrate = self.bitrate.clone();
             self.pipeline = Some(pipeline);
         }
@@ -428,8 +460,9 @@ impl Pipeline {
         origin: f64,
         offset: f64,
         canceled: Arc<AtomicBool>,
+        probe: &Probe,
     ) -> io::Result<Self> {
-        Self::open(input, origin, offset, canceled, None)
+        Self::open(input, origin, offset, canceled, None, probe)
     }
     /// A quiet decode for measuring, from the start; `extension` hints the
     /// format of a piece cut from a file.
@@ -437,8 +470,10 @@ impl Pipeline {
         input: Box<dyn MediaSource>,
         canceled: Arc<AtomicBool>,
         extension: Option<&str>,
+        probe: &Probe,
     ) -> io::Result<Self> {
-        Self::open(input, 0.0, 0.0, canceled, Some(extension.unwrap_or("")))
+        let extension = Some(extension.unwrap_or(""));
+        Self::open(input, 0.0, 0.0, canceled, extension, probe)
     }
     fn open(
         input: Box<dyn MediaSource>,
@@ -446,6 +481,7 @@ impl Pipeline {
         offset: f64,
         canceled: Arc<AtomicBool>,
         quiet: Option<&str>,
+        probe: &Probe,
     ) -> io::Result<Self> {
         let seekable = input.is_seekable();
         let mss = MediaSourceStream::new(input, Default::default());
@@ -454,7 +490,7 @@ impl Pipeline {
         if let Some(extension) = quiet.filter(|extension| !extension.is_empty()) {
             hint.with_extension(extension);
         }
-        let mut format = symphonia::default::get_probe()
+        let mut format = probe
             .probe(&hint, mss, options, MetadataOptions::default())
             .map_err(map_error)?;
         let track = format
@@ -655,12 +691,7 @@ impl Pipeline {
                 let time =
                     self.origin + time + packet.trim_start.get() as f64 / f64::from(spec.rate());
                 let frame = (time * f64::from(spec.rate())).round() as i64;
-                let mut a = spec.rate();
-                let mut b = 48000;
-                while b != 0 {
-                    (a, b) = (b, a % b);
-                }
-                let period = spec.rate() / a;
+                let period = spec.rate() / convert::common_divisor(spec.rate(), 48000);
                 let padding = frame.rem_euclid(i64::from(period)) as usize;
                 self.position = Some(
                     ((i128::from(frame) - padding as i128) * 48000 / i128::from(spec.rate()))

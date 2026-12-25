@@ -1121,17 +1121,19 @@ const BROADCAST_DEBOUNCE: Duration = Duration::from_secs(2);
 /// Where a background resolve hands over its track's audio.
 type ResolveReceiver = Receiver<Result<ResolvedTrack, UiError>>;
 
-/// How long before its crossfade the next track starts loading.
-const CROSSFADE_PRELOAD_SECONDS: f64 = 10.0;
+/// How long before its crossfade, or the playing track's end without one,
+/// the next track starts loading.
+const PRELOAD_SECONDS: f64 = 10.0;
 
-/// The next track, found and opened paused ahead of its crossfade.
+/// The next track, found and prepared ahead of its start.
 struct CrossfadePreload {
     /// The track that was playing when it was asked for.
     from: (i64, i64),
     key: (i64, i64),
     cancel: Arc<AtomicBool>,
+    /// Its search; with neither this nor `resolved`, the search failed.
     receiver: Option<ResolveReceiver>,
-    /// Found, and handed to the player to open paused.
+    /// Found, and handed to the player to prepare.
     resolved: Option<ResolvedTrack>,
 }
 
@@ -2522,6 +2524,9 @@ impl MusicApp {
             #[cfg(feature = "screenshot")]
             screenshot_ready_at: None,
         };
+        // The next track starts at once, with or without the window.
+        let repaint_target = app.repaint_target.clone();
+        app.player.on_end(move || repaint_target.request_repaint());
         if demo {
             app.enter_demo();
         }
@@ -3665,7 +3670,7 @@ impl MusicApp {
                 && self.crossfade_skipped == self.playing.as_ref().map(Track::key);
             if self.crossfade && !self.finished_handled && !skipped {
                 // The preload and the crossfade itself, whichever comes next.
-                let preload_in = crossfade_in - CROSSFADE_PRELOAD_SECONDS;
+                let preload_in = crossfade_in - PRELOAD_SECONDS;
                 for at in [preload_in, crossfade_in] {
                     if at > 0.0 {
                         wake = wake.min(Duration::from_secs_f64(at + 0.005));
@@ -3700,7 +3705,8 @@ impl MusicApp {
 
 /// The next wake while music plays: when the elapsed time ticks to the next
 /// second, the seek bar moves by a physical pixel (at most twice a second),
-/// or the track ends (its end is noticed by polling). Between 50 ms and 1 s.
+/// or the track ends (the player wakes the window then too:
+/// `Player::on_end`). Between 50 ms and 1 s.
 fn playing_wake(position: f64, duration: f64, seek_pixels: f32) -> std::time::Duration {
     let to_second = 1.0 - position.rem_euclid(1.0) + 0.005;
     let mut wait = to_second;
