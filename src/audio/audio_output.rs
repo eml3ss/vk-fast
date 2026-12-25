@@ -222,6 +222,11 @@ mod windows {
             .map_err(|error| failure("default_endpoint_id", error))?;
         // CPAL's default-device proxy uses ActivateAudioInterfaceAsync. Resolve
         // the exact selected endpoint so desktop playback uses IMMDevice::Activate.
+        // Core Audio's own default output is kept: it moves to headphones that
+        // were just connected by itself, a resolved device would stay put.
+        #[cfg(target_os = "macos")]
+        let device = default.clone();
+        #[cfg(not(target_os = "macos"))]
         let device = host.device_by_id(&endpoint_id).ok_or_else(|| {
             crate::diagnostics::event(LOG, "resolve_selected_endpoint: not_available");
         })?;
@@ -324,7 +329,10 @@ mod windows {
         while !status.failed()
             && stop_requests.recv_timeout(ROUTE_CHECK_INTERVAL) == Err(RecvTimeoutError::Timeout)
         {
-            if !status.failed() && default.id().ok().as_ref() != Some(&endpoint_id) {
+            if cfg!(not(target_os = "macos"))
+                && !status.failed()
+                && default.id().ok().as_ref() != Some(&endpoint_id)
+            {
                 crate::diagnostics::event(LOG, "default_endpoint_changed");
                 if status.fail(2, None) {
                     on_error();

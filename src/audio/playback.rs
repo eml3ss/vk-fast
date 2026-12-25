@@ -794,6 +794,10 @@ impl Pcm {
     fn end_fade_in(&self) {
         self.fade_in_len.store(0, Ordering::Release);
     }
+    /// Nothing more is decoded: the track ended or could not be read on.
+    fn decoded_out(&self) -> bool {
+        self.eof.load(Ordering::Acquire) || self.read_failed.load(Ordering::Acquire)
+    }
     fn is_paused(&self) -> bool {
         self.paused.load(Ordering::Acquire) || self.control_paused.load(Ordering::Acquire)
     }
@@ -900,7 +904,7 @@ fn render_equalized(
         return;
     }
     let available = end.saturating_sub(read) as usize;
-    let finished = pcm.eof.load(Ordering::Acquire) || pcm.read_failed.load(Ordering::Acquire);
+    let finished = pcm.decoded_out();
     let startup = (pcm.sample_rate as usize / 2).max(1);
     let primed = (cursor & !PCM_FRAME_MASK) | 1;
     if pcm.primed.load(Ordering::Acquire) != primed && !finished && available < startup {
@@ -1808,8 +1812,9 @@ struct Running {
     stream: Option<OutputStream>,
     /// The stream asks for no audio, so that the device can sleep.
     asleep: bool,
-    #[cfg(windows)]
+    /// Outputs opened again in a row, and where the last one took over.
     output_recoveries: u8,
+    recovered_at: f64,
     pcm: Arc<Pcm>,
     offset: f64,
     duration: u32,
@@ -1822,20 +1827,28 @@ struct Running {
     _pin: Option<CachePin>,
 }
 impl Running {
-    #[cfg(windows)]
+    /// A new output for a track whose device is gone: unplugged, asleep with
+    /// the computer, or its sound server restarted.
     fn recover_output(&mut self, device: &Device, control: &Control) -> Result<(), PlaybackError> {
         if self.output_recoveries >= 2 {
             return Err(PlaybackError::Device);
         }
         self.output_recoveries += 1;
         crate::diagnostics::event(
-            "wasapi",
+            OUTPUT_LOG,
             &format!("output_recovery attempt={}", self.output_recoveries),
         );
         // Join the old callbacks before clearing their error flag. The PCM
         // cursor, decoder, cache and pause intent belong to this same track.
         self.stream = None;
-        self.stream = Some(open_output(&self.pcm, device, control)?);
+        self.stream = Some(connect_output(
+            &self.pcm,
+            control,
+            RECOVERY_ATTEMPTS,
+            |pcm| device(pcm),
+        )?);
+        self.asleep = false;
+        self.recovered_at = self.progress().0;
         Ok(())
     }
 
@@ -1981,8 +1994,7 @@ impl Running {
             && !pcm.is_paused()
             && !pcm.canceled.load(Ordering::Acquire)
             && !pcm.device_failed.load(Ordering::Acquire)
-            && !pcm.read_failed.load(Ordering::Acquire)
-            && !(pcm.eof.load(Ordering::Acquire) && read >= pcm.end_frame.load(Ordering::Acquire))
+            && !(pcm.decoded_out() && read >= pcm.end_frame.load(Ordering::Acquire))
     }
 
     /// Every sample was handed to the device.
@@ -2070,11 +2082,8 @@ fn crossfade_step(pcm: &Pcm, offset: f64, duration: u32, frames: u64, heard: boo
     }
     let faded =
         from != NO_FADE && read >= from.saturating_add(pcm.fade_out_len.load(Ordering::Relaxed));
-    let ended = pcm.eof.load(Ordering::Acquire) && read >= pcm.end_frame.load(Ordering::Acquire);
-    faded
-        || ended
-        || pcm.read_failed.load(Ordering::Acquire)
-        || pcm.device_failed.load(Ordering::Acquire)
+    let ended = pcm.decoded_out() && read >= pcm.end_frame.load(Ordering::Acquire);
+    faded || ended || pcm.device_failed.load(Ordering::Acquire)
 }
 
 impl Drop for Running {
@@ -2099,6 +2108,11 @@ fn open_device(pcm: &Arc<Pcm>) -> Result<OutputStream, ()> {
         },
     )
 }
+
+const OUTPUT_LOG: &str = if cfg!(windows) { "wasapi" } else { "output" };
+/// Tries, 200 ms apart, to open a lost output again. Without a device
+/// PipeWire refuses at once, and takes a second or two to restart.
+const RECOVERY_ATTEMPTS: u8 = if cfg!(windows) { 3 } else { 12 };
 
 fn open_output(
     pcm: &Arc<Pcm>,
@@ -2129,7 +2143,7 @@ fn connect_output<T>(
         }
         if attempt < attempts {
             crate::diagnostics::event(
-                "wasapi",
+                OUTPUT_LOG,
                 &format!("output_open_retry attempt={}", attempt + 1),
             );
             thread::sleep(Duration::from_millis(200));
@@ -2245,8 +2259,8 @@ fn start(
         pump: Some(pump),
         stream,
         asleep: false,
-        #[cfg(windows)]
         output_recoveries: 0,
+        recovered_at: 0.0,
         pcm,
         offset: frame_time(frame),
         duration: source.duration,
@@ -2500,11 +2514,11 @@ fn controller(
                     .as_ref()
                     .is_some_and(|r| r.pcm.seek_cached(offset, r.offset, r.duration));
                 let disk_cached = if !cached {
-                    if let Some(running) = &mut running {
-                        match running.seek_disk(source, offset, false, control.clone()) {
+                    if let Some(playing) = &mut running {
+                        match playing.seek_disk(source, offset, false, control.clone()) {
                             Ok(cached) => cached,
                             Err(error) => {
-                                running.pcm.read_failed.store(true, Ordering::Relaxed);
+                                running = None;
                                 publish(
                                     &state,
                                     &control,
@@ -2586,9 +2600,6 @@ fn controller(
         {
             leaving = None;
         }
-        if !control.current_source(active) {
-            running = None;
-        }
         // Paused, over or without a track for long, no output needs the
         // device; anything about to play has it woken first.
         let quiet = fading.is_none()
@@ -2621,13 +2632,17 @@ fn controller(
             ready = None;
         }
         let (position, buffered_until, buffered) = r.progress();
+        if r.output_recoveries > 0 && position > r.recovered_at + 1.0 {
+            // It plays: the next loss is another one.
+            r.output_recoveries = 0;
+        }
         let failure = if r.pcm.device_failed.load(Ordering::Relaxed) {
-            #[cfg(windows)]
             if control.current(active) && r.recover_output(&output.device, &control).is_ok() {
                 continue;
             }
             Some(PlaybackError::Device)
-        } else if r.pcm.read_failed.load(Ordering::Relaxed) {
+        } else if r.pcm.read_failed.load(Ordering::Relaxed) && !buffered {
+            // What was decoded before is heard first.
             Some(
                 r.pump
                     .as_ref()
@@ -4384,6 +4399,39 @@ mod tests {
         wait_until(|| looks() >= before + 3);
     }
 
+    /// The queue changes right before a crossfade: the next track is chosen,
+    /// but its command waits behind the dropped preparation.
+    #[test]
+    fn the_playing_track_sounds_until_the_command_for_the_next_one_arrives() {
+        let directory = CacheDirectory::new();
+        let outputs = Outputs::default();
+        let (player, playing, ..) =
+            preloaded_after_a_long_track(&directory, &outputs, Some(Duration::ZERO));
+        quantum(&playing);
+        player.control.new_source();
+        more_looks(&player);
+        assert!(outputs.closed_at(0).is_none(), "nothing replaced it yet");
+    }
+
+    /// The network goes away with seconds of the track still decoded: they
+    /// are heard, and only then the track fails.
+    #[test]
+    fn a_failed_read_does_not_cut_what_is_already_decoded() {
+        let directory = CacheDirectory::new();
+        let outputs = Outputs::default();
+        let (player, playing, ..) =
+            preloaded_after_a_long_track(&directory, &outputs, Some(Duration::ZERO));
+        quantum(&playing);
+        playing.eof.store(false, Ordering::Release);
+        playing.read_failed.store(true, Ordering::Release);
+        more_looks(&player);
+        assert_eq!(player.snapshot().state, PlaybackState::Playing);
+        while read_frame(&playing) < playing.end_frame.load(Ordering::Acquire) {
+            quantum(&playing);
+        }
+        wait_until(|| matches!(player.snapshot().state, PlaybackState::Failed(_)));
+    }
+
     #[test]
     fn a_preloaded_track_gets_its_output_only_in_the_last_second() {
         let directory = CacheDirectory::new();
@@ -4637,5 +4685,31 @@ mod tests {
         player.resume();
         assert_eq!(player.snapshot().state, PlaybackState::Loading);
         assert!(!player.control.paused.load(Ordering::Acquire));
+    }
+
+    /// The sound server restarts, or headphones go: the track goes on where
+    /// it was, on a new output, as often as that happens.
+    #[test]
+    fn a_lost_output_is_opened_again_and_the_track_goes_on() {
+        let directory = CacheDirectory::new();
+        let outputs = Outputs::default();
+        let mut player = outputs.player(None);
+        let (key, link) = long_local_track(&directory, 1, 8, |_| 8_192);
+        player.play_cached(key, Some(link), 0.0);
+        let pcm = outputs.decoded(0);
+        for lost in 1..=4 {
+            for _ in 0..70 {
+                quantum(&pcm);
+            }
+            more_looks(&player);
+            let place = read_frame(&pcm);
+            // It takes a moment to come back.
+            outputs.failures.store(2, Ordering::Release);
+            pcm.device_failed.store(true, Ordering::Release);
+            wait_until(|| outputs.count() == lost + 1);
+            more_looks(&player);
+            assert_eq!(player.snapshot().state, PlaybackState::Playing);
+            assert_eq!(read_frame(&pcm), place);
+        }
     }
 }
