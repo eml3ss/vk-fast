@@ -25,11 +25,8 @@ struct Request {
     progress: Arc<AtomicU64>,
     receiver: Receiver<Result<Track, Error>>,
 }
-impl Drop for Request {
-    fn drop(&mut self) {
-        self.canceled.store(true, Ordering::Release);
-    }
-}
+cancel_on_drop!(Request);
+
 impl State {
     pub fn has_modal(&self) -> bool {
         self.form.is_some()

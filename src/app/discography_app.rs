@@ -59,11 +59,7 @@ struct Request {
     receiver: Receiver<(Key, Result<AlbumPage, ApiError>)>,
 }
 
-impl Drop for Request {
-    fn drop(&mut self) {
-        self.canceled.store(true, Ordering::Release);
-    }
-}
+cancel_on_drop!(Request);
 
 impl State {
     /// Loading stops when the page is left; the tracks of the same artist stay

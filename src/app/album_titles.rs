@@ -13,11 +13,7 @@ pub(super) struct Request {
     receiver: Receiver<Result<Vec<Track>, ApiError>>,
 }
 
-impl Drop for Request {
-    fn drop(&mut self) {
-        self.canceled.store(true, Ordering::Release);
-    }
-}
+cancel_on_drop!(Request, ReleaseRequest);
 
 /// Titles read from releases themselves; `None` when VK gave none.
 pub(super) struct ReleaseRequest {
@@ -26,12 +22,6 @@ pub(super) struct ReleaseRequest {
     albums: HashSet<AlbumKey>,
     canceled: Arc<AtomicBool>,
     receiver: Receiver<Vec<(AlbumKey, Option<String>)>>,
-}
-
-impl Drop for ReleaseRequest {
-    fn drop(&mut self) {
-        self.canceled.store(true, Ordering::Release);
-    }
 }
 
 /// Releases read per request: each is its own call.

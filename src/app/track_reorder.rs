@@ -14,11 +14,7 @@ pub(super) struct Request {
     receiver: Receiver<Result<(), ApiError>>,
 }
 
-impl Drop for Request {
-    fn drop(&mut self) {
-        self.canceled.store(true, Ordering::Release);
-    }
-}
+cancel_on_drop!(Request);
 
 impl MusicApp {
     fn reorder_ready(&self) -> bool {

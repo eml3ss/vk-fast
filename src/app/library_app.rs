@@ -17,22 +17,14 @@ struct Request {
     canceled: Arc<AtomicBool>,
     receiver: Receiver<Result<Vec<FollowedArtist>, ApiError>>,
 }
-impl Drop for Request {
-    fn drop(&mut self) {
-        self.canceled.store(true, Ordering::Release);
-    }
-}
+cancel_on_drop!(Request, FollowRequest);
+
 struct FollowRequest {
     owner: i64,
     item: FollowedArtist,
     follow: bool,
     canceled: Arc<AtomicBool>,
     receiver: Receiver<Result<(), ApiError>>,
-}
-impl Drop for FollowRequest {
-    fn drop(&mut self) {
-        self.canceled.store(true, Ordering::Release);
-    }
 }
 impl State {
     #[cfg(test)]

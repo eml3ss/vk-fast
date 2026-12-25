@@ -12,6 +12,17 @@ use std::{
 use eframe::egui::{self, Align, Color32, Frame, Layout, RichText, Sense};
 use zeroize::Zeroize;
 
+/// Requests whose worker stops asking VK once nobody waits for the answer.
+macro_rules! cancel_on_drop {
+    ($($request:ident),+ $(,)?) => {$(
+        impl Drop for $request {
+            fn drop(&mut self) {
+                self.canceled.store(true, Ordering::Release);
+            }
+        }
+    )+};
+}
+
 mod album_titles;
 mod app_diagnostics;
 mod appearance_app;
@@ -530,17 +541,24 @@ struct DetailRequest {
     receiver: Receiver<Result<DetailPage, ApiError>>,
 }
 
+cancel_on_drop!(
+    ArtistPopularRequest,
+    MetadataRequest,
+    DetailRequest,
+    PlaylistCreateRequest,
+    PlaylistAddRequest,
+    LikeRequest,
+    CatalogRequest,
+    PlaylistRequest,
+    HomeRequest,
+    MixRequest,
+);
+
 struct ArtistPopularRequest {
     owner: i64,
     key: String,
     canceled: Arc<AtomicBool>,
     receiver: Receiver<Result<(Vec<Track>, bool), ApiError>>,
-}
-
-impl Drop for ArtistPopularRequest {
-    fn drop(&mut self) {
-        self.canceled.store(true, Ordering::Release);
-    }
 }
 
 struct ArtistPopularCache {
@@ -699,18 +717,6 @@ fn search_reply<T>(
     Some((request.take()?, result))
 }
 
-impl Drop for MetadataRequest {
-    fn drop(&mut self) {
-        self.canceled.store(true, Ordering::Release);
-    }
-}
-
-impl Drop for DetailRequest {
-    fn drop(&mut self) {
-        self.canceled.store(true, Ordering::Release);
-    }
-}
-
 /// The page a VK Music link opens: a track opens its album or single.
 fn link_page(target: crate::platform::link_router::Target) -> MusicPage {
     match target {
@@ -796,24 +802,6 @@ struct PlaylistCreateRequest {
     receiver: Receiver<Result<crate::vk::api::UserPlaylist, ApiError>>,
 }
 
-impl Drop for PlaylistCreateRequest {
-    fn drop(&mut self) {
-        self.canceled.store(true, Ordering::Release);
-    }
-}
-
-impl Drop for PlaylistAddRequest {
-    fn drop(&mut self) {
-        self.canceled.store(true, Ordering::Release);
-    }
-}
-
-impl Drop for LikeRequest {
-    fn drop(&mut self) {
-        self.canceled.store(true, Ordering::Release);
-    }
-}
-
 enum HomeReply {
     Catalog(Vec<crate::vk::api::HomeCollection>),
     Tracks(String, Vec<Track>),
@@ -835,28 +823,10 @@ struct CatalogRequest {
     receiver: Receiver<Result<crate::vk::api::HomeCatalog, ApiError>>,
 }
 
-impl Drop for CatalogRequest {
-    fn drop(&mut self) {
-        self.canceled.store(true, Ordering::Release);
-    }
-}
-
 struct PlaylistRequest {
     owner: i64,
     canceled: Arc<AtomicBool>,
     receiver: Receiver<Result<Vec<crate::vk::api::UserPlaylist>, ApiError>>,
-}
-
-impl Drop for PlaylistRequest {
-    fn drop(&mut self) {
-        self.canceled.store(true, Ordering::Release);
-    }
-}
-
-impl Drop for HomeRequest {
-    fn drop(&mut self) {
-        self.canceled.store(true, Ordering::Release);
-    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -873,12 +843,6 @@ struct MixRequest {
     seed: Option<MixSeed>,
     canceled: Arc<AtomicBool>,
     receiver: Receiver<Result<crate::vk::api::MixPage, ApiError>>,
-}
-
-impl Drop for MixRequest {
-    fn drop(&mut self) {
-        self.canceled.store(true, Ordering::Release);
-    }
 }
 
 type MixSettingsReceiver = Receiver<Result<crate::vk::api::MixSettings, ApiError>>;

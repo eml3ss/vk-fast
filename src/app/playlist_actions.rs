@@ -34,11 +34,7 @@ struct FollowRequest {
     canceled: Arc<AtomicBool>,
     receiver: Receiver<Result<crate::vk::api::PlaylistFollowChange, ApiError>>,
 }
-impl Drop for FollowRequest {
-    fn drop(&mut self) {
-        self.canceled.store(true, Ordering::Release);
-    }
-}
+cancel_on_drop!(FollowRequest, ManageRequest, PlayRequest);
 
 struct Form {
     reference: AlbumRef,
@@ -75,11 +71,6 @@ struct ManageRequest {
     canceled: Arc<AtomicBool>,
     receiver: Receiver<Result<Managed, ApiError>>,
 }
-impl Drop for ManageRequest {
-    fn drop(&mut self) {
-        self.canceled.store(true, Ordering::Release);
-    }
-}
 struct PlayRequest {
     owner: i64,
     reference: AlbumRef,
@@ -89,12 +80,6 @@ struct PlayRequest {
     canceled: Arc<AtomicBool>,
     receiver: Receiver<Result<Vec<Track>, ApiError>>,
 }
-impl Drop for PlayRequest {
-    fn drop(&mut self) {
-        self.canceled.store(true, Ordering::Release);
-    }
-}
-
 fn key(reference: &AlbumRef) -> Key {
     (reference.owner_id, reference.id)
 }
