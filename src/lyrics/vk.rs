@@ -48,8 +48,6 @@ pub(super) fn parse(value: &Value) -> Result<Lyrics, Error> {
                     lines,
                     synced: true,
                     instrumental: false,
-                    _copyright: String::new(),
-                    source_url: None,
                     tracking_url: None,
                 });
             }

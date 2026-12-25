@@ -79,8 +79,6 @@ pub struct Lyrics {
     pub lines: Vec<Line>,
     pub synced: bool,
     pub instrumental: bool,
-    _copyright: String,
-    pub source_url: Option<String>,
     tracking_url: Option<String>,
 }
 impl std::fmt::Debug for Lyrics {
@@ -455,44 +453,14 @@ fn body(mut value: Value) -> Result<Value, Error> {
     Ok(data)
 }
 
-fn source_url(value: Option<&Value>) -> Option<String> {
-    let text = value?.as_str()?;
-    if text.len() > 8192 {
-        return None;
-    }
-    let mut url = reqwest::Url::parse(text).ok()?;
-    (url.scheme() == "https"
-        && matches!(
-            url.host_str(),
-            Some("musixmatch.com" | "www.musixmatch.com")
-        )
-        && url.port_or_known_default() == Some(443)
-        && url.username().is_empty()
-        && url.password().is_none())
-    .then(|| {
-        url.set_query(None);
-        url.set_fragment(None);
-        url.to_string()
-    })
-}
-
 fn metadata(value: &Value) -> Result<Lyrics, Error> {
     if flag(value.get("restricted")) {
         return Err(Error::Restricted);
-    }
-    let copyright = value
-        .get("lyrics_copyright")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    if copyright.len() > 8192 {
-        return Err(Error::Format);
     }
     Ok(Lyrics {
         lines: Vec::new(),
         synced: false,
         instrumental: flag(value.get("instrumental")),
-        _copyright: copyright.into(),
-        source_url: None,
         tracking_url: value
             .get("pixel_tracking_url")
             .and_then(Value::as_str)
@@ -774,7 +742,6 @@ fn complete_timed_metadata(
     timed_length: Option<u64>,
     query: &Query,
 ) {
-    lyrics.source_url = track.and_then(|track| source_url(track.get("track_share_url")));
     lyrics.instrumental |= track.is_some_and(|track| flag(track.get("instrumental")));
     let length = timed_length.filter(|length| *length > 0).or_else(|| {
         track
@@ -861,8 +828,6 @@ fn parse_macro(value: &Value, query: &Query) -> Result<Lyrics, Error> {
             lines: Vec::new(),
             synced: false,
             instrumental: true,
-            _copyright: String::new(),
-            source_url: None,
             tracking_url: None,
         };
         complete_metadata(&mut lyrics, Some(track), query);
@@ -882,8 +847,6 @@ pub(crate) fn test_data(count: usize, synced: bool) -> Lyrics {
             .collect(),
         synced,
         instrumental: false,
-        _copyright: "© Synthetic test".into(),
-        source_url: None,
         tracking_url: None,
     }
 }
@@ -929,8 +892,6 @@ mod tests {
             lyrics.lines[1].text,
             "Second synthetic line\nSame timestamp"
         );
-        assert_eq!(lyrics._copyright, "© Synthetic test");
-        assert!(lyrics.source_url.is_some());
     }
     #[test]
     fn timing_is_judged_by_the_subtitle_length_not_another_versions_track_length() {
@@ -1018,8 +979,6 @@ mod tests {
             "track.lyrics.get":call(json!({"lyrics":{"lyrics_body":"Must not be returned"}}))
         }});
         assert_eq!(parse_macro(&data, &query()).unwrap_err(), Error::Auth);
-        assert!(source_url(Some(&json!("https://example.test/lyrics"))).is_none());
-        assert!(source_url(Some(&json!("https://user:secret@musixmatch.com/lyrics"))).is_none());
     }
     #[test]
     fn unavailable_subtitles_can_use_authorized_plain_text_and_invalid_bodies_stay_bounded() {
