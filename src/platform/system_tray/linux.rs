@@ -7,13 +7,15 @@ use std::{
         mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const PENDING: u8 = 0;
 const ONLINE: u8 = 1;
 const OFFLINE: u8 = 2;
 const CLOSED: u8 = 3;
+
+const PATIENCE: Duration = Duration::from_millis(750);
 
 enum Update {
     StateChanged,
@@ -26,38 +28,38 @@ pub(super) struct Backend {
     stop: Arc<AtomicBool>,
     latest: Arc<Mutex<(Language, bool)>>,
     worker: Option<thread::JoinHandle<()>>,
+    started: Instant,
 }
 
 impl Backend {
     pub(super) fn new(relay: Relay, language: Language) -> Result<Self, Error> {
-        // The white emblem at the sizes panels draw; the host picks one.
-        let icons: Vec<_> = [16, 22, 24, 32, 48, 64]
-            .map(|size| {
-                let icon = crate::ui::app_icon::tray_icon(size);
-                ksni::Icon {
-                    width: icon.width as i32,
-                    height: icon.height as i32,
-                    data: icon
-                        .rgba
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .flat_map(|pixel| [pixel[3], pixel[0], pixel[1], pixel[2]])
-                        .collect(),
-                }
-            })
-            .into();
         let status = Arc::new(AtomicU8::new(PENDING));
         let stop = Arc::new(AtomicBool::new(false));
         let latest = Arc::new(Mutex::new((language, false)));
         let (sender, receiver) = mpsc::sync_channel(1);
-        let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let worker_status = status.clone();
         let worker_stop = stop.clone();
         let worker_latest = latest.clone();
         let worker = thread::Builder::new()
             .name("vk-tray-sni".into())
             .spawn(move || {
+                // The white emblem at the sizes panels draw; the host picks one.
+                let icons: Vec<_> = [16, 22, 24, 32, 48, 64]
+                    .map(|size| {
+                        let icon = crate::ui::app_icon::tray_icon(size);
+                        ksni::Icon {
+                            width: icon.width as i32,
+                            height: icon.height as i32,
+                            data: icon
+                                .rgba
+                                .as_chunks::<4>()
+                                .0
+                                .iter()
+                                .flat_map(|pixel| [pixel[3], pixel[0], pixel[1], pixel[2]])
+                                .collect(),
+                        }
+                    })
+                    .into();
                 let data = TrayData {
                     relay: relay.clone(),
                     status: worker_status.clone(),
@@ -80,7 +82,7 @@ impl Backend {
                             Ordering::AcqRel,
                             Ordering::Acquire,
                         );
-                        let _ = ready_tx.send(Ok(()));
+                        relay.repaint.request_repaint();
                         while !worker_stop.load(Ordering::Acquire) {
                             match receiver.recv() {
                                 Ok(Update::StateChanged) => {
@@ -107,30 +109,39 @@ impl Backend {
                         worker_status.store(CLOSED, Ordering::Release);
                     }
                     Err(error) => {
+                        eprintln!("VK Fast system tray: {error}");
                         worker_status.store(OFFLINE, Ordering::Release);
-                        let _ = ready_tx.send(Err(error.to_string()));
                         relay.emit(Command::Unavailable);
                     }
                 }
             })
             .map_err(|error| Error(error.to_string()))?;
-        let backend = Self {
+        // Registration usually takes a few milliseconds, but a stalled shell
+        // may take its time: the window does not wait for it.
+        Ok(Self {
             sender,
             status,
             stop,
             latest,
             worker: Some(worker),
-        };
-        // Usually registration takes a few milliseconds. A stalled shell must
-        // not block the event loop (and hence closing) for the D-Bus timeout.
-        match ready_rx.recv_timeout(Duration::from_millis(750)) {
-            Ok(Err(error)) => Err(Error(error)),
-            _ => Ok(backend),
-        }
+            started: Instant::now(),
+        })
+    }
+
+    /// Not known yet whether there is a tray; one that takes long has none.
+    pub(super) fn connecting(&self) -> bool {
+        self.status.load(Ordering::Acquire) == PENDING && self.started.elapsed() < PATIENCE
     }
 
     pub(super) fn available(&self) -> bool {
         self.status.load(Ordering::Acquire) == ONLINE
+    }
+
+    /// No panel to register with was found: this one has given up.
+    pub(super) fn over(&self) -> bool {
+        self.worker
+            .as_ref()
+            .is_none_or(thread::JoinHandle::is_finished)
     }
 
     pub(super) fn set_state(&mut self, language: Language, playing: bool) {
@@ -443,6 +454,12 @@ GLib.MainLoop().run()
             .trim()
                 == "b false"
         });
-        assert!(SystemTray::new(RepaintTarget::default(), Language::English).is_err());
+        // Without a host there is no tray, and it says so.
+        let mut tray = SystemTray::new(RepaintTarget::default(), Language::English).unwrap();
+        wait(&mut || {
+            tray.drain_commands()
+                .contains(&super::super::Command::Unavailable)
+        });
+        assert!(!tray.available() && !tray.connecting());
     }
 }

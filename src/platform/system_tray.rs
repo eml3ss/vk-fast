@@ -142,6 +142,30 @@ impl SystemTray {
         self.backend.available()
     }
 
+    /// Gave up: only a new one can find a panel that started later.
+    pub fn over(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.backend.over()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+
+    /// Still being registered: neither there nor missing.
+    pub fn connecting(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.backend.connecting()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+
     pub fn drain_commands(&mut self) -> Vec<Command> {
         drain_commands(&self.receiver, &self.urgent)
     }

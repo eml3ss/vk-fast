@@ -1,6 +1,10 @@
 #!/bin/sh
 set -eu
 bundle_root="$(CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)"
+# Started by another AppImage (a terminal, a launcher): its image is not ours.
+if [ -n "${APPDIR:-}" ] && [ "$(readlink -f -- "$APPDIR")" != "$bundle_root" ]; then
+    unset APPIMAGE
+fi
 export APPDIR="$bundle_root"
 export PATH="$bundle_root/usr/bin:$PATH"
 missing="$(LC_ALL=C ldd "$bundle_root/usr/bin/vk-fast" 2>&1 | sed -n '/not found/p')"

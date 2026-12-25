@@ -389,3 +389,61 @@ fn system_commands_work_while_unfocused_and_modal_and_volume_is_bounded_and_save
     assert!(app.workers.is_empty());
     output.textures_delta.clear();
 }
+
+/// The session bus takes the connection and never answers, as a hung desktop
+/// does: the window must not wait for the media keys or the tray.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_session_bus_that_never_answers_does_not_hold_up_the_window() {
+    // The bus address belongs to the whole process: this one is started again
+    // with its own, away from the real desktop.
+    let directory = tempfile::tempdir().unwrap();
+    let socket = directory.path().join("bus");
+    let _silent = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "app::system_media_app::tests::window_with_a_silent_bus",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("VK_FAST_SILENT_BUS_TEST", "1")
+        .env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            format!("unix:path={}", socket.display()),
+        )
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    assert!(text.contains("1 passed"), "{text}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "started by a_session_bus_that_never_answers_does_not_hold_up_the_window"]
+fn window_with_a_silent_bus() {
+    assert_eq!(
+        std::env::var("VK_FAST_SILENT_BUS_TEST").as_deref(),
+        Ok("1"),
+        "never on the real session bus"
+    );
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::search_test_app(&ctx);
+    app.demo = false;
+    app.minimize_to_tray = true;
+    for frame in 0..3 {
+        let started = Instant::now();
+        app.poll_system_media(&ctx, None);
+        let media = started.elapsed();
+        app.poll_system_tray(&ctx, None);
+        let tray = started.elapsed() - media;
+        assert!(
+            media.max(tray) < Duration::from_millis(100),
+            "frame {frame}: media keys {media:?}, tray {tray:?}"
+        );
+    }
+    let started = Instant::now();
+    drop(app);
+    assert!(started.elapsed() < Duration::from_millis(500));
+}

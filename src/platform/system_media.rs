@@ -203,14 +203,25 @@ impl SystemMedia {
         let plan = self.cache.plan(&snapshot, now);
         if plan.metadata {
             let track = snapshot.track.as_ref();
-            self.controls.set_metadata(MediaMetadata {
-                track_id: track.map(|track| track.id.as_str()),
-                title: Some(track.map_or("", |track| track.title.as_str())),
-                artist: Some(track.map_or("", |track| track.artist.as_str())),
-                album: Some(track.and_then(|track| track.album.as_deref()).unwrap_or("")),
-                cover_url: track.and_then(|track| track.cover_url.as_deref()),
-                duration: track.and_then(|track| track.duration),
-            })?;
+            let mut metadata = |cover_url| {
+                self.controls.set_metadata(MediaMetadata {
+                    track_id: track.map(|track| track.id.as_str()),
+                    title: Some(track.map_or("", |track| track.title.as_str())),
+                    artist: Some(track.map_or("", |track| track.artist.as_str())),
+                    album: Some(track.and_then(|track| track.album.as_deref()).unwrap_or("")),
+                    cover_url,
+                    duration: track.and_then(|track| track.duration),
+                })
+            };
+            let cover = track.and_then(|track| track.cover_url.as_deref());
+            // Windows opens the cover itself: one that is gone must not take
+            // the media keys with it.
+            if let Err(error) = metadata(cover) {
+                if cover.is_none() {
+                    return Err(error.into());
+                }
+                metadata(None)?;
+            }
             if let Ok(mut id) = self.published_id.lock() {
                 *id = track.map(|track| track.id.clone());
             }

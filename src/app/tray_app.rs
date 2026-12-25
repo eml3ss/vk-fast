@@ -7,6 +7,11 @@ pub(super) struct State {
     service: Option<SystemTray>,
     attempted: bool,
     failed: bool,
+    /// Further tries made, and when the last one was.
+    retries: u8,
+    tried_at: Option<Instant>,
+    /// The compositor could not bring the window to the front.
+    focus_failed: Arc<AtomicBool>,
     hidden: bool,
     native_hidden: bool,
     quitting: bool,
@@ -22,9 +27,32 @@ pub(super) struct State {
 /// recently was the one in front when the click began.
 const TRAY_CLICK_FOCUS_GRACE: Duration = Duration::from_millis(1_000);
 
+/// An application that starts with the system may be there before the panel.
+const TRAY_RETRY: Duration = Duration::from_secs(30);
+const TRAY_RETRIES: u8 = 10;
+
 impl State {
     pub(super) fn detach(&mut self) {
         self.service = None;
+    }
+    /// Whether to look for a tray now: at first, and a few more times if
+    /// there was none.
+    fn due(&mut self, now: Instant) -> bool {
+        if self.attempted {
+            let over = self.service.as_ref().is_none_or(SystemTray::over);
+            let rested = self
+                .tried_at
+                .is_some_and(|at| now.saturating_duration_since(at) >= TRAY_RETRY);
+            if !over || !rested || self.retries >= TRAY_RETRIES {
+                return false;
+            }
+            self.retries += 1;
+        } else {
+            self.retries = 0;
+        }
+        self.attempted = true;
+        self.tried_at = Some(now);
+        true
     }
     pub(super) fn unavailable(&self) -> bool {
         self.failed
@@ -32,7 +60,7 @@ impl State {
                 && self
                     .service
                     .as_ref()
-                    .is_none_or(|service| !service.available()))
+                    .is_none_or(|service| !service.available() && !service.connecting()))
     }
 }
 
@@ -90,11 +118,15 @@ impl MusicApp {
             // niri, Hyprland and sway focus the existing window in place;
             // re-creating it below would make the tiling layout place it again.
             let pid = std::process::id();
+            let failed = self.tray.focus_failed.clone();
+            let repaint = self.repaint_target.with_context(ctx);
             let _ = thread::Builder::new()
                 .name("vk-window-focus".into())
                 .spawn(move || {
                     if !crate::platform::window_focus::focus(compositor, pid) {
                         crate::diagnostics::event("window", "compositor_focus: failed");
+                        failed.store(true, Ordering::Release);
+                        repaint.request_repaint();
                     }
                 });
             return;
@@ -225,8 +257,7 @@ impl MusicApp {
         if self.demo {
             return;
         }
-        if self.minimize_to_tray && !self.tray.attempted {
-            self.tray.attempted = true;
+        if self.minimize_to_tray && self.tray.due(Instant::now()) {
             match SystemTray::new(self.repaint_target.with_context(ctx), self.language) {
                 Ok(service) => self.tray.service = Some(service),
                 Err(error) => {
@@ -247,6 +278,14 @@ impl MusicApp {
         for command in commands {
             self.handle_tray_command(ctx, command);
         }
+        if self.tray.focus_failed.swap(false, Ordering::AcqRel)
+            && !self.tray.hidden
+            && !self.tray.quitting
+        {
+            // A fresh window comes to the front where the command did not.
+            self.window_reopen = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         let available = self
             .tray
             .service
@@ -254,6 +293,14 @@ impl MusicApp {
             .is_some_and(SystemTray::available);
         if available {
             self.tray.failed = false;
+        } else if self
+            .tray
+            .service
+            .as_ref()
+            .is_some_and(SystemTray::connecting)
+        {
+            // Settings say so if it does not come.
+            ctx.request_repaint_after(Duration::from_secs(1));
         }
         if self.tray.hidden && !available && !self.tray.quitting {
             self.show_application(ctx);
@@ -293,6 +340,45 @@ mod tests {
             .events
             .push(egui::ViewportEvent::Close);
         ctx.run_logic(&raw, |ctx| app.intercept_tray_close(ctx, available))
+    }
+
+    #[test]
+    fn a_missing_tray_is_looked_for_again_a_few_times() {
+        let mut state = State::default();
+        let start = Instant::now();
+        assert!(state.due(start));
+        assert!(!state.due(start + Duration::from_secs(29)));
+        let mut now = start;
+        for _ in 0..TRAY_RETRIES {
+            now += TRAY_RETRY;
+            assert!(state.due(now));
+            assert!(!state.due(now));
+        }
+        assert!(!state.due(now + TRAY_RETRY), "a desktop without a tray");
+        // Switched off and on in settings.
+        state.attempted = false;
+        assert!(state.due(now) && state.due(now + TRAY_RETRY));
+    }
+
+    #[test]
+    fn a_window_the_compositor_did_not_focus_is_opened_anew() {
+        let ctx = egui::Context::default();
+        let mut app = search_test_app(&ctx);
+        app.demo = false;
+        app.minimize_to_tray = false;
+        app.tray.wayland = true;
+        app.tray.focus_failed.store(true, Ordering::Release);
+        let mut poll = || {
+            ctx.run_logic(&egui::RawInput::default(), |ctx| {
+                app.poll_system_tray(ctx, None)
+            })
+            .viewport_commands
+            .remove(&egui::ViewportId::ROOT)
+            .unwrap_or_default()
+        };
+        assert_eq!(poll(), [egui::ViewportCommand::Close]);
+        assert!(poll().is_empty(), "once");
+        assert!(app.window_reopen);
     }
 
     fn window_action(

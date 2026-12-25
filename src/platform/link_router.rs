@@ -415,9 +415,18 @@ mod linux {
     /// The launcher for this copy of the application. An AppImage is
     /// started through its image, not the temporary mount.
     fn executable() -> io::Result<PathBuf> {
-        absolute("APPIMAGE")
-            .filter(|path| path.is_file())
-            .map_or_else(std::env::current_exe, Ok)
+        let running = std::env::current_exe()?;
+        Ok(absolute("APPIMAGE")
+            .filter(|image| image.is_file())
+            .filter(|_| absolute("APPDIR").is_some_and(|mounted| started_from(&mounted, &running)))
+            .unwrap_or(running))
+    }
+
+    /// Whether `$APPIMAGE` is this application's: one started by another
+    /// AppImage (a terminal, a launcher) inherits that one's variables.
+    pub(super) fn started_from(mounted: &Path, running: &Path) -> bool {
+        let mounted = mounted.canonicalize();
+        mounted.is_ok_and(|mounted| running.starts_with(mounted))
     }
 
     /// The desktop entry that receives web links. `Exec` quotes the path;
@@ -1148,6 +1157,23 @@ mod tests {
         assert!(!valid_handler(""));
         assert!(!valid_handler("../evil.desktop"));
         assert!(!valid_handler("a b"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn another_applications_appimage_is_not_taken_for_this_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let mounted = directory.path().join("mount");
+        std::fs::create_dir_all(mounted.join("usr/bin")).unwrap();
+        let inside = mounted.canonicalize().unwrap().join("usr/bin/vk-fast");
+        assert!(linux::started_from(&mounted, &inside));
+        // Started from a terminal that is an AppImage itself.
+        let installed = std::path::Path::new("/usr/bin/vk-fast");
+        assert!(!linux::started_from(&mounted, installed));
+        assert!(!linux::started_from(
+            &directory.path().join("gone"),
+            &inside
+        ));
     }
 
     #[cfg(target_os = "linux")]

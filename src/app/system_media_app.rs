@@ -1,7 +1,9 @@
 //! System transport commands use the same playback state as the UI, without
 //! borrowing its keyboard focus or replacing the currently selected source.
 use super::*;
-use crate::platform::system_media::{Command, Snapshot, Status, SystemMedia, TrackMetadata};
+use crate::platform::system_media::{
+    Command, Error as SystemMediaError, Snapshot, Status, SystemMedia, TrackMetadata,
+};
 use sha2::{Digest, Sha256};
 
 #[cfg(test)]
@@ -17,6 +19,8 @@ enum Navigation {
 #[derive(Default)]
 pub(super) struct State {
     service: Option<SystemMedia>,
+    /// The service on its way: the session bus may take its time to answer.
+    connecting: Option<Receiver<Result<SystemMedia, SystemMediaError>>>,
     attempted: bool,
     hwnd: Option<isize>,
     window_dirty: bool,
@@ -24,6 +28,7 @@ pub(super) struct State {
 
 impl State {
     pub(super) fn detach(&mut self) {
+        self.connecting = None;
         self.service = None;
     }
     pub(super) fn window_recreated(&mut self) {
@@ -34,6 +39,26 @@ impl State {
             service.position_changed();
         }
     }
+}
+
+/// Linux registers on the session bus, away from the window's thread: a hung
+/// desktop must not hold the window up. The other systems want that thread.
+fn connect(
+    hwnd: Option<isize>,
+    repaint: RepaintTarget,
+) -> Receiver<Result<SystemMedia, SystemMediaError>> {
+    let (sender, receiver) = mpsc::sync_channel(1);
+    #[cfg(target_os = "linux")]
+    let _ = thread::Builder::new()
+        .name("vk-mpris-connect".into())
+        .spawn(move || {
+            // Not wanted any more (the application exits): dropped here.
+            let _ = sender.send(SystemMedia::new(hwnd, repaint.clone()));
+            repaint.request_repaint();
+        });
+    #[cfg(not(target_os = "linux"))]
+    let _ = sender.send(SystemMedia::new(hwnd, repaint));
+    receiver
 }
 
 fn native_hwnd(frame: &eframe::Frame) -> Option<isize> {
@@ -68,18 +93,30 @@ impl MusicApp {
         let state = &mut self.system_media;
         let changed = cfg!(target_os = "windows") && state.hwnd != hwnd;
         if !state.attempted || state.window_dirty || changed {
-            let result = if let Some(service) = &mut state.service {
-                service.rebind_window(hwnd)
-            } else {
-                SystemMedia::new(hwnd, self.repaint_target.with_context(ctx))
-                    .map(|service| state.service = Some(service))
-            };
+            if let Some(service) = &mut state.service {
+                if let Err(error) = service.rebind_window(hwnd) {
+                    eprintln!("VK Fast system media controls: {error}");
+                    state.service = None;
+                }
+            } else if state.connecting.is_none() {
+                state.connecting = Some(connect(hwnd, self.repaint_target.with_context(ctx)));
+            }
             state.attempted = true;
             state.hwnd = hwnd;
             state.window_dirty = false;
-            if let Err(error) = result {
-                eprintln!("VK Fast system media controls: {error}");
-                state.service = None;
+        }
+        if let Some(connecting) = &state.connecting {
+            match connecting.try_recv() {
+                Ok(Ok(service)) => {
+                    state.service = Some(service);
+                    state.connecting = None;
+                }
+                Ok(Err(error)) => {
+                    eprintln!("VK Fast system media controls: {error}");
+                    state.connecting = None;
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => state.connecting = None,
             }
         }
         let commands = self

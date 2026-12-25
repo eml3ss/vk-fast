@@ -68,10 +68,14 @@ Changes:
   existing instance before notifying it. Zero and the all-processes sentinel
   are rejected; the application itself remains free of unsafe code.
 
+- macOS: a position whose title bar is on no connected monitor is dropped, and
+  the window opens centered (`title_bar_in_reach`).
 - Consume a native close request synchronously, without depending on a
   compositor `RedrawRequested` callback. A close pass runs both application
   hooks to preserve `ViewportCommand::CancelClose`, retains pending output if
   cancellation occurs, and does not clear, paint or present a GPU surface.
+  Glow applies the native commands of a canceled close at once: a minimized
+  window has no next frame, and hiding it would wait until it is restored.
 - Every due visible-root wake ticks `App::logic` and applies native commands
   independently of focus and compositor redraw delivery. A focused surface can
   also be covered. Rendering is still requested, but its eventual UI pass does
