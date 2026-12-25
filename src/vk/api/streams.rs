@@ -35,6 +35,10 @@ pub(super) enum Server {
 
 /// The MP3 of VK's `audio_streams`: in a website row a JSON string (or
 /// object) at index 12, in an object its own field or `extra`.
+/// How long a track asked for right after the start waits for the account to
+/// be confirmed.
+const VERIFICATION_WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 20 });
+
 pub(super) fn media_servers(raw: &Value) -> Option<MediaServers> {
     let extra = if let Some(row) = raw.as_array() {
         row.get(12)?
@@ -394,7 +398,7 @@ impl ApiClient {
             deadline: Instant::now() + LOOKUP_BUDGET,
         };
         lookup.check()?;
-        let verification_deadline = Instant::now() + Duration::from_secs(20);
+        let verification_deadline = Instant::now() + VERIFICATION_WAIT;
         let (owner, generation, mut known) = loop {
             lookup.check()?;
             {
@@ -414,20 +418,14 @@ impl ApiClient {
         if known {
             let mut server = Server::Main;
             if retry {
-                let has_servers = self
-                    .state
-                    .lock()
-                    .map_err(|_| ApiError::Unverified)?
-                    .streams
-                    .get(&key)
-                    .is_some_and(|info| info.servers.is_some());
-                if has_servers {
-                    server = Server::Fallback;
-                } else if let Err(ApiError::Canceled) =
+                // The link may be old: VK is asked for the track again.
+                let failed = self.main_server(key)?;
+                if let Err(ApiError::Canceled) =
                     self.reload_metadata(owner, generation, key, &lookup)
                 {
                     return Err(ApiError::Canceled);
                 }
+                server = self.server_after(key, failed.as_deref().map(String::as_str))?;
             }
             let result = self.resolve_on(key, server);
             lookup.check()?;
@@ -446,6 +444,29 @@ impl ApiClient {
         let result = self.resolve(key);
         lookup.check()?;
         result
+    }
+
+    fn main_server(&self, key: (i64, i64)) -> Result<Option<Zeroizing<String>>, ApiError> {
+        let state = self.state.lock().map_err(|_| ApiError::Unverified)?;
+        let servers = state
+            .streams
+            .get(&key)
+            .and_then(|info| info.servers.as_ref());
+        Ok(servers.map(|servers| servers.main.clone()))
+    }
+
+    /// Which server to ask once `failed`, the main server's link, did not
+    /// play: the same one with a new link, or the other one.
+    pub(super) fn server_after(
+        &self,
+        key: (i64, i64),
+        failed: Option<&str>,
+    ) -> Result<Server, ApiError> {
+        let now = self.main_server(key)?;
+        Ok(match (failed, now) {
+            (Some(failed), Some(now)) if now.as_str() == failed => Server::Fallback,
+            _ => Server::Main,
+        })
     }
 
     pub(super) fn reload_metadata(

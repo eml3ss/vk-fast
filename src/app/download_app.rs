@@ -690,13 +690,23 @@ impl DownloadTask {
         };
         std::fs::create_dir_all(&dir).map_err(|_| ())?;
         let mut audio = tempfile::NamedTempFile::new_in(&dir).map_err(|_| ())?;
-        let extension = crate::audio::media_decoder::save_whole(
-            url.as_deref(),
-            store,
-            stop,
-            audio.as_file_mut(),
-        )
-        .map_err(|_| ())?;
+        let mut fetch = |url: Option<&str>| {
+            let file = audio.as_file_mut();
+            file.set_len(0)?;
+            file.rewind()?;
+            crate::audio::media_decoder::save_whole(url, store.clone(), stop, file)
+        };
+        let extension = match fetch(url.as_deref()) {
+            Err(_) if url.is_some() && !stop.is_canceled() => {
+                // The link may be old, as for a track that does not play.
+                let fresh = music
+                    .as_ref()
+                    .and_then(|music| music.resolve_retry(key, stop.flag()).ok())
+                    .ok_or(())?;
+                fetch(Some(&fresh)).map_err(|_| ())?
+            }
+            other => other.map_err(|_| ())?,
+        };
         let mut file = tempfile::NamedTempFile::new_in(&dir).map_err(|_| ())?;
         let source = audio.as_file_mut();
         // MP3 and AAC get our tag in place of VK's (which names

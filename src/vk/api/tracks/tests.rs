@@ -124,6 +124,8 @@ fn audio_streams_mp3_is_played_first_and_its_fallback_on_the_retry() {
         "https://vd1.okcdn.example/?type=2",
         "the site's own delivery first, not the older link"
     );
+    // Nothing goes to VK here: asking for a new link fails at once.
+    hold_vk_for(Some(Duration::from_secs(60)));
     assert_eq!(
         client.resolve_retry((-5, 7), &canceled).unwrap(),
         "https://vd2.okcdn.example/?type=2"
@@ -347,4 +349,32 @@ fn late_cancellation_and_account_generation_changes_cannot_confirm_or_remove_lin
             assert!(client.state.lock().unwrap().streams.is_empty());
         }
     }
+}
+
+/// A link kept since yesterday no longer plays: the retry takes the new one
+/// VK gives, and the other server only when the link is still the same.
+#[test]
+fn a_retry_takes_a_new_link_before_the_other_server() {
+    let client = client();
+    let generation = client.state.lock().unwrap().generation;
+    let key = (-5, 7);
+    let row = |link: &str| {
+        json!({"id": 7, "owner_id": -5, "audio_streams": [
+            {"type": "mp3", "url": link, "fallback_url": "https://vd2.okcdn.example/?x=1"},
+        ]})
+    };
+    let learn = |link: &str| {
+        client
+            .commit_reload_metadata(42, generation, key, &row(link))
+            .unwrap()
+    };
+    let old = "https://vd1.okcdn.example/?expires=1";
+    learn(old);
+    let retry = |failed: &str| {
+        let server = client.server_after(key, Some(failed)).unwrap();
+        client.resolve_on(key, server).unwrap()
+    };
+    assert_eq!(retry(old), "https://vd2.okcdn.example/?x=1");
+    learn("https://vd1.okcdn.example/?expires=2");
+    assert_eq!(retry(old), "https://vd1.okcdn.example/?expires=2");
 }
