@@ -144,15 +144,7 @@ const PLAYER_SIDE_MIN_WIDTH: f32 = 224.0;
 const PLAYER_TRANSPORT_WIDTH: f32 = 38.0 * 5.0 + 10.0 * 4.0;
 
 fn write_profile_metadata(profile: &Profile) -> bool {
-    #[cfg(not(test))]
-    {
-        music_session_store::update_profile(profile).is_ok()
-    }
-    #[cfg(test)]
-    {
-        let _ = (profile, music_session_store::update_profile);
-        true
-    }
+    cfg!(test) || music_session_store::update_profile(profile).is_ok()
 }
 
 /// The header's margins: the window's own buttons sit this far from the
@@ -179,99 +171,35 @@ fn player_seek_rect(body: egui::Rect, compact: bool, time_width: f32) -> egui::R
 }
 
 fn save_seek_layout(compact: bool) -> bool {
-    #[cfg(not(test))]
-    {
-        preferences::save_compact_seek_bar(compact).is_ok()
-    }
-    #[cfg(test)]
-    {
-        let _ = (compact, preferences::save_compact_seek_bar);
-        true
-    }
+    cfg!(test) || preferences::save_compact_seek_bar(compact).is_ok()
 }
 
 fn save_volume_value(volume: f32) -> bool {
-    #[cfg(not(test))]
-    {
-        preferences::save_volume(volume).is_ok()
-    }
-    #[cfg(test)]
-    {
-        let _ = (volume, preferences::save_volume);
-        true
-    }
+    cfg!(test) || preferences::save_volume(volume).is_ok()
 }
 
 fn save_titlebar_choice(system: bool) -> bool {
-    #[cfg(not(test))]
-    {
-        preferences::save_system_titlebar(system).is_ok()
-    }
-    #[cfg(test)]
-    {
-        let _ = (system, preferences::save_system_titlebar);
-        true
-    }
+    cfg!(test) || preferences::save_system_titlebar(system).is_ok()
 }
 
 fn save_click_behavior(double_click: bool) -> bool {
-    #[cfg(not(test))]
-    {
-        preferences::save_double_click_to_play(double_click).is_ok()
-    }
-    #[cfg(test)]
-    {
-        let _ = (double_click, preferences::save_double_click_to_play);
-        true
-    }
+    cfg!(test) || preferences::save_double_click_to_play(double_click).is_ok()
 }
 
 fn save_tray_preference(enabled: bool) -> bool {
-    #[cfg(not(test))]
-    {
-        preferences::save_minimize_to_tray(enabled).is_ok()
-    }
-    #[cfg(test)]
-    {
-        let _ = (enabled, preferences::save_minimize_to_tray);
-        true
-    }
+    cfg!(test) || preferences::save_minimize_to_tray(enabled).is_ok()
 }
 
 fn save_logging_preference(enabled: bool) -> bool {
-    #[cfg(not(test))]
-    {
-        preferences::save_logging_enabled(enabled).is_ok()
-    }
-    #[cfg(test)]
-    {
-        let _ = (enabled, preferences::save_logging_enabled);
-        true
-    }
+    cfg!(test) || preferences::save_logging_enabled(enabled).is_ok()
 }
 
 fn configure_logging(enabled: bool) -> bool {
-    #[cfg(not(test))]
-    {
-        crate::diagnostics::set_enabled(enabled).is_ok()
-    }
-    #[cfg(test)]
-    {
-        let _ = (enabled, crate::diagnostics::set_enabled);
-        true
-    }
+    cfg!(test) || crate::diagnostics::set_enabled(enabled).is_ok()
 }
 
 fn save_discord_preference(enabled: bool) -> bool {
-    #[cfg(not(test))]
-    {
-        preferences::save_discord_rpc_enabled(enabled).is_ok()
-    }
-    #[cfg(test)]
-    {
-        let _ = (enabled, preferences::save_discord_rpc_enabled);
-        true
-    }
+    cfg!(test) || preferences::save_discord_rpc_enabled(enabled).is_ok()
 }
 
 fn track_double_click(ui: &egui::Ui, response: &egui::Response, eligible: bool) -> bool {
@@ -337,65 +265,33 @@ struct PlayerTimeSlots {
 }
 
 fn write_library_snapshot(owner: i64, tracks: &[Track]) -> bool {
-    #[cfg(not(test))]
-    {
-        library_cache::save(owner, tracks).is_ok()
-    }
-    #[cfg(test)]
-    {
-        // UI tests use synthetic accounts; filesystem behavior is covered by
-        // library_cache's isolated temporary-directory tests.
-        let _ = (owner, tracks, library_cache::save);
-        true
-    }
+    // UI tests use synthetic accounts; filesystem behavior is covered by
+    // library_cache's isolated temporary-directory tests.
+    cfg!(test) || library_cache::save(owner, tracks).is_ok()
 }
 
 fn read_recent_snapshot(owner: i64) -> Vec<Track> {
-    #[cfg(not(test))]
-    {
-        recent_cache::load(owner).unwrap_or_default()
-    }
-    #[cfg(test)]
-    {
-        let _ = (owner, recent_cache::load);
+    if cfg!(test) {
         Vec::new()
+    } else {
+        recent_cache::load(owner).unwrap_or_default()
     }
 }
 
 fn write_recent_snapshot(owner: i64, tracks: &[Track]) -> bool {
-    #[cfg(not(test))]
-    {
-        recent_cache::save(owner, tracks).is_ok()
-    }
-    #[cfg(test)]
-    {
-        let _ = (owner, tracks, recent_cache::save);
-        true
-    }
+    cfg!(test) || recent_cache::save(owner, tracks).is_ok()
 }
 
 fn read_playback_resume(owner: i64) -> Option<playback_resume::Snapshot> {
-    #[cfg(not(test))]
-    {
-        playback_resume::load(owner).ok().flatten()
-    }
-    #[cfg(test)]
-    {
-        let _ = (owner, playback_resume::load);
+    if cfg!(test) {
         None
+    } else {
+        playback_resume::load(owner).ok().flatten()
     }
 }
 
 fn write_playback_resume(owner: i64, snapshot: &playback_resume::Snapshot) -> bool {
-    #[cfg(not(test))]
-    {
-        playback_resume::save(owner, snapshot).is_ok()
-    }
-    #[cfg(test)]
-    {
-        let _ = (owner, snapshot, playback_resume::save);
-        true
-    }
+    cfg!(test) || playback_resume::save(owner, snapshot).is_ok()
 }
 
 struct Session {

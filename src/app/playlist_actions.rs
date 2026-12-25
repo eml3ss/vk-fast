@@ -84,50 +84,26 @@ fn key(reference: &AlbumRef) -> Key {
     (reference.owner_id, reference.id)
 }
 fn read_pins(owner: i64) -> Vec<Key> {
-    #[cfg(not(test))]
-    {
-        playlist_pins::load(owner).unwrap_or_default()
-    }
-    #[cfg(test)]
-    {
-        let _ = (owner, playlist_pins::load);
+    if cfg!(test) {
         Vec::new()
+    } else {
+        playlist_pins::load(owner).unwrap_or_default()
     }
 }
 fn write_pins(owner: i64, pins: &[Key]) -> bool {
-    #[cfg(not(test))]
-    {
-        playlist_pins::save(owner, pins).is_ok()
-    }
-    #[cfg(test)]
-    {
-        let _ = (owner, pins, playlist_pins::save);
-        true
-    }
+    cfg!(test) || playlist_pins::save(owner, pins).is_ok()
 }
 
 fn read_order(owner: i64) -> Vec<Key> {
-    #[cfg(not(test))]
-    {
-        playlist_pins::load_order(owner).unwrap_or_default()
-    }
-    #[cfg(test)]
-    {
-        let _ = (owner, playlist_pins::load_order);
+    if cfg!(test) {
         Vec::new()
+    } else {
+        playlist_pins::load_order(owner).unwrap_or_default()
     }
 }
 
 fn write_order(owner: i64, order: &[Key]) -> bool {
-    #[cfg(not(test))]
-    {
-        playlist_pins::save_order(owner, order).is_ok()
-    }
-    #[cfg(test)]
-    {
-        let _ = (owner, order, playlist_pins::save_order);
-        true
-    }
+    cfg!(test) || playlist_pins::save_order(owner, order).is_ok()
 }
 
 impl State {
