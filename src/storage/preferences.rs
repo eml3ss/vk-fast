@@ -1067,7 +1067,7 @@ pub fn save_local_order(keys: &[(i64, i64)]) -> io::Result<()> {
 
 #[derive(Default)]
 pub struct Snapshot {
-    prefs: Option<Preferences>,
+    prefs: Preferences,
     volume: Option<f32>,
 }
 
@@ -1077,7 +1077,7 @@ impl Snapshot {
             return Self::default();
         };
         let volume = volume_from_json(&json).ok().flatten();
-        let prefs = serde_json::from_value::<Preferences>(json).ok();
+        let prefs = serde_json::from_value(json).unwrap_or_default();
         Self { prefs, volume }
     }
 
@@ -1089,263 +1089,173 @@ impl Snapshot {
         if cfg!(test) {
             return (false, RepeatMode::Off);
         }
-        self.prefs
-            .as_ref()
-            .map(|prefs| (prefs.shuffle, prefs.repeat))
-            .unwrap_or_default()
+        (self.prefs.shuffle, self.prefs.repeat)
     }
 
     pub fn cache_limit_mb(&self) -> u32 {
-        self.prefs
-            .as_ref()
-            .map_or(DEFAULT_CACHE_MB, |prefs| prefs.cache_limit_mb)
+        self.prefs.cache_limit_mb
     }
 
     pub fn cache_max_age_days(&self) -> u16 {
-        self.prefs
-            .as_ref()
-            .map_or(DEFAULT_CACHE_AGE_DAYS, |prefs| prefs.cache_max_age_days)
+        self.prefs.cache_max_age_days
     }
 
     pub fn language(&self) -> Language {
-        self.prefs
-            .as_ref()
-            .and_then(|prefs| Language::from_code(&prefs.language))
-            .unwrap_or_else(Language::system)
+        Language::from_code(&self.prefs.language).unwrap_or_else(Language::system)
     }
 
     pub fn theme(&self) -> Theme {
-        self.prefs
-            .as_ref()
-            .and_then(|prefs| Theme::from_code(&prefs.theme))
-            .unwrap_or_default()
+        Theme::from_code(&self.prefs.theme).unwrap_or_default()
     }
 
     pub fn accent(&self) -> eframe::egui::Color32 {
-        self.prefs
-            .as_ref()
-            .and_then(|prefs| crate::ui::palette::parse_accent(&prefs.accent))
+        crate::ui::palette::parse_accent(&self.prefs.accent)
             .unwrap_or(crate::ui::palette::THEME_ACCENT)
     }
 
     pub fn compact_seek_bar(&self) -> bool {
-        self.prefs
-            .as_ref()
-            .map_or(DEFAULT_COMPACT_SEEK_BAR, |prefs| prefs.compact_seek_bar)
+        self.prefs.compact_seek_bar
     }
 
     /// Never on macOS: the setting is hidden there (`settings_search`).
     pub fn system_titlebar(&self) -> bool {
-        !cfg!(target_os = "macos")
-            && self
-                .prefs
-                .as_ref()
-                .map_or(DEFAULT_SYSTEM_TITLEBAR, |prefs| prefs.system_titlebar)
+        !cfg!(target_os = "macos") && self.prefs.system_titlebar
     }
 
     pub fn double_click_to_play(&self) -> bool {
-        self.prefs
-            .as_ref()
-            .map_or(DEFAULT_DOUBLE_CLICK_TO_PLAY, |prefs| {
-                prefs.double_click_to_play
-            })
+        self.prefs.double_click_to_play
     }
 
     /// On macOS closing the window never quits, as with every Mac app: the
     /// app stays in the Dock until it is quit.
     pub fn minimize_to_tray(&self) -> bool {
-        cfg!(target_os = "macos")
-            || self
-                .prefs
-                .as_ref()
-                .map_or(DEFAULT_MINIMIZE_TO_TRAY, |prefs| prefs.minimize_to_tray)
+        cfg!(target_os = "macos") || self.prefs.minimize_to_tray
     }
 
     pub fn logging_enabled(&self) -> bool {
-        self.prefs
-            .as_ref()
-            .map_or(DEFAULT_LOGGING_ENABLED, |prefs| prefs.logging_enabled)
+        self.prefs.logging_enabled
     }
 
     pub fn discord_rpc_enabled(&self) -> bool {
-        self.prefs
-            .as_ref()
-            .map_or(DEFAULT_DISCORD_RPC_ENABLED, |prefs| {
-                prefs.discord_rpc_enabled
-            })
+        self.prefs.discord_rpc_enabled
     }
 
     pub fn mix_after_queue(&self) -> bool {
-        self.prefs
-            .as_ref()
-            .map_or(DEFAULT_MIX_AFTER_QUEUE, |prefs| prefs.mix_after_queue)
+        self.prefs.mix_after_queue
     }
 
     pub fn crossfade(&self) -> (bool, u8) {
-        self.prefs
-            .as_ref()
-            .map_or((false, DEFAULT_CROSSFADE_SECONDS), |prefs| {
-                (prefs.crossfade, prefs.crossfade_seconds)
-            })
+        (self.prefs.crossfade, self.prefs.crossfade_seconds)
     }
 
     pub fn loudness_normalization(&self) -> bool {
-        self.prefs
-            .as_ref()
-            .is_some_and(|prefs| prefs.loudness_normalization)
+        self.prefs.loudness_normalization
     }
 
     pub fn ui_scale(&self) -> u16 {
-        self.prefs
-            .as_ref()
-            .map_or(DEFAULT_UI_SCALE, |prefs| prefs.ui_scale)
+        self.prefs.ui_scale
     }
 
     pub fn auto_ui_scale(&self) -> bool {
-        self.prefs.as_ref().is_some_and(|prefs| prefs.auto_ui_scale)
+        self.prefs.auto_ui_scale
     }
 
     pub fn search_lists(&self) -> (bool, bool) {
-        self.prefs.as_ref().map_or((true, true), |prefs| {
-            (prefs.search_history, prefs.popular_searches)
-        })
+        (self.prefs.search_history, self.prefs.popular_searches)
     }
 
     pub fn track_buttons(&self) -> (crate::ui::track_buttons::Set, crate::ui::track_buttons::Set) {
-        self.prefs.as_ref().map_or(
-            (
-                crate::ui::track_buttons::Set::PLAYER,
-                crate::ui::track_buttons::Set::LISTS,
-            ),
-            |prefs| {
-                (
-                    crate::ui::track_buttons::Set::from_bits(prefs.track_buttons_player),
-                    crate::ui::track_buttons::Set::from_bits(prefs.track_buttons_lists),
-                )
-            },
+        (
+            crate::ui::track_buttons::Set::from_bits(self.prefs.track_buttons_player),
+            crate::ui::track_buttons::Set::from_bits(self.prefs.track_buttons_lists),
         )
     }
 
     pub fn download_dir(&self) -> String {
-        self.prefs
-            .as_ref()
-            .map(|prefs| prefs.download_dir.clone())
-            .unwrap_or_default()
+        self.prefs.download_dir.clone()
     }
 
     pub fn local_music(&self) -> (bool, String) {
-        self.prefs
-            .as_ref()
-            .map(|prefs| (prefs.local_music, prefs.local_music_dir.clone()))
-            .unwrap_or_default()
+        (self.prefs.local_music, self.prefs.local_music_dir.clone())
     }
 
     pub fn local_cover(&self) -> String {
-        self.prefs
-            .as_ref()
-            .map(|prefs| prefs.local_music_cover.clone())
-            .unwrap_or_default()
+        self.prefs.local_music_cover.clone()
     }
 
     pub fn explicit_badge(&self) -> bool {
-        self.prefs
-            .as_ref()
-            .map_or(DEFAULT_EXPLICIT_BADGE, |prefs| prefs.explicit_badge)
+        self.prefs.explicit_badge
     }
 
     pub fn show_bitrate(&self) -> bool {
-        self.prefs.as_ref().is_some_and(|prefs| prefs.show_bitrate)
+        self.prefs.show_bitrate
     }
 
     pub fn deezer_covers(&self) -> bool {
-        self.prefs.as_ref().is_none_or(|prefs| prefs.deezer_covers)
+        self.prefs.deezer_covers
     }
 
     pub fn volume_keys(&self) -> bool {
-        self.prefs.as_ref().is_some_and(|prefs| prefs.volume_keys)
+        self.prefs.volume_keys
     }
 
     pub fn animated_backdrop(&self) -> bool {
-        self.prefs
-            .as_ref()
-            .map_or(DEFAULT_ANIMATED_BACKDROP, |prefs| prefs.animated_backdrop)
+        self.prefs.animated_backdrop
     }
 
     pub fn cover_opens_fullscreen(&self) -> bool {
-        self.prefs
-            .as_ref()
-            .is_some_and(|prefs| prefs.cover_opens_fullscreen)
+        self.prefs.cover_opens_fullscreen
     }
 
     pub fn animations(&self) -> crate::ui::animations::Settings {
-        self.prefs
-            .as_ref()
-            .map_or_else(Default::default, |prefs| prefs.animations)
+        self.prefs.animations
     }
 
     pub fn track_columns(&self) -> TrackColumns {
-        self.prefs
-            .as_ref()
-            .map_or_else(Default::default, |prefs| prefs.track_columns)
+        self.prefs.track_columns
     }
 
     pub fn fullscreen_in_window(&self) -> bool {
-        self.prefs
-            .as_ref()
-            .is_some_and(|prefs| prefs.fullscreen_in_window)
+        self.prefs.fullscreen_in_window
     }
 
     pub fn hide_player_in_fullscreen(&self) -> bool {
-        self.prefs
-            .as_ref()
-            .is_some_and(|prefs| prefs.hide_player_in_fullscreen)
+        self.prefs.hide_player_in_fullscreen
     }
 
     pub fn broadcast(&self) -> bool {
-        self.prefs.as_ref().is_some_and(|prefs| prefs.broadcast)
+        self.prefs.broadcast
     }
 
     pub fn middle_autoscroll(&self) -> bool {
-        self.prefs
-            .as_ref()
-            .is_some_and(|prefs| prefs.middle_autoscroll)
+        self.prefs.middle_autoscroll
     }
 
     pub fn search_on_enter(&self) -> bool {
-        self.prefs
-            .as_ref()
-            .map_or(DEFAULT_SEARCH_ON_ENTER, |prefs| prefs.search_on_enter)
+        self.prefs.search_on_enter
     }
 
     #[cfg(any(windows, target_os = "macos", test))]
     pub fn auto_updates(&self) -> bool {
-        self.prefs
-            .as_ref()
-            .map_or(DEFAULT_AUTO_UPDATES, |prefs| prefs.auto_updates)
+        self.prefs.auto_updates
     }
 
     #[cfg(any(windows, target_os = "macos", test))]
     pub fn update_check_hours(&self) -> u16 {
-        self.prefs
-            .as_ref()
-            .map_or(DEFAULT_UPDATE_CHECK_HOURS, |prefs| prefs.update_check_hours)
+        self.prefs.update_check_hours
     }
 
     pub fn vk_mix(&self) -> Option<SavedMix> {
-        self.prefs.as_ref().and_then(|prefs| prefs.vk_mix.clone())
+        self.prefs.vk_mix.clone()
     }
 
     pub fn start_page(&self) -> StartPage {
-        self.prefs
-            .as_ref()
-            .map_or_else(StartPage::default, |prefs| prefs.start_page)
+        self.prefs.start_page
     }
 
     #[cfg(any(windows, target_os = "macos", test))]
     pub fn update_channel(&self) -> UpdateChannel {
-        self.prefs
-            .as_ref()
-            .map_or_else(UpdateChannel::default, |prefs| prefs.update_channel)
+        self.prefs.update_channel
     }
 }
 
