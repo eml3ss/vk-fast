@@ -63,4 +63,4 @@ VK Fast.app/Contents/
 cargo build --release --locked
 ```
 
-Бандл, значок, подпись и DMG собирает задание `macos` в `release.yml`: обе архитектуры, `lipo`, `sips`/`iconutil`, `Info.plist` обоих приложений, сначала подпись помощника, затем всего бандла, проверка запуска (`--help`, `--check-tls`) и dmgbuild. Тесты на macOS пока не запускались, CI проверяет clippy.
+Бандл, значок, подпись и DMG собирает задание `macos` в `release.yml`: обе архитектуры, `lipo`, `sips`/`iconutil`, `Info.plist` обоих приложений, сначала подпись помощника, затем всего бандла, проверка запуска (`--help`, `--check-tls`) и dmgbuild. Тесты и clippy на macOS не запускаются: CI только собирает.
