@@ -517,3 +517,26 @@ fn rows_far_down_my_music_and_in_the_search_play_and_add_their_own_track() {
     assert_eq!(queue, found.iter().map(Track::key).collect::<Vec<_>>());
     assert_eq!(app.queue_origin.as_deref(), Some("search:found"));
 }
+
+/// The worker waits for the next track to add: leaving with the window open
+/// must let it go, or the exit waits for it for ever.
+#[test]
+fn the_application_exits_with_the_window_still_open() {
+    let ctx = egui::Context::default();
+    let mut app = search_test_app(&ctx);
+    let (dialog, work, reply) = dialog_for(Vec::new());
+    let (ended, end) = mpsc::channel();
+    app.workers.push(
+        thread::Builder::new()
+            .name("vk-playlist-add-many".into())
+            .spawn(move || {
+                let _reply = reply;
+                let closed = work.recv_timeout(Duration::from_secs(20));
+                let _ = ended.send(matches!(closed, Err(mpsc::RecvTimeoutError::Disconnected)));
+            })
+            .unwrap(),
+    );
+    app.add_tracks = Some(dialog);
+    drop(app);
+    assert!(end.recv().unwrap(), "exit waited for the window's worker");
+}

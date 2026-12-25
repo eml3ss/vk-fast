@@ -3589,8 +3589,12 @@ fn playing_wake(position: f64, duration: f64, seek_pixels: f32) -> std::time::Du
     std::time::Duration::from_secs_f64(wait.clamp(0.05, 1.0))
 }
 
-/// Background threads that only read from VK or the compositor, safe to
-/// leave behind when the application exits.
+/// Background threads that only read (from VK, the compositor or the disk) or
+/// wait for a folder to be chosen, safe to leave behind when the application
+/// exits.
+/// How long exit waits for a change of the system's link handler.
+const LINK_HANDLER_EXIT: Duration = Duration::from_secs(1);
+
 fn read_only_worker(name: Option<&str>) -> bool {
     matches!(
         name,
@@ -3619,6 +3623,14 @@ fn read_only_worker(name: Option<&str>) -> bool {
                 | "vk-library-tail"
                 | "vk-album-titles"
                 | "vk-album-names"
+                | "vk-artist-popular"
+                | "vk-artist-picks"
+                | "vk-artist-search"
+                | "vk-discography"
+                | "vk-mix-ahead"
+                | "vk-storage"
+                | "vk-local-folder"
+                | "vk-download-folder"
         )
     )
 }
@@ -3637,14 +3649,19 @@ impl Drop for MusicApp {
         self.detail_request = None;
         self.playlist_request = None;
         self.metadata_request = None;
-        self.like_request = None;
-        self.playlist_add_request = None;
+        // Dropping one of these cancels it: what was pressed is still sent,
+        // by the workers awaited below.
+        std::mem::forget(self.like_request.take());
+        std::mem::forget(self.playlist_add_request.take());
+        std::mem::forget(self.playlist_create_request.take());
         self.playlist_create_form = None;
-        self.playlist_create_request = None;
         self.playlist_controls = playlist_actions::State::default();
         self.library_browser = library_app::State::default();
         self.audio_upload = audio_upload_app::State::default();
         self.search.cancel_requests();
+        // Its worker waits for the next track to add until this is gone;
+        // what was pressed is still added.
+        self.add_tracks = None;
         self.mix_request = None;
         if let Some(cancel) = self.playback_cancel.take() {
             cancel.store(true, Ordering::Release);
@@ -3672,11 +3689,20 @@ impl Drop for MusicApp {
         if self.cache_save_at.is_some() {
             let _ = preferences::save_cache_limit_mb(self.cache_limit_mb);
         }
-        self.stop_all_download_lists();
+        self.stop_all_downloads();
         for worker in self.workers.drain(..) {
             // Canceled reads may still wait for VK's answer (up to the HTTP
             // timeout); the process exits without them. Saves and account
             // changes are still awaited.
+            // Changing the system's link handler may wait for the person's
+            // answer in the browser, or for a system tool: not for long.
+            if worker.thread().name() == Some("vk-link-handler") {
+                let until = Instant::now() + LINK_HANDLER_EXIT;
+                while !worker.is_finished() && Instant::now() < until {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                continue;
+            }
             if worker.is_finished() || !read_only_worker(worker.thread().name()) {
                 let _ = worker.join();
             }

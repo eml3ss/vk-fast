@@ -268,7 +268,7 @@ impl MusicApp {
         if music_session_store::save_token_profile(&signed_in.profile, &signed_in.tokens).is_err() {
             return Err(UiError::MusicStorage);
         }
-        self.reset();
+        self.reset_for_sign_in();
         self.session = Some(Session {
             profile: signed_in.profile,
             cache_warning: false,
@@ -465,7 +465,32 @@ impl MusicApp {
         }
     }
 
+    /// The place in the track and the queue outlive the session, as they do
+    /// the application.
+    fn save_playback_place(&mut self) {
+        let Some((owner, snapshot)) = self.playback_resume_snapshot() else {
+            return;
+        };
+        self.workers.retain(|worker| !worker.is_finished());
+        if let Ok(worker) = thread::Builder::new()
+            .name("vk-playback-resume".into())
+            .spawn(move || {
+                write_playback_resume(owner, &snapshot);
+            })
+        {
+            self.workers.push(worker);
+        }
+    }
+
+    /// A new session starts clean, but for the link that waited for it.
+    fn reset_for_sign_in(&mut self) {
+        let link = self.pending_link.take();
+        self.reset();
+        self.pending_link = link;
+    }
+
     fn logout(&mut self) {
+        self.save_playback_place();
         self.reset();
         if music_session_store::clear().is_err() {
             self.auth_error = Some(UiError::MusicStorage);
@@ -478,6 +503,7 @@ impl MusicApp {
             &format!("account_disconnected stage={stage} reason={error:?}"),
         );
         let clear_saved = matches!(error, ApiError::Expired | ApiError::WrongAccount);
+        self.save_playback_place();
         self.reset();
         self.auth_error = Some(UiError::Music(error));
         if clear_saved && !cfg!(test) {
@@ -1135,5 +1161,50 @@ mod tests {
         drop(app_after(&egui::Context::default(), &repaint, job));
         release.send(()).unwrap();
         assert!(end.recv().unwrap(), "exit waited for the restore");
+    }
+
+    /// A folder chooser stays open for as long as the person likes, and
+    /// what only reads VK may wait for its answer.
+    #[test]
+    fn the_application_exits_without_waiting_for_folder_choosers_and_reads() {
+        for name in [
+            "vk-local-folder",
+            "vk-download-folder",
+            "vk-discography",
+            "vk-artist-popular",
+            "vk-artist-picks",
+            "vk-artist-search",
+            "vk-mix-ahead",
+            "vk-link-handler",
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = crate::app::tests::search_test_app(&ctx);
+            let (release, held) = mpsc::channel::<()>();
+            let (ended, end) = mpsc::channel();
+            app.workers.push(
+                thread::Builder::new()
+                    .name(name.into())
+                    .spawn(move || {
+                        let released = held.recv_timeout(Duration::from_secs(3)).is_ok();
+                        let _ = ended.send(released);
+                    })
+                    .unwrap(),
+            );
+            drop(app);
+            let _ = release.send(());
+            assert!(end.recv().unwrap(), "exit waited for {name}");
+        }
+    }
+
+    #[test]
+    fn a_link_that_waits_for_the_sign_in_is_still_there_after_it() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::search_test_app(&ctx);
+        app.pending_link = crate::platform::link_router::parse("https://vk.ru/audio-1_2");
+        assert!(app.pending_link.is_some());
+        app.reset_for_sign_in();
+        assert!(app.pending_link.is_some());
+        app.reset();
+        assert!(app.pending_link.is_none(), "a sign-out drops it");
     }
 }

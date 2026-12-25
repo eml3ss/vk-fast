@@ -8653,3 +8653,48 @@ fn a_vk_mix_batch_vk_repeats_shows_no_error_and_asks_again_later() {
     assert!(app.mix_retry_due(&ctx));
     assert_eq!(app.play_queue.as_ref().unwrap().len(), 2);
 }
+
+/// A like pressed right before quitting still reaches VK.
+#[test]
+fn the_application_exits_only_after_a_pressed_like_is_sent() {
+    let ctx = egui::Context::default();
+    let mut app = search_test_app(&ctx);
+    let canceled = Arc::new(AtomicBool::new(false));
+    let (sender, receiver) = mpsc::sync_channel(1);
+    app.like_request = Some(LikeRequest {
+        owner: 42,
+        source: page(1, &[1]).items.remove(0),
+        restore_index: None,
+        canceled: canceled.clone(),
+        receiver,
+    });
+    let (seen, answer) = mpsc::channel();
+    app.workers.push(
+        thread::Builder::new()
+            .name("vk-library-action".into())
+            .spawn(move || {
+                thread::sleep(Duration::from_millis(100));
+                let _ = seen.send(canceled.load(Ordering::Acquire));
+                let _ = sender.send(Err(ApiError::Network));
+            })
+            .unwrap(),
+    );
+    drop(app);
+    assert!(!answer.recv().unwrap());
+}
+
+/// Signing out, or VK ending the session, keeps the place in the track and
+/// the queue for the next sign-in, as closing the application does.
+#[test]
+fn a_session_that_ends_saves_the_place_in_the_track() {
+    let ctx = egui::Context::default();
+    let mut app = resume_test_app(&ctx);
+    app.restore_playback_resume(42, Some(resume_test_saved(42.75)));
+    assert!(app.playback_resume_snapshot().is_some());
+    app.disconnect_session("test", ApiError::Expired);
+    assert!(
+        app.workers
+            .iter()
+            .any(|worker| worker.thread().name() == Some("vk-playback-resume"))
+    );
+}

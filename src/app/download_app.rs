@@ -16,6 +16,7 @@ use std::{
 pub(super) struct DownloadJob {
     key: (i64, i64),
     receiver: mpsc::Receiver<Result<PathBuf, ()>>,
+    stop: Cancellation,
 }
 
 type Key = (i64, i64);
@@ -123,17 +124,23 @@ impl MusicApp {
         let key = task.key;
         let (sender, receiver) = mpsc::sync_channel(1);
         let repaint = self.repaint_target.with_context(ctx);
+        let stop = Cancellation::default();
+        let stopped = stop.clone();
         crate::diagnostics::event("download", "started");
         let started = thread::Builder::new()
             .name("vk-download".into())
             .spawn(move || {
-                let _ = sender.send(task.save(&Cancellation::default()));
+                let _ = sender.send(task.save(&stopped));
                 repaint.request_repaint();
             });
         match started {
             Ok(worker) => {
                 self.workers.push(worker);
-                self.downloads.push(DownloadJob { key, receiver });
+                self.downloads.push(DownloadJob {
+                    key,
+                    receiver,
+                    stop,
+                });
                 self.track_menu_notice = Some((
                     self.downloading_notice().into(),
                     Instant::now() + Duration::from_secs(3),
@@ -203,8 +210,12 @@ impl MusicApp {
         }
     }
 
-    /// The application is closing: no list goes on to its next track.
-    pub(super) fn stop_all_download_lists(&self) {
+    /// The application is closing: it waits for no file, and no list goes on
+    /// to its next track.
+    pub(super) fn stop_all_downloads(&self) {
+        for job in &self.downloads {
+            job.stop.cancel();
+        }
         for list in &self.download_lists {
             list.stop.cancel();
         }

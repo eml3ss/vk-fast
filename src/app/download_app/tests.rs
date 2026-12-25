@@ -266,6 +266,7 @@ fn the_downloading_notice_stays_while_the_download_runs() {
     let mut app = search_test_app(&ctx);
     let (sender, receiver) = mpsc::sync_channel(1);
     app.downloads.push(DownloadJob {
+        stop: Cancellation::default(),
         key: (1, 2),
         receiver,
     });
@@ -348,4 +349,20 @@ fn a_whole_list_plays_next_in_order_and_downloads_or_stops_as_one() {
     app.poll_downloads();
     let notice = app.track_menu_notice.clone().unwrap().0;
     assert_eq!(notice, "Download stopped: 0 / 3");
+}
+
+/// Quitting does not wait for a file that is still coming.
+#[test]
+fn the_application_exits_without_finishing_a_download() {
+    let ctx = egui::Context::default();
+    let mut app = search_test_app(&ctx);
+    let stop = Cancellation::default();
+    let (_sender, receiver) = mpsc::sync_channel(1);
+    app.downloads.push(DownloadJob {
+        key: (42, 1),
+        receiver,
+        stop: stop.clone(),
+    });
+    drop(app);
+    assert!(stop.is_canceled());
 }
