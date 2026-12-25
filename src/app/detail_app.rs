@@ -200,6 +200,7 @@ impl MusicApp {
                     }
                 }
                 self.details.insert(key.clone(), Arc::new(page));
+                self.hide_playlist_removals(&key);
                 self.detail_error = None;
                 self.apply_playlist_dates();
             }

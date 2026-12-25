@@ -129,6 +129,8 @@ impl MusicApp {
             return;
         };
         let owner = session.profile.id;
+        // Nothing can be removed while the window is open.
+        let removals = self.settle_playlist_removals(&playlist);
         let present = self
             .details
             .get(
@@ -150,6 +152,7 @@ impl MusicApp {
         let started = thread::Builder::new()
             .name("vk-playlist-add-many".into())
             .spawn(move || {
+                removals.wait(&worker_cancel);
                 // One at a time, in the order they were pressed; closing the
                 // window drops the sender and ends the loop.
                 while let Ok(track) = work.recv() {

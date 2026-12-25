@@ -496,11 +496,16 @@ impl MusicApp {
             self.track_menu_error = Some(ApiError::Rejected);
             return;
         }
+        if self.take_back_playlist_removal(&target, source.key()) {
+            self.track_added_notice();
+            return;
+        }
         let Some(session) = &self.session else { return };
         let Some(client) = session.music.clone() else {
             return;
         };
         let owner = session.profile.id;
+        let removals = self.settle_playlist_removals(&target);
         let canceled = Arc::new(AtomicBool::new(false));
         let worker_cancel = canceled.clone();
         let worker_target = target.clone();
@@ -511,6 +516,7 @@ impl MusicApp {
         match thread::Builder::new()
             .name("vk-playlist-add".into())
             .spawn(move || {
+                removals.wait(&worker_cancel);
                 let result =
                     client.add_to_playlist(owner, &worker_target, source_key, &worker_cancel);
                 let _ = sender.send(result);
@@ -528,6 +534,13 @@ impl MusicApp {
             }
             Err(_) => self.track_menu_error = Some(ApiError::Network),
         }
+    }
+
+    fn track_added_notice(&mut self) {
+        self.playlist_notice(
+            self.language
+                .text("Трек добавлен в плейлист", "Track added to playlist"),
+        );
     }
 
     pub(super) fn poll_playlist_add(&mut self, ctx: &egui::Context) {
@@ -574,10 +587,7 @@ impl MusicApp {
                 }
                 // A confirmed mutation is a reason to update the sidebar once.
                 self.load_playlists(ctx, true);
-                self.playlist_notice(
-                    self.language
-                        .text("Трек добавлен в плейлист", "Track added to playlist"),
-                );
+                self.track_added_notice();
             }
             Err(ApiError::Canceled) => {}
             Err(error @ (ApiError::Expired | ApiError::NoSession | ApiError::WrongAccount)) => {

@@ -3654,7 +3654,7 @@ impl Drop for MusicApp {
         self.player.stop();
         // A removal whose Undo was still offered is sent; the worker below
         // is awaited like other account changes.
-        self.send_playlist_removal();
+        self.send_all_playlist_removals();
         self.save_album_names(true);
         self.save_session_cookies();
         if self.volume_save_at.is_some() {
