@@ -1049,7 +1049,7 @@ fn auto_scale_follows_the_monitor_until_a_zoom_key_and_is_hidden_on_wayland() {
 }
 
 #[test]
-fn the_cover_fullscreen_switch_is_off_by_default_and_turns_on_from_settings() {
+fn the_fullscreen_lyrics_switches_turn_on_from_settings() {
     let ctx = egui::Context::default();
     let mut app = account_ui_app(&ctx, Language::English);
     assert!(!app.cover_opens_fullscreen);
@@ -1062,7 +1062,7 @@ fn the_cover_fullscreen_switch_is_off_by_default_and_turns_on_from_settings() {
     let point = content_text(&settings, "Open fullscreen from the cover").center();
     account_ui_click(&ctx, &mut app, size, &mut tick, point);
     assert!(app.cover_opens_fullscreen && !app.cover_opens_fullscreen_save_failed);
-    // Fullscreen lyrics within the window: off by default too.
+    // Fullscreen lyrics within the window: off by default.
     assert!(!app.fullscreen_in_window);
     app.settings_query = "lyrics within window".into();
     let settings = warm(&ctx, &mut app, size, &mut tick);

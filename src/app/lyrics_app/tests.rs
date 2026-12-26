@@ -618,7 +618,7 @@ fn the_player_cover_toggles_fullscreen_lyrics_once_its_setting_is_on() {
             account_ui_frame(&ctx, app, size, frame, events);
         }
     };
-    // Off by default: the cover keeps opening the album, without the icon.
+    // Turned off: the cover keeps opening the album, without the icon.
     assert!(!app.cover_opens_fullscreen);
     let hovered = account_ui_frame(
         &ctx,
