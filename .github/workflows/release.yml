@@ -20,6 +20,11 @@ concurrency:
 env:
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: "0"
+  # Smaller, faster packages for a longer build. Set here and not in
+  # Cargo.toml, so local release builds stay quick (docs/release.md); the
+  # Flatpak sandbox gets the same from its manifest.
+  CARGO_PROFILE_RELEASE_LTO: thin
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
 
 jobs:
   linux:

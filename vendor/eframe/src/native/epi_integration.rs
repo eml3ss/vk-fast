@@ -50,6 +50,26 @@ pub fn viewport_builder(
     } else {
         if let Some(pos) = viewport_builder.position {
             viewport_builder = viewport_builder.with_position(pos);
+            #[cfg(target_os = "macos")]
+            {
+                let monitors: Vec<_> = event_loop
+                    .available_monitors()
+                    .map(|monitor| {
+                        let scale = egui_zoom_factor as f64 * monitor.scale_factor();
+                        let position = monitor.position().to_logical::<f32>(scale);
+                        let size = monitor.size().to_logical::<f32>(scale);
+                        egui::Rect::from_min_size(
+                            egui::pos2(position.x, position.y),
+                            egui::vec2(size.width, size.height),
+                        )
+                    })
+                    .collect();
+                let width = viewport_builder.inner_size.map_or(800.0, |size| size.x);
+                if !title_bar_in_reach(pos, width, &monitors) {
+                    // Its monitor is gone: centered instead.
+                    viewport_builder.position = None;
+                }
+            }
         }
 
         if clamp_size_to_monitor_size && let Some(initial_window_size) = viewport_builder.inner_size
@@ -87,6 +107,17 @@ pub fn viewport_builder(
         Some(hook) => hook(viewport_builder),
         None => viewport_builder,
     }
+}
+
+/// Whether enough of a window's title bar is on a monitor to drag it by.
+#[cfg(any(target_os = "macos", test))]
+fn title_bar_in_reach(position: egui::Pos2, width: f32, monitors: &[egui::Rect]) -> bool {
+    let bar = egui::Rect::from_min_size(position, egui::vec2(width, 28.0));
+    monitors.is_empty()
+        || monitors.iter().any(|monitor| {
+            let seen = monitor.intersect(bar);
+            seen.width() >= 64.0 && seen.height() >= 8.0
+        })
 }
 
 pub fn apply_window_settings(
@@ -365,6 +396,17 @@ impl EpiIntegration {
             self.pending_full_output.append(output);
             false
         }
+    }
+
+    /// The native commands of a canceled close. A minimized window paints no
+    /// frame that would apply them: hidden to the tray, it would stay on the
+    /// taskbar and vanish only when it is restored.
+    pub fn take_pending_commands(&mut self) -> Vec<egui::ViewportCommand> {
+        self.pending_full_output
+            .viewport_output
+            .get_mut(&ViewportId::ROOT)
+            .map(|output| core::mem::take(&mut output.commands))
+            .unwrap_or_default()
     }
 
     /// Let the app tick its logic without showing any ui,
@@ -771,6 +813,40 @@ mod background_event_tests {
         app.cancel_close = false;
         assert!(integration.update_close_request(&mut app, input(true)));
         assert_eq!((app.logic, app.ui), (2, 2));
+    }
+
+    #[test]
+    fn a_window_saved_on_a_monitor_that_is_gone_is_out_of_reach() {
+        let screen = |x, y| egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(1440.0, 900.0));
+        let (main, left) = (screen(0.0, 0.0), screen(-1440.0, 0.0));
+        let on_left = egui::pos2(-1200.0, 100.0);
+        assert!(title_bar_in_reach(on_left, 1000.0, &[main, left]));
+        assert!(!title_bar_in_reach(on_left, 1000.0, &[main]));
+        // Partly outside, as people leave windows, it stays where it was.
+        assert!(title_bar_in_reach(
+            egui::pos2(-800.0, 100.0),
+            1000.0,
+            &[main]
+        ));
+        assert!(!title_bar_in_reach(
+            egui::pos2(100.0, 950.0),
+            1000.0,
+            &[main]
+        ));
+        assert!(title_bar_in_reach(on_left, 1000.0, &[]));
+    }
+
+    #[test]
+    fn commands_of_a_canceled_close_are_there_without_another_frame() {
+        let title = egui::ViewportCommand::Title("media-command-handled".into());
+        let mut integration = integration();
+        let mut app = app(true);
+        app.send_command = true;
+        assert!(!integration.update_close_request(&mut app, input(true)));
+        assert!(integration.take_pending_commands().contains(&title));
+        assert!(integration.take_pending_commands().is_empty());
+        app.cancel_close = false;
+        assert!(integration.update_close_request(&mut app, input(true)));
     }
 
     #[test]

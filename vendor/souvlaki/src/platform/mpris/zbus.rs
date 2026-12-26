@@ -12,7 +12,8 @@ use zbus::object_server::SignalEmitter;
 use zvariant::{ObjectPath, Value};
 
 use crate::{
-    MediaControlEvent, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig, SeekDirection,
+    MediaControlEvent, MediaMetadata, MediaPlayback, MediaPosition, MediaRepeat, PlatformConfig,
+    SeekDirection,
 };
 
 use super::Error;
@@ -35,6 +36,8 @@ enum InternalEvent {
     ChangePlayback(MediaPlayback),
     SeekPlayback(MediaPlayback),
     ChangeVolume(f64),
+    ChangeShuffle(bool),
+    ChangeRepeat(MediaRepeat),
     Kill,
 }
 
@@ -43,6 +46,8 @@ struct ServiceState {
     metadata: OwnedMetadata,
     playback_status: MediaPlayback,
     volume: f64,
+    shuffle: bool,
+    repeat: MediaRepeat,
     playback_updated_at: Instant,
     track_changed: bool,
 }
@@ -99,16 +104,19 @@ impl MediaControls {
         let (event_channel, rx) = mpsc::channel();
 
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
-        let thread = thread::spawn(move || {
-            // Surface initialization failures without a detached panic.
-            let _ = pollster::block_on(run_service(
-                dbus_name,
-                friendly_name,
-                event_handler,
-                rx,
-                ready_tx,
-            ));
-        });
+        let thread = thread::Builder::new()
+            .name("vk-mpris".into())
+            .spawn(move || {
+                // Surface initialization failures without a detached panic.
+                let _ = pollster::block_on(run_service(
+                    dbus_name,
+                    friendly_name,
+                    event_handler,
+                    rx,
+                    ready_tx,
+                ));
+            })
+            .map_err(|error| Error::Startup(error.to_string()))?;
         match ready_rx.recv_timeout(Duration::from_secs(2)) {
             Ok(Ok(())) => {
                 self.thread = Some(ServiceThreadHandle {
@@ -165,6 +173,16 @@ impl MediaControls {
     pub fn set_volume(&mut self, volume: f64) -> Result<(), Error> {
         self.send_internal_event(InternalEvent::ChangeVolume(volume))?;
         Ok(())
+    }
+
+    /// Publish the shuffle state (MPRIS `Shuffle`); `None` means off.
+    pub fn set_shuffle(&mut self, shuffle: Option<bool>) -> Result<(), Error> {
+        self.send_internal_event(InternalEvent::ChangeShuffle(shuffle == Some(true)))
+    }
+
+    /// Publish the loop mode (MPRIS `LoopStatus`); `None` means no looping.
+    pub fn set_repeat(&mut self, repeat: Option<MediaRepeat>) -> Result<(), Error> {
+        self.send_internal_event(InternalEvent::ChangeRepeat(repeat.unwrap_or_default()))
     }
 
     fn send_internal_event(&mut self, event: InternalEvent) -> Result<(), Error> {
@@ -385,6 +403,39 @@ impl PlayerInterface {
         self.send_event(MediaControlEvent::SetVolume(self.state.volume));
     }
 
+    /// Requests only: the property changes when the player publishes the
+    /// state it applied with `MediaControls::set_shuffle`.
+    #[zbus(property)]
+    fn shuffle(&self) -> bool {
+        self.state.shuffle
+    }
+
+    #[zbus(property)]
+    fn set_shuffle(&mut self, shuffle: bool) {
+        self.send_event(MediaControlEvent::SetShuffle(shuffle));
+    }
+
+    #[zbus(property)]
+    fn loop_status(&self) -> &'static str {
+        match self.state.repeat {
+            MediaRepeat::None => "None",
+            MediaRepeat::Track => "Track",
+            MediaRepeat::Playlist => "Playlist",
+        }
+    }
+
+    #[zbus(property)]
+    fn set_loop_status(&mut self, status: String) -> zbus::fdo::Result<()> {
+        let repeat = match status.as_str() {
+            "None" => MediaRepeat::None,
+            "Track" => MediaRepeat::Track,
+            "Playlist" => MediaRepeat::Playlist,
+            _ => return Err(zbus::fdo::Error::InvalidArgs("unknown LoopStatus".into())),
+        };
+        self.send_event(MediaControlEvent::SetRepeat(repeat));
+        Ok(())
+    }
+
     #[zbus(property)]
     fn position(&self) -> i64 {
         let position = match self.state.playback_status {
@@ -475,6 +526,8 @@ async fn run_service(
             metadata: OwnedMetadata::default(),
             playback_status: MediaPlayback::Stopped,
             volume: 1.0,
+            shuffle: false,
+            repeat: MediaRepeat::None,
             playback_updated_at: Instant::now(),
             track_changed: false,
         },
@@ -503,52 +556,65 @@ async fn run_service(
         }
     };
 
-    loop {
-        if let Ok(event) = event_channel.recv_timeout(Duration::from_millis(10)) {
-            if event == InternalEvent::Kill {
-                break;
-            }
+    // zbus answers D-Bus calls on its own executor thread, so this one only
+    // publishes the player's state and sleeps until there is some. A dropped
+    // sender ends it like `Kill`.
+    while let Ok(event) = event_channel.recv() {
+        if event == InternalEvent::Kill {
+            break;
+        }
 
-            let interface_ref = connection
-                .object_server()
-                .interface::<_, PlayerInterface>(&path)
-                .await?;
-            let mut interface = interface_ref.get_mut().await;
-            let ctxt = SignalEmitter::new(&connection, &path)?;
+        let interface_ref = connection
+            .object_server()
+            .interface::<_, PlayerInterface>(&path)
+            .await?;
+        let mut interface = interface_ref.get_mut().await;
+        let ctxt = SignalEmitter::new(&connection, &path)?;
 
-            let explicit_seek = matches!(&event, InternalEvent::SeekPlayback(_));
-            match event {
-                InternalEvent::ChangeMetadata(metadata) => {
-                    interface.state.track_changed =
-                        interface.state.metadata.track_id != metadata.track_id;
-                    interface.state.metadata = metadata;
-                    interface.metadata_changed(&ctxt).await?;
-                }
-                InternalEvent::ChangePlayback(playback) | InternalEvent::SeekPlayback(playback) => {
-                    let old_status = interface.playback_status();
-                    let old_position = interface.position();
-                    interface.state.playback_status = playback;
-                    interface.state.playback_updated_at = Instant::now();
-                    let new_status = interface.playback_status();
-                    let new_position = interface.position();
-                    if old_status != new_status {
-                        interface.playback_status_changed(&ctxt).await?;
-                    }
-                    if explicit_seek
-                        || (old_status == new_status
-                            && !interface.state.track_changed
-                            && old_position.abs_diff(new_position) > 750_000)
-                    {
-                        PlayerInterface::seeked(&ctxt, new_position).await?;
-                    }
-                    interface.state.track_changed = false;
-                }
-                InternalEvent::ChangeVolume(volume) => {
-                    interface.state.volume = volume;
-                    interface.volume_changed(&ctxt).await?;
-                }
-                InternalEvent::Kill => (),
+        let explicit_seek = matches!(&event, InternalEvent::SeekPlayback(_));
+        match event {
+            InternalEvent::ChangeMetadata(metadata) => {
+                interface.state.track_changed =
+                    interface.state.metadata.track_id != metadata.track_id;
+                interface.state.metadata = metadata;
+                interface.metadata_changed(&ctxt).await?;
             }
+            InternalEvent::ChangePlayback(playback) | InternalEvent::SeekPlayback(playback) => {
+                let old_status = interface.playback_status();
+                let old_position = interface.position();
+                interface.state.playback_status = playback;
+                interface.state.playback_updated_at = Instant::now();
+                let new_status = interface.playback_status();
+                let new_position = interface.position();
+                if old_status != new_status {
+                    interface.playback_status_changed(&ctxt).await?;
+                }
+                if explicit_seek
+                    || (old_status == new_status
+                        && !interface.state.track_changed
+                        && old_position.abs_diff(new_position) > 750_000)
+                {
+                    PlayerInterface::seeked(&ctxt, new_position).await?;
+                }
+                interface.state.track_changed = false;
+            }
+            InternalEvent::ChangeVolume(volume) => {
+                interface.state.volume = volume;
+                interface.volume_changed(&ctxt).await?;
+            }
+            InternalEvent::ChangeShuffle(shuffle) => {
+                if interface.state.shuffle != shuffle {
+                    interface.state.shuffle = shuffle;
+                    interface.shuffle_changed(&ctxt).await?;
+                }
+            }
+            InternalEvent::ChangeRepeat(repeat) => {
+                if interface.state.repeat != repeat {
+                    interface.state.repeat = repeat;
+                    interface.loop_status_changed(&ctxt).await?;
+                }
+            }
+            InternalEvent::Kill => (),
         }
     }
 

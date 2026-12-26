@@ -31,11 +31,7 @@ fn logger() -> &'static Logger {
 }
 
 pub fn file_path() -> io::Result<PathBuf> {
-    #[cfg(windows)]
-    let base = crate::app_paths::config_dir()?;
-    #[cfg(not(windows))]
-    let base = crate::app_paths::base(crate::app_paths::Base::Config)?.join("vk-fast");
-    Ok(base.join("logs/vk-fast.log"))
+    Ok(crate::storage::app_paths::config_dir()?.join("logs/vk-fast.log"))
 }
 
 /// Install a payload-free panic diagnostic. Disabled logging creates no files.

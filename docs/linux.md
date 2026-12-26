@@ -13,18 +13,20 @@ AppImage и tar.gz содержат приложение со встроенны
 Графические драйверы, X11/Wayland и шрифты берутся из системы. При отсутствии библиотек загрузчик покажет сообщение со списком недостающих компонентов.
 
 ```sh
-chmod +x VK-Fast-0.14.0-linux-x86_64.AppImage
-./VK-Fast-0.14.0-linux-x86_64.AppImage
+chmod +x VK-Fast-0.15.0-linux-x86_64.AppImage
+./VK-Fast-0.15.0-linux-x86_64.AppImage
 ```
 
 Если FUSE недоступен, используйте `--appimage-extract-and-run` или tar.gz:
 
 ```sh
-tar -xzf VK-Fast-0.14.0-linux-x86_64.tar.gz
-./VK-Fast-0.14.0-linux-x86_64/vk-fast
+tar -xzf VK-Fast-0.15.0-linux-x86_64.tar.gz
+./VK-Fast-0.15.0-linux-x86_64/vk-fast
 ```
 
 Настройки и кэши находятся в обычных XDG-каталогах. Пакеты не содержат пользовательские данные. Звук декодируется внутри приложения.
+
+Память, освобождённая после пиков (обложки, буфер трека), возвращается системе: при запуске приложение закрепляет пороги glibc (`docs/features/system.md`). Они важнее переменных `MALLOC_MMAP_THRESHOLD_` и `MALLOC_TRIM_THRESHOLD_`.
 
 ## Ссылки VK Музыки
 
@@ -45,7 +47,7 @@ mkdir -m 700 "$runtime"
 env -i PATH=/usr/bin:/bin HOME="$home" XDG_RUNTIME_DIR="$runtime" dbus-run-session -- sh -c '
   printf synthetic | gnome-keyring-daemon --foreground --components=secrets --unlock >/dev/null 2>&1 &
   sleep 1
-  VK_FAST_KEYRING_ISOLATED_TEST=1 "$0" music_session_store::tests::isolated_system_keyring_keeps_and_forgets_the_key --ignored --exact' "$PWD/$bin"
+  VK_FAST_KEYRING_ISOLATED_TEST=1 "$0" vk::music_session_store::tests::isolated_system_keyring_keeps_and_forgets_the_key --ignored --exact' "$PWD/$bin"
 rm -rf "$home" "$runtime"
 ```
 

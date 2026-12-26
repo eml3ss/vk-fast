@@ -66,6 +66,11 @@
     <internet>always</internet>
   </requires>
   <releases>
+    <release version="0.15.0" date="2026-12-25"/>
+    <release version="0.14.5" date="2026-12-20"/>
+    <release version="0.14.3" date="2026-12-16"/>
+    <release version="0.14.2" date="2026-12-15"/>
+    <release version="0.14.1" date="2026-12-13"/>
     <release version="0.14.0" date="2026-12-12"/>
     <release version="0.13.6" date="2026-12-09"/>
     <release version="0.13.5" date="2026-12-09"/>

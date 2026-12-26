@@ -1,6 +1,6 @@
 [package]
 name = "vk-fast"
-version = "0.14.0"
+version = "0.15.0"
 edition = "2024"
 rust-version = "1.98"
 description = "VK Fast: experimental VK Music desktop client built with Rust and egui"
@@ -10,8 +10,7 @@ publish = false
 
 [dependencies]
 eframe = { version = "0.36.2", default-features = false, features = ["default_fonts"] }
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls", "cookies", "gzip", "http2"] }
-cookie = { version = "0.18.2", default-features = false }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "gzip", "http2"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 zeroize = "1"
@@ -28,19 +27,18 @@ souvlaki = { version = "0.9.3", default-features = false, features = ["use_zbus"
 raw-window-handle = "0.6.2"
 symphonia = { version = "0.6.1", default-features = false, features = ["mpa", "aac", "isomp4", "pcm", "wav", "ogg", "vorbis", "flac", "alac", "all-meta", "opt-simd"] }
 rubato = { version = "5.0.1", default-features = false }
-audioadapter-buffers = "5.2"
 tempfile = "3"
 m3u8-rs = "6.0.1"
 aes = "0.8"
 cbc = { version = "0.1", features = ["alloc", "block-padding"] }
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "time", "macros"] }
+tokio = { version = "1", features = ["rt", "time", "macros"] }
 serde_urlencoded = "0.7.1"
 skrifa = "=0.44.0"
 sys-locale = "0.3.2"
-# Theme files added, edited or removed by hand show at once (src/themes.rs).
+# Theme files added, edited or removed by hand show at once (src/ui/themes.rs).
 notify = { version = "9.0.0", default-features = false }
 # The saved VK session is sealed with a key kept in the system keyring
-# (src/music_session_store.rs): Secret Service on Linux (GNOME Keyring,
+# (src/vk/music_session_store.rs): Secret Service on Linux (GNOME Keyring,
 # KWallet, KeePassXC), Credential Manager on Windows.
 keyring-core = "1.1"
 aes-gcm = "0.11.1"
@@ -57,7 +55,7 @@ embed-resource = "3.0.12"
 # through glutin, so it draws with wgpu (Metal) instead.
 [target.'cfg(not(target_os = "ios"))'.dependencies]
 eframe = { version = "0.36.2", default-features = false, features = ["glow", "wayland", "x11"] }
-# System file dialogs (src/file_dialog.rs); rfd has no iOS backend.
+# System file dialogs (src/platform/file_dialog.rs); rfd has no iOS backend.
 rfd = "0.17.2"
 
 [target.'cfg(target_os = "ios")'.dependencies]
@@ -77,7 +75,7 @@ zbus-secret-service-keyring-store = { version = "1.0.1", features = ["crypto-rus
 # Experimental macOS build: the folder watcher needs its FSEvents backend.
 notify = { version = "9.0.0", default-features = false, features = ["macos_fsevent"] }
 cpal = { version = "0.18.2", default-features = false }
-# The OTA updater (src/updater.rs, src/updater/macos.rs).
+# The OTA updater (src/platform/updater.rs, src/platform/updater/macos.rs).
 semver = "1"
 # The login keychain keeps the key that seals the saved session.
 apple-native-keyring-store = { version = "1.0.3", default-features = false, features = ["keychain"] }
@@ -86,10 +84,12 @@ apple-native-keyring-store = { version = "1.0.3", default-features = false, feat
 socket2 = "0.6"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-# The OTA updater (src/updater.rs) is Windows-only; its tests run everywhere.
+# The OTA updater (src/platform/updater.rs) is for Windows and macOS; its tests run everywhere.
 semver = "1"
 zip = { version = "9.3", default-features = false, features = ["deflate-flate2"] }
-cpal = { version = "0.18.2", default-features = false }
+# `realtime`: the WASAPI thread joins MMCSS "Pro Audio" (time-critical as a
+# fallback); at normal priority a fully loaded CPU starved it into crackles.
+cpal = { version = "0.18.2", default-features = false, features = ["realtime"] }
 tray-icon = { version = "0.26.1", default-features = false }
 interprocess = { version = "=2.4.4", default-features = false }
 winreg = "0.56"

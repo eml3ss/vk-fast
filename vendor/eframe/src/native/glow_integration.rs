@@ -733,6 +733,10 @@ impl GlowWinitRunning<'_> {
                 .update_close_request(self.app.as_mut(), raw_input);
             if let Some(viewport) = self.glutin.borrow_mut().viewports.get_mut(&viewport_id) {
                 viewport.info.events.clear();
+                if !close {
+                    let commands = self.integration.take_pending_commands();
+                    viewport.process_commands(&self.integration.egui_ctx, commands);
+                }
             }
             return Ok(if close {
                 EventResult::CloseRequested

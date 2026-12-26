@@ -31,6 +31,13 @@ Changes:
   glyphs drawn are ever touched. The usual font-file assumption applies: the
   file is not truncated in place while mapped.
 
+- A safe `return_freed_memory()` (`src/heap.rs`, `libc`, already in the
+  dependency tree) fixes glibc's `M_MMAP_THRESHOLD` at 4 MiB and
+  `M_TRIM_THRESHOLD` at 8 MiB. Otherwise glibc raises them as large blocks are
+  freed (up to 32 and 64 MiB) and every thread's arena keeps its largest peak.
+  It acts only while the process has a single thread, so `main` calls it
+  first; with another allocator it does nothing.
+
 - macOS Dock and links: safe `set_dock_handler`, `set_dock_menu`,
   `clear_dock_handler` and `set_url_handler`. winit's application delegate declares neither
   `applicationDockMenu:` nor `applicationShouldHandleReopen:hasVisibleWindows:`,
@@ -77,10 +84,14 @@ Changes:
   existing instance before notifying it. Zero and the all-processes sentinel
   are rejected; the application itself remains free of unsafe code.
 
+- macOS: a position whose title bar is on no connected monitor is dropped, and
+  the window opens centered (`title_bar_in_reach`).
 - Consume a native close request synchronously, without depending on a
   compositor `RedrawRequested` callback. A close pass runs both application
   hooks to preserve `ViewportCommand::CancelClose`, retains pending output if
   cancellation occurs, and does not clear, paint or present a GPU surface.
+  Glow applies the native commands of a canceled close at once: a minimized
+  window has no next frame, and hiding it would wait until it is restored.
 - Every due visible-root wake ticks `App::logic` and applies native commands
   independently of focus and compositor redraw delivery. A focused surface can
   also be covered. Rendering is still requested, but its eventual UI pass does
