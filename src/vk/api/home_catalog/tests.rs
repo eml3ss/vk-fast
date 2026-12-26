@@ -108,6 +108,53 @@ fn catalog_blocks_are_recognized_by_vk_metadata_and_validated() {
 }
 
 #[test]
+fn the_album_played_lately_is_taken_from_vks_shortcuts() {
+    let link = |id: &str, name: &str, url: &str| {
+        json!({"id": id, "analytic_name": name, "url": url, "title": "Synthetic album",
+               "image": [{"url": "https://images.example.test/album.jpg", "width": 1200, "height": 1200}]})
+    };
+    let reply = |links: Vec<Value>| {
+        let ids: Vec<Value> = links.iter().map(|link| link["id"].clone()).collect();
+        json!({
+            "links": links,
+            "catalog": {"default_section": "home", "sections": [{"id": "home", "blocks": [
+                {"data_type": "links", "layout": {"name": "featured_list"}, "links_ids": ids}
+            ]}]}
+        })
+    };
+    let lists = [
+        link("a", "year_results", "https://vk.ru/app1?ref=block_general"),
+        link("b", "collection", "https://vk.ru/audio?catalog=my_audios"),
+        link("c", "recent_tracks", "https://vk.ru/audio?section=recent"),
+    ];
+    let mut links = lists.to_vec();
+    links.push(link(
+        "d",
+        "recent",
+        "https://vk.ru/music/playlist/-2000123_456_0a1b2c",
+    ));
+    let recent = parse_home_catalog(&reply(links)).unwrap().0.recent;
+    assert_eq!(
+        recent,
+        Some(AlbumRef {
+            id: 456,
+            owner_id: -2000123,
+            title: "Synthetic album".into(),
+            access_key: Some("0a1b2c".into()),
+            cover_url: Some("https://images.example.test/album.jpg".into()),
+        })
+    );
+    // The lists have cards of their own, and other sites never become one.
+    let mut links = lists.to_vec();
+    links.push(link(
+        "d",
+        "recent",
+        "https://example.com/music/playlist/-1_2",
+    ));
+    assert_eq!(parse_home_catalog(&reply(links)).unwrap().0.recent, None);
+}
+
+#[test]
 fn mix_requests_match_the_first_party_player() {
     let genre = CatalogMix::Common {
         options: vec![("additionals".into(), "pop".into())],

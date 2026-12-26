@@ -80,6 +80,8 @@ pub struct HomeCatalog {
     pub moods: Vec<MixTile>,
     pub friends: Vec<FriendPlaylist>,
     pub artist_mixes: Vec<ArtistMix>,
+    /// The album or playlist VK shows as listened to lately.
+    pub recent: Option<AlbumRef>,
 }
 
 #[cfg(test)]
@@ -89,6 +91,7 @@ impl HomeCatalog {
             && self.moods.is_empty()
             && self.friends.is_empty()
             && self.artist_mixes.is_empty()
+            && self.recent.is_none()
     }
 }
 
@@ -209,6 +212,33 @@ fn color(value: &str) -> Option<[u8; 3]> {
     }
     let channel = |range| u8::from_str_radix(hex.get(range)?, 16).ok();
     Some([channel(0..2)?, channel(2..4)?, channel(4..6)?])
+}
+
+/// A shortcut's cover on Home at a 2× scale.
+const SHORTCUT_IMAGE_WIDTH: i64 = 300;
+
+/// VK's shortcuts at the top of its Home are links: the year's results, My
+/// music, the recent tracks and the album or playlist played lately. Only
+/// the last is taken; the application has its own cards for the lists.
+fn recent_playlist(value: &Value, block: &Value) -> Option<AlbumRef> {
+    use crate::platform::link_router::{Target, parse};
+    let links = value.get("links")?.as_array()?;
+    block
+        .get("links_ids")?
+        .as_array()?
+        .iter()
+        .filter_map(|id| links.iter().find(|link| link.get("id") == Some(id)))
+        .filter(|link| link.get("analytic_name").and_then(Value::as_str) == Some("recent"))
+        .find_map(|link| {
+            let (Target::Album(mut playlist) | Target::Playlist(mut playlist)) =
+                parse(link.get("url")?.as_str()?)?
+            else {
+                return None;
+            };
+            playlist.title = text(link, "title", 128)?;
+            playlist.cover_url = image_near(link.get("image"), SHORTCUT_IMAGE_WIDTH);
+            Some(playlist)
+        })
 }
 
 fn owner_identity(value: &Value, owner: i64) -> (String, Option<String>) {
@@ -405,6 +435,9 @@ pub(super) fn parse_home_catalog(value: &Value) -> Result<(HomeCatalog, StreamMa
             }
             (Some("music_recommended_playlists"), _, _) if catalog.friends.is_empty() => {
                 catalog.friends = friends(value, block, &tracks);
+            }
+            (Some("links"), _, _) if catalog.recent.is_none() => {
+                catalog.recent = recent_playlist(value, block);
             }
             _ => {}
         }

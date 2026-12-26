@@ -330,7 +330,7 @@ impl MusicApp {
         }
     }
 
-    fn sidebar_collection_page(&self, reference: AlbumRef) -> MusicPage {
+    pub(super) fn sidebar_collection_page(&self, reference: AlbumRef) -> MusicPage {
         if self.playlist_items.iter().any(|item| {
             key(&item.reference) == key(&reference)
                 && item.kind == crate::vk::api::CollectionKind::Album

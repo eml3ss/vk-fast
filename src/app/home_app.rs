@@ -409,6 +409,10 @@ impl MusicApp {
                     .as_ref()
                     .map(|error| error.message(self.language))
             });
+        if let Some(playlist) = &mut self.home_catalog.recent {
+            self.album_titles.name_release(playlist);
+        }
+        let playback = self.cover_playback();
         let catalog_mix = self.catalog_mix.as_ref();
         let mut track_rows = Vec::new();
         let shows_pause = self.shows_pause();
@@ -458,6 +462,7 @@ impl MusicApp {
                         })
                     })
                     .map(|(_, mix)| mix),
+                playback,
                 error: error.as_deref(),
             },
             &mut track_rows,
@@ -502,7 +507,12 @@ impl MusicApp {
             Some(home_ui::Action::PlayCollection(id)) => self.play_home_collection(&ctx, id),
             Some(home_ui::Action::PlayCatalogMix(mix)) => self.play_catalog_mix(&ctx, mix),
             Some(home_ui::Action::OpenPlaylist(reference)) => {
-                self.navigate_music(&ctx, MusicPage::Playlist(reference));
+                let page = self.sidebar_collection_page(reference);
+                self.navigate_music(&ctx, page);
+            }
+            Some(home_ui::Action::PlayPlaylist(reference)) => {
+                let page = self.sidebar_collection_page(reference.clone());
+                self.play_cover(&ctx, reference, page);
             }
             Some(home_ui::Action::PlayFriendTrack(_, key))
                 if self

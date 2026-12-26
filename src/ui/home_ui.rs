@@ -7,10 +7,13 @@ use crate::{
     i18n::Language,
     model::{AlbumRef, Track},
     ui::carousel::carousel,
-    ui::cover_play::{self, PlayState, state_icon},
+    ui::cover_play::{self, PlayState, Playback, state_icon},
     ui::icons::{self, Icon},
     ui::theme,
-    vk::api::{ArtistMix, CatalogMix, FriendPlaylist, HomeCatalog},
+    vk::{
+        api::{ArtistMix, CatalogMix, FriendPlaylist, HomeCatalog},
+        release_info::counted,
+    },
 };
 
 #[derive(Clone)]
@@ -46,6 +49,8 @@ pub struct HomeView<'a> {
     pub active_mix: Option<&'a CatalogMix>,
     pub active_mix_playing: bool,
     pub pending_mix: Option<&'a CatalogMix>,
+    /// Which album or playlist is current or loading to start.
+    pub playback: Playback,
     pub error: Option<&'a str>,
 }
 
@@ -61,6 +66,8 @@ pub enum Action {
     PlayCollection(String),
     PlayCatalogMix(CatalogMix),
     OpenPlaylist(AlbumRef),
+    /// Play an album or playlist without opening it, or pause and resume it.
+    PlayPlaylist(AlbumRef),
     PlayFriendTrack((i64, i64), (i64, i64)),
     SignIn,
     /// Open VK Mix settings: mood, familiarity and language.
@@ -819,10 +826,6 @@ fn artist_mix_photo(card: egui::Rect) -> egui::Rect {
     )
 }
 
-fn columns(width: f32) -> usize {
-    ((width + 16.0) / 216.0).floor().clamp(1.0, 4.0) as usize
-}
-
 /// "97% · совпадение с вашим вкусом" on a friend's playlist card.
 fn match_label(percent: u8, language: Language) -> String {
     format!(
@@ -1264,6 +1267,11 @@ fn hero(ui: &mut egui::Ui, view: &HomeView<'_>) -> Option<Action> {
 /// answers for the cross.
 const CHOICE_CROSS: f32 = 34.0;
 
+/// How many tracks a collage looks through for four different covers.
+const COLLAGE_TRACKS: usize = 32;
+
+/// The covers of a list: four different ones, or the first while there are
+/// fewer, since neighbours are often from one album.
 fn collage(
     ui: &mut egui::Ui,
     covers: &mut CoverCache,
@@ -1281,18 +1289,23 @@ fn collage(
         );
         return;
     }
-    if tracks.len() < 4 {
-        image(
-            ui,
-            covers,
-            rect,
-            crate::covers::cover_lookup::cover(&tracks[0]).as_deref(),
-            0,
-        );
+    let mut urls = Vec::with_capacity(4);
+    for track in tracks.iter().take(COLLAGE_TRACKS) {
+        if let Some(url) = crate::covers::cover_lookup::cover(track)
+            && !urls.contains(&url)
+        {
+            urls.push(url);
+            if urls.len() == 4 {
+                break;
+            }
+        }
+    }
+    if urls.len() < 4 {
+        image(ui, covers, rect, urls.first().map(|url| &**url), 0);
         return;
     }
     let size = (rect.width() - 2.0) * 0.5;
-    for (index, track) in tracks.iter().take(4).enumerate() {
+    for (index, url) in urls.iter().enumerate() {
         let origin = rect.min
             + egui::vec2(
                 (index % 2) as f32 * (size + 2.0),
@@ -1302,7 +1315,7 @@ fn collage(
             ui,
             covers,
             egui::Rect::from_min_size(origin, egui::vec2(size, size)),
-            crate::covers::cover_lookup::cover(track).as_deref(),
+            Some(url),
             index,
         );
     }
@@ -1388,106 +1401,128 @@ fn centred_lines(ui: &egui::Ui, area: egui::Rect, title: &str, subtitle: &str) {
     );
 }
 
+/// The covers at the left of a shortcut, and the space around them.
+const SHORTCUT_COVERS: f32 = 72.0;
+const SHORTCUT_PADDING: f32 = 12.0;
+/// The narrowest a shortcut gets: its name and the line under it still fit.
+const SHORTCUT_WIDTH: f32 = 220.0;
+
+/// What a shortcut shows at its left.
+enum ShortcutArt<'a> {
+    /// A list's covers, or the icon while it is empty.
+    Tracks(&'a [Track], Icon),
+    Cover(Option<&'a str>),
+}
+
+struct Shortcut<'a> {
+    title: &'a str,
+    subtitle: String,
+    art: ShortcutArt<'a>,
+    state: PlayState,
+    open: Action,
+    /// Nothing to play yet: the covers are a part of the card.
+    play: Option<Action>,
+}
+
+/// The row under VK Mix: My music, the recent tracks and the album or
+/// playlist VK shows as played lately. The covers are at the left of a low
+/// card, the name and a line about it beside them.
 fn shortcuts(ui: &mut egui::Ui, covers: &mut CoverCache, view: &HomeView<'_>) -> Option<Action> {
-    let library_subtitle = view.library_total.map_or_else(
-        || "—".to_owned(),
-        |total| {
-            let noun = match view.language {
-                Language::Russian => match (total % 100, total % 10) {
-                    (11..=14, _) => "треков",
-                    (_, 1) => "трек",
-                    (_, 2..=4) => "трека",
-                    _ => "треков",
-                },
-                Language::English => {
-                    if total == 1 {
-                        "track"
-                    } else {
-                        "tracks"
-                    }
-                }
-            };
-            format!("{total} {noun}")
-        },
-    );
-    let recent_subtitle = if view.recent.is_empty() {
-        view.language
-            .text("История ваших прослушиваний", "Your listening history")
-            .to_owned()
-    } else {
-        format!(
-            "{} {}",
-            view.recent.len(),
-            view.language.text("недавних треков", "recent tracks")
+    let language = view.language;
+    let tracks = |total: usize| {
+        counted(
+            total as u64,
+            language,
+            ["трек", "трека", "треков"],
+            ["track", "tracks"],
         )
     };
-    let entries = [
-        (
-            view.language.text("Моя музыка", "My music"),
-            library_subtitle,
-            view.library,
-            Icon::Library,
-            Action::OpenLibrary,
-            Action::PlayLibrary,
-            "library",
-        ),
-        (
-            view.language.text("Недавнее", "Recent"),
-            recent_subtitle,
-            view.recent,
-            Icon::Clock,
-            Action::OpenRecent,
-            Action::PlayRecent,
-            "recent",
-        ),
+    let list_state = |origin: &str| {
+        PlayState::new(
+            false,
+            view.queue_origin == Some(origin) && view.playing.is_some(),
+            view.active_mix_playing,
+        )
+    };
+    let mut entries = vec![
+        Shortcut {
+            title: language.text("Моя музыка", "My music"),
+            subtitle: view.library_total.map_or_else(|| "—".to_owned(), tracks),
+            art: ShortcutArt::Tracks(view.library, Icon::Library),
+            state: list_state("library"),
+            open: Action::OpenLibrary,
+            play: (!view.library.is_empty()).then_some(Action::PlayLibrary),
+        },
+        Shortcut {
+            title: language.text("Недавнее", "Recent"),
+            subtitle: if view.recent.is_empty() {
+                language
+                    .text("История ваших прослушиваний", "Your listening history")
+                    .to_owned()
+            } else {
+                tracks(view.recent.len())
+            },
+            art: ShortcutArt::Tracks(view.recent, Icon::Clock),
+            state: list_state("recent"),
+            open: Action::OpenRecent,
+            play: (!view.recent.is_empty()).then_some(Action::PlayRecent),
+        },
     ];
-    let columns = columns(ui.available_width()).min(entries.len());
-    let width = cell_width(ui.available_width(), columns);
+    if let Some(playlist) = &view.catalog.recent {
+        entries.push(Shortcut {
+            // VK's own stand-in for a name it has not told yet.
+            title: if playlist.title.eq_ignore_ascii_case("unnamed") {
+                language.text("Альбом", "Album")
+            } else {
+                &playlist.title
+            },
+            subtitle: language
+                .text("Недавно слушали", "Recently played")
+                .to_owned(),
+            art: ShortcutArt::Cover(playlist.cover_url.as_deref()),
+            state: view.playback.state((playlist.owner_id, playlist.id)),
+            open: Action::OpenPlaylist(playlist.clone()),
+            play: Some(Action::PlayPlaylist(playlist.clone())),
+        });
+    }
+    let columns = shortcut_columns(ui.available_width(), entries.len());
     let mut action = None;
     for (row, entries) in entries.chunks(columns).enumerate() {
         if row > 0 {
             ui.add_space(8.0);
         }
+        // A last row with fewer cards is filled by them.
+        let width = cell_width(ui.available_width(), entries.len());
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 16.0;
-            for (column, (title, subtitle, tracks, icon, open, play, origin)) in
-                entries.iter().enumerate()
-            {
+            for (column, entry) in entries.iter().enumerate() {
                 ui.push_id(("home-shortcut", row * columns + column), |ui| {
-                    let (rect, response) = card(ui, egui::vec2(width, 152.0), title, true);
+                    let height = SHORTCUT_COVERS + 2.0 * SHORTCUT_PADDING;
+                    let (rect, response) = card(ui, egui::vec2(width, height), entry.title, true);
                     let art = egui::Rect::from_min_size(
-                        rect.min + egui::vec2(14.0, 14.0),
-                        egui::vec2(64.0, 64.0),
+                        rect.min + egui::Vec2::splat(SHORTCUT_PADDING),
+                        egui::Vec2::splat(SHORTCUT_COVERS),
                     );
-                    collage(ui, covers, art, tracks, *icon);
-                    icons::paint(
-                        ui.painter(),
-                        egui::Rect::from_min_size(
-                            egui::pos2(rect.right() - 34.0, rect.top() + 18.0),
-                            egui::vec2(18.0, 18.0),
-                        ),
-                        Icon::ArrowRight,
-                        theme::muted(),
-                    );
+                    match entry.art {
+                        ShortcutArt::Tracks(tracks, icon) => collage(ui, covers, art, tracks, icon),
+                        ShortcutArt::Cover(url) => image(ui, covers, art, url, 0),
+                    }
                     centred_lines(
                         ui,
                         egui::Rect::from_min_max(
-                            egui::pos2(art.left(), art.bottom()),
-                            egui::pos2(rect.right() - 14.0, rect.bottom()),
+                            egui::pos2(art.right() + 14.0, rect.top()),
+                            egui::pos2(rect.right() - SHORTCUT_PADDING, rect.bottom()),
                         ),
-                        title,
-                        subtitle,
+                        entry.title,
+                        &entry.subtitle,
                     );
-                    let state = PlayState::new(
-                        false,
-                        view.queue_origin == Some(*origin) && view.playing.is_some(),
-                        view.active_mix_playing,
-                    );
-                    if !tracks.is_empty() && covers_play(ui, view.language, art, state) {
+                    if let Some(play) = &entry.play
+                        && covers_play(ui, language, art, entry.state)
+                    {
                         action = Some(play.clone());
                     }
                     if response.clicked() {
-                        action = Some(open.clone());
+                        action = Some(entry.open.clone());
                     }
                 });
             }
@@ -1496,8 +1531,17 @@ fn shortcuts(ui: &mut egui::Ui, covers: &mut CoverCache, view: &HomeView<'_>) ->
     action
 }
 
+/// All the shortcuts in one row while each is wide enough.
+fn shortcut_columns(width: f32, cards: usize) -> usize {
+    (1..=cards)
+        .rev()
+        .find(|columns| cell_width(width, *columns) >= SHORTCUT_WIDTH)
+        .unwrap_or(1)
+}
+
 /// The covers of a card that opens a page: under the pointer they darken
-/// under Play or Pause, and a click there plays instead of opening it.
+/// under Play or Pause, and a click there plays instead of opening it. While
+/// its tracks are loading to start, the arc spins there.
 fn covers_play(ui: &egui::Ui, language: Language, art: egui::Rect, state: PlayState) -> bool {
     let id = ui.id().with("covers-play");
     let response = ui.interact(art, id, Sense::click());
@@ -1506,8 +1550,10 @@ fn covers_play(ui: &egui::Ui, language: Language, art: egui::Rect, state: PlaySt
         response.surrender_focus();
     }
     let pause = state == PlayState::Playing;
-    if response.hovered() || response.has_focus() {
-        cover_play_pause(ui.painter(), id.with("sign"), art, pause);
+    if response.hovered() || response.has_focus() || state == PlayState::Pending {
+        ui.painter()
+            .rect_filled(art, 6.0, Color32::from_black_alpha(165));
+        state_icon(ui, id.with("sign"), cover_sign(art), state, Color32::WHITE);
     }
     let label = if pause {
         language.text("Пауза", "Pause")
@@ -2059,6 +2105,7 @@ mod tests {
                         active_mix: None,
                         active_mix_playing: false,
                         pending_mix: None,
+                        playback: Playback::default(),
                         error: None,
                     },
                 );
@@ -2261,6 +2308,7 @@ mod tests {
                         active_mix: None,
                         active_mix_playing: false,
                         pending_mix: None,
+                        playback: Playback::default(),
                         error: None,
                     },
                     &mut Vec::new(),
@@ -2312,6 +2360,7 @@ mod tests {
                         active_mix: catalog.genres.first().map(|tile| &tile.mix),
                         active_mix_playing: true,
                         pending_mix: None,
+                        playback: Playback::default(),
                         error: None,
                     },
                     &mut Vec::new(),
@@ -2394,6 +2443,7 @@ mod tests {
                         active_mix: None,
                         active_mix_playing: false,
                         pending_mix: None,
+                        playback: Playback::default(),
                         error: None,
                     };
                     let mut rows = Vec::new();
@@ -2687,6 +2737,7 @@ mod tests {
                 background_url: None,
                 mix: artist.clone(),
             }],
+            recent: None,
         };
         let mut output = catalog_frame(&context, &mut covers, &catalog, 1, Vec::new()).0;
         for tick in 2..4 {
@@ -2822,6 +2873,7 @@ mod tests {
                         active_mix: None,
                         active_mix_playing: false,
                         pending_mix: None,
+                        playback: Playback::default(),
                         error: None,
                     },
                     &mut Vec::new(),
@@ -2855,6 +2907,7 @@ mod tests {
             active_mix: None,
             active_mix_playing: audible,
             pending_mix: None,
+            playback: Playback::default(),
             error: None,
         };
         assert_eq!(
@@ -2918,6 +2971,7 @@ mod tests {
                             active_mix: None,
                             active_mix_playing: false,
                             pending_mix: None,
+                            playback: Playback::default(),
                             error: None,
                         },
                         &mut Vec::new(),
@@ -3094,6 +3148,17 @@ mod tests {
         let mut covers = CoverCache::new();
         let track = crate::model::demo_tracks().remove(0);
         let recent = vec![track.clone()];
+        let album = AlbumRef {
+            id: 5,
+            owner_id: -7,
+            title: "Synthetic album".into(),
+            access_key: Some("synthetic".into()),
+            cover_url: None,
+        };
+        let catalog = HomeCatalog {
+            recent: Some(album.clone()),
+            ..Default::default()
+        };
         let mut tick = 0;
         let mut frame = |events: Vec<egui::Event>| {
             tick += 1;
@@ -3127,10 +3192,11 @@ mod tests {
                             collections: &[],
                             active_collection: None,
                             pending_collection: None,
-                            catalog: &HomeCatalog::default(),
+                            catalog: &catalog,
                             active_mix: None,
                             active_mix_playing: false,
                             pending_mix: None,
+                            playback: Playback::default(),
                             error: None,
                         },
                         &mut Vec::new(),
@@ -3155,7 +3221,7 @@ mod tests {
                 .filter(|shape| {
                     matches!(&shape.shape, egui::Shape::Rect(rect)
                         if rect.fill == Color32::from_black_alpha(165)
-                            && (rect.rect.width() - 64.0).abs() < 0.1)
+                            && (rect.rect.width() - SHORTCUT_COVERS).abs() < 0.1)
                 })
                 .count()
         };
@@ -3165,8 +3231,20 @@ mod tests {
         assert!(find(&output, "Continue").is_none());
         let recent_card = find(&output, "Recent").expect("Recent shortcut card");
         let library_card = find(&output, "My music").expect("My music shortcut card");
-        // The 64-point covers end above the title, from its left edge on.
-        let covers_of = |card: egui::Pos2| egui::pos2(card.x.floor(), card.y - 50.0);
+        let album_card = find(&output, "Synthetic album").expect("the album played lately");
+        assert!(
+            (library_card.y - recent_card.y).abs() < 4.0
+                && (recent_card.y - album_card.y).abs() < 4.0,
+            "one row, whatever letters hang below the line"
+        );
+        // The covers are at the left of the card, a third of the row wide.
+        let covers_of = |card: egui::Pos2| {
+            let step = (1040.0 + 16.0) / 3.0;
+            egui::pos2(
+                (card.x / step).floor() * step + SHORTCUT_PADDING + SHORTCUT_COVERS * 0.5,
+                card.y,
+            )
+        };
         let mut click = |position: egui::Pos2| {
             frame(pointer(position, true));
             let (output, action) = frame(pointer(position, false));
@@ -3175,6 +3253,14 @@ mod tests {
         assert_eq!(click(recent_card), (0, Some(Action::OpenRecent)));
         assert_eq!(click(library_card), (0, Some(Action::OpenLibrary)));
         assert_eq!(click(covers_of(recent_card)), (1, Some(Action::PlayRecent)));
+        assert_eq!(
+            click(album_card),
+            (0, Some(Action::OpenPlaylist(album.clone())))
+        );
+        assert_eq!(
+            click(covers_of(album_card)),
+            (1, Some(Action::PlayPlaylist(album.clone())))
+        );
         // Nothing to play yet: the placeholder is a part of the card.
         assert_eq!(
             click(covers_of(library_card)),
@@ -3183,10 +3269,59 @@ mod tests {
     }
 
     #[test]
-    fn a_shortcuts_lines_stand_in_the_middle_under_its_covers() {
+    fn shortcuts_share_a_row_while_they_fit_and_the_last_fills_its_own() {
+        for (width, cards, columns) in [
+            (1300.0, 3, 3),
+            (700.0, 3, 3),
+            (600.0, 3, 2),
+            (600.0, 2, 2),
+            (300.0, 3, 1),
+            (100.0, 2, 1),
+        ] {
+            assert_eq!(shortcut_columns(width, cards), columns, "{width} {cards}");
+        }
+    }
+
+    #[test]
+    fn a_collage_shows_four_different_covers_or_the_first_one_whole() {
         let context = egui::Context::default();
         theme::install(&context);
-        let area = egui::Rect::from_min_size(egui::pos2(14.0, 78.0), egui::vec2(300.0, 74.0));
+        let mut covers = CoverCache::new();
+        let track = |cover: &str| Track {
+            cover_url: Some(format!("https://images.example.test/{cover}.jpg")),
+            album: None,
+            ..crate::model::demo_tracks().remove(0)
+        };
+        let mut placeholders = |tracks: &[Track]| {
+            let mut output = context.run_ui(egui::RawInput::default(), |ui| {
+                let art = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(72.0));
+                collage(ui, &mut covers, art, tracks, Icon::Clock);
+            });
+            output.textures_delta.clear();
+            // Nothing has loaded: each cover is its placeholder's square.
+            output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(rect) => Some(rect.rect.width()),
+                    _ => None,
+                })
+                .filter(|width| *width == 72.0 || *width == 35.0)
+                .collect::<Vec<_>>()
+        };
+        let list = |names: &[&str]| names.iter().map(|name| track(name)).collect::<Vec<_>>();
+        assert_eq!(placeholders(&list(&["a", "a", "b", "b", "c"])), [72.0]);
+        assert_eq!(
+            placeholders(&list(&["a", "a", "b", "b", "c", "d", "e"])),
+            [35.0; 4]
+        );
+    }
+
+    #[test]
+    fn a_shortcuts_lines_stand_in_the_middle_beside_its_covers() {
+        let context = egui::Context::default();
+        theme::install(&context);
+        let area = egui::Rect::from_min_size(egui::pos2(98.0, 20.0), egui::vec2(300.0, 96.0));
         let mut output = context.run_ui(egui::RawInput::default(), |ui| {
             centred_lines(ui, area, "Моя музыка", "696 треков");
         });
@@ -3269,6 +3404,7 @@ mod tests {
                                     active_mix: None,
                                     active_mix_playing: false,
                                     pending_mix: None,
+                                    playback: Playback::default(),
                                     error: None,
                                 },
                             );

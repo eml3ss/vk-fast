@@ -86,6 +86,17 @@ pub struct Home {
     pub moods: Vec<Tile>,
     pub artist_mixes: Vec<ArtistMix>,
     pub friends: Vec<Friend>,
+    /// The album or playlist played lately; an older snapshot has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recent: Option<Playlist>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Playlist {
+    pub owner_id: i64,
+    pub playlist_id: i64,
+    pub title: String,
+    pub cover_url: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -244,6 +255,12 @@ mod tests {
                 entity_id: None,
                 image_url: Some("https://example.com/rock.png".into()),
             }],
+            recent: Some(Playlist {
+                owner_id: -1,
+                playlist_id: 8,
+                title: "Synthetic album".into(),
+                cover_url: None,
+            }),
             ..Default::default()
         };
         let bytes = serde_json::to_vec(&Stored {
@@ -296,6 +313,7 @@ mod tests {
             "match_percent":90,"color":null}]}}"#;
         let restored: Stored<Home> = serde_json::from_str(old).unwrap();
         assert!(restored.data.friends[0].tracks.is_empty());
+        assert!(restored.data.recent.is_none());
     }
 
     #[test]

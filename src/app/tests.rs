@@ -1238,6 +1238,27 @@ fn home_covers_play_my_music_and_recent_in_place_as_their_pages_do() {
 }
 
 #[test]
+fn the_album_played_lately_takes_its_real_name_once_it_is_known() {
+    let album = |title: &str| AlbumRef {
+        id: 5,
+        owner_id: -7,
+        title: title.into(),
+        access_key: None,
+        cover_url: None,
+    };
+    let mut titles = album_titles::State::default();
+    let mut recent = album("unnamed");
+    titles.name_release(&mut recent);
+    assert_eq!(recent.title, "unnamed", "not known yet");
+    titles.restore(vec![(-7, 5, "Synthetic single".into())]);
+    titles.name_release(&mut recent);
+    assert_eq!(recent.title, "Synthetic single");
+    let mut named = album("Own name");
+    titles.name_release(&mut named);
+    assert_eq!(named.title, "Own name");
+}
+
+#[test]
 fn manual_playback_toggle_cancels_a_delayed_collection_start() {
     let ctx = egui::Context::default();
     let mut app = account_ui_app(&ctx, Language::English);

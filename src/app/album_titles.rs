@@ -152,6 +152,20 @@ impl State {
         None
     }
 
+    /// Gives an album or playlist VK calls "Unnamed" its real name, asking
+    /// VK for it when no list has told it yet.
+    pub(super) fn name_release(&mut self, album: &mut AlbumRef) {
+        if !unnamed(&album.title) {
+            return;
+        }
+        let key = (album.owner_id, album.id);
+        if let Some(name) = self.names.get(&key) {
+            album.title.clone_from(name);
+        } else if !self.releases_attempted.contains(&key) {
+            self.releases.push(album.clone());
+        }
+    }
+
     /// The album a row's link opens, with its name when known.
     pub(super) fn named(&self, track: &Track) -> Option<AlbumRef> {
         let mut album = track.album.clone()?;

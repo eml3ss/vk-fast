@@ -171,7 +171,15 @@ impl MusicApp {
                 && catalog.moods.is_empty()
                 && catalog.friends.is_empty()
                 && catalog.artist_mixes.is_empty()
+                && catalog.recent.is_none()
             {
+                catalog.recent = home.recent.map(|playlist| AlbumRef {
+                    id: playlist.playlist_id,
+                    owner_id: playlist.owner_id,
+                    title: playlist.title,
+                    access_key: None,
+                    cover_url: playlist.cover_url,
+                });
                 catalog.genres = home.genres.into_iter().map(mix_tile).collect();
                 catalog.moods = home.moods.into_iter().map(mix_tile).collect();
                 catalog.artist_mixes = home
@@ -353,6 +361,15 @@ impl MusicApp {
         }
         let catalog = &self.home_catalog;
         let home = screen_cache::Home {
+            recent: catalog
+                .recent
+                .as_ref()
+                .map(|playlist| screen_cache::Playlist {
+                    owner_id: playlist.owner_id,
+                    playlist_id: playlist.id,
+                    title: playlist.title.clone(),
+                    cover_url: playlist.cover_url.clone(),
+                }),
             cards: self
                 .home_sources
                 .iter()
