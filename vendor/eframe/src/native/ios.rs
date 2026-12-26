@@ -941,12 +941,17 @@ fn symbol_weighted(name: &str, size: f64, weight: UIImageSymbolWeight) -> Option
 }
 
 // ----------------------------------------------------------------------------
-// Scroll indicators.
+// Native scrolling.
 
-use objc2_ui_kit::{UIScrollViewContentInsetAdjustmentBehavior, UIScrollViewIndicatorStyle};
+use std::cell::Cell;
 
-/// A vertical list the app draws and scrolls itself, with the system's
-/// scroll indicator.
+use objc2::runtime::AnyObject;
+use objc2_ui_kit::{
+    UIGestureRecognizer, UIRefreshControl, UIResponder, UIScrollViewContentInsetAdjustmentBehavior,
+    UIScrollViewIndicatorStyle,
+};
+
+/// A vertical list the app draws, scrolled by iOS.
 #[derive(Clone, Copy, Debug)]
 pub struct ScrollList {
     /// Stays the same for the same list from frame to frame.
@@ -956,70 +961,293 @@ pub struct ScrollList {
     pub frame: [f64; 4],
     /// The size of all of its contents, in native points.
     pub content: [f64; 2],
-    /// Its scroll this frame, in native points; past either end while the
-    /// list bounces, which shortens the indicator as in iOS.
+    /// Its scroll as the app drew it this frame, in native points.
     pub offset: [f64; 2],
-    /// The list is being dragged or still moving: its indicator shows.
-    pub moving: bool,
+    /// Pulling it down past its top refreshes it (iOS's own spinner shows
+    /// there): `Some(loading)` says whether the app is reloading it now.
+    /// `None`: it does not refresh.
+    pub refresh: Option<bool>,
 }
 
-struct Indicator {
-    id: u64,
-    view: Retained<UIScrollView>,
+/// What [`scroll_lists`] tells the app.
+#[derive(Clone, Debug, Default)]
+pub struct ScrollUpdate {
+    /// Lists the user scrolled since the last call, with their new scroll
+    /// in native points: the app draws them there.
+    pub moved: Vec<(u64, [f64; 2])>,
+    /// A list is being dragged or still gliding: draw the next frame too.
+    pub moving: bool,
+    /// Lists the user pulled down to refresh: the app reloads them.
+    pub refresh: Vec<u64>,
 }
+
+struct Scroller {
+    id: u64,
+    view: Retained<NativeScrollView>,
+    /// The scroll last set or reported, to tell the user's own scrolling.
+    known: CGPoint,
+    /// Until when its indicator shows (it moved recently): touches on it go
+    /// to the scroll view then, which lets the indicator be grabbed.
+    shown_until: Option<std::time::Instant>,
+    /// Its refresh spinner, while the list refreshes.
+    refresh: Option<Retained<UIRefreshControl>>,
+    /// When the spinner began the refresh the app was told of.
+    refreshing_since: Option<std::time::Instant>,
+}
+
+/// The shortest time the refresh spinner turns, so a quick reload does not
+/// only flash it.
+const REFRESH_SHORTEST: std::time::Duration = std::time::Duration::from_millis(600);
+
+/// Whether a scroll view is past one of its ends (pulled, bouncing back or
+/// held open by its refresh spinner).
+fn past_ends(view: &UIScrollView) -> bool {
+    let y = view.contentOffset().y;
+    let max = (view.contentSize().height - view.bounds().size.height).max(0.0);
+    y < -0.5 || y > max + 0.5
+}
+
+/// How long an indicator stays after its list stopped, as iOS keeps it.
+const INDICATOR_LINGERS: std::time::Duration = std::time::Duration::from_millis(900);
+/// How wide the strip at a list's right edge is in which a shown indicator
+/// takes touches.
+const INDICATOR_REACH: f64 = 24.0;
+/// The shortest thumb iOS draws, in points.
+const INDICATOR_MIN_THUMB: f64 = 36.0;
+/// How far above and below the thumb a touch still takes it.
+const INDICATOR_SLACK: f64 = 12.0;
 
 thread_local! {
-    static INDICATORS: RefCell<Vec<Indicator>> = const { RefCell::new(Vec::new()) };
+    static SCROLLERS: RefCell<Vec<Scroller>> = const { RefCell::new(Vec::new()) };
+    /// Swipes scroll only while the app drags nothing (a lifted row).
+    static SCROLL_GESTURES: Cell<bool> = const { Cell::new(true) };
 }
 
-/// Shows the system's scroll indicators over the app's vertical lists: under
-/// each list an empty `UIScrollView` the size of it that takes no touches
-/// (the app scrolls the list itself), set to the list's scroll each frame,
-/// whose indicator shows while the list moves and fades as in iOS. Touches
-/// never reach these views, so the run loop never enters UIKit's tracking
-/// mode, in which winit would draw nothing. Call once a frame from the main
-/// thread with every list on top in its place; views of lists no longer
-/// given are removed.
-pub fn scroll_indicators(window: &RawWindowHandle, lists: &[ScrollList], dark: bool) {
+define_class!(
+    // SAFETY: UIScrollView may be subclassed; the class adds no ivars and no
+    // `Drop`, and it is only used on the main thread.
+    #[unsafe(super(UIScrollView, UIView, UIResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "VkFastScrollView"]
+    struct NativeScrollView;
+
+    // SAFETY: `gestureRecognizerShouldBegin:` has UIKit's signature: a
+    // gesture recognizer in, a BOOL out.
+    impl NativeScrollView {
+        /// The pan lives on the window's view (so taps still reach the app):
+        /// it begins only over this list, mostly up or down, and not while
+        /// the app drags something.
+        /// Touches pass through to the window's view under it: the app
+        /// gets its taps, and the pan (on that view) still scrolls this.
+        /// Only a shown indicator takes the touches on it, so it can be
+        /// grabbed and dragged, as in iOS.
+        #[unsafe(method(hitTest:withEvent:))]
+        #[allow(unsafe_code)]
+        fn hit_test(&self, point: CGPoint, event: *mut AnyObject) -> *mut UIView {
+            if !self.indicator_at(point) {
+                return std::ptr::null_mut();
+            }
+            // SAFETY: the superclass answers the same message with a view
+            // or nil.
+            unsafe { msg_send![super(self), hitTest: point, withEvent: event] }
+        }
+
+        #[unsafe(method(gestureRecognizerShouldBegin:))]
+        #[allow(unsafe_code)]
+        fn should_begin(&self, recognizer: &UIGestureRecognizer) -> objc2::runtime::Bool {
+            // SAFETY: the superclass answers the same message with a BOOL.
+            let usual: objc2::runtime::Bool =
+                unsafe { msg_send![super(self), gestureRecognizerShouldBegin: recognizer] };
+            objc2::runtime::Bool::new(usual.as_bool() && self.pan_may_begin(recognizer))
+        }
+    }
+);
+
+impl NativeScrollView {
+    /// Whether `point` (in this view, so with its scroll) is on the strip of
+    /// its indicator while the indicator shows.
+    fn indicator_at(&self, point: CGPoint) -> bool {
+        let bounds = self.bounds();
+        if point.x < bounds.origin.x + bounds.size.width - INDICATOR_REACH {
+            return false;
+        }
+        // Only around the thumb, where iOS draws it: the rest of the edge
+        // stays the app's (the rows' buttons there).
+        let height = bounds.size.height;
+        let content = self.contentSize().height;
+        let scroll = content - height;
+        if scroll <= 0.0 {
+            return false;
+        }
+        let thumb = (height * height / content).max(INDICATOR_MIN_THUMB);
+        let along = (bounds.origin.y / scroll).clamp(0.0, 1.0);
+        let top = along * (height - thumb);
+        let y = point.y - bounds.origin.y;
+        if y < top - INDICATOR_SLACK || y > top + thumb + INDICATOR_SLACK {
+            return false;
+        }
+        let now = std::time::Instant::now();
+        SCROLLERS
+            .try_with(|scrollers| {
+                scrollers.try_borrow().is_ok_and(|scrollers| {
+                    scrollers.iter().any(|scroller| {
+                        std::ptr::eq::<NativeScrollView>(&*scroller.view, self)
+                            && scroller.shown_until.is_some_and(|until| now < until)
+                    })
+                })
+            })
+            .unwrap_or(false)
+    }
+
+    fn pan_may_begin(&self, recognizer: &UIGestureRecognizer) -> bool {
+        let pan = self.panGestureRecognizer();
+        if !std::ptr::eq::<UIGestureRecognizer>(&**pan, recognizer) {
+            return true;
+        }
+        if !SCROLL_GESTURES.get() {
+            return false;
+        }
+        let Some(superview) = self.superview() else {
+            return false;
+        };
+        let point = recognizer.locationInView(Some(&superview));
+        let frame = self.frame();
+        let inside = point.x >= frame.origin.x
+            && point.y >= frame.origin.y
+            && point.x < frame.origin.x + frame.size.width
+            && point.y < frame.origin.y + frame.size.height;
+        let velocity = pan.velocityInView(Some(&superview));
+        let begins = inside && velocity.y.abs() >= velocity.x.abs();
+        if begins {
+            // From now on the app draws nothing on its own (UIKit tracks the
+            // finger in a run loop mode winit's redraws do not run in): the
+            // display link draws every frame until the list comes to rest.
+            fast_frames_on(&superview);
+        }
+        begins
+    }
+
+    #[allow(unsafe_code)]
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let frame = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(0.0, 0.0));
+        // SAFETY: `initWithFrame:` is UIView's designated initializer and the
+        // class adds no ivars to initialize.
+        unsafe { msg_send![Self::alloc(mtm), initWithFrame: frame] }
+    }
+}
+
+/// Lets swipes scroll the lists, or not (while the app drags a row).
+pub fn set_scroll_gestures(enabled: bool) {
+    SCROLL_GESTURES.set(enabled);
+}
+
+/// The lists the user scrolled since the last call (or [`scroll_lists`]),
+/// with their scroll now, in native points. Call at the start of a frame, so
+/// the frame draws them where iOS has them, not a frame late.
+pub fn take_scroll_moves() -> Vec<(u64, [f64; 2])> {
+    let now = std::time::Instant::now();
+    SCROLLERS.with_borrow_mut(|scrollers| {
+        let mut moves = Vec::new();
+        for scroller in scrollers {
+            let native = scroller.view.contentOffset();
+            // Past an end, egui keeps its own scroll within the ends after
+            // each frame: the list is put there again every frame, or frames
+            // in which iOS did not move it jump back to the end.
+            let moved = (native.y - scroller.known.y).abs() > 0.5;
+            if scroller.known.y.is_finite() && (moved || past_ends(&scroller.view)) {
+                moves.push((scroller.id, [native.x, native.y]));
+                scroller.known = native;
+                scroller.shown_until = Some(now + INDICATOR_LINGERS);
+            }
+        }
+        moves
+    })
+}
+
+/// Whether a list is being dragged, gliding or bouncing.
+fn scrolling() -> bool {
+    SCROLLERS
+        .try_with(|scrollers| {
+            scrollers.try_borrow().is_ok_and(|scrollers| {
+                scrollers.iter().any(|scroller| {
+                    let view = &scroller.view;
+                    view.isTracking()
+                        || view.isDragging()
+                        || view.isDecelerating()
+                        || past_ends(view)
+                })
+            })
+        })
+        .unwrap_or(false)
+}
+
+/// Scrolls the app's vertical lists the way iOS does (its drag, glide, edge
+/// bounce and indicators): under each list a `UIScrollView` the size of it,
+/// whose pan is moved onto the window's view, so taps still reach the app
+/// and a swipe over the list is the system's. Call once a frame from the
+/// main thread with every list on top in its place; views of lists no
+/// longer given are removed.
+///
+/// A list the app scrolled itself (to a row, after its contents shrank) is
+/// set to the app's scroll while the user is not touching it; one the user
+/// scrolled comes back in [`ScrollUpdate::moved`].
+pub fn scroll_lists(window: &RawWindowHandle, lists: &[ScrollList], dark: bool) -> ScrollUpdate {
+    let mut update = ScrollUpdate::default();
     let Some(mtm) = MainThreadMarker::new() else {
-        return;
+        return update;
     };
     let RawWindowHandle::UiKit(handle) = window else {
-        return;
+        return update;
     };
     #[allow(unsafe_code)]
     // SAFETY: the handle is winit's live UIView of this window, which outlives
     // this call; it is only touched on the main thread.
     let view: &UIView = unsafe { handle.ui_view.cast::<UIView>().as_ref() };
-    INDICATORS.with_borrow_mut(|indicators| {
-        indicators.retain(|indicator| {
-            let keep = lists.iter().any(|list| list.id == indicator.id);
+    SCROLLERS.with_borrow_mut(|scrollers| {
+        scrollers.retain(|scroller| {
+            let keep = lists.iter().any(|list| list.id == scroller.id);
             if !keep {
-                indicator.view.removeFromSuperview();
+                view.removeGestureRecognizer(&scroller.view.panGestureRecognizer());
+                scroller.view.removeFromSuperview();
             }
             keep
         });
         for list in lists {
-            let index = match indicators.iter().position(|each| each.id == list.id) {
+            let index = match scrollers.iter().position(|scroller| scroller.id == list.id) {
                 Some(index) => index,
                 None => {
-                    let scroll = UIScrollView::new(mtm);
-                    scroll.setUserInteractionEnabled(false);
+                    let scroll = NativeScrollView::new(mtm);
                     scroll.setScrollsToTop(false);
                     scroll.setShowsHorizontalScrollIndicator(false);
                     scroll.setContentInsetAdjustmentBehavior(
                         UIScrollViewContentInsetAdjustmentBehavior::Never,
                     );
-                    // Under the tab bar and the mini player.
-                    view.insertSubview_atIndex(&scroll, 0);
-                    indicators.push(Indicator {
+                    // Over the window's Metal layer (a sublayer of the
+                    // view, which covered views put at the bottom), under
+                    // the tab bar and the mini player.
+                    let first = view.subviews().iter().find(|each| {
+                        !scrollers.iter().any(|scroller| {
+                            std::ptr::eq::<UIView>(&***scroller.view, &**each)
+                        })
+                    });
+                    match first {
+                        Some(first) => view.insertSubview_belowSubview(&scroll, &first),
+                        None => view.addSubview(&scroll),
+                    }
+                    view.addGestureRecognizer(&scroll.panGestureRecognizer());
+                    scrollers.push(Scroller {
                         id: list.id,
                         view: scroll,
+                        known: CGPoint::new(f64::NAN, f64::NAN),
+                        shown_until: None,
+                        refresh: None,
+                        refreshing_since: None,
                     });
-                    indicators.len() - 1
+                    scrollers.len() - 1
                 }
             };
-            let scroll = &indicators[index].view;
+            let scroller = &mut scrollers[index];
+            let scroll = &scroller.view;
             scroll.setIndicatorStyle(if dark {
                 UIScrollViewIndicatorStyle::White
             } else {
@@ -1034,13 +1262,188 @@ pub fn scroll_indicators(window: &RawWindowHandle, lists: &[ScrollList], dark: b
             if scroll.contentSize() != content {
                 scroll.setContentSize(content);
             }
-            let offset = CGPoint::new(0.0, list.offset[1]);
-            if scroll.contentOffset() != offset {
-                scroll.setContentOffset(offset);
+            refresh(scroller, mtm, list, &mut update);
+            let scroll = &scroller.view;
+            let busy = scroll.isTracking()
+                || scroll.isDragging()
+                || scroll.isDecelerating()
+                || past_ends(scroll);
+            update.moving |= busy;
+            let native = scroll.contentOffset();
+            let near = |a: f64, b: f64| (a - b).abs() <= 0.5;
+            let moved = !near(native.y, scroller.known.y) && scroller.known.y.is_finite();
+            if busy || moved {
+                scroller.shown_until = Some(std::time::Instant::now() + INDICATOR_LINGERS);
             }
-            if list.moving {
-                scroll.flashScrollIndicators();
+            if moved {
+                // The user moved it.
+                update.moved.push((list.id, [native.x, native.y]));
+                scroller.known = native;
+            } else if !busy && !near(native.y.clamp(0.0, max_offset(scroll)), list.offset[1]) {
+                // The app moved it (or it is new): follow the app.
+                let offset = CGPoint::new(0.0, list.offset[1]);
+                scroll.setContentOffset(offset);
+                scroller.known = offset;
+            } else {
+                scroller.known = native;
             }
         }
     });
+    update
+}
+
+/// How far `view` scrolls.
+fn max_offset(view: &UIScrollView) -> f64 {
+    (view.contentSize().height - view.bounds().size.height).max(0.0)
+}
+
+/// Keeps `list`'s refresh spinner: adds or removes it, tells the app when the
+/// user pulled it, and lets it go once the app has reloaded.
+fn refresh(scroller: &mut Scroller, mtm: MainThreadMarker, list: &ScrollList, update: &mut ScrollUpdate) {
+    let scroll = &scroller.view;
+    let Some(loading) = list.refresh else {
+        if scroller.refresh.take().is_some() {
+            scroll.setRefreshControl(None);
+            scroller.refreshing_since = None;
+        }
+        return;
+    };
+    let control = scroller.refresh.get_or_insert_with(|| {
+        let control = UIRefreshControl::new(mtm);
+        scroll.setRefreshControl(Some(&control));
+        control
+    });
+    if !control.isRefreshing() {
+        scroller.refreshing_since = None;
+        return;
+    }
+    match scroller.refreshing_since {
+        None => {
+            scroller.refreshing_since = Some(std::time::Instant::now());
+            update.refresh.push(list.id);
+        }
+        Some(since) => {
+            if !loading && since.elapsed() >= REFRESH_SHORTEST {
+                control.endRefreshing();
+                scroller.refreshing_since = None;
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Frame rate.
+
+use objc2::Message;
+use objc2_foundation::{NSRunLoop, NSRunLoopCommonModes};
+use objc2_quartz_core::{CADisplayLink, CAFrameRateRange};
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements, the class adds no
+    // ivars and no `Drop`, and it is only used on the main thread.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "VkFastFrameTicker"]
+    struct FrameTicker;
+
+    // SAFETY: the method has the `void (CADisplayLink *)` signature a display
+    // link calls.
+    impl FrameTicker {
+        #[unsafe(method(vkFastTick:))]
+        fn tick(&self, link: &CADisplayLink) {
+            if WANT_FAST.get() || scrolling() {
+                FAST.with_borrow(|fast| {
+                    if let Some(fast) = fast {
+                        fast.view.setNeedsDisplay();
+                    }
+                });
+            } else {
+                link.setPaused(true);
+            }
+        }
+    }
+);
+
+impl FrameTicker {
+    #[allow(unsafe_code)]
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        // SAFETY: `init` is NSObject's designated initializer and the class
+        // adds no ivars to initialize.
+        unsafe { msg_send![Self::alloc(mtm), init] }
+    }
+}
+
+struct Fast {
+    link: Retained<CADisplayLink>,
+    _ticker: Retained<FrameTicker>,
+    view: Retained<UIView>,
+}
+
+thread_local! {
+    static FAST: RefCell<Option<Fast>> = const { RefCell::new(None) };
+    /// The app asks for full-rate frames.
+    static WANT_FAST: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Starts the display link that asks for a redraw of `view` at every refresh
+/// of the screen, up to 120 Hz. It runs in every run loop mode, also while
+/// UIKit tracks a finger on a scroll view, when nothing else asks winit to
+/// draw; it pauses itself once nothing wants it.
+fn fast_frames_on(view: &UIView) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    FAST.with_borrow_mut(|state| {
+        let fast = state.get_or_insert_with(|| {
+            let ticker = FrameTicker::new(mtm);
+            #[allow(unsafe_code)]
+            // SAFETY: the ticker answers `vkFastTick:` with the signature a
+            // display link calls, and the link keeps it alive.
+            let link = unsafe {
+                CADisplayLink::displayLinkWithTarget_selector(&ticker, sel!(vkFastTick:))
+            };
+            link.setPreferredFrameRateRange(CAFrameRateRange {
+                minimum: 80.0,
+                maximum: 120.0,
+                preferred: 120.0,
+            });
+            #[allow(unsafe_code)]
+            // SAFETY: the main run loop and its common modes exist for the
+            // whole life of the app.
+            unsafe {
+                link.addToRunLoop_forMode(&NSRunLoop::mainRunLoop(), NSRunLoopCommonModes);
+            }
+            Fast {
+                link,
+                _ticker: ticker,
+                view: view.retain(),
+            }
+        });
+        if !std::ptr::eq::<UIView>(&*fast.view, view) {
+            fast.view = view.retain();
+        }
+        if fast.link.isPaused() {
+            fast.link.setPaused(false);
+        }
+    });
+}
+
+/// Draws at the screen's full rate (120 Hz on ProMotion) while `fast`: iOS
+/// keeps a window that only asks for redraws at 60 Hz, whatever Info.plist
+/// allows. Lists scrolled by iOS get full-rate frames by themselves. Call
+/// from the main thread.
+pub fn set_fast_frames(window: &RawWindowHandle, fast: bool) {
+    WANT_FAST.set(fast);
+    if !fast {
+        // The display link pauses itself once no list moves either.
+        return;
+    }
+    let RawWindowHandle::UiKit(handle) = window else {
+        return;
+    };
+    #[allow(unsafe_code)]
+    // SAFETY: the handle is winit's live UIView of this window, which outlives
+    // this call; it is only touched on the main thread.
+    let view: &UIView = unsafe { handle.ui_view.cast::<UIView>().as_ref() };
+    fast_frames_on(view);
 }

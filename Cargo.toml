@@ -108,3 +108,6 @@ unsafe_code = "forbid"
 [patch.crates-io]
 eframe = { path = "vendor/eframe" }
 souvlaki = { path = "vendor/souvlaki" }
+# iOS: winit's event loop keeps running while a UIScrollView scrolls (its run
+# loop observers in the common modes); the rest is winit 0.30.13 as released.
+winit = { git = "https://github.com/eml3ss/winit", rev = "0998eb345ace92b1103b635e2875ea6885cfdd78" }

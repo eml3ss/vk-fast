@@ -3754,6 +3754,38 @@ impl MusicApp {
         }
     }
 
+    /// iOS: whether the open page refreshes when its list is pulled down
+    /// (`Some`), and whether it is reloading now, as `reload_page` starts it.
+    #[cfg(target_os = "ios")]
+    fn page_refresh(&self) -> Option<bool> {
+        if self.settings_open {
+            return None;
+        }
+        Some(match &self.page {
+            MusicPage::Home => {
+                self.home_request.is_some()
+                    || self.catalog_request.is_some()
+                    || self.pending.is_some()
+            }
+            MusicPage::Library | MusicPage::ArtistLibrary(_) | MusicPage::Collection(_) => {
+                self.pending.is_some() || self.home_request.is_some()
+            }
+            MusicPage::ArtistPopular(_) => self.artist_popular_request.is_some(),
+            MusicPage::Search(query) if !query.is_empty() => self.search.results_request.is_some(),
+            MusicPage::ArtistDiscography(_)
+            | MusicPage::Artist(_)
+            | MusicPage::Album(_)
+            | MusicPage::Playlist(_)
+            | MusicPage::Owner(_)
+            | MusicPage::TrackAlbum(..) => self.detail_request.is_some(),
+            MusicPage::LocalFiles => {
+                matches!(self.local.scan, local_music_app::Scan::Scanning)
+            }
+            MusicPage::Collections => self.playlist_request.is_some(),
+            MusicPage::Search(_) | MusicPage::Recent => return None,
+        })
+    }
+
     /// Ctrl+R: the same refresh as the open page's own Refresh button.
     fn reload_page(&mut self, ctx: &egui::Context) {
         if self.settings_open {
@@ -15757,12 +15789,16 @@ impl eframe::App for MusicApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         #[cfg(target_os = "ios")]
         {
+            crate::ios_scroll::pull(ui.ctx());
             self.sync_ios_tabs(ui.ctx(), frame);
             self.sync_ios_player(ui.ctx(), frame);
             self.ios_sheets(ui.ctx());
             self.render_in_safe_area(ui);
             self.ios_now_playing(ui.ctx());
-            crate::ios_scroll::sync(ui.ctx(), ios_now_playing::shown(ui.ctx()));
+            let refresh = self.page_refresh();
+            if crate::ios_scroll::sync(ui.ctx(), ios_now_playing::shown(ui.ctx()), refresh) {
+                self.reload_page(ui.ctx());
+            }
         }
         #[cfg(not(target_os = "ios"))]
         {
@@ -24153,75 +24189,6 @@ mod tests {
         assert!(app.library_save_pending.is_some());
         let (owner, snapshot) = app.library_save_current.as_ref().unwrap();
         assert!(matches!((*owner, snapshot.len()), (42, 3) | (43, 2)));
-    }
-
-    #[test]
-    fn a_touch_swipe_scrolls_my_music_as_on_ios() {
-        let ctx = egui::Context::default();
-        let mut app = account_ui_app(&ctx, Language::English);
-        app.session = Some(Session {
-            profile: Profile {
-                id: 42,
-                first_name: "Test".into(),
-                last_name: "User".into(),
-                avatar_url: None,
-            },
-            music: None,
-            cache_warning: false,
-        });
-        let ids: Vec<i64> = (1..=200).collect();
-        app.library.tracks = page(200, &ids).items;
-        app.library.exhausted = true;
-        let mut frame = 0;
-        let mut render = |app: &mut MusicApp, events: Vec<egui::Event>| {
-            frame += 1;
-            let mut raw = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1040.0, 720.0),
-                )),
-                time: Some(f64::from(frame) / 120.0),
-                events,
-                ..Default::default()
-            };
-            crate::ios_scroll::input(&ctx, &mut raw);
-            let mut output = ctx.run_ui(raw, |ui| app.render(ui));
-            crate::ios_scroll::sync(&ctx, false);
-            output.textures_delta.clear();
-        };
-        for _ in 0..4 {
-            render(&mut app, Vec::new());
-        }
-        let x = 600.0;
-        let start = crate::ios_scroll::offset_at(&ctx, egui::pos2(x, 500.0));
-        assert_eq!(start, Some(0.0));
-        let press = |y: f32, pressed: bool| {
-            vec![
-                egui::Event::PointerMoved(egui::pos2(x, y)),
-                egui::Event::PointerButton {
-                    pos: egui::pos2(x, y),
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::default(),
-                },
-            ]
-        };
-        render(&mut app, press(600.0, true));
-        for step in 1..=21 {
-            let y = 600.0 - step as f32 * 15.0;
-            render(&mut app, vec![egui::Event::PointerMoved(egui::pos2(x, y))]);
-        }
-        let dragged = crate::ios_scroll::offset_at(&ctx, egui::pos2(x, 500.0)).unwrap();
-        assert!((dragged - 300.0).abs() < 2.0, "{dragged}");
-        render(&mut app, press(285.0, false));
-        for _ in 0..120 {
-            render(&mut app, Vec::new());
-        }
-        let glided = crate::ios_scroll::offset_at(&ctx, egui::pos2(x, 500.0)).unwrap();
-        assert!(glided > dragged + 300.0, "{dragged} {glided}");
-        // The swipe began on a row: no tap reached it.
-        assert!(app.playing.is_none());
-        assert!(app.selected.is_none());
     }
 
     #[test]

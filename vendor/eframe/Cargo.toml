@@ -242,6 +242,7 @@ features = [
     "NSData",
     "NSError",
     "NSObject",
+    "NSRunLoop",
     "NSString",
 ]
 default-features = false
@@ -278,6 +279,7 @@ features = [
     "UILabel",
     "UILayoutGuide",
     "UIPresentationController",
+    "UIRefreshControl",
     "UIResponder",
     "UIScrollView",
     "UISheetPresentationController",
@@ -303,7 +305,13 @@ default-features = false
 
 [target.'cfg(target_os = "ios")'.dependencies.objc2-quartz-core]
 version = "0.3.2"
-features = ["std", "objc2-core-foundation", "CALayer"]
+features = [
+    "std",
+    "objc2-core-foundation",
+    "CADisplayLink",
+    "CAFrameRateRange",
+    "CALayer",
+]
 default-features = false
 
 [target.'cfg(any(target_os = "windows"))'.dependencies.windows-sys]

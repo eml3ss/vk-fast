@@ -333,9 +333,6 @@ impl<A: ResidentApp> eframe::App for WindowApp<A> {
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        // iOS: the lists take their swipes before egui sees them.
-        #[cfg(target_os = "ios")]
-        crate::ios_scroll::input(ctx, raw_input);
         if let Some(app) = &mut self.app {
             app.raw_input_hook(ctx, raw_input);
         }

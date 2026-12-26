@@ -38,7 +38,7 @@ mod home_ui;
 mod i18n;
 mod icons;
 mod image_menu;
-#[cfg(any(target_os = "ios", test))]
+#[cfg(target_os = "ios")]
 mod ios_scroll;
 #[cfg(target_os = "ios")]
 mod ios_tabs;
@@ -77,8 +77,6 @@ mod recommendations_ui;
 mod release_info;
 mod repaint_target;
 mod screen_cache;
-#[cfg(any(target_os = "ios", test))]
-mod scroll_physics;
 mod scrolling;
 mod search_history;
 mod search_swipe;

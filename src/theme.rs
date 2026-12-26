@@ -777,8 +777,7 @@ pub fn track_title(
     title
 }
 
-/// iOS: the list's swipes are `ios_scroll`'s, with UIKit's physics, not
-/// egui's.
+/// iOS: the list's swipes are the system's (`ios_scroll`), not egui's.
 fn native_scrolling(area: egui::ScrollArea) -> egui::ScrollArea {
     if cfg!(target_os = "ios") {
         area.scroll_source(egui::scroll_area::ScrollSource {
@@ -807,7 +806,7 @@ fn scrollbar_scope<T>(
         visuals.widgets.active.bg_fill = palette.scroll_active;
         let output = render(ui, content_style);
         // iOS: the system draws the list's indicators.
-        #[cfg(any(target_os = "ios", test))]
+        #[cfg(target_os = "ios")]
         crate::ios_scroll::note(ui, &output);
         output
     })

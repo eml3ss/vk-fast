@@ -26,6 +26,11 @@ pub fn row_lifted(ctx: &egui::Context) -> bool {
     lifted.is_some_and(|id| ctx.is_being_dragged(id))
 }
 
+/// iOS: rows are not dragged at all for now (reordering, carrying a track to
+/// a playlist or the queue): a hold before a swipe lifted them too easily.
+/// They come back in an edit mode of their own.
+const IOS_ROW_DRAGS: bool = false;
+
 /// The sense for a row `id` at `rect`; `drag` says whether it may move.
 pub fn row_sense(ui: &egui::Ui, id: egui::Id, rect: egui::Rect, drag: bool) -> Sense {
     if !drag {
@@ -34,6 +39,9 @@ pub fn row_sense(ui: &egui::Ui, id: egui::Id, rect: egui::Rect, drag: bool) -> S
     if !cfg!(target_os = "ios") {
         let _ = (ui, id, rect);
         return Sense::click_and_drag();
+    }
+    if !IOS_ROW_DRAGS {
+        return Sense::click();
     }
     held_sense(ui, id, rect)
 }
