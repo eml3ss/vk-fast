@@ -661,6 +661,11 @@ impl MusicApp {
             .owned_library_key(&source)
             .or_else(|| (source.owner_id == owner).then_some(source.key()));
         let source_key = source.key();
+        // What the account's deleted copy was made from.
+        let original = source
+            .library_source_key
+            .filter(|key| key.0 != owner)
+            .unwrap_or(source_key);
         let canceled = Arc::new(AtomicBool::new(false));
         let worker_cancel = canceled.clone();
         let (sender, receiver) = mpsc::sync_channel(1);
@@ -677,8 +682,10 @@ impl MusicApp {
                     }
                     .map(LibraryChange::Removed)
                 } else if source_key.0 == owner {
+                    // Added anew, not restored: some time after the removal VK
+                    // answers `audio.restore` with success and restores nothing.
                     client
-                        .restore_to_library(owner, source_key, &worker_cancel)
+                        .add_to_library(owner, original, &worker_cancel)
                         .map(LibraryChange::Added)
                 } else {
                     // Foreign search results can omit membership. Confirm it
@@ -968,6 +975,7 @@ impl MusicApp {
         // Membership edits can invalidate VK's opaque catalog continuation.
         // Rebase it after an older page finishes, keeping the visible cache.
         self.library_refresh_due = true;
+        self.library_check.library_changed();
     }
 
     pub(super) fn poll_like(&mut self, ctx: &egui::Context) {

@@ -209,6 +209,39 @@ mod actions {
     }
 
     #[test]
+    fn the_whole_library_list_is_read_or_nothing() {
+        let client = client();
+        let canceled = AtomicBool::new(false);
+        let rows = |ids: std::ops::Range<i64>| -> Vec<Value> {
+            ids.map(|id| json!({"id": id, "owner_id": 42})).collect()
+        };
+        let mut offsets = Vec::new();
+        let listed = client.library_keys_request(42, &canceled, |_, offset| {
+            offsets.push(offset);
+            let from = offset as i64 + 1;
+            Ok(json!({"count": 130, "items": rows(from..(from + 100).min(131))}))
+        });
+        assert_eq!(offsets, [0, 100]);
+        let listed = listed.unwrap();
+        assert!(listed.len() == 130 && listed.contains(&(42, 130)));
+        // Fewer rows than VK counts, a count that moved, a row sent twice.
+        for (count, second) in [
+            (130, rows(0..0)),
+            (129, rows(101..130)),
+            (130, rows(100..130)),
+        ] {
+            let listed = client.library_keys_request(42, &canceled, |_, offset| {
+                Ok(if offset == 0 {
+                    json!({"count": 130, "items": rows(1..101)})
+                } else {
+                    json!({"count": count, "items": second})
+                })
+            });
+            assert_eq!(listed, Err(ApiError::Pagination));
+        }
+    }
+
+    #[test]
     fn too_many_requests_waits_and_retries_reads_but_never_writes() {
         assert_eq!(
             detail_response("audio.add", r#"{"error":{"error_code":6}}"#),

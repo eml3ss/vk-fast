@@ -139,6 +139,7 @@ impl MusicApp {
         self.removed_from_library.clear();
         self.like_error = None;
         self.library_refresh_due = false;
+        self.library_check = Default::default();
         self.search = SearchState::default();
         self.home_error = None;
         self.home_autoplay = None;
@@ -799,6 +800,10 @@ impl MusicApp {
                     self.library.append(page);
                 }
                 self.reconcile_library_removals();
+                let gone = std::mem::take(&mut self.library.gone);
+                if !gone.is_empty() {
+                    self.unlike_gone(ctx, gone);
+                }
                 let availability: HashMap<_, _> = self
                     .library
                     .tracks

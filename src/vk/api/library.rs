@@ -226,6 +226,67 @@ impl ApiClient {
         Ok(count)
     }
 
+    /// Every row VK lists in My music. Fails when the list changed while it
+    /// was read: only the whole of it proves that a track is not there.
+    pub fn library_keys(
+        &self,
+        owner_id: i64,
+        canceled: &AtomicBool,
+    ) -> Result<HashSet<(i64, i64)>, ApiError> {
+        self.library_keys_request(owner_id, canceled, |generation, offset| {
+            self.detail_request(
+                owner_id,
+                generation,
+                "audio.get",
+                vec![
+                    ("owner_id", owner_id.to_string()),
+                    ("offset", offset.to_string()),
+                    ("count", LOGICAL_PAGE_SIZE.to_string()),
+                ],
+                canceled,
+            )
+        })
+    }
+
+    pub(super) fn library_keys_request(
+        &self,
+        owner_id: i64,
+        canceled: &AtomicBool,
+        mut request: impl FnMut(u64, usize) -> Result<Value, ApiError>,
+    ) -> Result<HashSet<(i64, i64)>, ApiError> {
+        let generation = self.home_owner(owner_id, canceled)?;
+        let mut keys = HashSet::new();
+        let mut total = None;
+        loop {
+            let page = request(generation, keys.len())?;
+            self.commit_home_streams(owner_id, generation, HashMap::new(), canceled)?;
+            let count = page
+                .get("count")
+                .and_then(Value::as_u64)
+                .and_then(|count| usize::try_from(count).ok())
+                .ok_or(ApiError::Format)?;
+            let rows = page
+                .get("items")
+                .and_then(Value::as_array)
+                .ok_or(ApiError::Format)?;
+            if *total.get_or_insert(count) != count {
+                return Err(ApiError::Pagination);
+            }
+            for row in rows {
+                let id = |field| row.get(field).and_then(number).ok_or(ApiError::Format);
+                if !keys.insert((id("owner_id")?, id("id")?)) {
+                    return Err(ApiError::Pagination);
+                }
+            }
+            if keys.len() == count {
+                return Ok(keys);
+            }
+            if rows.is_empty() || keys.len() > count {
+                return Err(ApiError::Pagination);
+            }
+        }
+    }
+
     /// Add a source audio to My Music. VK may allocate a different ID for the
     /// owned copy; callers must retain this exact source-to-owned association.
     pub fn add_to_library(

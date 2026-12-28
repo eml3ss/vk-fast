@@ -253,6 +253,7 @@ impl MusicApp {
             Some(Action::Refresh) => {
                 self.audio_upload = State::default();
                 self.library_refresh_due = true;
+                self.library_check.library_changed();
             }
             None => {}
         }

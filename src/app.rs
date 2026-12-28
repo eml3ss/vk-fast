@@ -39,6 +39,7 @@ mod discord_rpc_app;
 mod download_app;
 mod home_app;
 mod library_app;
+mod library_check;
 #[cfg(test)]
 mod library_membership_tests;
 mod links_app;
@@ -1332,6 +1333,8 @@ struct Library {
     /// The signed-in account. Rows its heart would show as not saved are
     /// kept out: VK's music page can list recently played tracks there.
     owner: Option<i64>,
+    /// Rows the last page has shown to be no longer in VK's list.
+    gone: Vec<Track>,
 }
 
 impl Library {
@@ -1433,9 +1436,11 @@ impl Library {
             && self.total.is_some_and(|total| self.fresh_prefix >= total)
             && self.tracks.len() > self.fresh_prefix
         {
-            let stale = self.tracks.len() - self.fresh_prefix;
-            self.tracks.truncate(self.fresh_prefix);
-            crate::diagnostics::event("library", &format!("stale_rows_dropped count={stale}"));
+            self.gone = self.tracks.split_off(self.fresh_prefix);
+            crate::diagnostics::event(
+                "library",
+                &format!("stale_rows_dropped count={}", self.gone.len()),
+            );
         }
     }
 
@@ -1540,6 +1545,7 @@ pub struct MusicApp {
     removed_from_library: HashSet<(i64, i64)>,
     like_error: Option<ApiError>,
     library_refresh_due: bool,
+    library_check: library_check::State,
     search: SearchState,
     mix_request: Option<MixRequest>,
     mix_active: bool,
@@ -2257,6 +2263,7 @@ impl MusicApp {
             removed_from_library: HashSet::new(),
             like_error: None,
             library_refresh_due: false,
+            library_check: Default::default(),
             search: SearchState::default(),
             mix_request: None,
             mix_active: false,
@@ -3517,6 +3524,7 @@ impl MusicApp {
             self.library_refresh_due = false;
             self.load_page(ctx, true);
         }
+        self.check_library(ctx);
         if let Some(key) = self.fullscreen_metadata_key() {
             self.hydrate_metadata(ctx, vec![key], false);
             // Only once it really went out: another request may be under way.

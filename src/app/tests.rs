@@ -395,6 +395,7 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         removed_from_library: HashSet::new(),
         like_error: None,
         library_refresh_due: false,
+        library_check: Default::default(),
         search: SearchState::default(),
         mix_request: None,
         mix_active: false,
@@ -4202,6 +4203,44 @@ fn a_dislike_shows_at_once_and_skips_the_track_after_the_blow() {
     answer.send(Ok(())).unwrap();
     app.poll_dislike(&ctx);
     assert!(!app.track_is_disliked(&track) && app.dislike_skip.is_none());
+}
+
+/// VK restores a removed track only for a while, and says it did even later:
+/// past Undo the heart adds the track anew.
+#[test]
+fn a_heart_pressed_again_restores_only_while_undo_is_offered() {
+    let ctx = egui::Context::default();
+    let mut app = search_test_app(&ctx);
+    app.library.refresh(like_test_page(3, &[1, 2, 3]));
+    let track = app.library.tracks[1].clone();
+    let removed = |app: &mut MusicApp| {
+        let answer = press_like(app, &ctx, &track);
+        answer
+            .send(Ok(LibraryChange::Removed(vec![(42, 2)])))
+            .ok()
+            .unwrap();
+        app.poll_like(&ctx);
+        assert!(!app.track_is_liked(&track) && app.library_undo.is_some());
+    };
+    removed(&mut app);
+    let answer = press_like(&mut app, &ctx, &track);
+    let request = app.like_request.as_ref().unwrap();
+    assert_eq!(request.restore_index, Some(1), "the same as Undo");
+    assert!(request.adding && app.library_undo.is_none());
+    answer.send(Ok(LibraryChange::Added((42, 2)))).ok().unwrap();
+    app.poll_like(&ctx);
+    assert_eq!(app.library.tracks[1].id, 2, "back in its place");
+
+    removed(&mut app);
+    app.library_undo.as_mut().unwrap().until = Instant::now();
+    let answer = press_like(&mut app, &ctx, &track);
+    assert_eq!(app.like_request.as_ref().unwrap().restore_index, None);
+    // A new copy, on top; the old one's heart is its own.
+    answer.send(Ok(LibraryChange::Added((42, 9)))).ok().unwrap();
+    app.poll_like(&ctx);
+    let ids: Vec<_> = app.library.tracks.iter().map(|track| track.id).collect();
+    assert_eq!(ids, [9, 1, 3]);
+    assert!(app.track_is_liked(&track));
 }
 
 #[test]
