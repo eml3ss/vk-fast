@@ -940,7 +940,9 @@ mod tests {
         let job = Job::start_file(levels.clone(), id.clone(), file.clone(), gain.clone());
         assert!(job.is_some());
         let started = Instant::now();
-        while levels.get_file(&id).is_none() {
+        // Known at once, and written down a moment later.
+        let kept = directory.path().join("loudness/levels.json");
+        while levels.get_file(&id).is_none() || !kept.exists() {
             assert!(
                 started.elapsed() < Duration::from_secs(20),
                 "Never measured"
@@ -956,7 +958,7 @@ mod tests {
         // Known exactly: no second measurement.
         assert!(Job::start_file(levels.clone(), id.clone(), file.clone(), gain).is_none());
         // The path is never kept, and a changed file is measured anew.
-        let text = std::fs::read_to_string(directory.path().join("loudness/levels.json")).unwrap();
+        let text = std::fs::read_to_string(kept).unwrap();
         assert!(!text.contains("tone"));
         std::fs::write(&file, wav(&sine(db_to_gain(-10.0), 3.0))).unwrap();
         assert_ne!(file_id(&file), Some(id));
