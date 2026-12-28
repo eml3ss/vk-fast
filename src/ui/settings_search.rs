@@ -130,7 +130,7 @@ impl Query {
                 "интерфейс значок иконка метка буква е e explicit эксплисит нецензурный ненормативная лексика мат 18+ треки название interface badge icon label letter explicit content mature lyrics tracks title"
             }
             Setting::Bitrate => {
-                "интерфейс битрейт качество звука кбит кбит/с килобит трек название плеер формат кодек частота устройство вывода подробности mp3 aac flac флак interface bitrate bit rate audio quality kbps kbit track title player format codec sample rate output device details"
+                "интерфейс показывать битрейт качество звука кбит кбит/с килобит трек название плеер формат кодек частота устройство вывода подробности mp3 aac flac флак interface show bitrate bit rate audio quality kbps kbit track title player format codec sample rate output device details"
             }
             Setting::DeezerCovers => {
                 "интерфейс обложки обложка трека нет обложки заглушка нота deezer дизер itunes айтюнс apple netease soundcloud саундклауд найти загрузить картинка interface covers cover art artwork missing placeholder note deezer find image"

@@ -1132,7 +1132,7 @@ fn the_bitrate_pill_follows_its_switch_and_sits_on_the_titles_letters() {
         settings_app.settings_query = "bitrate".into();
         let mut tick = 0;
         let settings = warm(&ctx, &mut settings_app, size, &mut tick);
-        let point = content_text(&settings, "Track bitrate").center();
+        let point = content_text(&settings, "Show track quality").center();
         account_ui_click(&ctx, &mut settings_app, size, &mut tick, point);
         assert!(settings_app.show_bitrate && !settings_app.show_bitrate_save_failed);
     }

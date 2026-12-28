@@ -1218,15 +1218,15 @@ impl MusicApp {
                     }
                 }
                 if query.matches(Setting::Bitrate) {
-                    let label = t("Битрейт трека", "Track bitrate");
+                    let label = t("Показывать качество трека", "Show track quality");
                     if theme::switch(ui, &mut self.show_bitrate, label).changed() {
                         self.show_bitrate_save_failed = !cfg!(test)
                             && preferences::save_show_bitrate(self.show_bitrate).is_err();
                     }
                     ui.label(
                         RichText::new(t(
-                            "Формат и битрейт играющего трека рядом с его названием в плеере, подробности — при наведении.",
-                            "The playing track's format and bitrate next to its title in the player; hover over it for details.",
+                            "Например, «320 MP3» или «FLAC» рядом с названием в плеере. Подробности — при наведении.",
+                            "For example, “320 MP3” or “FLAC” next to the title in the player. Hover over it for details.",
                         ))
                         .small()
                         .color(theme::muted()),
