@@ -740,7 +740,7 @@ impl MusicApp {
                     album: artist.is_none() && matches!(self.page, MusicPage::Playlist(_)),
                     date: artist.is_none() && self.show_date_column(),
                 };
-                let mut shuffle = false;
+                // No "Shuffle" line over the tracks: the header has the button.
                 let sorted = if artist.is_none() && !tracks.is_empty() {
                     let sort = self.current_sort();
                     let index_width = track_index_width(ui, tracks.len());
@@ -755,7 +755,6 @@ impl MusicApp {
                         self.set_sort(column);
                         ui.ctx().request_repaint();
                     }
-                    shuffle = track_sort::shuffle_row(ui, language, index_width);
                     stored
                         .as_ref()
                         .and_then(|page| self.sorted_page_rows(track_sort::PageList::Detail(page)))
@@ -774,9 +773,6 @@ impl MusicApp {
                     show_date,
                     reorder,
                 );
-                if shuffle {
-                    track_action = Some(TrackAction::Shuffle);
-                }
                 if matches!(data, Some(DetailPage::Album(_) | DetailPage::Playlist(_))) {
                     ui.add_space(20.0);
                 }
@@ -1132,6 +1128,7 @@ impl MusicApp {
             return (action, None);
         }
         let tracks = &page.tracks;
+        ui.spacing_mut().item_spacing.y = 4.0;
         let sort = self.current_sort();
         let index_width = track_index_width(ui, tracks.len());
         if let Some(column) = track_sort::header(
@@ -1152,7 +1149,6 @@ impl MusicApp {
         let sorted =
             stored.and_then(|page| self.sorted_page_rows(track_sort::PageList::Detail(page)));
         let active = self.shows_pause();
-        ui.spacing_mut().item_spacing.y = 4.0;
         let mut track_action = self.ordered_track_rows(
             ui,
             tracks,

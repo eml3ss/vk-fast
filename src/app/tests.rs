@@ -8828,38 +8828,25 @@ fn the_shuffle_row_has_as_much_room_below_as_above_on_every_list() {
     let mut app = search_test_app(&ctx);
     app.library.tracks = page(4, &[1, 2, 3, 4]).items;
     app.library.exhausted = true;
-    let reference = AlbumRef {
-        owner_id: -99,
-        id: 7,
-        title: "Road playlist".into(),
-        access_key: None,
-        cover_url: None,
-    };
+    let community = crate::app::owner_page_tests::creator(-71);
     app.details.insert(
-        MusicPage::Playlist(reference.clone()).detail_key().unwrap(),
-        Arc::new(DetailPage::Playlist(crate::vk::api::AlbumPage {
-            kind: Default::default(),
-            album: reference.clone(),
-            artists: Vec::new(),
-            year: None,
-            description: None,
-            creator: None,
+        MusicPage::Owner(community.clone()).detail_key().unwrap(),
+        Arc::new(DetailPage::Owner(crate::vk::api::OwnerPage {
             tracks: page(2, &[1, 2]).items,
-            total_tracks: None,
-            stats: Default::default(),
+            next_offset: None,
+            ..crate::app::owner_page_tests::page(-71, 0, &[])
         })),
     );
     let size = egui::vec2(1040.0, 900.0);
     let mut frame = 0;
     let mut gaps = Vec::new();
-    for page in [MusicPage::Library, MusicPage::Playlist(reference)] {
+    for page in [MusicPage::Library, MusicPage::Owner(community)] {
         app.page = page;
         let mut output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
         for _ in 0..3 {
             output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
         }
         let shapes = account_ui_shapes(&output);
-        // The list's line, not the header's "Shuffle" button.
         let shuffle = shapes
             .iter()
             .filter_map(|shape| match shape {
@@ -8907,6 +8894,83 @@ fn the_shuffle_row_has_as_much_room_below_as_above_on_every_list() {
         gaps.push(above);
     }
     assert!((gaps[0] - gaps[1]).abs() < 0.5, "{gaps:?}");
+}
+
+/// A list whose page has a "Shuffle" button does not repeat it as a line over
+/// its tracks.
+#[test]
+fn shuffle_is_offered_once_on_every_page_with_tracks() {
+    let ctx = egui::Context::default();
+    let mut app = search_test_app(&ctx);
+    let tracks = page(4, &[1, 2, 3, 4]).items;
+    app.library.tracks = tracks.clone();
+    app.library.exhausted = true;
+    app.local.enabled = true;
+    app.local.dir = "/synthetic/music".into();
+    app.local.tracks = tracks.clone().into();
+    app.local.scan = crate::app::local_music_app::Scan::Done {
+        unreadable: 0,
+        capped: false,
+    };
+    let reference = AlbumRef {
+        owner_id: -99,
+        id: 7,
+        title: "Road collection".into(),
+        access_key: None,
+        cover_url: None,
+    };
+    let data = crate::vk::api::AlbumPage {
+        kind: Default::default(),
+        album: reference.clone(),
+        artists: Vec::new(),
+        year: None,
+        description: None,
+        creator: None,
+        tracks: tracks.clone(),
+        total_tracks: None,
+        stats: Default::default(),
+    };
+    let community = crate::app::owner_page_tests::creator(-71);
+    let pages = [
+        (
+            MusicPage::Album(reference.clone()),
+            Some(DetailPage::Album(data.clone())),
+        ),
+        (
+            MusicPage::Playlist(reference),
+            Some(DetailPage::Playlist(data)),
+        ),
+        (
+            MusicPage::Owner(community),
+            Some(DetailPage::Owner(crate::vk::api::OwnerPage {
+                tracks,
+                next_offset: None,
+                ..crate::app::owner_page_tests::page(-71, 0, &[])
+            })),
+        ),
+        (MusicPage::LocalFiles, None),
+        (MusicPage::Library, None),
+    ];
+    let mut frame = 0;
+    for (index, (page, data)) in pages.into_iter().enumerate() {
+        if let Some(data) = data {
+            app.details
+                .insert(page.detail_key().unwrap(), Arc::new(data));
+        }
+        app.page = page;
+        let size = egui::vec2(1040.0, 1100.0);
+        let mut output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        for _ in 0..3 {
+            output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        }
+        let shuffles = account_ui_shapes(&output)
+            .into_iter()
+            .filter(
+                |shape| matches!(shape, egui::Shape::Text(text) if text.galley.text() == "Shuffle"),
+            )
+            .count();
+        assert_eq!(shuffles, 1, "page {index}");
+    }
 }
 
 /// The clock of the header stands over the middle of the times below it, with

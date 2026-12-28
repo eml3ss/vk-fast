@@ -1054,7 +1054,7 @@ impl MusicApp {
                     self.set_sort(column);
                     ui.ctx().request_repaint();
                 }
-                let shuffle = track_sort::shuffle_row(ui, language, index_width);
+                // No "Shuffle" line over the tracks: the header has the button.
                 let sorted = self.sorted_page_rows(track_sort::PageList::Local(&tracks));
                 track_action = self.ordered_track_rows(
                     ui,
@@ -1066,9 +1066,6 @@ impl MusicApp {
                     show_date,
                     sorted.is_none() && self.local_reorderable(),
                 );
-                if shuffle {
-                    track_action = Some(TrackAction::Shuffle);
-                }
             },
         );
         if let Some(action) = track_action {
