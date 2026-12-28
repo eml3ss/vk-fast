@@ -1225,8 +1225,8 @@ impl MusicApp {
                     }
                     ui.label(
                         RichText::new(t(
-                            "Например, «320 MP3» или «FLAC» рядом с названием в плеере. Подробности — при наведении.",
-                            "For example, “320 MP3” or “FLAC” next to the title in the player. Hover over it for details.",
+                            "Формат и битрейт играющего трека рядом с его названием в плеере, подробности — при наведении.",
+                            "The playing track's format and bitrate next to its title in the player; hover over it for details.",
                         ))
                         .small()
                         .color(theme::muted()),
