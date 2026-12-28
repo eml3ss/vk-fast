@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use crate::audio::quality::Format;
 
 pub const DEFAULT_LIMIT_BYTES: u64 = 1024 * 1024 * 1024;
-pub const MAX_LIMIT_BYTES: u64 = 5 * 1024 * 1024 * 1024;
+pub const MAX_LIMIT_BYTES: u64 = crate::storage::preferences::MAX_CACHE_MB as u64 * 1024 * 1024;
 pub const BYTES_PER_FRAME: u64 = 8; // 48 kHz, stereo, little-endian f32.
 const MAX_READ_FRAMES: usize = 48_000 * 30;
 /// The original file is kept in chunks of this size: the same ranges the
@@ -299,7 +299,7 @@ fn validate_limit(limit: u64) -> io::Result<()> {
     if limit > MAX_LIMIT_BYTES {
         Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Audio cache limit exceeds 5 GiB",
+            "Audio cache limit exceeds 20 GiB",
         ))
     } else {
         Ok(())
@@ -543,7 +543,10 @@ fn is_pcm_name(name: &str) -> bool {
     name.strip_suffix(".pcm")
         .is_some_and(|s| s.len() == 20 && s.bytes().all(|b| b.is_ascii_digit()))
 }
-fn scan_track_dir(path: &Path) -> io::Result<(u64, SystemTime, bool)> {
+/// A folder's size, last use and whether it holds decoded sound. With
+/// `sweep` a write a crash cut short is deleted; without it one is an error,
+/// as it may also be a write going on right now.
+fn scan_track_dir(path: &Path, sweep: bool) -> io::Result<(u64, SystemTime, bool)> {
     let mut bytes = 0_u64;
     let mut used = UNIX_EPOCH;
     let mut has_pcm = false;
@@ -554,6 +557,9 @@ fn scan_track_dir(path: &Path) -> io::Result<(u64, SystemTime, bool)> {
             continue;
         };
         if name.starts_with(".range-") && name.ends_with(".tmp") {
+            if !sweep {
+                return Err(locked());
+            }
             if check_dir_entry_private(&entry, false).is_ok() {
                 fs::remove_file(entry.path())?;
             }
@@ -715,8 +721,12 @@ impl AudioCache {
         &self,
         max_age: Option<Duration>,
     ) -> io::Result<(usize, CacheStats)> {
+        // A full cache has tens of thousands of files, and a slow disk takes
+        // a while to list them: tracks already stored must play meanwhile,
+        // so the cache is not locked for it.
+        let scanned = self.scan_tracks(false).ok();
         let mut trash = Trash::new();
-        let result = self.maintain_startup_locked(max_age, &mut trash);
+        let result = self.maintain_startup_locked(max_age, scanned, &mut trash);
         empty_trash(trash);
         self.remove_leftovers();
         result
@@ -724,13 +734,14 @@ impl AudioCache {
     fn maintain_startup_locked(
         &self,
         max_age: Option<Duration>,
+        scanned: Option<Vec<TrackEntry>>,
         trash: &mut Trash,
     ) -> io::Result<(usize, CacheStats)> {
         let mut state = self.0.state.lock().map_err(|_| locked())?;
         let _lock = self.process_lock()?;
         let marker = self.0.root.join(MEDIA_FORMAT_MARKER);
         let old_pcm = private_file(&marker)?.is_none();
-        // A track that played before this ran already read the folders.
+        // Whatever changed the cache since `scanned` read the folders itself.
         let mut tracks = match &state.index {
             Some(index) if !old_pcm => index
                 .tracks
@@ -742,7 +753,8 @@ impl AudioCache {
                     has_pcm: false,
                 })
                 .collect(),
-            _ => self.scan_tracks()?,
+            None if !old_pcm && scanned.is_some() => scanned.unwrap_or_default(),
+            _ => self.scan_tracks(true)?,
         };
         if old_pcm {
             let mut removed_pcm = 0_u64;
@@ -854,7 +866,7 @@ impl AudioCache {
             let _lock = self.process_lock()?;
             let mut removed = 0_u64;
             let mut retained = Vec::new();
-            for track in self.scan_tracks()? {
+            for track in self.scan_tracks(true)? {
                 if track.has_pcm {
                     removed = removed.saturating_add(track.bytes);
                     self.discard(&mut state, &track.name, &mut trash)?;
@@ -885,7 +897,7 @@ impl AudioCache {
         file.lock()?;
         Ok(ProcessLock(file))
     }
-    fn scan_tracks(&self) -> io::Result<Vec<TrackEntry>> {
+    fn scan_tracks(&self, sweep: bool) -> io::Result<Vec<TrackEntry>> {
         let mut output = Vec::new();
         for entry in fs::read_dir(&self.0.root)? {
             let entry = entry?;
@@ -898,7 +910,7 @@ impl AudioCache {
                 continue;
             };
             check_dir_entry_private(&entry, true)?;
-            let (bytes, used, has_pcm) = scan_track_dir(&entry.path())?;
+            let (bytes, used, has_pcm) = scan_track_dir(&entry.path(), sweep)?;
             output.push(TrackEntry {
                 name: name.to_owned(),
                 bytes,
@@ -910,7 +922,7 @@ impl AudioCache {
     }
     fn ensure_index(&self, state: &mut State) -> io::Result<()> {
         if state.index.is_none() {
-            let scanned = self.scan_tracks()?;
+            let scanned = self.scan_tracks(true)?;
             state.index = Some(CacheIndex::from_scanned(&scanned));
         }
         Ok(())
@@ -1297,7 +1309,7 @@ impl AudioCache {
             let _lock = self.process_lock()?;
             let mut removed = 0;
             let mut retained = Vec::new();
-            for track in self.scan_tracks()? {
+            for track in self.scan_tracks(true)? {
                 if track.used < before && !state.pins.contains_key(&track.name) {
                     self.discard(&mut state, &track.name, &mut trash)?;
                     removed += 1;
@@ -1317,7 +1329,7 @@ impl AudioCache {
             let mut state = self.0.state.lock().map_err(|_| locked())?;
             let _lock = self.process_lock()?;
             state.revision = state.revision.wrapping_add(1);
-            for track in self.scan_tracks()? {
+            for track in self.scan_tracks(true)? {
                 self.discard(&mut state, &track.name, &mut trash)?;
             }
             state.media.clear();
@@ -1435,7 +1447,7 @@ impl AudioCache {
                 atomic_write(&segment.with_extension("frames"), &count.to_le_bytes())?;
             }
             if let Some(idx) = &mut state.index {
-                let (track_bytes, used, _) = scan_track_dir(&path)?;
+                let (track_bytes, used, _) = scan_track_dir(&path, true)?;
                 idx.upsert(&name, track_bytes, used);
             }
             cursor += count;
@@ -2069,5 +2081,42 @@ mod tests {
         let alias = track.join("00000000000000000100.pcm");
         symlink(&segment, &alias).unwrap();
         assert!(cache.read_contiguous(&key(1), 100, 1).is_err());
+    }
+
+    #[test]
+    fn stored_tracks_are_read_while_the_cache_is_listed_at_start() {
+        let directory = TestDirectory::new();
+        let cache = directory.cache(4 * MEDIA_CHUNK);
+        let store = MediaStore::new(cache.clone(), key(1));
+        assert!(store.write(MEDIA_CHUNK, 0, &chunk(0, MEDIA_CHUNK)));
+        let folder = cache.0.root.join(key(1).media_name().unwrap());
+        let cache = AudioCache::test_at_lazy(cache.0.root.clone(), 4 * MEDIA_CHUNK).unwrap();
+        // Another thread has the cache: listing it does not wait.
+        let state = cache.0.state.lock().unwrap();
+        let listed = cache.scan_tracks(false).unwrap();
+        assert_eq!(
+            listed.iter().map(|track| track.bytes).sum::<u64>(),
+            MEDIA_CHUNK
+        );
+        drop(state);
+
+        // What is stored after the listing counts, too.
+        let second = MediaStore::new(cache.clone(), key(2));
+        assert!(second.write(MEDIA_CHUNK, 0, &chunk(0, MEDIA_CHUNK)));
+        let mut trash = Trash::new();
+        let (_, stats) = cache
+            .maintain_startup_locked(None, Some(listed), &mut trash)
+            .unwrap();
+        assert_eq!(stats.used_bytes, 2 * MEDIA_CHUNK);
+
+        // An unfinished write may be going on: only a locked start removes it.
+        let unfinished = folder.join(".range-unfinished.tmp");
+        atomic_write(&unfinished, &[0]).unwrap();
+        let cache = AudioCache::test_at_lazy(cache.0.root.clone(), 4 * MEDIA_CHUNK).unwrap();
+        assert!(cache.scan_tracks(false).is_err());
+        assert!(unfinished.exists());
+        let (_, stats) = cache.maintain_startup(None).unwrap();
+        assert_eq!(stats.used_bytes, 2 * MEDIA_CHUNK);
+        assert!(!unfinished.exists());
     }
 }

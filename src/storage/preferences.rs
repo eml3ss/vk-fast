@@ -19,7 +19,7 @@ use crate::ui::palette::Accent;
 use crate::ui::palette::Theme;
 
 const MAX_BYTES: u64 = 4096;
-pub const MAX_CACHE_MB: u32 = 5120;
+pub const MAX_CACHE_MB: u32 = 20 * 1024;
 pub const DEFAULT_CACHE_MB: u32 = 1024;
 /// How long a cached track may go unplayed: never removed for its age (0),
 /// or after these many days.
@@ -2619,7 +2619,7 @@ mod tests {
             serde_json::json!("256"),
             serde_json::json!(-1),
             serde_json::json!(1.5),
-            serde_json::json!(5121),
+            serde_json::json!(MAX_CACHE_MB + 1),
             serde_json::json!(true),
             serde_json::json!({}),
         ] {
