@@ -135,6 +135,15 @@ impl State {
         self.player_reveal = None;
     }
 
+    pub(super) fn prepare_backdrop(
+        &mut self,
+        ctx: &egui::Context,
+        disk: &Arc<crate::covers::cover_cache::DiskCache>,
+        url: &str,
+    ) {
+        self.backdrop.prepare(ctx, disk, url);
+    }
+
     pub(super) fn reset_player_reveal(&mut self) {
         self.player_reveal = None;
     }

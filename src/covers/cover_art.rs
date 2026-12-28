@@ -1247,6 +1247,17 @@ impl CoverCache {
         }
     }
 
+    /// Whether the cover behind `header_color` could not be loaded.
+    pub fn failed(&self, url: &str, size: f32) -> bool {
+        let key = Key {
+            url: url.to_owned(),
+            edge: texture_edge(size),
+        };
+        self.entries
+            .get(&key)
+            .is_some_and(|entry| matches!(entry.state, State::Failed(_)))
+    }
+
     /// The decoded cover behind `header_color`, for effects drawn from it.
     pub fn ready_image(
         &mut self,
@@ -1969,6 +1980,12 @@ fn texture_edge(size: f32) -> u32 {
     } else {
         256
     }
+}
+
+/// The picture `CoverCache::ready_image` gives fullscreen lyrics, from disk
+/// alone. Call on a worker thread.
+pub(crate) fn backdrop_image(disk: &DiskCache, url: &str) -> Option<ColorImage> {
+    load_cached(disk, url, texture_edge(512.0))
 }
 
 /// The cover from disk alone, if it is there.
@@ -2902,6 +2919,47 @@ mod tests {
         assert_eq!(wide.size, [1024, 273]);
         let square = decode_sized(bytes.get_ref(), 1024).unwrap();
         assert_eq!(square.size, [800, 800], "covers stay square crops");
+    }
+
+    #[test]
+    fn a_backdrop_is_made_before_it_is_needed_and_stands_opaque_at_once() {
+        use crate::covers::backdrop::Backdrop;
+        let fixture = CacheFixture::new();
+        let context = egui::Context::default();
+        let disk = Arc::new(fixture.disk());
+        let picture = jpeg(&ColorImage::filled([96, 96], Color32::RED)).unwrap();
+        let urls = ["first", "second"]
+            .map(|name| format!("https://images.example.test/{name}.jpg?signature=synthetic"));
+        disk.save(&urls[0], 256, &picture).unwrap();
+        let mut backdrop = Backdrop::default();
+        let mut time = 0.0;
+        let mut wait = |backdrop: &mut Backdrop, disk: &Arc<DiskCache>, url: &str| {
+            for _ in 0..1000 {
+                time += 0.1;
+                let input = egui::RawInput {
+                    time: Some(time),
+                    ..Default::default()
+                };
+                context
+                    .run_ui(input, |ui| backdrop.prepare(ui.ctx(), disk, url))
+                    .textures_delta
+                    .clear();
+                if backdrop.opaque(time) == Some(url) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            panic!("the backdrop never came");
+        };
+        wait(&mut backdrop, &disk, &urls[0]);
+        // The next track's cover comes to disk later, and is found there.
+        let (late, name) = (disk.clone(), urls[1].clone());
+        let saver = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(60));
+            late.save(&name, 256, &picture).unwrap();
+        });
+        wait(&mut backdrop, &disk, &urls[1]);
+        saver.join().unwrap();
     }
 
     #[test]

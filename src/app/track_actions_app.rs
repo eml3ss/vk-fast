@@ -331,7 +331,8 @@ impl MusicApp {
     /// time, so fullscreen lyrics show it sharp at once. Only while the
     /// window has focus (no work in the background); a track that changed
     /// meanwhile is fetched when focus returns. Open fullscreen lyrics are
-    /// the exception: their cover loads with or without focus.
+    /// the exception: their cover loads with or without focus. Their
+    /// backdrop is made ahead of time too, from the same file.
     pub(super) fn preload_fullscreen_cover(&mut self, ctx: &egui::Context) {
         if self.demo || !(ctx.input(|input| input.focused) || self.lyrics.fullscreen) {
             return;
@@ -345,7 +346,12 @@ impl MusicApp {
         };
         if self.preloaded_cover.as_deref() != Some(url.as_str()) {
             self.covers.preload(ctx, &url);
-            self.preloaded_cover = Some(url);
+            self.preloaded_cover = Some(url.clone());
+        }
+        // Where a backdrop is on screen it follows the track by itself.
+        let painted = self.mini.open || self.lyrics.open && self.lyrics.fullscreen;
+        if self.animated_backdrop && !painted {
+            self.lyrics.prepare_backdrop(ctx, &self.covers.disk(), &url);
         }
     }
 

@@ -508,7 +508,16 @@ fn fullscreen_draws_the_blurred_cover_backdrop_unless_settings_turn_it_off() {
         let size = egui::vec2(1200.0, 760.0);
         let mut frame = 0;
         for _ in 0..3 {
-            account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+            let output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+            // Under it no colour of the theme, which would flash through.
+            let grounds = account_ui_shapes(&output)
+                .into_iter()
+                .filter(|shape| {
+                    matches!(shape, egui::Shape::Rect(rect)
+                        if rect.fill == egui::Color32::from_gray(18) && rect.rect.width() == size.x)
+                })
+                .count();
+            assert_eq!(grounds, usize::from(animated));
         }
         assert_eq!(
             app.lyrics.backdrop.cover(),

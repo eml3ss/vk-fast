@@ -493,7 +493,16 @@ pub fn show(
     }
     if view.fullscreen {
         let color = covers.header_color(ui.ctx(), cover_url, 512.0);
-        background(ui.painter(), rect, color);
+        let ground = backdrop
+            .as_ref()
+            .filter(|_| cover_url.is_some_and(|url| !covers.failed(url, 512.0)))
+            .and_then(|backdrop| backdrop.ground(cover_url));
+        match ground {
+            Some(color) => {
+                ui.painter().rect_filled(rect, 0.0, color);
+            }
+            None => background(ui.painter(), rect, color),
+        }
         if let Some(backdrop) = backdrop {
             let image = covers.ready_image(ui.ctx(), cover_url, 512.0);
             backdrop.paint(ui, rect, cover_url, image, view.playing, true);
