@@ -1,6 +1,9 @@
 //! Sorted pages: the kept row order against a list sorted anew.
 use super::*;
-use crate::app::tests::{account_ui_shapes, page, search_test_app};
+use crate::app::tests::{
+    account_ui_click, account_ui_frame, account_ui_shapes, account_ui_text_rect, page,
+    search_test_app,
+};
 use crate::app::track_sort::{Column, Extra, Sort};
 use crate::vk::api::{AlbumPage, OwnerPage, PlaylistCreator};
 
@@ -457,5 +460,112 @@ fn rows_of_an_order_are_drawn_exactly_like_a_sorted_copy() {
     for (tick, (order, copy)) in by_order.0.iter().zip(&by_copy.0).enumerate() {
         assert!(!order.1.is_empty() && order.1 == copy.1, "widgets, {tick}");
         assert!(order.0 == copy.0, "shapes, {tick}");
+    }
+}
+
+/// The menu under a header's three dots copies the name the header shows.
+#[test]
+fn a_header_s_menu_copies_the_artist_s_name_or_the_title() {
+    let size = egui::vec2(1100.0, 800.0);
+    let artist = ArtistRef {
+        id: "9001".into(),
+        name: "Synthetic Artist".into(),
+    };
+    let record = album(5, "Synthetic Record".into());
+    let release = crate::vk::artist_releases::Release {
+        album: record.clone(),
+        kind: crate::vk::artist_releases::Kind::Album,
+        year: Some(2020),
+        artists: None,
+    };
+    let artist_page = || {
+        DetailPage::Artist(crate::vk::api::ArtistPage {
+            artist: artist.clone(),
+            image_url: None,
+            tracks: vec![track(1), track(2)],
+            popular_source: Default::default(),
+            latest_releases: vec![release.clone()],
+            discography: vec![release.clone()],
+            releases_error: None,
+            releases_pending: false,
+            related: Vec::new(),
+            featuring: Vec::new(),
+        })
+    };
+    let record_page = DetailPage::Album(AlbumPage {
+        kind: Default::default(),
+        album: record.clone(),
+        artists: vec![artist.clone()],
+        year: Some(2020),
+        description: None,
+        creator: None,
+        total_tracks: Some(2),
+        tracks: vec![track(1), track(2)],
+        stats: Default::default(),
+    });
+    for (open, data, item, name) in [
+        (
+            MusicPage::Artist(artist.clone()),
+            artist_page(),
+            "Copy name",
+            "Synthetic Artist",
+        ),
+        (
+            MusicPage::Album(record.clone()),
+            record_page,
+            "Copy title",
+            "Synthetic Record",
+        ),
+        (
+            MusicPage::Playlist(own_playlist()),
+            playlist(vec![track(1), track(2)]),
+            "Copy title",
+            "Mine",
+        ),
+        // A release on the page of the whole discography.
+        (
+            MusicPage::ArtistDiscography(artist.clone()),
+            artist_page(),
+            "Copy title",
+            "Synthetic Record",
+        ),
+    ] {
+        let ctx = egui::Context::default();
+        let mut app = search_test_app(&ctx);
+        app.details.insert(open.data_key().unwrap(), Arc::new(data));
+        app.page = open;
+        let mut tick = 0;
+        let mut output = egui::FullOutput::default();
+        for _ in 0..3 {
+            output = account_ui_frame(&ctx, &mut app, size, &mut tick, Vec::new());
+        }
+        // The dots are the last button of the row "Shuffle" is in.
+        let row = account_ui_text_rect(&output, "Shuffle").unwrap().center();
+        let dots = account_ui_shapes(&output)
+            .into_iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(rect)
+                    if rect.rect.size() == egui::vec2(36.0, 36.0)
+                        && rect.rect.y_range().contains(row.y) =>
+                {
+                    Some(rect.rect.center())
+                }
+                _ => None,
+            })
+            .max_by(|a, b| a.x.total_cmp(&b.x))
+            .unwrap();
+        account_ui_click(&ctx, &mut app, size, &mut tick, dots);
+        account_ui_frame(&ctx, &mut app, size, &mut tick, Vec::new());
+        output = account_ui_frame(&ctx, &mut app, size, &mut tick, Vec::new());
+        let copy = account_ui_text_rect(&output, item)
+            .unwrap_or_else(|| panic!("no {item} for {name}"))
+            .center();
+        output = account_ui_click(&ctx, &mut app, size, &mut tick, copy);
+        assert!(
+            output.platform_output.commands.iter().any(|command| {
+                matches!(command, egui::OutputCommand::CopyText(text) if text == name)
+            }),
+            "{name}"
+        );
     }
 }

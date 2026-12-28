@@ -88,6 +88,8 @@ pub enum Action {
     EditPlaylist,
     ToggleLibraryLike,
     CopyLink,
+    /// The name in the header: a title, or an artist's name.
+    CopyName(String),
     /// The open artist's mix.
     ArtistMix,
     /// The open album's or playlist's mix.
@@ -365,6 +367,7 @@ pub fn artist_header(
             width - 22.0 - text_left
         }),
         view.language,
+        view.name,
         view.track_count,
         view.loading,
         view.playing,
@@ -725,6 +728,7 @@ fn collection_header(
             width - 40.0 - beside
         }),
         view.language,
+        view.title,
         view.track_count,
         view.loading,
         view.playing,
@@ -1619,6 +1623,8 @@ fn controls(
     // How wide the header is, and the buttons' row in one of some width.
     room: (f32, &dyn Fn(f32) -> f32),
     language: Language,
+    // Whose header it is, as it shows it.
+    name: &str,
     track_count: usize,
     loading: bool,
     playing: bool,
@@ -1767,18 +1773,20 @@ fn controls(
         // Everything else is in the menu under the three dots.
         let dots = square_button(ui, Icon::More, language.text("Ещё", "More"), true);
         let chosen = egui::Popup::menu(&dots)
-            .show(|ui| more_menu(ui, language, mix, add_tracks, local, more))
+            .show(|ui| more_menu(ui, language, name, mix, add_tracks, local, more))
             .and_then(|shown| shown.inner);
         action = action.take().or(chosen);
     });
     action
 }
 
-/// The header's menu: what to do with the whole list, its mix and its link.
+/// The header's menu: what to do with the whole list, its mix, name and link.
 /// It repeats no button of the header.
+#[allow(clippy::too_many_arguments)]
 fn more_menu(
     ui: &mut egui::Ui,
     language: Language,
+    name: &str,
     mix: Option<(MixKind, bool)>,
     add_tracks: bool,
     local: bool,
@@ -1830,6 +1838,13 @@ fn more_menu(
         let label = language.text("Открыть папку", "Open folder");
         item(ui, Icon::Folder, label, true, Action::OpenLocalFolder);
     } else {
+        let label = if matches!(mix, Some((MixKind::Artist, _))) {
+            language.text("Копировать имя", "Copy name")
+        } else {
+            language.text("Копировать название", "Copy title")
+        };
+        let copy = Action::CopyName(name.to_owned());
+        item(ui, Icon::Copy, label, !name.trim().is_empty(), copy);
         let label = language.text("Копировать ссылку", "Copy link");
         item(ui, Icon::CopyLink, label, true, Action::CopyLink);
     }
@@ -1898,6 +1913,7 @@ mod tests {
                         ui,
                         (room, &|width| width),
                         Language::English,
+                        "Somebody",
                         3,
                         false,
                         false,
@@ -1982,13 +1998,17 @@ mod tests {
         for (item, wanted) in [
             ("Play next", Action::PlayNext),
             ("Go to artist mix", Action::ArtistMix),
+            ("Copy name", Action::CopyName("Somebody".into())),
             ("Copy link", Action::CopyLink),
         ] {
             let (texts, squares, action) =
                 pick_from_menu(follow(false), artist, (false, false), ready, item);
             assert_eq!(action, Some(wanted));
             assert_eq!(squares, 2, "the heart and the dots");
-            assert_eq!(texts, ["Play next", "Go to artist mix", "Copy link"]);
+            assert_eq!(
+                texts,
+                ["Play next", "Go to artist mix", "Copy name", "Copy link"]
+            );
         }
         let album = Some((MixKind::Album, true));
         let (texts, _, action) =
@@ -1996,18 +2016,25 @@ mod tests {
         assert_eq!(action, Some(Action::Download));
         assert_eq!(
             texts,
-            ["Play next", "Download", "Go to album mix", "Copy link"]
+            [
+                "Play next",
+                "Download",
+                "Go to album mix",
+                "Copy title",
+                "Copy link"
+            ]
         );
         // An own playlist has no heart, but takes tracks.
         let playlist = Some((MixKind::Playlist, true));
         for (item, wanted) in [
             ("Add tracks", Action::AddTracks),
             ("Go to playlist mix", Action::CollectionMix),
+            ("Copy title", Action::CopyName("Somebody".into())),
         ] {
             let (texts, squares, action) =
                 pick_from_menu(None, playlist, (true, false), ready, item);
             assert_eq!((squares, action), (1, Some(wanted)));
-            assert_eq!(texts.len(), 5, "{texts:?}");
+            assert_eq!(texts.len(), 6, "{texts:?}");
         }
         // The local files: nothing that needs VK.
         let (texts, _, action) = pick_from_menu(None, None, (false, true), ready, "Open folder");
@@ -2060,6 +2087,7 @@ mod tests {
                                 ui,
                                 (room, &|width| width),
                                 language,
+                                "Somebody",
                                 3,
                                 false,
                                 false,

@@ -1117,6 +1117,12 @@ impl MusicApp {
         }
     }
 
+    /// An artist's name or a title, from the menu of their header.
+    pub(super) fn copy_name(&mut self, ctx: &egui::Context, name: String) {
+        ctx.copy_text(name);
+        self.playlist_notice(self.language.text("Скопировано", "Copied"));
+    }
+
     pub(super) fn link_copied_notice(&mut self) {
         self.playlist_notice(self.language.text("Ссылка скопирована", "Link copied"));
     }

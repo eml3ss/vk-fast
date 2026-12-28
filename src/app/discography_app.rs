@@ -486,6 +486,7 @@ impl MusicApp {
                     _ => self.stop_download_list(&tracks),
                 }
             }
+            detail_ui::Action::CopyName(name) => self.copy_name(ctx, name),
             detail_ui::Action::CopyLink => {
                 if let Some(link) = playlist_actions::collection_link(&album, true) {
                     ctx.copy_text(link);

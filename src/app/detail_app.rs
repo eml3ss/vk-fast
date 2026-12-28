@@ -867,6 +867,7 @@ impl MusicApp {
                     self.playlist_notice(self.language.text("Ссылка скопирована", "Link copied"));
                 }
             }
+            Some(detail_ui::Action::CopyName(name)) => self.copy_name(&ctx, name),
             Some(detail_ui::Action::ArtistMix) => {
                 if let Some(artist) = &artist {
                     self.play_artist_mix(&ctx, artist.clone());
