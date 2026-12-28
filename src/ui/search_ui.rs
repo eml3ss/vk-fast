@@ -3,6 +3,7 @@
 use eframe::egui::{self, Align, Color32, Layout, Response, RichText, Sense};
 use std::collections::HashMap;
 
+use crate::ui::spinner::Spinner;
 use crate::vk::artist_releases::Kind;
 use crate::{
     covers::cover_art::CoverCache,
@@ -186,12 +187,12 @@ pub fn queries(
                 .selectable(false),
             );
             if loading {
-                ui.add(egui::Spinner::new().size(15.0));
+                ui.add(Spinner::new().size(15.0));
             }
         });
         ui.add_space(2.0);
     } else if loading && queries.is_empty() {
-        ui.add(egui::Spinner::new().size(15.0));
+        ui.add(Spinner::new().size(15.0));
     }
     if let Some(error) = error {
         ui.add(

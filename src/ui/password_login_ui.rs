@@ -2,6 +2,7 @@
 //! Matches `qr_login_ui`'s visual style and keeps authentication off the UI thread.
 use eframe::egui::{self, Align, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, Vec2};
 
+use crate::ui::spinner::Spinner;
 use crate::{
     i18n::Language,
     ui::icons::{self, Icon},
@@ -290,8 +291,8 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Option<Action> {
                 let spinner = column.next(28.0, 16.0);
                 ui.put(
                     Rect::from_center_size(spinner.center(), Vec2::splat(28.0)),
-                    egui::Spinner::new()
-                        .size(28.0)
+                    Spinner::new()
+                        .size(22.0)
                         .color(theme::accent_light(SOFT_BLUE)),
                 );
                 let finishing = view.stage == Some(Stage::Finishing);

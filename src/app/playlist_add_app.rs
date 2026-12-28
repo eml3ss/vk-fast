@@ -3,6 +3,7 @@
 //! plus. Additions go to VK one at a time on a worker; the page and the
 //! sidebar are reloaded once the window closes. Queries never reach logs.
 use super::*;
+use crate::ui::spinner::Spinner;
 
 #[cfg(test)]
 mod tests;
@@ -705,7 +706,7 @@ impl MusicApp {
                             });
                         }
                         Some(Some(Added::Pending)) => {
-                            ui.add(egui::Spinner::new().size(18.0));
+                            ui.add(Spinner::new().size(18.0));
                         }
                         Some(Some(Added::Failed)) | None => {
                             let failed = state == Some(Some(Added::Failed));

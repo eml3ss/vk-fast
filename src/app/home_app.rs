@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::spinner::Spinner;
 
 #[cfg(test)]
 mod tests;
@@ -522,7 +523,7 @@ impl MusicApp {
         // (VK's picks, the catalog rows or the library tiles) is loading.
         if self.home_request.is_some() || self.catalog_request.is_some() || self.pending.is_some() {
             let area = ui.clip_rect();
-            egui::Spinner::new().size(16.0).paint_at(
+            Spinner::new().size(16.0).paint_at(
                 ui,
                 egui::Rect::from_center_size(
                     area.right_bottom() - egui::vec2(14.0, 14.0),

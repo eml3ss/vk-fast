@@ -1,6 +1,7 @@
 //! Playlist creation form. The application owns the request and account state.
 use eframe::egui::{self, Align, Color32, Layout, RichText};
 
+use crate::ui::spinner::Spinner;
 use crate::{i18n::Language, ui::theme};
 
 pub struct View<'a> {
@@ -80,7 +81,7 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Option<Action> {
             ui.add_space(18.0);
             if view.creating {
                 ui.horizontal(|ui| {
-                    ui.add(egui::Spinner::new().size(14.0));
+                    ui.add(Spinner::new().size(14.0));
                     ui.label(
                         RichText::new(language.text("Создаём…", "Creating…"))
                             .small()

@@ -4,6 +4,7 @@ use std::collections::HashSet;
 
 use eframe::egui::{self, Response, RichText, Sense};
 
+use crate::ui::spinner::Spinner;
 use crate::{
     i18n::Language,
     model::{AlbumRef, ArtistRef, Track},
@@ -436,7 +437,7 @@ pub(crate) fn playlist_choices(
     let mut action = None;
     if loading {
         ui.horizontal(|ui| {
-            ui.add(egui::Spinner::new().size(14.0));
+            ui.add(Spinner::new().size(14.0));
             ui.label(
                 RichText::new(language.text("Загружаем плейлисты…", "Loading playlists…"))
                     .color(theme::muted()),
@@ -645,7 +646,7 @@ pub(crate) fn row(
             egui::vec2(17.0, 17.0),
         );
         if pending {
-            ui.put(icon_rect, egui::Spinner::new().size(14.0));
+            ui.put(icon_rect, Spinner::new().size(14.0));
         } else {
             let glyph_color = if matches!(icon, Icon::HeartFilled | Icon::DislikeFilled) {
                 theme::accent()

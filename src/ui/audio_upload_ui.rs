@@ -1,3 +1,4 @@
+use crate::ui::spinner::Spinner;
 use crate::{
     i18n::Language,
     ui::theme,
@@ -139,7 +140,7 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Option<Action> {
                         .show_percentage(),
                 );
             } else if view.picking {
-                ui.spinner();
+                ui.add(Spinner::new());
             }
             ui.add_space(8.0);
             if ui

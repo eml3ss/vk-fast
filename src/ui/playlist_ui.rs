@@ -3,6 +3,7 @@
 use eframe::egui::{self, Align, Color32, FontId, Layout, RichText, Sense};
 use std::hash::{Hash, Hasher};
 
+use crate::ui::spinner::Spinner;
 use crate::{
     covers::cover_art::CoverCache,
     i18n::Language,
@@ -320,7 +321,7 @@ pub fn show_sidebar(
             if loading {
                 let (rect, _) =
                     ui.allocate_exact_size(egui::vec2(ui.available_width(), 36.0), Sense::hover());
-                ui.put(rect, egui::Spinner::new().size(16.0));
+                ui.put(rect, Spinner::new().size(16.0));
             } else if let Some(error) = error {
                 let (rect, response) =
                     ui.allocate_exact_size(egui::vec2(ui.available_width(), 36.0), Sense::click());
@@ -351,7 +352,7 @@ pub fn show_sidebar(
             );
         } else if loading {
             ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(14.0));
+                ui.add(Spinner::new().size(14.0));
                 ui.label(
                     RichText::new(language.text("Загружаем библиотеку…", "Loading library…"))
                         .small()

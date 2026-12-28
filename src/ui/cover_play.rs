@@ -3,6 +3,7 @@
 //! with the application.
 use eframe::egui::{self, Color32, Response, Sense, Stroke};
 
+use crate::ui::spinner::Spinner;
 use crate::{ui::icons, ui::theme};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,25 +44,13 @@ impl Playback {
 }
 
 /// Play or pause (flowing into each other for the same `id`), or a
-/// spinning arc while the mix or playlist is loading.
+/// spinner while the mix or playlist is loading.
 pub fn state_icon(ui: &egui::Ui, id: egui::Id, rect: egui::Rect, state: PlayState, color: Color32) {
     if state != PlayState::Pending {
         icons::play_pause(ui.painter(), id, rect, state == PlayState::Playing, color);
         return;
     }
-    let radius = rect.width().min(rect.height()) * 0.42;
-    let start = ui.input(|input| input.time) as f32 * 6.0;
-    let points = (0..=28)
-        .map(|step| {
-            let angle = start + 4.4 * step as f32 / 28.0;
-            rect.center() + radius * egui::vec2(angle.cos(), angle.sin())
-        })
-        .collect();
-    ui.painter().add(egui::Shape::line(
-        points,
-        Stroke::new((radius * 0.32).max(1.6), color),
-    ));
-    ui.ctx().request_repaint();
+    Spinner::new().color(color).paint_at(ui, rect);
 }
 
 /// The button's radius for a cover of this size.

@@ -9,6 +9,7 @@ mod tests;
 
 use super::*;
 use crate::ui::discography_ui::{self, Filter};
+use crate::ui::spinner::Spinner;
 use crate::vk::api::AlbumPage;
 use crate::vk::artist_releases::Release;
 
@@ -198,7 +199,7 @@ impl MusicApp {
                 theme::inset_heading(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(language.text("Загружаем…", "Loading…"));
-                        ui.spinner();
+                        ui.add(Spinner::new());
                     })
                 });
             }
@@ -210,7 +211,7 @@ impl MusicApp {
                 if artist_page.releases_pending {
                     ui.horizontal(|ui| {
                         ui.label(language.text("Загружаем…", "Loading…"));
-                        ui.spinner();
+                        ui.add(Spinner::new());
                     });
                 } else {
                     ui.label(
@@ -397,7 +398,7 @@ impl MusicApp {
                     None => {
                         note_row(&mut block, |ui| {
                             ui.label(language.text("Загружаем…", "Loading…"));
-                            ui.spinner();
+                            ui.add(Spinner::new());
                         });
                     }
                 }

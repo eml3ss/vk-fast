@@ -1,4 +1,5 @@
 //! Shared lyric rendering for the right drawer and the immersive player view.
+use crate::ui::spinner::Spinner;
 use crate::{
     covers::cover_art::CoverCache,
     i18n::Language,
@@ -808,7 +809,7 @@ pub fn show(
         let center = content.center();
         ui.put(
             Rect::from_center_size(center - egui::vec2(0.0, 22.0), egui::vec2(24.0, 24.0)),
-            egui::Spinner::new().color(theme::accent()),
+            Spinner::new().size(20.0).color(theme::accent()),
         );
         ui.put(
             Rect::from_center_size(

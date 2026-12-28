@@ -1,5 +1,6 @@
 use super::*;
 use crate::platform::file_manager;
+use crate::ui::spinner::Spinner;
 
 impl MusicApp {
     // Reserve the complete list height, but lay out only rows in the viewport.
@@ -593,7 +594,7 @@ impl MusicApp {
                 theme::inset_heading(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(t("Загружаем треки…", "Loading tracks…"));
-                        ui.spinner();
+                        ui.add(Spinner::new());
                     })
                 });
             } else if (artist_popular && self.artist_popular_error.is_none())
@@ -640,7 +641,7 @@ impl MusicApp {
                 theme::inset_heading(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(t("Загружаем аудиозаписи…", "Loading tracks…"));
-                        ui.spinner();
+                        ui.add(Spinner::new());
                     })
                 });
             } else if self.audio_error.is_none() && self.session.is_some() {
@@ -744,7 +745,7 @@ impl MusicApp {
                             "Ищем среди остальных треков…",
                             "Searching the rest of your tracks…",
                         ));
-                        ui.spinner();
+                        ui.add(Spinner::new());
                     })
                     .response
                 } else {
@@ -884,7 +885,7 @@ impl MusicApp {
                     scroll.inner_rect.right_bottom() - egui::vec2(14.0, 14.0),
                     egui::vec2(16.0, 16.0),
                 ),
-                egui::Spinner::new().size(16.0),
+                Spinner::new().size(16.0),
             );
         }
     }

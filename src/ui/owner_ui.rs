@@ -1,4 +1,5 @@
 //! Music publisher pages use the same artwork cache and theme as release pages.
+use crate::ui::spinner::Spinner;
 use crate::{
     covers::cover_art::CoverCache,
     i18n::Language,
@@ -117,7 +118,7 @@ pub fn playlists(
     let Some(page) = page else {
         if loading {
             // Inset like the page's headings and messages.
-            theme::inset_heading(ui, |ui| ui.spinner());
+            theme::inset_heading(ui, |ui| ui.add(Spinner::new()));
         }
         return action;
     };
@@ -172,7 +173,7 @@ pub fn playlists(
         let (marker, _) =
             ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), Sense::hover());
         if loading {
-            ui.put(marker, egui::Spinner::new().size(20.0));
+            ui.put(marker, Spinner::new());
         } else if page.playlists_error.is_none() && ui.is_rect_visible(marker) && action.is_none() {
             action = Some(Action::More);
         }
@@ -1040,31 +1041,8 @@ mod tests {
         let (centre, radius) = output
             .shapes
             .iter()
-            .find_map(|shape| match &shape.shape {
-                egui::Shape::Path(path)
-                    if path.points.len() > 8 && path.points[0].y > heading.bottom() =>
-                {
-                    let (a, b, c) = (
-                        path.points[0],
-                        path.points[path.points.len() / 2],
-                        path.points[path.points.len() - 1],
-                    );
-                    let d = 2.0 * (a.x * (b.y - c.y) + b.x * (c.y - a.y) + c.x * (a.y - b.y));
-                    let square = |p: egui::Pos2| p.x * p.x + p.y * p.y;
-                    let centre = egui::pos2(
-                        (square(a) * (b.y - c.y)
-                            + square(b) * (c.y - a.y)
-                            + square(c) * (a.y - b.y))
-                            / d,
-                        (square(a) * (c.x - b.x)
-                            + square(b) * (a.x - c.x)
-                            + square(c) * (b.x - a.x))
-                            / d,
-                    );
-                    Some((centre, (a - centre).length()))
-                }
-                _ => None,
-            })
+            .filter_map(|shape| crate::ui::spinner::painted_ring(&shape.shape))
+            .find(|(centre, _)| centre.y > heading.bottom())
             .expect("the spinner under the heading");
         // Its circle starts where the heading's letters do, not at the page
         // edge.

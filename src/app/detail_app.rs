@@ -1,5 +1,6 @@
 use super::*;
 use crate::ui::owner_ui::{self, Tab};
+use crate::ui::spinner::Spinner;
 
 #[cfg(test)]
 mod tests;
@@ -692,7 +693,7 @@ impl MusicApp {
                     theme::inset_heading(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.label(language.text("Загружаем…", "Loading…"));
-                            ui.spinner();
+                            ui.add(Spinner::new());
                         })
                     });
                 } else if tracks.is_empty() && self.detail_error.is_none() {

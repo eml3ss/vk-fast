@@ -2,6 +2,7 @@
 //! permissions and requests; rendering never reads files or writes to VK.
 use eframe::egui::{self, Align, Color32, Layout, RichText, TextureHandle};
 
+use crate::ui::spinner::Spinner;
 use crate::{covers::cover_art::CoverCache, i18n::Language, ui::theme};
 
 pub struct View<'a> {
@@ -328,7 +329,7 @@ fn error_label(ui: &mut egui::Ui, error: &str) {
 }
 fn status(ui: &mut egui::Ui, text: &str) {
     ui.horizontal(|ui| {
-        ui.add(egui::Spinner::new().size(14.0));
+        ui.add(Spinner::new().size(14.0));
         label(ui, text);
     });
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::spinner::Spinner;
 
 impl MusicApp {
     pub(super) fn spawn_search<T: Send + 'static>(
@@ -787,7 +788,7 @@ impl MusicApp {
                         theme::inset_heading(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.label(language.text("Ищем музыку…", "Searching music…"));
-                                ui.spinner();
+                                ui.add(Spinner::new());
                             })
                         });
                     }
@@ -883,7 +884,7 @@ impl MusicApp {
                     scroll.inner_rect.right_bottom() - egui::vec2(14.0, 14.0),
                     egui::vec2(16.0, 16.0),
                 ),
-                egui::Spinner::new().size(16.0),
+                Spinner::new().size(16.0),
             );
         }
         if let Some(results) = results

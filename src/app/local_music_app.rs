@@ -6,6 +6,7 @@
 //! saved to My music on this computer: they stand above VK's tracks there.
 use super::*;
 use crate::platform::file_manager;
+use crate::ui::spinner::Spinner;
 use std::path::PathBuf;
 
 /// Where the folder's scan stands.
@@ -1106,7 +1107,7 @@ impl MusicApp {
                     Scan::Idle | Scan::Scanning => {
                         ui.horizontal(|ui| {
                             ui.label(language.text("Ищем треки…", "Looking for tracks…"));
-                            ui.spinner();
+                            ui.add(Spinner::new());
                         });
                     }
                     Scan::Missing => {

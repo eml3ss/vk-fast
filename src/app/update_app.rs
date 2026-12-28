@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::ui::spinner::Spinner;
 use crate::{
     i18n::Language,
     platform::updater::{self, Error, Release, StagedUpdate},
@@ -487,7 +488,7 @@ impl State {
         match self.phase {
             Phase::Checking => {
                 ui.horizontal(|ui| {
-                    ui.spinner();
+                    ui.add(Spinner::new());
                     ui.label(language.text("Проверяем обновления…", "Checking for updates…"));
                 });
             }
@@ -519,7 +520,7 @@ impl State {
             }
             Phase::Starting | Phase::Installing => {
                 ui.horizontal(|ui| {
-                    ui.spinner();
+                    ui.add(Spinner::new());
                     ui.label(language.text("Готовим перезапуск…", "Preparing to restart…"));
                 });
             }

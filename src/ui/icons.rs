@@ -1,4 +1,5 @@
 //! Small icons drawn directly with egui. No icon font or SVG runtime.
+use crate::ui::spinner::Spinner;
 use eframe::egui::{self, Color32, Rect, Response, Sense, Stroke, Vec2};
 
 #[derive(Clone, Copy, Debug)]
@@ -174,7 +175,7 @@ fn rounded_path(points: &[egui::Pos2], radius: f32, closed: bool) -> Vec<egui::P
 
 /// One continuous mesh shares its round caps with the stroke. Overdrawing a
 /// circle at each endpoint creates darker, wider-looking bulbs at small sizes.
-fn capped_stroke_mesh(
+pub(super) fn capped_stroke_mesh(
     points: &[egui::Pos2],
     stroke: Stroke,
     pixels_per_point: f32,
@@ -1999,9 +2000,7 @@ fn track_button_painted(
         let (rect, response) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
         let color = track_button_color(selected, response.hovered() || response.has_focus());
         if pending {
-            egui::Spinner::new()
-                .color(color)
-                .paint_at(ui, rect.shrink(2.0));
+            Spinner::new().color(color).paint_at(ui, rect.shrink(2.0));
         } else {
             draw(ui, response.id, rect.shrink(2.0), color);
         }
@@ -2078,7 +2077,7 @@ pub fn button_width(ui: &egui::Ui, label: &str) -> f32 {
         + 54.0
 }
 
-/// The same button, inactive, with egui's spinner where its icon goes, as
+/// The same button, inactive, with the spinner where its icon goes, as
 /// every other loading place shows it.
 pub fn busy_button(ui: &mut egui::Ui, label: &str) -> Response {
     labelled_button(ui, None, label, false, 0.0)
@@ -2116,7 +2115,7 @@ fn labelled_button(
                 visuals.fg_stroke.color,
             ),
             Some(icon) => paint(ui.painter(), icon_rect, icon, visuals.fg_stroke.color),
-            None => egui::Spinner::new()
+            None => Spinner::new()
                 .color(visuals.fg_stroke.color)
                 .paint_at(ui, icon_rect),
         }

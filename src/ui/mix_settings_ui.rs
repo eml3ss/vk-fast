@@ -2,6 +2,7 @@
 //! the application loads them and applies the chosen ones to the mix.
 use eframe::egui::{self, Color32, FontId, RichText, Sense, Stroke, StrokeKind};
 
+use crate::ui::spinner::Spinner;
 use crate::{
     covers::mix_icons::{MixIcon, MixIconCache},
     i18n::Language,
@@ -104,7 +105,7 @@ pub fn show(ctx: &egui::Context, view: View<'_>, selection: &mut Vec<(String, St
             match (view.settings, view.loading) {
                 (_, true) => {
                     ui.horizontal(|ui| {
-                        ui.spinner();
+                        ui.add(Spinner::new());
                         ui.label(t("Загружаем настройки VK…", "Loading VK settings…"));
                     });
                 }

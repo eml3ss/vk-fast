@@ -4264,6 +4264,13 @@ fn a_like_shows_at_once_and_without_a_spinner() {
             enabled = app.like_button(ui, track).enabled();
         });
         output.textures_delta.clear();
+        assert!(
+            !output
+                .shapes
+                .iter()
+                .any(|shape| crate::ui::spinner::painted_ring(&shape.shape).is_some()),
+            "a spinner"
+        );
         let filled = output
             .shapes
             .iter()

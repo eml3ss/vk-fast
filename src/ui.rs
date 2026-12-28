@@ -33,6 +33,7 @@ pub(crate) mod scrolling;
 pub(crate) mod search_ui;
 pub(crate) mod seek_bar;
 pub(crate) mod settings_search;
+pub(crate) mod spinner;
 pub(crate) mod tab_swipe;
 pub(crate) mod theme;
 pub(crate) mod theme_editor;

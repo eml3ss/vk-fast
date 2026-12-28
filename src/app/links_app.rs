@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::spinner::Spinner;
 
 impl MusicApp {
     /// Read the system link handler, or turn it on or off first. Runs when
@@ -173,7 +174,7 @@ impl MusicApp {
                 self.start_link_handler_job(ctx, Some(enabled));
             }
             if busy {
-                ui.add(egui::Spinner::new().size(14.0));
+                ui.add(Spinner::new().size(14.0));
             }
         });
         let browser = status

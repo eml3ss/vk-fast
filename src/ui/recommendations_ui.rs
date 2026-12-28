@@ -3,6 +3,7 @@
 //! artists are the account's followed artists; nothing is sent until Save.
 use eframe::egui::{self, Color32, FontId, RichText, Sense, Stroke};
 
+use crate::ui::spinner::Spinner;
 use crate::{
     covers::cover_art::CoverCache,
     i18n::Language,
@@ -195,7 +196,7 @@ fn grid(
             if view.loading {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    ui.spinner();
+                    ui.add(Spinner::new());
                     ui.label(
                         RichText::new(t("Загружаем исполнителей…", "Loading artists…"))
                             .color(theme::muted()),

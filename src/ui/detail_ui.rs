@@ -2,6 +2,7 @@
 //! application; these widgets only return the action the user chose.
 use eframe::egui::{self, Align, Color32, FontId, Layout, RichText, Sense, Stroke};
 
+use crate::ui::spinner::Spinner;
 use crate::{
     covers::cover_art::CoverCache,
     i18n::Language,
@@ -852,7 +853,7 @@ pub fn artist_releases(
         }
         if view.pending {
             ui.add_space(4.0);
-            ui.spinner();
+            ui.add(Spinner::new());
         }
     });
     ui.ctx().data_mut(|data| data.insert_temp(id, tab));
