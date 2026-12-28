@@ -384,7 +384,7 @@ impl MusicApp {
         if !next {
             // They leave as they stand.
             self.lyrics.cancel_pending();
-        } else if !self.right_edge.shows_lyrics(ctx) {
+        } else if !self.right_motion.shows_lyrics(ctx) {
             self.lyrics.view.reset();
         }
         self.poll_lyrics(ctx);

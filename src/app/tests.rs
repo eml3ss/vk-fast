@@ -340,7 +340,7 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         playback_modes_writer: crate::audio::playback_modes::Writer::default(),
         queued_tracks: HashMap::new(),
         queue_ui: queue_app::PanelState::default(),
-        right_edge: right_panel_app::Edge::default(),
+        right_motion: right_panel_app::State::default(),
         lyrics: lyrics_app::State::default(),
         queue_origin: None,
         queue_place: None,

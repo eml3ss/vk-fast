@@ -4,7 +4,7 @@ use crate::app::tests::{account_ui_frame, account_ui_shapes, account_ui_text_rec
 const SIZE: egui::Vec2 = egui::vec2(1040.0, 720.0);
 
 /// One frame at `time` of an edge asked to be at `shown`'s place.
-fn step(ctx: &egui::Context, edge: &mut Edge, time: f64, shown: Shown) -> f32 {
+fn step(ctx: &egui::Context, edge: &mut Motion<Shown>, time: f64, shown: Shown) -> f32 {
     let mut at = f32::NAN;
     let mut output = ctx.run_ui(
         egui::RawInput {
@@ -27,13 +27,13 @@ fn step(ctx: &egui::Context, edge: &mut Edge, time: f64, shown: Shown) -> f32 {
 #[test]
 fn the_edge_turns_from_where_it_is_and_stands_at_once_in_a_panel_just_opened() {
     // The very first frame, with the panel as it was left: no move.
-    let mut restored = Edge::default();
+    let mut restored = Motion::default();
     assert_eq!(
         step(&egui::Context::default(), &mut restored, 0.0, Shown::Both),
         0.4
     );
     let ctx = egui::Context::default();
-    let mut edge = Edge::default();
+    let mut edge = Motion::default();
     assert_eq!(step(&ctx, &mut edge, 1.0, Shown::Queue), 1.0);
     // The frame of the click does not move it.
     assert_eq!(step(&ctx, &mut edge, 5.0, Shown::Both), 1.0);
@@ -46,7 +46,6 @@ fn the_edge_turns_from_where_it_is_and_stands_at_once_in_a_panel_just_opened() {
     // Up again, and the queue closed on the way: on to the very top.
     assert_eq!(step(&ctx, &mut edge, 5.1, Shown::Both), down);
     let both = step(&ctx, &mut edge, 5.2, Shown::Both);
-    assert!(edge.shows_lyrics(&ctx));
     assert_eq!(step(&ctx, &mut edge, 5.2, Shown::Lyrics), both);
     let mut last = both;
     for frame in 1..=4 {
@@ -55,12 +54,11 @@ fn the_edge_turns_from_where_it_is_and_stands_at_once_in_a_panel_just_opened() {
         last = at;
     }
     assert_eq!(last, 0.0);
-    assert!(edge.from.is_none(), "it rests");
+    assert!(!edge.moving(), "it rests");
     // Not drawn for a frame (the panel was closed, or fullscreen lyrics
     // open): it opens as it is, without a move.
     let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
     output.textures_delta.clear();
-    assert!(!edge.shows_lyrics(&ctx));
     assert_eq!(step(&ctx, &mut edge, 9.0, Shown::Queue), 1.0);
 }
 
@@ -168,6 +166,90 @@ fn opening_the_lyrics_moves_them_up_under_the_queue_and_closing_them_midway_turn
     let rest = heading(&mut app).unwrap();
     assert_eq!(heading(&mut app), Some(rest));
     assert!((rest - panel.center().y).abs() < 40.0);
+}
+
+/// The right edge of the page: where its background ends.
+fn page_right(output: &egui::FullOutput) -> f32 {
+    account_ui_shapes(output)
+        .into_iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(rect)
+                if rect.fill == theme::background()
+                    && rect.rect.top() > 20.0
+                    && rect.rect.height() > SIZE.y * 0.5 =>
+            {
+                Some(rect.rect.right())
+            }
+            _ => None,
+        })
+        .fold(f32::NEG_INFINITY, f32::max)
+}
+
+/// The panel slides in with the page making room for it all along, turns
+/// back from where it is, and its widgets are the same once it stands.
+#[test]
+fn the_panel_slides_in_beside_the_page_and_turns_back_from_where_it_is() {
+    let ctx = egui::Context::default();
+    let mut app = prepared(&ctx);
+    let mut frame = 0;
+    let mut output = account_ui_frame(&ctx, &mut app, SIZE, &mut frame, Vec::new());
+    for _ in 0..3 {
+        output = account_ui_frame(&ctx, &mut app, SIZE, &mut frame, Vec::new());
+    }
+    assert_eq!(page_right(&output), SIZE.x);
+    let mut left = |app: &mut MusicApp| {
+        let output = account_ui_frame(&ctx, app, SIZE, &mut frame, Vec::new());
+        let card = account_ui_shapes(&output)
+            .into_iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Rect(rect)
+                    if rect.fill == theme::panel()
+                        && rect.rect.left() > SIZE.x * 0.5
+                        && rect.rect.height() > SIZE.y * 0.5 =>
+                {
+                    Some(rect.rect)
+                }
+                _ => None,
+            });
+        let left = card.map_or(SIZE.x, |card| card.left());
+        let page = page_right(&output);
+        assert!(
+            (page - left).abs() < 1.0,
+            "the page ends at {page}, not {left}"
+        );
+        // As wide as it will stand, not squeezed into the room it has.
+        assert!(card.is_none_or(|card| (card.width() - 332.0).abs() < 0.1));
+        left
+    };
+    app.toggle_queue(&ctx);
+    assert_eq!(left(&mut app), SIZE.x, "the frame of the click stands");
+    let first = left(&mut app);
+    let scrolls = ctx.data(|data| data.count::<egui::scroll_area::State>());
+    let second = left(&mut app);
+    assert!(second < first && first < SIZE.x);
+    // Closed on the way in: out again from there.
+    app.toggle_queue(&ctx);
+    assert_eq!(left(&mut app), second);
+    let out = left(&mut app);
+    assert!(out > second && out < SIZE.x);
+    app.toggle_queue(&ctx);
+    assert_eq!(left(&mut app), out);
+    for _ in 0..4 {
+        left(&mut app);
+    }
+    let rest = left(&mut app);
+    assert_eq!(rest, SIZE.x - crate::app::DEFAULT_PANEL_WIDTHS[1]);
+    assert_eq!(
+        ctx.data(|data| data.count::<egui::scroll_area::State>()),
+        scrolls,
+        "the queue's list keeps its place"
+    );
+    app.toggle_queue(&ctx);
+    assert_eq!(left(&mut app), rest);
+    for _ in 0..4 {
+        left(&mut app);
+    }
+    assert_eq!(left(&mut app), SIZE.x);
 }
 
 #[test]

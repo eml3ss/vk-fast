@@ -1477,7 +1477,7 @@ pub struct MusicApp {
     playback_modes_writer: crate::audio::playback_modes::Writer,
     queued_tracks: HashMap<(i64, i64), Track>,
     queue_ui: queue_app::PanelState,
-    right_edge: right_panel_app::Edge,
+    right_motion: right_panel_app::State,
     lyrics: lyrics_app::State,
     queue_origin: Option<String>,
     /// What the queue came from, by name: shown above the current track.
@@ -2214,7 +2214,7 @@ impl MusicApp {
             playback_modes_writer: crate::audio::playback_modes::Writer::default(),
             queued_tracks: HashMap::new(),
             queue_ui: queue_app::PanelState::default(),
-            right_edge: right_panel_app::Edge::default(),
+            right_motion: right_panel_app::State::default(),
             lyrics: lyrics_app::State::default(),
             queue_origin: None,
             queue_place: None,
@@ -2931,37 +2931,6 @@ impl MusicApp {
             let (min, max) = [LEFT_PANEL_WIDTHS, RIGHT_PANEL_WIDTHS][index];
             self.panel_widths[index] = width.clamp(min, max);
         }
-    }
-
-    /// The right lyrics/queue panel: resizable from its left edge, keeping
-    /// the central page at least `MIN_CONTENT_WIDTH` wide.
-    pub(super) fn right_side_panel(&self, ui: &egui::Ui) -> egui::Panel {
-        self.seed_panel_width(ui.ctx(), 1, RIGHT_PANEL_ID);
-        let max = (ui.available_width() - MIN_CONTENT_WIDTH)
-            .clamp(RIGHT_PANEL_WIDTHS.0, RIGHT_PANEL_WIDTHS.1);
-        egui::Panel::right(RIGHT_PANEL_ID)
-            .resizable(true)
-            // Neither a drag nor a double click on the edge closes the panel;
-            // its own close button does.
-            .drag_to_open(false)
-            .default_size(self.panel_widths[1])
-            .size_range(RIGHT_PANEL_WIDTHS.0..=max)
-            .show_separator_line(false)
-            .frame(
-                Frame::new()
-                    .fill(theme::panel())
-                    .stroke(theme::panel_line().unwrap_or(egui::Stroke::NONE))
-                    .inner_margin(12)
-                    // The page keeps its own 8 px on the right, so the gap to
-                    // this card matches the page's gap to the left sidebar.
-                    .outer_margin(egui::Margin {
-                        left: 0,
-                        right: 8,
-                        top: 6,
-                        bottom: 6,
-                    })
-                    .corner_radius(14),
-            )
     }
 
     fn render(&mut self, ui: &mut egui::Ui) {

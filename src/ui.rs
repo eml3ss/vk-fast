@@ -11,6 +11,7 @@ pub(crate) mod cover_play;
 pub(crate) mod detail_ui;
 pub(crate) mod discography_ui;
 pub(crate) mod equalizer_ui;
+pub(crate) mod flow;
 pub(crate) mod home_ui;
 pub(crate) mod icons;
 pub(crate) mod keybinds;
