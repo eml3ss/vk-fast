@@ -117,10 +117,7 @@ impl MusicApp {
                 language.text("Высокое (MP3, до 320 кбит/с)", "High (MP3, up to 320 kbps)")
             }
             Quality::Medium => language.text("Среднее (AAC, 256 кбит/с)", "Medium (AAC, 256 kbps)"),
-            Quality::Low => language.text(
-                "Экономия трафика (AAC, 128 кбит/с)",
-                "Data saver (AAC, 128 kbps)",
-            ),
+            Quality::Low => language.text("Низкое (AAC, 128 кбит/с)", "Low (AAC, 128 kbps)"),
         };
         ui.label(language.text("Качество звука", "Sound quality"));
         let mut chosen = self.quality;
