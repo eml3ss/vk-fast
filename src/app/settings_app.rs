@@ -317,7 +317,7 @@ impl MusicApp {
                         .small()
                         .color(theme::muted()),
                 );
-                if kind.adjustable() && setting.on {
+                if kind.timed() && setting.on {
                     ui.add_space(10.0);
                     let mut seconds = f32::from(setting.ms) / 1000.0;
                     let format = |seconds: f32| {

@@ -19,9 +19,6 @@ pub enum Kind {
     Theme,
     /// The play sign turning into pause and back (`icons`).
     PlayPause,
-    /// A track's heart swelling, filling from its middle and throwing out
-    /// dots as it is added to My music (`icons::heart_button`).
-    Like,
     /// A small copy of the cover flying from the track to the queue button
     /// (`queue_flight`).
     QueueAdd,
@@ -42,7 +39,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 8] = [
         Self::Theme,
         Self::PlayPause,
         Self::QueueAdd,
@@ -50,7 +47,6 @@ impl Kind {
         Self::FullscreenPlayer,
         Self::AlbumCover,
         Self::Selection,
-        Self::Like,
         Self::MixCard,
     ];
 
@@ -63,7 +59,6 @@ impl Kind {
         match self {
             Self::Theme => "theme",
             Self::PlayPause => "play_pause",
-            Self::Like => "like",
             Self::QueueAdd => "queue_add",
             Self::FullscreenLyrics => "fullscreen_lyrics",
             Self::FullscreenPlayer => "fullscreen_player",
@@ -78,7 +73,6 @@ impl Kind {
         match self {
             Self::Theme => 900,
             Self::PlayPause => 220,
-            Self::Like => 550,
             Self::QueueAdd => 600,
             Self::FullscreenLyrics => 400,
             Self::FullscreenPlayer => 200,
@@ -99,17 +93,10 @@ impl Kind {
         self.default_ms() > 0
     }
 
-    /// Whether the user sets its length: not the mix card (untimed) nor the
-    /// heart, which keeps its own.
-    pub fn adjustable(self) -> bool {
-        self.timed() && self != Self::Like
-    }
-
     pub fn label(self, language: Language) -> &'static str {
         match self {
             Self::Theme => language.text("Смена темы", "Theme change"),
             Self::PlayPause => language.text("Кнопка воспроизведения", "Play button"),
-            Self::Like => language.text("Добавление в «Мою музыку»", "Adding to My music"),
             Self::QueueAdd => language.text("Добавление в очередь", "Adding to the queue"),
             Self::FullscreenLyrics => language.text("Полноэкранный текст", "Fullscreen lyrics"),
             Self::FullscreenPlayer => language.text(
@@ -131,10 +118,6 @@ impl Kind {
             Self::PlayPause => language.text(
                 "Значок воспроизведения плавно превращается в паузу и обратно.",
                 "The play sign smoothly turns into pause and back.",
-            ),
-            Self::Like => language.text(
-                "Сердце чуть раздувается, заливается цветом от центра, и от него разлетаются точки.",
-                "The heart swells a little, fills with colour from its middle and throws out dots.",
             ),
             Self::QueueAdd => language.text(
                 "Маленькая копия обложки летит от трека к кнопке очереди.",
@@ -182,10 +165,10 @@ impl Setting {
     fn clamped(self, kind: Kind) -> Self {
         Self {
             on: self.on,
-            ms: if kind.adjustable() {
+            ms: if kind.timed() {
                 self.ms.clamp(MIN_MS, MAX_MS)
             } else {
-                kind.default_ms()
+                0
             },
         }
     }
@@ -270,13 +253,7 @@ pub fn on(kind: Kind) -> bool {
 /// How long `kind` takes, or `None` while it is off.
 pub fn seconds(kind: Kind) -> Option<f32> {
     let setting = current().get(kind);
-    (setting.on && kind.timed()).then(|| {
-        if kind.adjustable() {
-            f32::from(setting.ms.max(MIN_MS)) / 1000.0
-        } else {
-            kind.default_seconds()
-        }
-    })
+    (setting.on && kind.timed()).then(|| f32::from(setting.ms.max(MIN_MS)) / 1000.0)
 }
 
 /// How far `elapsed` seconds carry `kind` along its course (1 is all of
@@ -348,10 +325,6 @@ mod tests {
         assert_eq!(seconds(Kind::Selection), None);
         assert!(progress(Kind::Selection, 0.0) >= 1.0);
         assert_eq!(seconds(Kind::MixCard), None);
-        // The heart keeps its own length whatever is saved.
-        settings.set(Kind::Like, Setting { on: true, ms: 2000 });
-        apply(settings);
-        assert_eq!(seconds(Kind::Like), Some(Kind::Like.default_seconds()));
         // A part of one, twice as slow with it.
         settings.set(Kind::FullscreenLyrics, Setting { on: true, ms: 800 });
         apply(settings);

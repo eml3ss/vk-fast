@@ -147,6 +147,23 @@ impl ApiClient {
         Ok(all)
     }
 
+    /// The followed artists as if VK had listed them.
+    #[cfg(test)]
+    pub(crate) fn know_followed_artists(&self, owner: i64, artists: &[FollowedArtist]) {
+        let mut state = self.state.lock().unwrap();
+        state.verified_owner = Some(owner);
+        state.followed_artists = FollowState {
+            generation: state.generation,
+            revision: 0,
+            items: Some(
+                artists
+                    .iter()
+                    .map(|item| (item.artist.id.clone(), item.clone()))
+                    .collect(),
+            ),
+        };
+    }
+
     pub fn artist_followed(&self, owner: i64, artist: &ArtistRef) -> Option<bool> {
         let state = self.state.lock().ok()?;
         let cache = &state.followed_artists;

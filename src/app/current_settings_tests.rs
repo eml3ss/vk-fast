@@ -1512,10 +1512,10 @@ fn the_animations_section_turns_each_one_off_and_times_it() {
         .count();
     assert_eq!(
         lengths,
-        Kind::ALL.iter().filter(|kind| kind.adjustable()).count()
+        Kind::ALL.iter().filter(|kind| kind.timed()).count()
     );
     // The heart keeps its own length; the mix card has none.
-    assert!(!Kind::Like.adjustable() && !Kind::MixCard.adjustable());
+    assert!(!Kind::MixCard.timed());
     // Shown as it is: opening the section neither rounds nor saves it.
     assert!(account_ui_text_rect(&output, "Length: 0.22 s").is_some());
     assert_eq!(animations::current(), animations::Settings::default());

@@ -29,6 +29,8 @@ pub(super) struct State {
 
 struct FollowRequest {
     owner: i64,
+    target: Key,
+    follow: bool,
     kind: crate::vk::api::CollectionKind,
     byline: String,
     canceled: Arc<AtomicBool>,
@@ -146,12 +148,20 @@ impl MusicApp {
             .music
             .as_ref()?
             .playlist_followed(session.profile.id, target)?;
-        if !saved && target.owner_id == session.profile.id {
+        // What the user has asked for shows at once.
+        let pending = self
+            .playlist_controls
+            .follow
+            .as_ref()
+            .filter(|request| request.target == key(target));
+        if !saved && pending.is_none() && target.owner_id == session.profile.id {
             return None;
         }
         Some(detail_ui::FollowView {
-            saved,
+            saved: pending.map_or(saved, |request| request.follow),
             busy: self.playlist_controls.follow.is_some(),
+            pending: pending.is_some(),
+            motion: self.follow_motion(&Followed::Collection(key(target))),
         })
     }
 
@@ -199,6 +209,7 @@ impl MusicApp {
             return;
         };
         let owner = session.profile.id;
+        let target_key = key(&target);
         let canceled = Arc::new(AtomicBool::new(false));
         let worker_cancel = canceled.clone();
         let (sender, receiver) = mpsc::sync_channel(1);
@@ -214,8 +225,11 @@ impl MusicApp {
             }) {
             Ok(worker) => {
                 self.workers.push(worker);
+                self.beat_follow(Followed::Collection(target_key), !view.saved);
                 self.playlist_controls.follow = Some(FollowRequest {
                     owner,
+                    target: target_key,
+                    follow: !view.saved,
                     kind,
                     byline,
                     canceled,
@@ -250,6 +264,13 @@ impl MusicApp {
                             self.playlist_controls.pins.retain(|pin| *pin != removed);
                             let _ = write_pins(request.owner, &self.playlist_controls.pins);
                             self.repoint_unfollowed_playlist(removed, &change.original);
+                            // The page is the original's now: so is the heart
+                            // still breaking on it.
+                            if let Some(beat) = &mut self.follow_beat
+                                && beat.what == Followed::Collection(removed)
+                            {
+                                beat.what = Followed::Collection(key(&change.original));
+                            }
                         }
                         if let Some(saved) = change.saved
                             && !self
@@ -271,8 +292,13 @@ impl MusicApp {
                         }
                         self.playlist_controls.refresh_followed = true;
                     }
-                    Err(ApiError::Canceled) => {}
-                    Err(error) => self.track_menu_error = Some(error),
+                    Err(error) => {
+                        // It is as it was: nothing moves for it.
+                        self.follow_beat = None;
+                        if error != ApiError::Canceled {
+                            self.track_menu_error = Some(error);
+                        }
+                    }
                 }
                 ctx.request_repaint();
             }

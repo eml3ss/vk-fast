@@ -19,7 +19,6 @@ pub struct View<'a> {
     pub track: &'a Track,
     pub liked: bool,
     pub like_enabled: bool,
-    pub like_pending: bool,
     /// Editable playlists only, already verified and filtered by the caller.
     pub playlists: &'a [AlbumRef],
     pub playlists_loading: bool,
@@ -128,7 +127,7 @@ pub fn show_artist(ui: &mut egui::Ui, view: ArtistView<'_>) -> Option<Action> {
         },
         view.connected && view.followed.is_some() && !view.follow_busy,
         false,
-        view.follow_busy,
+        false,
     )
     .clicked()
     {
@@ -261,9 +260,9 @@ pub fn show(ui: &mut egui::Ui, view: View<'_>) -> Option<Action> {
             Icon::Heart
         },
         label,
-        view.like_enabled && !view.like_pending,
+        view.like_enabled,
         false,
-        view.like_pending,
+        false,
     )
     .clicked()
     {
@@ -316,7 +315,7 @@ pub fn show(ui: &mut egui::Ui, view: View<'_>) -> Option<Action> {
             },
             view.connected && !view.dislike_pending && view.track.unavailable != Some(true),
             false,
-            view.dislike_pending,
+            false,
         )
         .clicked()
     {
@@ -795,8 +794,7 @@ mod tests {
                                 language: self.language,
                                 track: &self.track,
                                 liked: self.liked,
-                                like_enabled: true,
-                                like_pending: self.pending,
+                                like_enabled: !self.pending,
                                 playlists: &self.playlists,
                                 playlists_loading: false,
                                 playlist_busy: false,

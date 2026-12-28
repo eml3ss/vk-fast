@@ -388,6 +388,8 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         fullscreen_metadata: None,
         like_request: None,
         dislike_request: None,
+        dislike_beat: None,
+        dislike_skip: None,
         disliked: HashSet::new(),
         like_aliases: HashMap::new(),
         removed_from_library: HashSet::new(),
@@ -513,6 +515,8 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         fullscreen_in_window_save_failed: false,
         animations_save_failed: false,
         like_asked: None,
+        heart_break: None,
+        follow_beat: None,
         hide_player_in_fullscreen: false,
         hide_player_in_fullscreen_save_failed: false,
         theme: theme::Theme::default(),
@@ -3901,6 +3905,8 @@ fn like_reply(owner: i64, source: Track, result: Result<LibraryChange, ApiError>
     LikeRequest {
         owner,
         source,
+        adding: true,
+        hidden: None,
         restore_index: None,
         canceled: Arc::new(AtomicBool::new(false)),
         receiver,
@@ -3925,6 +3931,8 @@ fn library_hearts_wait_for_vk_and_map_the_new_owned_copy_without_changing_playba
     app.like_request = Some(LikeRequest {
         owner: 42,
         source: source.clone(),
+        adding: true,
+        hidden: None,
         restore_index: None,
         canceled: Arc::new(AtomicBool::new(false)),
         receiver,
@@ -4068,6 +4076,164 @@ fn error_notices_hide_by_themselves_and_short_notices_fit_their_text() {
         area.height() <= text.height() + 2.0 * 12.0 + 6.0,
         "{area:?} for {text:?}"
     );
+}
+
+/// Presses the heart of `track`; the worker it starts asks nobody, and the
+/// answer is what the test sends.
+fn press_like(
+    app: &mut MusicApp,
+    ctx: &egui::Context,
+    track: &Track,
+) -> mpsc::SyncSender<Result<LibraryChange, ApiError>> {
+    app.demo = false;
+    app.session.as_mut().unwrap().music = Some(ApiClient::synthetic());
+    app.toggle_like(ctx, track.clone());
+    let (sender, receiver) = mpsc::sync_channel(1);
+    let request = app.like_request.as_mut().expect("the heart was pressed");
+    request.canceled.store(true, Ordering::Release);
+    request.canceled = Arc::new(AtomicBool::new(false));
+    request.receiver = receiver;
+    sender
+}
+
+#[test]
+fn a_removed_track_leaves_the_list_at_once_and_returns_when_vk_refuses() {
+    let ctx = egui::Context::default();
+    let mut app = search_test_app(&ctx);
+    app.library.refresh(like_test_page(3, &[1, 2, 3]));
+    let ids = |app: &MusicApp| {
+        app.library
+            .tracks
+            .iter()
+            .map(|track| track.id)
+            .collect::<Vec<_>>()
+    };
+    let track = app.library.tracks[1].clone();
+    app.playing = Some(track.clone());
+    let answer = press_like(&mut app, &ctx, &track);
+    assert_eq!(ids(&app), [1, 3], "before VK has answered");
+    assert!(!app.track_is_liked(&track));
+    assert!(app.heart_break.is_some(), "its hearts elsewhere break");
+    // What plays goes on from its place.
+    assert_eq!(app.play_queue.as_ref().unwrap().len(), 3);
+    // A second press waits for the first.
+    let other = app.library.tracks[0].clone();
+    app.toggle_like(&ctx, other.clone());
+    assert_eq!(ids(&app), [1, 3]);
+    // A list VK sent before the removal does not bring it back.
+    app.library.refresh(like_test_page(3, &[1, 2, 3]));
+    app.reconcile_library_removals();
+    assert_eq!(ids(&app), [1, 3]);
+    app.poll_like(&ctx);
+    assert!(app.like_request.is_some());
+
+    // Refused: it is back in its place, once, with a whole heart.
+    answer.send(Err(ApiError::Network)).ok().unwrap();
+    app.poll_like(&ctx);
+    assert_eq!(ids(&app), [1, 2, 3]);
+    assert_eq!(app.library.fresh_prefix, 3);
+    assert!(app.track_is_liked(&track) && app.heart_break.is_none());
+    assert!(app.like_error.is_some() && app.library_undo.is_none());
+    assert!(app.removed_from_library.is_empty());
+
+    // Confirmed: it stays away, and Undo knows its place.
+    let answer = press_like(&mut app, &ctx, &track);
+    answer
+        .send(Ok(LibraryChange::Removed(vec![(42, 2)])))
+        .ok()
+        .unwrap();
+    app.poll_like(&ctx);
+    assert_eq!(ids(&app), [1, 3]);
+    assert_eq!(app.library_undo.as_ref().unwrap().index, Some(1));
+    assert!(app.heart_break.is_some(), "VK's answer does not cut it");
+}
+
+/// The mark shows at once; the track that plays is skipped only after VK has
+/// confirmed it and the thumb has struck.
+#[test]
+fn a_dislike_shows_at_once_and_skips_the_track_after_the_blow() {
+    let ctx = egui::Context::default();
+    let mut app = search_test_app(&ctx);
+    app.demo = false;
+    app.session.as_mut().unwrap().music = Some(ApiClient::synthetic());
+    let track = page(1, &[7]).items.remove(0);
+    let other = page(1, &[8]).items.remove(0);
+    app.playing = Some(track.clone());
+    let press = |app: &mut MusicApp| {
+        app.toggle_dislike(&ctx, &track);
+        let (sender, receiver) = mpsc::sync_channel(1);
+        app.dislike_request.as_mut().unwrap().receiver = receiver;
+        sender
+    };
+    let enabled = |app: &MusicApp, track: &Track| {
+        let mut enabled = false;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            enabled = app.dislike_button(ui, track).enabled();
+        })
+        .textures_delta
+        .clear();
+        enabled
+    };
+    let answer = press(&mut app);
+    assert!(app.track_is_disliked(&track) && !app.track_is_disliked(&other));
+    assert!(app.thumb_swing(&track).unwrap().down && app.thumb_swing(&other).is_none());
+    assert!(enabled(&app, &track) && !enabled(&app, &other));
+    answer.send(Err(ApiError::TooOften)).unwrap();
+    app.poll_dislike(&ctx);
+    assert!(!app.track_is_disliked(&track) && app.thumb_swing(&track).is_none());
+    assert_eq!(app.track_menu_error, Some(ApiError::TooOften));
+
+    let answer = press(&mut app);
+    answer.send(Ok(())).unwrap();
+    app.poll_dislike(&ctx);
+    assert!(app.track_is_disliked(&track) && app.dislike_skip.is_some());
+    app.poll_dislike(&ctx);
+    assert!(app.dislike_skip.is_some(), "the thumb still moves");
+    app.dislike_skip.as_mut().unwrap().1 -= Duration::from_secs(1);
+    app.poll_dislike(&ctx);
+    assert!(app.dislike_skip.is_none());
+
+    // Taken off before that, the track plays on.
+    app.playing = Some(track.clone());
+    app.dislike_skip = Some((track.key(), Instant::now()));
+    let answer = press(&mut app);
+    assert!(app.dislike_skip.is_none() && !app.track_is_disliked(&track));
+    assert!(!app.thumb_swing(&track).unwrap().down);
+    answer.send(Ok(())).unwrap();
+    app.poll_dislike(&ctx);
+    assert!(!app.track_is_disliked(&track) && app.dislike_skip.is_none());
+}
+
+#[test]
+fn a_like_shows_at_once_and_without_a_spinner() {
+    let ctx = egui::Context::default();
+    let mut app = search_test_app(&ctx);
+    let mut track = page(1, &[7]).items.remove(0);
+    track.owner_id = -10;
+    track.library_liked = Some(false);
+    let mut other = track.clone();
+    other.id = 8;
+    // Whether the heart is filled, and can be pressed.
+    let heart = |app: &MusicApp, track: &Track| {
+        let mut enabled = false;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            enabled = app.like_button(ui, track).enabled();
+        });
+        output.textures_delta.clear();
+        let filled = output
+            .shapes
+            .iter()
+            .any(|shape| matches!(shape.shape, egui::Shape::Mesh(_)));
+        (filled, enabled)
+    };
+    let answer = press_like(&mut app, &ctx, &track);
+    assert_eq!(heart(&app, &track), (true, true), "as if VK had answered");
+    assert_eq!(heart(&app, &other), (false, false), "others wait");
+    assert!(!app.track_is_liked(&track), "not saved until VK confirms");
+    answer.send(Err(ApiError::Network)).ok().unwrap();
+    app.poll_like(&ctx);
+    assert_eq!(heart(&app, &track), (false, true), "VK refused");
+    assert_eq!(heart(&app, &other), (false, true));
 }
 
 #[test]
@@ -8740,6 +8906,8 @@ fn the_application_exits_only_after_a_pressed_like_is_sent() {
     app.like_request = Some(LikeRequest {
         owner: 42,
         source: page(1, &[1]).items.remove(0),
+        adding: true,
+        hidden: None,
         restore_index: None,
         canceled: canceled.clone(),
         receiver,

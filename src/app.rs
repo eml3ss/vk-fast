@@ -670,10 +670,57 @@ struct LibraryUndo {
 struct LikeRequest {
     owner: i64,
     source: Track,
+    /// Added to My music, not removed: its hearts show it at once.
+    adding: bool,
+    /// What a removal took out of the lists before VK's answer.
+    hidden: Option<HiddenRows>,
     /// Where an undone removal returns in the visible library.
     restore_index: Option<usize>,
     canceled: Arc<AtomicBool>,
     receiver: Receiver<Result<LibraryChange, ApiError>>,
+}
+
+/// The rows of My music a removal has hidden until VK answers: they come
+/// back when it refuses.
+struct HiddenRows {
+    keys: Vec<(i64, i64)>,
+    /// Each with its place, and whether VK had confirmed it this time.
+    rows: Vec<(usize, bool, Track)>,
+}
+
+/// An artist, or an album or playlist, whose heart is on its page.
+#[derive(Clone, PartialEq, Eq)]
+enum Followed {
+    Artist(String),
+    Collection((i64, i64)),
+}
+
+/// What the user has just added to the library or taken from it.
+struct FollowBeat {
+    what: Followed,
+    added: bool,
+    at: Instant,
+}
+
+/// How far a heart that began to break at `at` is into it.
+fn heart_breaks(at: Instant) -> Option<f32> {
+    Some(at.elapsed().as_secs_f32() / icons::HEART_SECONDS).filter(|progress| *progress < 1.0)
+}
+
+/// How long after a press a heart that fills is still the user's doing.
+const HEART_ASKED: Duration = Duration::from_secs(30);
+
+/// A track just removed from My music, and since when its hearts break.
+struct HeartBreak {
+    source: Track,
+    at: Instant,
+}
+
+/// The thumbs-down the user has just pressed, marking the track or not.
+struct DislikeBeat {
+    key: (i64, i64),
+    down: bool,
+    at: Instant,
 }
 
 struct DislikeRequest {
@@ -1391,6 +1438,14 @@ impl Library {
             crate::diagnostics::event("library", &format!("stale_rows_dropped count={stale}"));
         }
     }
+
+    /// Takes the rows with these keys out.
+    fn take_rows(&mut self, keys: &[(i64, i64)]) -> Vec<Track> {
+        let fresh = self.fresh_prefix.min(self.tracks.len());
+        let taken = |track: &Track| keys.contains(&track.key());
+        self.fresh_prefix = fresh - self.tracks[..fresh].iter().filter(|row| taken(row)).count();
+        self.tracks.extract_if(.., |track| taken(track)).collect()
+    }
 }
 
 pub struct MusicApp {
@@ -1476,6 +1531,9 @@ pub struct MusicApp {
     fullscreen_metadata: Option<(i64, i64)>,
     like_request: Option<LikeRequest>,
     dislike_request: Option<DislikeRequest>,
+    dislike_beat: Option<DislikeBeat>,
+    /// The disliked track that is playing: skipped once its thumb has struck.
+    dislike_skip: Option<((i64, i64), Instant)>,
     /// Tracks marked "Не нравится" during this session.
     disliked: HashSet<(i64, i64)>,
     like_aliases: HashMap<(i64, i64), (i64, i64)>,
@@ -1646,6 +1704,10 @@ pub struct MusicApp {
     /// The track the user last asked to add to My music, and when: its
     /// hearts pulse as they fill.
     like_asked: Option<((i64, i64), Instant)>,
+    /// The track just removed from My music: its hearts break.
+    heart_break: Option<HeartBreak>,
+    /// The same for the hearts of artists, albums and playlists.
+    follow_beat: Option<FollowBeat>,
     /// Fullscreen lyrics without the player bar below them.
     hide_player_in_fullscreen: bool,
     hide_player_in_fullscreen_save_failed: bool,
@@ -1863,6 +1925,7 @@ impl MusicApp {
         // Any navigation, the search page's too, closes the popup.
         self.search.popup = false;
         self.scrolling.stop();
+        icons::forget_left_heart(ctx);
         self.page = location.page;
         self.settings_open = location.settings;
         self.settings_section = location.section;
@@ -2187,6 +2250,8 @@ impl MusicApp {
             fullscreen_metadata: None,
             like_request: None,
             dislike_request: None,
+            dislike_beat: None,
+            dislike_skip: None,
             disliked: HashSet::new(),
             like_aliases: HashMap::new(),
             removed_from_library: HashSet::new(),
@@ -2325,6 +2390,8 @@ impl MusicApp {
             fullscreen_in_window_save_failed: false,
             animations_save_failed: false,
             like_asked: None,
+            heart_break: None,
+            follow_beat: None,
             hide_player_in_fullscreen: !cfg!(test) && prefs.hide_player_in_fullscreen(),
             hide_player_in_fullscreen_save_failed: false,
             theme: appearance,
@@ -2909,6 +2976,7 @@ impl MusicApp {
         self.paint_cover_flight(ui.ctx());
         crate::ui::page_flight::paint(ui.ctx(), &mut self.covers, self.page_rect);
         crate::ui::queue_flight::paint(ui.ctx(), &mut self.covers);
+        icons::paint_left_heart(ui);
         self.theme_reveal.paint(ui.ctx());
         self.autoscroll.show_cursor(ui.ctx());
         // Rows drawn this frame that still miss their album's name.

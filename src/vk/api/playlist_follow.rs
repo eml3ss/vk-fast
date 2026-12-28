@@ -74,6 +74,26 @@ fn current(
 }
 
 impl ApiClient {
+    /// The followed playlists as if VK had listed them.
+    #[cfg(test)]
+    pub(crate) fn know_followed_playlists(&self, owner: i64, playlists: &[AlbumRef]) {
+        let mut state = self.state.lock().unwrap();
+        state.verified_owner = Some(owner);
+        let items = playlists.iter().map(|playlist| {
+            let followed = Followed {
+                original: playlist.clone(),
+                saved: playlist.clone(),
+            };
+            (key(playlist), followed)
+        });
+        state.followed_playlists = FollowState {
+            generation: state.generation,
+            revision: 0,
+            ready: true,
+            items: items.collect(),
+        };
+    }
+
     pub fn playlist_followed(&self, owner: i64, target: &AlbumRef) -> Option<bool> {
         let state = self.state.lock().ok()?;
         let cache = &state.followed_playlists;

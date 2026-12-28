@@ -85,10 +85,37 @@ impl MusicApp {
             .music
             .as_ref()?
             .artist_followed(session.profile.id, artist)?;
+        // What the user has asked for shows at once.
+        let pending = self
+            .library_browser
+            .follow
+            .as_ref()
+            .filter(|request| request.item.artist.id == artist.id);
         Some(detail_ui::FollowView {
-            saved,
+            saved: pending.map_or(saved, |request| request.follow),
             busy: self.library_browser.follow.is_some(),
+            pending: pending.is_some(),
+            motion: self.follow_motion(&Followed::Artist(artist.id.clone())),
         })
+    }
+
+    /// How the heart of `what` moves after the user pressed it.
+    pub(super) fn follow_motion(&self, what: &Followed) -> icons::HeartMotion {
+        let Some(beat) = self.follow_beat.as_ref().filter(|beat| beat.what == *what) else {
+            return icons::HeartMotion::default();
+        };
+        icons::HeartMotion {
+            asked: beat.added && beat.at.elapsed() < HEART_ASKED,
+            broken: (!beat.added).then(|| heart_breaks(beat.at)).flatten(),
+        }
+    }
+
+    pub(super) fn beat_follow(&mut self, what: Followed, added: bool) {
+        self.follow_beat = Some(FollowBeat {
+            what,
+            added,
+            at: Instant::now(),
+        });
     }
 
     pub(super) fn toggle_artist_follow(&mut self, ctx: &egui::Context, artist: ArtistRef) {
@@ -120,6 +147,7 @@ impl MusicApp {
             }) {
             Ok(worker) => {
                 self.workers.push(worker);
+                self.beat_follow(Followed::Artist(item.artist.id.clone()), !view.saved);
                 self.library_browser.follow = Some(FollowRequest {
                     owner,
                     item,
@@ -201,8 +229,13 @@ impl MusicApp {
                         }
                         self.library_browser.refresh_due = true;
                     }
-                    Err(ApiError::Canceled) => {}
-                    Err(error) => self.track_menu_error = Some(error),
+                    Err(error) => {
+                        // It is as it was: nothing moves for it.
+                        self.follow_beat = None;
+                        if error != ApiError::Canceled {
+                            self.track_menu_error = Some(error);
+                        }
+                    }
                 }
                 ctx.request_repaint();
             }
@@ -262,6 +295,58 @@ mod tests {
         app.poll_library_artists(&ctx);
         assert_eq!(app.library_browser.artists.len(), 1);
         assert!(app.workers.is_empty());
+    }
+
+    /// The heart shows what was pressed while VK is asked, moves for it, and
+    /// is back as it was when VK refuses.
+    #[test]
+    fn an_artist_s_heart_answers_the_press_at_once() {
+        let ctx = egui::Context::default();
+        let mut app = search_test_app(&ctx);
+        let client = ApiClient::synthetic();
+        client.know_followed_artists(42, &[artist()]);
+        app.session.as_mut().unwrap().music = Some(client);
+        let followed = artist().artist;
+        let other = ArtistRef {
+            id: "other".into(),
+            name: "Other".into(),
+        };
+        let view = |app: &MusicApp, artist: &ArtistRef| {
+            let view = app.artist_follow_view(artist).unwrap();
+            (view.saved, view.busy, view.pending)
+        };
+        assert_eq!(view(&app, &followed), (true, false, false));
+        let ask = |app: &mut MusicApp, artist: &ArtistRef, follow: bool| {
+            let (sender, receiver) = mpsc::sync_channel(1);
+            app.beat_follow(Followed::Artist(artist.id.clone()), follow);
+            app.library_browser.follow = Some(FollowRequest {
+                owner: 42,
+                item: FollowedArtist {
+                    artist: artist.clone(),
+                    image_url: None,
+                },
+                follow,
+                canceled: Arc::new(AtomicBool::new(false)),
+                receiver,
+            });
+            sender
+        };
+        let answer = ask(&mut app, &followed, false);
+        assert_eq!(view(&app, &followed), (false, true, true));
+        assert_eq!(view(&app, &other), (false, true, false), "others wait");
+        let motion = app.artist_follow_view(&followed).unwrap().motion;
+        assert!(motion.broken.is_some() && !motion.asked);
+        let still = app.artist_follow_view(&other).unwrap().motion;
+        assert!(still.broken.is_none() && !still.asked);
+        answer.send(Err(ApiError::Network)).unwrap();
+        app.poll_library_artists(&ctx);
+        assert_eq!(view(&app, &followed), (true, false, false));
+        let motion = app.artist_follow_view(&followed).unwrap().motion;
+        assert!(motion.broken.is_none() && app.track_menu_error.is_some());
+        let _answer = ask(&mut app, &other, true);
+        assert_eq!(view(&app, &other), (true, true, true));
+        let motion = app.artist_follow_view(&other).unwrap().motion;
+        assert!(motion.asked && motion.broken.is_none());
     }
 
     #[test]

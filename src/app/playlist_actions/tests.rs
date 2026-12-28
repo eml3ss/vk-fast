@@ -164,14 +164,29 @@ fn unfollowing_an_open_saved_copy_keeps_its_tracks_visible_and_refreshes_after_a
         }))
         .ok()
         .unwrap();
+    let client = ApiClient::synthetic();
+    client.know_followed_playlists(42, std::slice::from_ref(&saved));
+    app.session.as_mut().unwrap().music = Some(client.clone());
+    assert!(app.playlist_follow_view(&saved).unwrap().saved);
+    app.beat_follow(Followed::Collection(key(&saved)), false);
     app.playlist_controls.follow = Some(FollowRequest {
+        target: key(&saved),
+        follow: false,
         kind: crate::vk::api::CollectionKind::Playlist,
         byline: String::new(),
         owner: 42,
         canceled: Arc::new(AtomicBool::new(false)),
         receiver,
     });
+    // Its heart breaks at once, and stays on the page though VK has no such
+    // copy any more.
+    client.know_followed_playlists(42, &[]);
+    let view = app.playlist_follow_view(&saved).unwrap();
+    assert!(!view.saved && view.pending && view.motion.broken.is_some());
     app.poll_playlist_actions(&ctx);
+    // The page is the original's now, and the same heart goes on there.
+    let view = app.playlist_follow_view(&original).unwrap();
+    assert!(!view.saved && !view.busy && view.motion.broken.is_some());
     assert!(app.page == MusicPage::Playlist(original.clone()));
     assert!(!app.details.contains_key(&old_key));
     let new_key = app.page.detail_key().unwrap();

@@ -964,20 +964,20 @@ impl MusicApp {
             track_menu::View {
                 language: self.language,
                 track,
-                liked: self.track_is_liked(track),
+                liked: self
+                    .like_request
+                    .as_ref()
+                    .filter(|request| request.source.key() == track.key())
+                    .map_or_else(|| self.track_is_liked(track), |request| request.adding),
                 like_enabled: crate::audio::local_music::is_local(track)
                     || (connected
                         && self.like_request.is_none()
                         && self.playlist_add_request.is_none()),
-                like_pending: self
-                    .like_request
-                    .as_ref()
-                    .is_some_and(|request| request.source.key() == track.key()),
                 playlists: &self.editable_playlists,
                 playlists_loading: self.playlist_request.is_some() || !self.playlists_requested,
                 playlist_busy: self.playlist_add_request.is_some() || self.like_request.is_some(),
                 connected,
-                disliked: self.disliked.contains(&track.key()),
+                disliked: self.track_is_disliked(track),
                 dislike_pending: self.dislike_request.is_some(),
                 removable_from: removable.as_ref(),
                 downloading: self.downloading(track.key()),

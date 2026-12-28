@@ -132,7 +132,6 @@ fn a_local_tracks_menu_offers_only_what_needs_no_vk_and_the_heart() {
                     track: &track,
                     liked: false,
                     like_enabled: true,
-                    like_pending: false,
                     playlists: &[],
                     playlists_loading: false,
                     playlist_busy: false,
@@ -413,6 +412,9 @@ fn a_liked_local_track_keeps_the_place_in_my_music_it_was_liked_at_until_unliked
     assert_eq!(app.play_queue.as_ref().map(Vec::len), Some(4));
     assert_eq!(app.queue_origin.as_deref(), Some("library"));
     app.toggle_like(&ctx, tracks[0].clone());
+    // Its row leaves at once; only its hearts elsewhere still break.
+    assert!(app.heart_break.is_some() && !app.track_is_liked(&tracks[0]));
+    app.refresh_library_view();
     let keys: Vec<_> = app.view_tracks().iter().map(Track::key).collect();
     assert_eq!(keys, [tracks[1].key(), vk[0].key(), vk[1].key()]);
     let liked: Vec<_> = app.local.likes.iter().map(|like| like.key).collect();

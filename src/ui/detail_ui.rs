@@ -65,8 +65,13 @@ enum MixKind {
 
 #[derive(Clone, Copy)]
 pub struct FollowView {
+    /// In the library, or on its way there: shown before VK answers.
     pub saved: bool,
+    /// VK is being asked about this or another one: nothing can be pressed.
     pub busy: bool,
+    /// It is this one VK is asked about: its heart is not greyed out.
+    pub pending: bool,
+    pub motion: icons::HeartMotion,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1673,7 +1678,7 @@ fn controls(
                 language.text("Добавить в библиотеку", "Add to Your Library")
             };
             let heart = ui
-                .add_enabled_ui(!follow.busy, |ui| {
+                .add_enabled_ui(!follow.busy || follow.pending, |ui| {
                     let (rect, response) =
                         ui.allocate_exact_size(egui::vec2(36.0, 36.0), Sense::click());
                     let visual = ui.style().interact(&response);
@@ -1684,19 +1689,17 @@ fn controls(
                         visual.bg_stroke,
                         egui::StrokeKind::Inside,
                     );
-                    icons::paint(
-                        ui.painter(),
+                    icons::paint_heart(
+                        ui,
+                        response.id,
                         rect.shrink(8.0),
-                        if follow.saved {
-                            Icon::HeartFilled
-                        } else {
-                            Icon::Heart
-                        },
+                        follow.saved,
                         if follow.saved {
                             theme::accent()
                         } else {
                             visual.fg_stroke.color
                         },
+                        follow.motion,
                     );
                     response.widget_info(|| {
                         egui::WidgetInfo::selected(
@@ -1912,7 +1915,14 @@ mod tests {
 
     #[test]
     fn the_header_keeps_play_shuffle_and_the_heart_and_a_menu_holds_the_rest() {
-        let follow = |saved| Some(FollowView { saved, busy: false });
+        let follow = |saved| {
+            Some(FollowView {
+                saved,
+                busy: false,
+                pending: false,
+                motion: Default::default(),
+            })
+        };
         let ready = MoreView {
             play_next: true,
             download: true,
@@ -2005,6 +2015,8 @@ mod tests {
                                 Some(FollowView {
                                     saved: false,
                                     busy: false,
+                                    pending: false,
+                                    motion: Default::default(),
                                 }),
                                 None,
                                 false,

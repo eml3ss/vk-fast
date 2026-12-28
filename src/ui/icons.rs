@@ -915,54 +915,220 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             }
         }
         Icon::Dislike => {
-            // Thumbs down: the hand with its thumb pointing down, and the cuff.
-            line(&[
-                (12.2, 21.0),
-                (16.8, 14.2),
-                (16.8, 3.5),
-                (7.0, 3.5),
-                (3.3, 11.8),
-                (4.9, 13.8),
-                (9.7, 13.8),
-                (8.9, 17.9),
-                (10.3, 21.0),
-                (12.2, 21.0),
-            ]);
-            line(&[
-                (16.8, 3.5),
-                (20.7, 3.5),
-                (20.7, 14.2),
-                (16.8, 14.2),
-                (16.8, 3.5),
-            ]);
+            line(&THUMB_HAND);
+            line(&THUMB_CUFF);
         }
         Icon::DislikeFilled => {
-            // The outline's hand and cuff as solid shapes, grown by half the
-            // outline's width so both icons cover the same area; a gap keeps
-            // the cuff apart from the hand.
-            let pixels_per_point = painter.ctx().pixels_per_point();
-            let hand: Vec<_> = [
-                (12.6, 21.9),
-                (16.0, 16.9),
-                (16.0, 2.7),
-                (6.5, 2.7),
-                (2.4, 11.9),
-                (4.5, 14.6),
-                (8.7, 14.6),
-                (8.0, 18.1),
-                (9.8, 21.9),
-            ]
-            .iter()
-            .map(|(x, y)| point(*x, *y))
-            .collect();
+            let hand: Vec<_> = THUMB_SOLID_HAND
+                .iter()
+                .map(|(x, y)| point(*x, *y))
+                .collect();
             painter.add(egui::Shape::mesh(filled_concave_mesh(
                 &rounded_path(&hand, 1.4 * scale, true),
                 color,
-                pixels_per_point,
+                painter.ctx().pixels_per_point(),
             )));
-            polygon(&[(17.6, 2.7), (21.5, 2.7), (21.5, 15.0), (17.6, 15.0)], 1.4);
+            polygon(&THUMB_SOLID_CUFF, 1.4);
         }
     }
+}
+
+/// Thumbs down: the hand with its thumb pointing down, and the cuff.
+const THUMB_HAND: [(f32, f32); 10] = [
+    (12.2, 21.0),
+    (16.8, 14.2),
+    (16.8, 3.5),
+    (7.0, 3.5),
+    (3.3, 11.8),
+    (4.9, 13.8),
+    (9.7, 13.8),
+    (8.9, 17.9),
+    (10.3, 21.0),
+    (12.2, 21.0),
+];
+const THUMB_CUFF: [(f32, f32); 5] = [
+    (16.8, 3.5),
+    (20.7, 3.5),
+    (20.7, 14.2),
+    (16.8, 14.2),
+    (16.8, 3.5),
+];
+/// The same as solid shapes, grown by half the outline's width so both icons
+/// cover the same area; a gap keeps the cuff apart from the hand.
+const THUMB_SOLID_HAND: [(f32, f32); 9] = [
+    (12.6, 21.9),
+    (16.0, 16.9),
+    (16.0, 2.7),
+    (6.5, 2.7),
+    (2.4, 11.9),
+    (4.5, 14.6),
+    (8.7, 14.6),
+    (8.0, 18.1),
+    (9.8, 21.9),
+];
+const THUMB_SOLID_CUFF: [(f32, f32); 4] = [(17.6, 2.7), (21.5, 2.7), (21.5, 15.0), (17.6, 15.0)];
+
+/// How long a thumbs-down strikes, or lets go.
+pub const THUMB_SECONDS: f32 = 0.5;
+
+/// The thumbs-down the user has just pressed, `progress` into its motion.
+#[derive(Clone, Copy, Debug)]
+pub struct ThumbSwing {
+    /// It marks the track; otherwise the mark is taken off.
+    pub down: bool,
+    pub progress: f32,
+}
+
+/// The thumbs-down of a track, a sibling of [`heart_button`].
+pub fn dislike_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    enabled: bool,
+    disliked: bool,
+    swing: Option<ThumbSwing>,
+) -> Response {
+    let icon = if disliked {
+        Icon::DislikeFilled
+    } else {
+        Icon::Dislike
+    };
+    track_button_painted(
+        ui,
+        icon,
+        label,
+        enabled,
+        disliked,
+        false,
+        |ui, _, rect, color| match swing.filter(|swing| swing.progress < 1.0) {
+            Some(swing) => paint_thumb_swing(ui, rect, swing, color),
+            None => paint(ui.painter(), rect, icon, color),
+        },
+    )
+}
+
+/// Where the thumb is, in the icon's grid of 24.
+#[derive(Clone, Copy, Debug, Default)]
+struct ThumbPose {
+    /// Degrees about the wrist: up when positive.
+    turn: f32,
+    /// How far below its place.
+    drop: f32,
+    /// How much flatter, against the ground.
+    squash: f32,
+    /// How much of it is filled.
+    fill: f32,
+}
+
+/// The part of the strike in which the thumb swings back, and the one at
+/// which it hits.
+const THUMB_RAISED_AT: f32 = 0.24;
+const THUMB_HITS_AT: f32 = 0.4;
+
+fn thumb_pose(swing: ThumbSwing) -> ThumbPose {
+    use egui::emath::{easing, lerp};
+    use std::f32::consts::PI;
+    const RAISED: (f32, f32) = (22.0, -2.2);
+    const HIT: (f32, f32) = (-14.0, 2.0);
+    let progress = swing.progress.clamp(0.0, 1.0);
+    if !swing.down {
+        // It hops off, and what filled it drains.
+        let hop = (PI * (progress / 0.6).min(1.0)).sin();
+        let landing = (PI * ((progress - 0.6) / 0.4).max(0.0)).sin();
+        return ThumbPose {
+            turn: 12.0 * hop,
+            drop: -2.4 * hop,
+            squash: 0.07 * landing,
+            fill: 1.0 - easing::cubic_out((progress / 0.45).min(1.0)),
+        };
+    }
+    if progress < THUMB_RAISED_AT {
+        let raised = easing::cubic_out(progress / THUMB_RAISED_AT);
+        return ThumbPose {
+            turn: RAISED.0 * raised,
+            drop: RAISED.1 * raised,
+            ..Default::default()
+        };
+    }
+    if progress < THUMB_HITS_AT {
+        let fall = ((progress - THUMB_RAISED_AT) / (THUMB_HITS_AT - THUMB_RAISED_AT)).powi(2);
+        return ThumbPose {
+            turn: lerp(RAISED.0..=HIT.0, fall),
+            drop: lerp(RAISED.1..=HIT.1, fall),
+            ..Default::default()
+        };
+    }
+    let after = (progress - THUMB_HITS_AT) / (1.0 - THUMB_HITS_AT);
+    let ring = (-4.5 * after).exp() * (3.0 * PI * after).cos() * (1.0 - after);
+    ThumbPose {
+        turn: HIT.0 * ring,
+        drop: HIT.1 * ring,
+        squash: 0.14 * (PI * (after / 0.35).min(1.0)).sin(),
+        fill: easing::cubic_out((after / 0.45).min(1.0)),
+    }
+}
+
+/// The thumb in `rect` as it swings back, strikes the ground and fills from
+/// the blow while dust flies aside; taken off, it hops and drains.
+fn paint_thumb_swing(ui: &egui::Ui, rect: Rect, swing: ThumbSwing, color: Color32) {
+    const WRIST: egui::Pos2 = egui::pos2(18.7, 8.9);
+    const GROUND: f32 = 21.0;
+    let painter = ui.painter();
+    let accent = crate::ui::theme::accent();
+    let pose = thumb_pose(swing);
+    let scale = rect.width() / 24.0;
+    let turn = egui::emath::Rot2::from_angle(pose.turn.to_radians());
+    let place = |point: egui::Pos2| {
+        let point = WRIST + turn * (point - WRIST);
+        let point = egui::pos2(
+            12.0 + (point.x - 12.0) * (1.0 + 0.6 * pose.squash),
+            GROUND + (point.y - GROUND) * (1.0 - pose.squash) + pose.drop,
+        );
+        rect.min + point.to_vec2() * scale
+    };
+    // The outline goes as the solid shape, with its gap, takes its place.
+    let outline = color.gamma_multiply(1.0 - ((pose.fill - 0.7) / 0.3).max(0.0));
+    for path in [&THUMB_HAND[..], &THUMB_CUFF[..]] {
+        rounded_stroke(
+            painter,
+            path.iter()
+                .map(|(x, y)| place(egui::pos2(*x, *y)))
+                .collect(),
+            Stroke::new(1.6, outline),
+            2.7 * scale,
+        );
+    }
+    if pose.fill > 0.02 {
+        // Each part grows from its own middle, so it stays inside itself.
+        for (path, middle) in [
+            (&THUMB_SOLID_HAND[..], egui::pos2(12.5, 10.0)),
+            (&THUMB_SOLID_CUFF[..], egui::pos2(19.55, 8.85)),
+        ] {
+            let points: Vec<_> = path
+                .iter()
+                .map(|(x, y)| place(middle + (egui::pos2(*x, *y) - middle) * pose.fill))
+                .collect();
+            painter.add(egui::Shape::mesh(filled_concave_mesh(
+                &rounded_path(&points, 1.4 * scale * pose.fill, true),
+                if swing.down { color } else { accent },
+                ui.ctx().pixels_per_point(),
+            )));
+        }
+    }
+    let dust = (swing.progress - THUMB_HITS_AT) / 0.45;
+    if swing.down && dust > 0.0 && dust < 1.0 {
+        let from = rect.min + egui::vec2(11.3, 22.0) * scale;
+        let reach = rect.width() * (0.2 + 0.34 * egui::emath::easing::cubic_out(dust));
+        let radius = rect.width() / 18.0 * 1.2 * (1.0 - dust).sqrt();
+        let alpha = (dust / 0.08).min(1.0) * (1.0 - dust * dust);
+        for (x, y) in [(-1.0, -0.1), (1.0, -0.1), (-0.72, -0.5), (0.72, -0.5)] {
+            painter.circle_filled(
+                from + egui::vec2(x, y) * reach,
+                radius,
+                color.gamma_multiply(alpha),
+            );
+        }
+    }
+    ui.ctx().request_repaint();
 }
 
 pub fn compact_button(
@@ -1462,17 +1628,27 @@ pub fn panel_button_untold(ui: &mut egui::Ui, rect: Rect, icon: Icon, label: &st
     response
 }
 
+/// How long a heart pulses or breaks.
+pub const HEART_SECONDS: f32 = 0.55;
+
+/// How a heart moves after the user pressed it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HeartMotion {
+    /// The user has just asked to add this: when it turns liked, its heart
+    /// pulses. Hearts that turn liked by themselves (VK confirming the
+    /// library, a list loading) stay still.
+    pub asked: bool,
+    /// How far into breaking the heart is of what the user has just removed.
+    pub broken: Option<f32>,
+}
+
 /// Compact library action: the caller owns the saved state and server request.
-/// `asked` says the user has just asked to add this track: when it turns
-/// liked, its heart pulses (`Kind::Like`). Hearts that turn liked by
-/// themselves (VK confirming the library, a list loading) stay still.
 pub fn heart_button(
     ui: &mut egui::Ui,
     label: &str,
     enabled: bool,
     liked: bool,
-    pending: bool,
-    asked: bool,
+    motion: HeartMotion,
 ) -> Response {
     let icon = if liked {
         Icon::HeartFilled
@@ -1485,18 +1661,126 @@ pub fn heart_button(
         label,
         enabled,
         liked,
-        pending,
-        |ui, id, rect, color| match heart_pulse(ui.ctx(), id, liked, asked) {
-            Some(progress) => paint_heart_pulse(ui, rect, progress, color),
-            None => paint(ui.painter(), rect, icon, color),
-        },
+        false,
+        |ui, id, rect, color| paint_heart(ui, id, rect, liked, color, motion),
     );
-    // Its spinner shows while VK is asked; the heart is still followed, so
-    // the pulse comes when the answer does.
-    if pending {
-        heart_pulse(ui.ctx(), response.id, false, asked);
+    if response.clicked() {
+        let pressed = PressedHeart {
+            rect: response.rect.shrink(2.0),
+            clip: ui.clip_rect(),
+            layer: ui.layer_id(),
+            frame: ui.ctx().cumulative_frame_nr(),
+        };
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(egui::Id::NULL, pressed));
     }
     response
+}
+
+/// The heart of the button `id` in `rect`: at rest in `color`, or moving.
+pub fn paint_heart(
+    ui: &egui::Ui,
+    id: egui::Id,
+    rect: Rect,
+    liked: bool,
+    color: Color32,
+    motion: HeartMotion,
+) {
+    let icon = if liked {
+        Icon::HeartFilled
+    } else {
+        Icon::Heart
+    };
+    // Followed at every frame, to know when it turns liked.
+    let pulse = heart_pulse(ui.ctx(), id, liked, motion.asked);
+    // The row that has taken a removed track's place: the heart of the track
+    // breaks there, and the row's own comes through.
+    let left = left_heart(ui.ctx(), rect);
+    if let Some(progress) = left.or(motion.broken).filter(|progress| *progress < 1.0) {
+        paint_heart_break(ui, rect, progress, Some((icon, color)));
+    } else if let Some(progress) = pulse {
+        paint_heart_pulse(ui, rect, progress, color);
+    } else {
+        paint(ui.painter(), rect, icon, color);
+    }
+}
+
+/// The heart pressed last, and in which frame.
+#[derive(Clone, Copy)]
+struct PressedHeart {
+    rect: Rect,
+    clip: Rect,
+    layer: egui::LayerId,
+    frame: u64,
+}
+
+/// The place of a heart whose row has left the list: it breaks there.
+#[derive(Clone, Copy)]
+struct LeftHeart {
+    pressed: PressedHeart,
+    at: std::time::Instant,
+    /// The last frame in which another heart in its place showed it.
+    shown: u64,
+}
+
+impl LeftHeart {
+    fn progress(&self) -> f32 {
+        self.at.elapsed().as_secs_f32() / HEART_SECONDS
+    }
+}
+
+/// The heart pressed in this frame goes on breaking in its place, though its
+/// row leaves the list at once.
+pub fn leave_heart(ctx: &egui::Context, at: std::time::Instant) {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|data| {
+        let pressed = data.get_temp::<PressedHeart>(egui::Id::NULL);
+        if let Some(pressed) = pressed.filter(|pressed| pressed.frame == frame) {
+            let left = LeftHeart {
+                pressed,
+                at,
+                shown: frame,
+            };
+            data.insert_temp(egui::Id::NULL, left);
+        }
+    });
+}
+
+/// Another page is open, or the track is back: nothing breaks any more.
+pub fn forget_left_heart(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.remove::<LeftHeart>(egui::Id::NULL));
+}
+
+/// How far the heart that was in `rect` is into breaking.
+fn left_heart(ctx: &egui::Context, rect: Rect) -> Option<f32> {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|data| {
+        let mut left = data.get_temp::<LeftHeart>(egui::Id::NULL)?;
+        if left.pressed.rect.center().distance(rect.center()) > 2.0 {
+            return None;
+        }
+        left.shown = frame;
+        data.insert_temp(egui::Id::NULL, left);
+        Some(left.progress())
+    })
+}
+
+/// Breaks the heart left behind when no other has taken its place, as after
+/// the last row. Call it once the page is drawn.
+pub fn paint_left_heart(ui: &egui::Ui) {
+    let ctx = ui.ctx();
+    let Some(left) = ctx.data(|data| data.get_temp::<LeftHeart>(egui::Id::NULL)) else {
+        return;
+    };
+    let progress = left.progress();
+    if progress >= 1.0 {
+        forget_left_heart(ctx);
+    } else if left.shown != ctx.cumulative_frame_nr() {
+        let painter = ctx
+            .layer_painter(left.pressed.layer)
+            .with_clip_rect(left.pressed.clip);
+        break_heart(&painter, left.pressed.rect, progress);
+    }
 }
 
 /// How far this place's heart is into its pulse, or `None` when it is at
@@ -1520,11 +1804,7 @@ fn heart_pulse(ctx: &egui::Context, id: egui::Id, liked: bool, asked: bool) -> O
         frame,
         started: None,
     });
-    if liked
-        && asked
-        && previous.is_some_and(|previous| !previous.liked)
-        && crate::ui::animations::on(crate::ui::animations::Kind::Like)
-    {
+    if liked && asked && previous.is_some_and(|previous| !previous.liked) {
         pulse.started = Some(now);
     }
     if !liked {
@@ -1532,9 +1812,9 @@ fn heart_pulse(ctx: &egui::Context, id: egui::Id, liked: bool, asked: bool) -> O
     }
     pulse.liked = liked;
     pulse.frame = frame;
-    let progress = pulse.started.map(|started| {
-        crate::ui::animations::progress(crate::ui::animations::Kind::Like, (now - started) as f32)
-    });
+    let progress = pulse
+        .started
+        .map(|started| (now - started) as f32 / HEART_SECONDS);
     if progress.is_some_and(|progress| progress >= 1.0) {
         pulse.started = None;
     }
@@ -1587,6 +1867,104 @@ fn paint_heart_pulse(ui: &egui::Ui, rect: Rect, progress: f32, color: Color32) {
     }
 }
 
+/// The part of the break in which the heart is still whole.
+const HEART_CRACKS_AT: f32 = 0.2;
+
+/// The left and right halves of the heart in `rect`, split from its cleft to
+/// its tip along one zigzag.
+fn heart_halves(rect: Rect) -> [Vec<egui::Pos2>; 2] {
+    // The contour starts in the cleft and passes the tip halfway.
+    const TIP: usize = 42;
+    let contour = heart_path(rect);
+    let crack =
+        [(14.4, 11.0), (9.6, 14.2)].map(|(x, y)| rect.min + egui::vec2(x, y) * rect.size() / 24.0);
+    let mut right = contour[..=TIP].to_vec();
+    right.extend(crack.iter().rev());
+    let mut left = contour[TIP..].to_vec();
+    left.push(contour[0]);
+    left.extend(crack);
+    [left, right]
+}
+
+/// The heart in `rect`, `progress` into breaking, while the one that `stays`
+/// there comes through.
+fn paint_heart_break(ui: &egui::Ui, rect: Rect, progress: f32, stays: Option<(Icon, Color32)>) {
+    let shown = ((progress - HEART_CRACKS_AT) / (1.0 - HEART_CRACKS_AT) - 0.5) / 0.5;
+    if let Some((icon, color)) = stays.filter(|_| shown > 0.0) {
+        paint(
+            ui.painter(),
+            rect,
+            icon,
+            color.gamma_multiply(shown.min(1.0)),
+        );
+    }
+    // In full colour even in a row whose buttons are faded meanwhile.
+    let painter = ui
+        .ctx()
+        .layer_painter(ui.layer_id())
+        .with_clip_rect(ui.clip_rect());
+    break_heart(&painter, rect, progress);
+}
+
+/// The breaking heart itself: it shrinks a little, snaps in two along a
+/// zigzag, and the halves swing apart from the tip, fall and fade.
+fn break_heart(painter: &egui::Painter, rect: Rect, progress: f32) {
+    use egui::emath::easing;
+    let color = crate::ui::theme::accent();
+    let pixels_per_point = painter.ctx().pixels_per_point();
+    let whole = |scale: f32| Rect::from_center_size(rect.center(), rect.size() * scale);
+    if progress < HEART_CRACKS_AT {
+        let shrink = easing::cubic_out((progress / HEART_CRACKS_AT).max(0.0));
+        painter.add(egui::Shape::mesh(filled_concave_mesh(
+            &heart_path(whole(1.0 - 0.14 * shrink)),
+            color,
+            pixels_per_point,
+        )));
+        painter.ctx().request_repaint();
+        return;
+    }
+    let apart = ((progress - HEART_CRACKS_AT) / (1.0 - HEART_CRACKS_AT)).min(1.0);
+    if apart >= 1.0 {
+        return;
+    }
+    let size = rect.width();
+    let place = whole(0.86 + 0.14 * easing::cubic_out((apart / 0.2).min(1.0)));
+    let tip = place.min + egui::vec2(12.0, 19.85) * place.size() / 24.0;
+    let turn = (8.0 + 16.0 * apart * apart).to_radians();
+    let aside = size * (0.05 + 0.13 * apart);
+    let fall = size * 0.5 * apart.powi(3);
+    let color = color.gamma_multiply(1.0 - ((apart - 0.5) / 0.5).max(0.0));
+    for (half, side) in heart_halves(place).into_iter().zip([-1.0, 1.0]) {
+        let turned = egui::emath::Rot2::from_angle(turn * side);
+        let moved: Vec<_> = half
+            .into_iter()
+            .map(|point| tip + turned * (point - tip) + egui::vec2(aside * side, fall))
+            .collect();
+        painter.add(egui::Shape::mesh(filled_concave_mesh(
+            &moved,
+            color,
+            pixels_per_point,
+        )));
+    }
+    painter.ctx().request_repaint();
+}
+
+/// The colour of a small track action: the accent of a selected one or the
+/// muted gray. A clear step towards white when `lit` (hovered): the gray
+/// turns nearly white, the accent lightens.
+fn track_button_color(selected: bool, lit: bool) -> Color32 {
+    let (base, step) = if selected {
+        (crate::ui::theme::accent(), 0.35)
+    } else {
+        (crate::ui::theme::muted(), 0.75)
+    };
+    if lit {
+        base.lerp_to_gamma(crate::ui::theme::strong(), step)
+    } else {
+        base
+    }
+}
+
 /// Small track actions share the heart's spacing, colors and pending state.
 pub fn track_button(
     ui: &mut egui::Ui,
@@ -1619,21 +1997,7 @@ fn track_button_painted(
 ) -> Response {
     ui.add_enabled_ui(enabled && !pending, |ui| {
         let (rect, response) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
-        let base = if selected {
-            crate::ui::theme::accent()
-        } else {
-            crate::ui::theme::muted()
-        };
-        // A clear step towards white on hover: the muted gray turns nearly
-        // white, the accent of a selected action lightens.
-        let color = if response.hovered() || response.has_focus() {
-            base.lerp_to_gamma(
-                crate::ui::theme::strong(),
-                if selected { 0.35 } else { 0.75 },
-            )
-        } else {
-            base
-        };
+        let color = track_button_color(selected, response.hovered() || response.has_focus());
         if pending {
             egui::Spinner::new()
                 .color(color)
@@ -1972,6 +2336,163 @@ mod tests {
     }
 
     #[test]
+    fn a_heart_breaks_into_two_halves_and_leaves_an_empty_one() {
+        let area = |points: &[egui::Pos2]| {
+            let twice: f32 = (0..points.len())
+                .map(|index| {
+                    let (a, b) = (points[index], points[(index + 1) % points.len()]);
+                    a.x * b.y - b.x * a.y
+                })
+                .sum();
+            twice.abs() / 2.0
+        };
+        let rect = Rect::from_min_size(egui::pos2(30.0, 10.0), Vec2::splat(18.0));
+        let halves = heart_halves(rect).map(|half| area(&half));
+        assert!((halves[0] + halves[1] - area(&heart_path(rect))).abs() < 0.01);
+        assert!((halves[0] / halves[1] - 1.0).abs() < 0.2, "{halves:?}");
+
+        let shapes = |draw: &dyn Fn(&egui::Ui)| {
+            let context = egui::Context::default();
+            let mut output = context.run_ui(egui::RawInput::default(), |ui| draw(ui));
+            output.textures_delta.clear();
+            let shapes: Vec<_> = output.shapes.into_iter().map(|shape| shape.shape).collect();
+            shapes
+        };
+        let empty = Color32::from_gray(120);
+        let broken = |progress: f32| {
+            shapes(&move |ui: &egui::Ui| {
+                paint_heart_break(ui, rect, progress, Some((Icon::Heart, empty)))
+            })
+        };
+        let meshes = |shapes: &[egui::Shape]| {
+            shapes
+                .iter()
+                .filter(|shape| matches!(shape, egui::Shape::Mesh(_)))
+                .count()
+        };
+        assert_eq!(meshes(&broken(0.0)), 1);
+        assert_eq!(meshes(&broken(0.4)), 2);
+        // It ends as the very heart that then stays there.
+        let rest = shapes(&|ui: &egui::Ui| paint(ui.painter(), rect, Icon::Heart, empty));
+        assert_eq!(broken(1.0), rest);
+    }
+
+    /// It strikes and hops in one movement, without jumps, and ends as the
+    /// icon that stays there.
+    #[test]
+    fn a_thumb_moves_smoothly_and_comes_to_rest() {
+        for down in [true, false] {
+            let pose = |step: usize| {
+                thumb_pose(ThumbSwing {
+                    down,
+                    progress: step as f32 / 200.0,
+                })
+            };
+            for step in 0..200 {
+                let (before, after) = (pose(step), pose(step + 1));
+                assert!((before.turn - after.turn).abs() < 3.0, "{down} {step}");
+                assert!((before.drop - after.drop).abs() < 0.4, "{down} {step}");
+                assert!((before.squash - after.squash).abs() < 0.02);
+                assert!((before.fill - after.fill).abs() < 0.08);
+            }
+            for (step, fill) in [(0, !down), (200, down)] {
+                let rest = pose(step);
+                assert!(rest.turn.abs() < 0.01 && rest.drop.abs() < 0.01);
+                assert!(rest.squash.abs() < 0.01);
+                assert!((rest.fill - f32::from(u8::from(fill))).abs() < 0.01);
+            }
+        }
+        let raised = thumb_pose(ThumbSwing {
+            down: true,
+            progress: THUMB_RAISED_AT,
+        });
+        let hit = thumb_pose(ThumbSwing {
+            down: true,
+            progress: THUMB_HITS_AT,
+        });
+        assert!(raised.turn > 15.0 && raised.drop < -1.0 && raised.fill == 0.0);
+        assert!(hit.turn < -10.0 && hit.drop > 1.0);
+    }
+
+    /// Its row leaves the list at once, the heart breaks where it was: over
+    /// the next row's heart, or alone when no row has taken the place.
+    #[test]
+    fn a_heart_whose_row_has_left_breaks_in_its_place() {
+        let context = egui::Context::default();
+        let mut time = 0.0;
+        let mut frame = |events: Vec<egui::Event>, draw: &mut dyn FnMut(&mut egui::Ui)| {
+            time += 0.02;
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(200.0))),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    draw(ui);
+                    paint_left_heart(ui);
+                },
+            );
+            output.textures_delta.clear();
+            output
+                .shapes
+                .iter()
+                .filter(|shape| matches!(shape.shape, egui::Shape::Mesh(_)))
+                .count()
+        };
+        // An unliked heart is an outline: every mesh is a broken one's.
+        let empty = |ui: &mut egui::Ui| {
+            heart_button(ui, "Like", true, false, HeartMotion::default());
+        };
+        let mut place = egui::Pos2::ZERO;
+        frame(vec![], &mut |ui| {
+            place = heart_button(ui, "Like", true, true, HeartMotion::default())
+                .rect
+                .center();
+        });
+        let press = |pressed| {
+            vec![
+                egui::Event::PointerMoved(place),
+                egui::Event::PointerButton {
+                    pos: place,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        let past = |share: f32| {
+            std::time::Instant::now() - std::time::Duration::from_secs_f32(HEART_SECONDS * share)
+        };
+        frame(press(true), &mut |ui| {
+            heart_button(ui, "Like", true, true, HeartMotion::default());
+        });
+        // Half broken already in the frame it is pressed in.
+        let at = past(0.4);
+        frame(press(false), &mut |ui| {
+            if heart_button(ui, "Like", true, true, HeartMotion::default()).clicked() {
+                leave_heart(ui.ctx(), at);
+            }
+        });
+        assert_eq!(frame(vec![], &mut |ui| empty(ui)), 2, "over the next row's");
+        assert_eq!(frame(vec![], &mut |_| {}), 2, "after the last row");
+        assert_eq!(
+            frame(vec![], &mut |ui| {
+                ui.add_space(60.0);
+                empty(ui);
+            }),
+            2,
+            "once, not in a heart elsewhere"
+        );
+        forget_left_heart(&context);
+        assert_eq!(frame(vec![], &mut |ui| empty(ui)), 0, "another page");
+        // Nothing was pressed in this frame: from a menu there is no place.
+        frame(vec![], &mut |ui| leave_heart(ui.ctx(), at));
+        assert_eq!(frame(vec![], &mut |_| {}), 0);
+    }
+
+    #[test]
     fn a_heart_pulses_only_when_the_user_s_like_lands() {
         let context = egui::Context::default();
         let id = egui::Id::new("synthetic-heart");
@@ -1993,7 +2514,7 @@ mod tests {
         // Removed, then added by the user: it pulses through its length.
         assert_eq!(frame(1.2, false, true), None);
         assert_eq!(frame(1.3, true, true), Some(0.0));
-        let length = crate::ui::animations::Kind::Like.default_seconds() as f64;
+        let length = f64::from(HEART_SECONDS);
         let halfway = frame(1.3 + length / 2.0, true, true).unwrap();
         assert!((halfway - 0.5).abs() < 0.01);
         assert_eq!(frame(1.3 + length + 0.01, true, true), None);
@@ -2627,7 +3148,7 @@ mod tests {
 
     #[test]
     fn heart_button_keeps_a_22_pixel_hitbox_selected_color_and_checkbox_semantics() {
-        for (liked, pending) in [(false, false), (true, false), (true, true)] {
+        for (liked, enabled) in [(false, true), (true, true), (true, false)] {
             let context = egui::Context::default();
             let mut response = None;
             let mut frame = |events| {
@@ -2642,8 +3163,13 @@ mod tests {
                         ..Default::default()
                     },
                     |ui| {
-                        response =
-                            Some(heart_button(ui, "Save track", true, liked, pending, false));
+                        response = Some(heart_button(
+                            ui,
+                            "Save track",
+                            enabled,
+                            liked,
+                            HeartMotion::default(),
+                        ));
                     },
                 );
                 output.textures_delta.clear();
@@ -2651,9 +3177,9 @@ mod tests {
             };
             let (output, response) = frame(vec![]);
             assert_eq!(response.rect.size(), Vec2::splat(22.0));
-            assert_eq!(response.enabled(), !pending);
+            assert_eq!(response.enabled(), enabled);
             assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Rect(rect) if rect.rect.size()==Vec2::splat(22.0))));
-            if !pending {
+            if enabled {
                 let expected_color = if liked {
                     crate::ui::theme::accent()
                 } else {
@@ -2676,13 +3202,13 @@ mod tests {
             };
             let _ = frame(event(true));
             let (output, response) = frame(event(false));
-            assert_eq!(response.clicked(), !pending);
+            assert_eq!(response.clicked(), enabled);
             assert_eq!(
                 output.platform_output.cursor_icon,
                 egui::CursorIcon::Default,
                 "a button, not a link"
             );
-            if !pending {
+            if enabled {
                 assert!(output.platform_output.events.iter().any(|event| matches!(event,egui::output::OutputEvent::Clicked(info) if info.typ == egui::WidgetType::Checkbox && info.selected == Some(liked))));
             }
         }

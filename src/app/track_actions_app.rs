@@ -401,11 +401,29 @@ impl MusicApp {
 
     pub(super) fn like_button(&self, ui: &mut egui::Ui, track: &Track) -> egui::Response {
         let liked = self.track_is_liked(track);
-        let pending = self.like_request.as_ref().is_some_and(|request| {
-            request.source.key() == track.key()
-                || request.source.library_source_key == Some(track.key())
-                || track.library_source_key == Some(request.source.key())
-        });
+        let same = |source: &Track| {
+            source.key() == track.key()
+                || source.library_source_key == Some(track.key())
+                || track.library_source_key == Some(source.key())
+        };
+        // What the user has asked for shows at once, while VK is asked in the
+        // background; a press on it does nothing until then.
+        let pending = self
+            .like_request
+            .as_ref()
+            .filter(|request| same(&request.source));
+        let liked = pending.map_or(liked, |request| request.adding);
+        let motion = icons::HeartMotion {
+            asked: self.like_asked.is_some_and(|(key, at)| {
+                (track.key() == key || track.library_source_key == Some(key))
+                    && at.elapsed() < HEART_ASKED
+            }),
+            broken: self
+                .heart_break
+                .as_ref()
+                .filter(|broken| same(&broken.source))
+                .and_then(|broken| heart_breaks(broken.at)),
+        };
         let response = icons::heart_button(
             ui,
             self.language.text(
@@ -421,31 +439,45 @@ impl MusicApp {
                 },
             ),
             !self.demo
-                && (crate::audio::local_music::is_local(track)
+                && (pending.is_some()
+                    || crate::audio::local_music::is_local(track)
                     || (self.vk_connected()
                         && self.like_request.is_none()
                         && self.playlist_add_request.is_none())),
             liked,
-            pending,
-            // Asked by the user a moment ago: this heart pulses as it fills.
-            self.like_asked.is_some_and(|(key, at)| {
-                (track.key() == key || track.library_source_key == Some(key))
-                    && at.elapsed() < Duration::from_secs(30)
-            }),
+            motion,
         );
         release_pointer_focus(&response);
         response
     }
 
+    /// What the user has asked for shows at once, before VK answers.
+    pub(super) fn track_is_disliked(&self, track: &Track) -> bool {
+        self.dislike_request
+            .as_ref()
+            .filter(|request| request.key == track.key())
+            .map_or_else(
+                || self.disliked.contains(&track.key()),
+                |request| request.dislike,
+            )
+    }
+
+    /// How the thumbs-down of `track` moves after the user pressed it.
+    pub(super) fn thumb_swing(&self, track: &Track) -> Option<icons::ThumbSwing> {
+        self.dislike_beat
+            .as_ref()
+            .filter(|beat| beat.key == track.key())
+            .map(|beat| icons::ThumbSwing {
+                down: beat.down,
+                progress: beat.at.elapsed().as_secs_f32() / icons::THUMB_SECONDS,
+            })
+            .filter(|swing| swing.progress < 1.0)
+    }
+
     pub(super) fn dislike_button(&self, ui: &mut egui::Ui, track: &Track) -> egui::Response {
-        let disliked = self.disliked.contains(&track.key());
-        let response = icons::track_button(
+        let disliked = self.track_is_disliked(track);
+        let response = icons::dislike_button(
             ui,
-            if disliked {
-                Icon::DislikeFilled
-            } else {
-                Icon::Dislike
-            },
             if disliked {
                 self.language
                     .text("Убрать из «Не нравится»", "Remove dislike")
@@ -454,12 +486,13 @@ impl MusicApp {
             },
             !self.demo
                 && self.vk_connected()
-                && self.dislike_request.is_none()
+                && self
+                    .dislike_request
+                    .as_ref()
+                    .is_none_or(|request| request.key == track.key())
                 && track.unavailable != Some(true),
             disliked,
-            self.dislike_request
-                .as_ref()
-                .is_some_and(|request| request.key == track.key()),
+            self.thumb_swing(track),
         );
         release_pointer_focus(&response);
         response
@@ -495,6 +528,13 @@ impl MusicApp {
             }) {
             Ok(worker) => {
                 self.workers.push(worker);
+                self.dislike_beat = Some(DislikeBeat {
+                    key,
+                    down: dislike,
+                    at: Instant::now(),
+                });
+                self.dislike_skip.take_if(|(skipped, _)| *skipped == key);
+                ctx.request_repaint();
                 self.dislike_request = Some(DislikeRequest {
                     owner,
                     key,
@@ -506,7 +546,29 @@ impl MusicApp {
         }
     }
 
+    /// Skips the disliked track that is playing once its thumb has struck:
+    /// the player's button is that track's until then.
+    fn skip_disliked(&mut self, ctx: &egui::Context) {
+        let Some((key, since)) = self.dislike_skip else {
+            return;
+        };
+        let left = Duration::from_secs_f32(icons::THUMB_SECONDS).saturating_sub(since.elapsed());
+        if !left.is_zero() {
+            ctx.request_repaint_after(left);
+            return;
+        }
+        self.dislike_skip = None;
+        if self
+            .playing
+            .as_ref()
+            .is_some_and(|track| track.key() == key)
+        {
+            self.advance_track(ctx, false);
+        }
+    }
+
     pub(super) fn poll_dislike(&mut self, ctx: &egui::Context) {
+        self.skip_disliked(ctx);
         let Some(request) = &self.dislike_request else {
             return;
         };
@@ -543,27 +605,51 @@ impl MusicApp {
                         .as_ref()
                         .is_some_and(|track| track.key() == key)
                 {
-                    self.advance_track(ctx, false);
+                    let struck = self
+                        .dislike_beat
+                        .as_ref()
+                        .map_or_else(Instant::now, |beat| beat.at);
+                    self.dislike_skip = Some((key, struck));
+                    self.skip_disliked(ctx);
                 }
             }
-            Err(error) => self.track_menu_error = Some(error),
+            Err(error) => {
+                // It is as it was: nothing moves for it.
+                self.dislike_beat = None;
+                self.track_menu_error = Some(error);
+            }
         }
     }
 
     pub(super) fn toggle_like(&mut self, ctx: &egui::Context, source: Track) {
-        // Its hearts pulse when it turns liked (not when it is removed).
-        if !self.track_is_liked(&source) {
-            self.like_asked = Some((source.key(), Instant::now()));
+        let local = crate::audio::local_music::is_local(&source);
+        if self.demo
+            || (!local
+                && (self.like_request.is_some()
+                    || self.playlist_add_request.is_some()
+                    || !self.vk_connected()))
+        {
+            return;
         }
-        if crate::audio::local_music::is_local(&source) {
+        let liked = self.track_is_liked(&source);
+        if local {
+            self.move_hearts(ctx, &source, !liked);
             self.toggle_local_like(ctx, &source);
             return;
         }
-        if self.demo
-            || self.like_request.is_some()
-            || self.playlist_add_request.is_some()
-            || !self.vk_connected()
-        {
+        // Taken back while the notice still offers Undo: the same thing.
+        let undo = self
+            .library_undo
+            .as_ref()
+            .filter(|undo| undo.row.key() == source.key() && Instant::now() < undo.until)
+            .map(|undo| undo.until);
+        if let Some(offered) = undo.filter(|_| !liked && self.search_ready()) {
+            self.undo_library_removal(ctx);
+            if let Some((_, until)) = &mut self.track_menu_notice
+                && *until == offered
+            {
+                notice_fade::dismiss(ctx, until);
+            }
             return;
         }
         let Some(session) = &self.session else { return };
@@ -571,7 +657,6 @@ impl MusicApp {
             return;
         };
         let owner = session.profile.id;
-        let liked = self.track_is_liked(&source);
         let owned = self
             .owned_library_key(&source)
             .or_else(|| (source.owner_id == owner).then_some(source.key()));
@@ -615,9 +700,13 @@ impl MusicApp {
             }) {
             Ok(worker) => {
                 self.workers.push(worker);
+                self.move_hearts(ctx, &source, !liked);
+                let hidden = liked.then(|| self.hide_removed_rows(&source));
                 self.like_request = Some(LikeRequest {
                     owner,
                     source,
+                    adding: !liked,
+                    hidden,
                     restore_index: None,
                     canceled,
                     receiver,
@@ -625,6 +714,101 @@ impl MusicApp {
             }
             Err(_) => self.like_error = Some(ApiError::Network),
         }
+    }
+
+    /// The hearts of `source` pulse as it is added to My music, and break as
+    /// it is removed; nothing waits for them.
+    fn move_hearts(&mut self, ctx: &egui::Context, source: &Track, added: bool) {
+        let at = Instant::now();
+        self.like_asked = added.then(|| (source.key(), at));
+        self.heart_break = None;
+        if !added {
+            self.heart_break = Some(HeartBreak {
+                source: source.clone(),
+                at,
+            });
+            // In these lists the row goes with it.
+            if matches!(self.page, MusicPage::Library | MusicPage::ArtistLibrary(_)) {
+                icons::leave_heart(ctx, at);
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    /// Every key under which `source`, removed as `owned`, is known.
+    fn removal_identities(&self, source: &Track, owned: &[(i64, i64)]) -> HashSet<(i64, i64)> {
+        let mut identities = HashSet::from([source.key()]);
+        identities.extend(source.library_source_key);
+        identities.extend(owned);
+        identities.extend(self.owned_library_key(source));
+        for track in &self.library.tracks {
+            if identities.contains(&track.key()) {
+                identities.extend(track.library_source_key);
+            }
+        }
+        for (alias, saved) in &self.like_aliases {
+            if identities.contains(saved) {
+                identities.insert(*alias);
+            }
+        }
+        identities
+    }
+
+    /// Keeps the active source independent of membership edits. In
+    /// particular, removing the playing track must not lose its position or
+    /// prevent Next from reaching the following track.
+    pub(super) fn detach_library_queue(&mut self) {
+        if self.play_queue.is_none() && self.playing.is_some() {
+            self.play_queue = Some(self.library.tracks.clone());
+            self.queue_origin = Some("library".into());
+        }
+    }
+
+    /// Takes `source` out of My music at once, before VK has answered.
+    fn hide_removed_rows(&mut self, source: &Track) -> HiddenRows {
+        self.detach_library_queue();
+        let mut keys = self.removal_identities(source, &[]);
+        keys.retain(|key| !self.removed_from_library.contains(key));
+        let rows = self
+            .library
+            .tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, track)| {
+                keys.contains(&track.key())
+                    || track
+                        .library_source_key
+                        .is_some_and(|key| keys.contains(&key))
+            })
+            .map(|(index, track)| (index, index < self.library.fresh_prefix, track.clone()))
+            .collect();
+        self.removed_from_library.extend(keys.iter().copied());
+        self.reconcile_library_removals();
+        self.synchronize_order();
+        HiddenRows {
+            keys: keys.into_iter().collect(),
+            rows,
+        }
+    }
+
+    /// Puts back what `hide_removed_rows` took out, each row in its place.
+    fn show_hidden_rows(&mut self, hidden: HiddenRows) {
+        for key in &hidden.keys {
+            self.removed_from_library.remove(key);
+        }
+        for (index, fresh, row) in hidden.rows {
+            let library = &mut self.library;
+            if library.tracks.iter().any(|track| track.key() == row.key()) {
+                continue;
+            }
+            let index = index.min(library.tracks.len());
+            if fresh && index <= library.fresh_prefix {
+                library.fresh_prefix += 1;
+            }
+            library.tracks.insert(index, row);
+        }
+        self.track_view_cache.invalidate();
+        self.synchronize_order();
     }
 
     pub(super) fn update_known_tracks(&mut self, mut update: impl FnMut(&mut Track)) {
@@ -760,27 +944,8 @@ impl MusicApp {
                 });
             }
             LibraryChange::Removed(owned) => {
-                identities.extend(owned);
-                if let Some(key) = self.owned_library_key(source) {
-                    identities.insert(key);
-                }
-                for track in &self.library.tracks {
-                    if identities.contains(&track.key()) {
-                        identities.extend(track.library_source_key);
-                    }
-                }
-                for (alias, saved) in &self.like_aliases {
-                    if identities.contains(saved) {
-                        identities.insert(*alias);
-                    }
-                }
-                // Keep the active source independent of membership edits. In
-                // particular, removing the playing track must not lose its
-                // position or prevent Next from reaching the following track.
-                if self.play_queue.is_none() && self.playing.is_some() {
-                    self.play_queue = Some(self.library.tracks.clone());
-                    self.queue_origin = Some("library".into());
-                }
+                let identities = self.removal_identities(source, &owned);
+                self.detach_library_queue();
                 self.removed_from_library.extend(identities.iter().copied());
                 self.like_aliases.retain(|alias, owned| {
                     !identities.contains(alias) && !identities.contains(owned)
@@ -814,13 +979,28 @@ impl MusicApp {
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => Err(ApiError::Network),
         };
-        let request = self.like_request.take().expect("Active library action");
+        let mut request = self.like_request.take().expect("Active library action");
         if self
             .session
             .as_ref()
             .is_none_or(|session| session.profile.id != request.owner)
         {
             return;
+        }
+        // From here on VK's answer decides: a removal it confirms goes again
+        // below, one it refused stays as it was.
+        let returned = request.hidden.take().is_some_and(|hidden| {
+            let rows = !hidden.rows.is_empty();
+            self.show_hidden_rows(hidden);
+            rows
+        });
+        if result.is_err() {
+            self.heart_break = None;
+            icons::forget_left_heart(ctx);
+            if returned {
+                // The list may have been saved without them meanwhile.
+                self.save_library(ctx);
+            }
         }
         match result {
             Ok(change) => {
@@ -959,9 +1139,12 @@ impl MusicApp {
             }) {
             Ok(worker) => {
                 self.workers.push(worker);
+                self.move_hearts(ctx, &undo.row, true);
                 self.like_request = Some(LikeRequest {
                     owner,
                     source: undo.row,
+                    adding: true,
+                    hidden: None,
                     restore_index: Some(undo.index.unwrap_or(0)),
                     canceled,
                     receiver,

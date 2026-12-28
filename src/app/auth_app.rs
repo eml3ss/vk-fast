@@ -79,6 +79,8 @@ impl MusicApp {
         // VK Mix settings and dislikes belong to the account that chose them.
         self.mix_tuning = None;
         self.dislike_request = None;
+        self.dislike_beat = None;
+        self.dislike_skip = None;
         self.disliked.clear();
         self.broadcast_sent = None;
         self.broadcast_pending = None;
@@ -130,6 +132,9 @@ impl MusicApp {
         self.metadata_request = None;
         self.metadata_attempted.clear();
         self.like_request = None;
+        self.like_asked = None;
+        self.heart_break = None;
+        self.follow_beat = None;
         self.like_aliases.clear();
         self.removed_from_library.clear();
         self.like_error = None;
