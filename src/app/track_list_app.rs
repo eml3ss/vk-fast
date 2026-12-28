@@ -1020,13 +1020,14 @@ impl MusicApp {
             track_menu::Action::RemoveFromPlaylist(playlist) => {
                 self.remove_from_playlist(ctx, track, playlist)
             }
-            track_menu::Action::TrackMix => self.play_track_mix(
-                ctx,
-                track
+            track_menu::Action::TrackMix => {
+                let key = track
                     .release_key
                     .filter(|key| key.0 != 0 && key.1 > 0)
-                    .unwrap_or(track.key()),
-            ),
+                    .unwrap_or(track.key());
+                self.name_track_mix(key, track);
+                self.play_track_mix(ctx, key);
+            }
             track_menu::Action::Artist(artist) => {
                 self.set_lyrics_fullscreen(ctx, false);
                 self.navigate_music(ctx, MusicPage::Artist(artist))
@@ -1073,25 +1074,13 @@ impl MusicApp {
                     self.link_copied_notice();
                 }
             }
-            track_menu::Action::ArtistMix(artist) => {
-                if crate::model::valid_artist_id(&artist.id) {
-                    // VK's artist mix takes the artist's own ID as its entity.
-                    self.play_catalog_mix(
-                        ctx,
-                        crate::vk::api::CatalogMix::Artist {
-                            entity_id: artist.id,
-                        },
-                    );
-                }
-            }
+            track_menu::Action::ArtistMix(artist) => self.play_artist_mix(ctx, artist),
             track_menu::Action::AlbumMix(album) => {
                 if self.search_ready() && !self.demo && album.owner_id != 0 && album.id > 0 {
                     self.mix_request = None;
-                    self.load_mix_from(
-                        ctx,
-                        true,
-                        Some(MixSeed::Playlist((album.owner_id, album.id))),
-                    );
+                    let seed = MixSeed::Playlist((album.owner_id, album.id));
+                    self.name_mix(seed, &MusicPage::Album(album));
+                    self.load_mix_from(ctx, true, Some(seed));
                 }
             }
             track_menu::Action::ToggleFollow(artist) => self.toggle_artist_follow(ctx, artist),

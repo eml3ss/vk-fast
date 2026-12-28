@@ -1478,6 +1478,10 @@ pub struct MusicApp {
     queue_ui: queue_app::PanelState,
     lyrics: lyrics_app::State,
     queue_origin: Option<String>,
+    /// What the queue came from, by name: shown above the current track.
+    queue_place: Option<queue_app::Place>,
+    /// The same for a mix that is still on its way.
+    mix_place: Option<queue_app::Place>,
     home_collections: Vec<home_ui::Collection>,
     home_sources: Vec<crate::vk::api::HomeCollection>,
     /// The collection whose tracks VK refused, and how, while Home is asked
@@ -2210,6 +2214,8 @@ impl MusicApp {
             queue_ui: queue_app::PanelState::default(),
             lyrics: lyrics_app::State::default(),
             queue_origin: None,
+            queue_place: None,
+            mix_place: None,
             home_collections: Vec::new(),
             home_sources: Vec::new(),
             home_refused: None,

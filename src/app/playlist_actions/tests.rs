@@ -469,6 +469,11 @@ fn delayed_playlist_play_is_account_bound_cancelable_and_superseded_by_manual_pl
         app.queue_origin,
         MusicPage::Playlist(reference(5)).detail_key()
     );
+    // Started from its cover, it is named in the queue all the same.
+    assert!(
+        app.playing_place().unwrap()
+            == (reference(5).title, Some(MusicPage::Playlist(reference(5))))
+    );
     assert!(app.workers.is_empty());
 }
 
@@ -648,6 +653,11 @@ fn deletion_removes_only_the_target_sidebar_cache_and_history_and_keeps_current_
     app.playing = Some(playing.clone());
     app.play_queue = Some(vec![playing.clone()]);
     app.queue_origin = target_routes[0].detail_key();
+    app.name_queue(
+        &target_routes[0].detail_key().unwrap(),
+        &target_routes[0].clone(),
+    );
+    assert!(app.queue_place.is_some());
     app.playlist_controls.form = Some(form(reference.clone(), true));
     app.playlist_controls.request = Some(managed_reply(
         42,
@@ -679,5 +689,8 @@ fn deletion_removes_only_the_target_sidebar_cache_and_history_and_keeps_current_
     assert_eq!(app.playing.as_ref().unwrap().key(), playing.key());
     assert_eq!(app.play_queue.as_ref().unwrap()[0].key(), playing.key());
     assert_eq!(app.queue_origin, target_routes[0].detail_key());
+    // Named still, with nothing left to open.
+    let (name, page) = app.playing_place().unwrap();
+    assert!(name == reference.title && page.is_none());
     assert!(app.workers.is_empty());
 }

@@ -35,6 +35,7 @@ impl MusicApp {
         self.queue_ui = queue_app::PanelState::default();
         self.play_order.reset_source(&[], None);
         self.queue_origin = None;
+        self.queue_place = None;
         self.playback_error = None;
         self.seek_position = None;
         self.resume_position = None;
@@ -88,7 +89,11 @@ impl MusicApp {
         let key = saved.track.key();
         self.selected = Some(key);
         self.playing = Some(saved.track.clone());
-        let queue = saved.queue.take().unwrap_or_default();
+        let mut queue = saved.queue.take().unwrap_or_default();
+        self.queue_place = queue
+            .place
+            .take()
+            .map(|place| restored_place(&queue.origin, place));
         let in_library = self.library.tracks.iter().any(|track| track.key() == key);
         if queue.tracks.iter().any(|track| track.key() == key) {
             // The source it played from, such as an artist's page.
@@ -240,6 +245,11 @@ impl MusicApp {
             tracks,
             added,
             at_end,
+            place: self
+                .queue_place
+                .as_ref()
+                .filter(|place| self.queue_origin.as_ref() == Some(&place.origin))
+                .map(saved_place),
         }
     }
 
@@ -335,7 +345,7 @@ impl MusicApp {
     }
 
     /// The track with `key` among those the app holds.
-    fn known_track(&self, key: (i64, i64)) -> Option<Track> {
+    pub(super) fn known_track(&self, key: (i64, i64)) -> Option<Track> {
         self.play_queue
             .iter()
             .flat_map(|tracks| tracks.iter())
@@ -516,6 +526,11 @@ impl MusicApp {
 
     pub(super) fn replace_play_queue_from(&mut self, queue: Option<Vec<Track>>, origin: String) {
         let same_source = self.queue_origin.as_ref() == Some(&origin);
+        if let Some(id) = origin.strip_prefix("collection:") {
+            self.name_queue(&origin, &MusicPage::Collection(id.to_owned()));
+        } else if origin == self.view_queue_origin() {
+            self.name_queue(&origin, &self.page.clone());
+        }
         self.play_queue = queue;
         self.queue_origin = Some(origin);
         let keys = self.playback_keys();
@@ -1175,6 +1190,9 @@ impl MusicApp {
                 return;
             }
             if !self.start_prepared_mix(ctx, None) {
+                if let Some(track) = self.playing.clone() {
+                    self.name_track_mix(last, &track);
+                }
                 self.play_track_mix(ctx, last);
             }
         }
@@ -1548,6 +1566,36 @@ impl MusicApp {
 }
 
 /// The link a track came with, for playing without a VK session.
+/// A saved queue's name, with the page its origin does not tell: an artist's
+/// or an album's mix.
+fn restored_place(origin: &str, place: playback_resume::Place) -> queue_app::Place {
+    let (kind, about) = origin.split_once(':').unwrap_or((origin, ""));
+    let page = match (place.artist, queue_app::origin_page(kind, about)) {
+        (Some(id), _) => Some(MusicPage::Artist(ArtistRef {
+            id,
+            name: place.name.clone(),
+        })),
+        (None, Some(MusicPage::Playlist(reference))) if place.album => {
+            Some(MusicPage::Album(reference))
+        }
+        _ => None,
+    };
+    queue_app::Place::new(origin.to_owned(), place.name, page)
+}
+
+fn saved_place(place: &queue_app::Place) -> playback_resume::Place {
+    playback_resume::Place {
+        name: place.name.clone(),
+        album: matches!(place.page, Some(MusicPage::Album(_))),
+        artist: match &place.page {
+            Some(MusicPage::Artist(artist)) if crate::model::valid_artist_id(&artist.id) => {
+                Some(artist.id.clone())
+            }
+            _ => None,
+        },
+    }
+}
+
 fn own_link(track: &Track) -> Result<crate::vk::api::AudioLink, UiError> {
     track
         .url

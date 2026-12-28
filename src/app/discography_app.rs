@@ -453,7 +453,8 @@ impl MusicApp {
                 let keys: Vec<_> = tracks.iter().map(Track::key).collect();
                 self.play_order.set_shuffle(true, &keys, None);
                 self.save_playback_modes();
-                self.start_queue_from(ctx, tracks, release_origin(&album));
+                let origin = self.name_release_queue(&album);
+                self.start_queue_from(ctx, tracks, origin);
             }
             detail_ui::Action::ToggleLibraryLike => {
                 self.toggle_collection_follow(
@@ -467,7 +468,9 @@ impl MusicApp {
                 if self.search_ready() && !self.demo && album.owner_id != 0 && album.id > 0 {
                     self.mix_request = None;
                     self.track_menu_error = None;
-                    self.load_mix_from(ctx, true, Some(MixSeed::Playlist(key)));
+                    let seed = MixSeed::Playlist(key);
+                    self.name_mix(seed, &MusicPage::Album(album));
+                    self.load_mix_from(ctx, true, Some(seed));
                 }
             }
             detail_ui::Action::PlayNext
@@ -508,7 +511,8 @@ impl MusicApp {
             Some(tracks) if self.cover_playback().active != Some(key) => {
                 self.cancel_delayed_advance();
                 self.leave_mix();
-                self.start_queue_from(ctx, tracks, release_origin(&album));
+                let origin = self.name_release_queue(&album);
+                self.start_queue_from(ctx, tracks, origin);
             }
             // Toggles the current release, or loads and starts it.
             _ => self.play_cover(ctx, album.clone(), MusicPage::Album(album)),
@@ -531,10 +535,18 @@ impl MusicApp {
         } else {
             self.unavailable_playback.clear();
             self.leave_mix();
-            self.replace_play_queue_from(Some(tracks), release_origin(&album));
+            let origin = self.name_release_queue(&album);
+            self.replace_play_queue_from(Some(tracks), origin);
             self.play_order.select_source(key);
             self.play_track(ctx, key);
         }
+    }
+
+    /// The origin of the queue `album` is about to start, naming it.
+    fn name_release_queue(&mut self, album: &AlbumRef) -> String {
+        let origin = release_origin(album);
+        self.name_queue(&origin, &MusicPage::Album(album.clone()));
+        origin
     }
 
     fn release_of(&self, key: Key) -> Option<(AlbumRef, Vec<Track>)> {

@@ -546,7 +546,22 @@ impl MusicApp {
             }
             Some(home_ui::Action::OpenCollection(id)) => self.open_collection(&ctx, id, false),
             Some(home_ui::Action::PlayCollection(id)) => self.play_home_collection(&ctx, id),
-            Some(home_ui::Action::PlayCatalogMix(mix)) => self.play_catalog_mix(&ctx, mix),
+            Some(home_ui::Action::PlayCatalogMix(mix)) => {
+                let catalog = &self.home_catalog;
+                let tiles = catalog.genres.iter().chain(&catalog.moods);
+                let name = tiles
+                    .map(|tile| (&tile.mix, &tile.title))
+                    .chain(
+                        catalog
+                            .artist_mixes
+                            .iter()
+                            .map(|card| (&card.mix, &card.title)),
+                    )
+                    .find(|(own, _)| **own == mix)
+                    .map(|(_, title)| title.clone())
+                    .unwrap_or_default();
+                self.play_catalog_mix(&ctx, mix, name, MusicPage::Home);
+            }
             Some(home_ui::Action::OpenPlaylist(reference)) => {
                 let page = self.sidebar_collection_page(reference);
                 self.navigate_music(&ctx, page);
@@ -565,19 +580,19 @@ impl MusicApp {
                 self.toggle_playback(&ctx);
             }
             Some(home_ui::Action::PlayFriendTrack(playlist, key)) => {
-                let tracks = self
+                let found = self
                     .home_catalog
                     .friends
                     .iter()
                     .find(|friend| (friend.playlist.owner_id, friend.playlist.id) == playlist)
-                    .map(|friend| friend.tracks.clone())
-                    .unwrap_or_default();
-                if tracks.iter().any(|track| track.key() == key) {
+                    .map(|friend| (friend.playlist.clone(), friend.tracks.clone()));
+                if let Some((reference, tracks)) = found
+                    && tracks.iter().any(|track| track.key() == key)
+                {
                     self.leave_mix();
-                    self.replace_play_queue_from(
-                        Some(tracks),
-                        format!("friend-playlist:{}_{}", playlist.0, playlist.1),
-                    );
+                    let origin = format!("friend-playlist:{}_{}", playlist.0, playlist.1);
+                    self.name_queue(&origin, &MusicPage::Playlist(reference));
+                    self.replace_play_queue_from(Some(tracks), origin);
                     self.play_track(&ctx, key);
                 }
             }

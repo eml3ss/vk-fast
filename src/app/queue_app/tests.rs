@@ -1237,3 +1237,333 @@ fn a_row_dropped_at_the_end_of_a_queue_that_got_shorter_stays_in_it() {
         .collect();
     assert_eq!(ids, [1, 2, 3, 5, 6, 4]);
 }
+
+/// The queue panel's text that starts with `start`, right of the pages.
+fn panel_text(output: &egui::FullOutput, start: &str) -> Option<(String, egui::Rect)> {
+    account_ui_shapes(output)
+        .into_iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Text(text)
+                if text.galley.text().starts_with(start) && text.pos.x > 640.0 =>
+            {
+                Some((
+                    text.galley.text().to_owned(),
+                    egui::Rect::from_min_size(text.pos, text.galley.size()),
+                ))
+            }
+            _ => None,
+        })
+}
+
+fn playlist(title: &str) -> AlbumRef {
+    AlbumRef {
+        id: 9,
+        owner_id: 42,
+        title: title.into(),
+        access_key: None,
+        cover_url: None,
+    }
+}
+
+#[test]
+fn the_queue_names_the_playlist_the_track_plays_from_and_opens_it() {
+    let ctx = egui::Context::default();
+    let mut app = prepared(&ctx);
+    app.page = MusicPage::Library;
+    app.queue_ui.open = true;
+    let size = egui::vec2(1280.0, 800.0);
+    let mut frame = 0;
+    let draw = |app: &mut MusicApp, frame: &mut u32| {
+        for _ in 0..4 {
+            account_ui_frame(&ctx, app, size, frame, Vec::new());
+        }
+        account_ui_frame(&ctx, app, size, frame, Vec::new())
+    };
+    // Nothing to name it by: the kind of list, never a blank.
+    let plain = draw(&mut app, &mut frame);
+    let (text, _) = panel_text(&plain, "Playing from:").unwrap();
+    assert_eq!(text, "Playing from:Playlist");
+    let (_, next) = panel_text(&plain, "Up next").unwrap();
+    app.name_queue(
+        "playlist:42_9",
+        &MusicPage::Playlist(playlist("Road songs")),
+    );
+    let named = draw(&mut app, &mut frame);
+    let (text, from) = panel_text(&named, "Playing from:").unwrap();
+    assert_eq!(text, "Playing from:Road songs");
+    assert!(panel_text(&named, "Now playing").is_none());
+    assert_eq!(panel_text(&named, "Up next").unwrap().1, next);
+    // A name too long for the panel is cut, never wider than it.
+    app.name_queue(
+        "playlist:42_9",
+        &MusicPage::Playlist(playlist(&"Long name ".repeat(30))),
+    );
+    let long = draw(&mut app, &mut frame);
+    let (_, cut) = panel_text(&long, "Playing from:").unwrap();
+    assert!(cut.right() <= size.x && cut.height() == from.height());
+    assert_eq!(panel_text(&long, "Up next").unwrap().1, next);
+    // Renamed in the library, it has its new name here too.
+    app.playlist_items = vec![crate::ui::playlist_ui::PlaylistItem {
+        release: Default::default(),
+        kind: crate::vk::api::CollectionKind::Playlist,
+        reference: playlist("Renamed"),
+        subtitle: String::new(),
+        can_edit: true,
+        pinned: false,
+    }];
+    let place = app.playing_place().unwrap();
+    assert!(
+        place
+            == (
+                "Renamed".into(),
+                Some(MusicPage::Playlist(playlist("Renamed")))
+            )
+    );
+    // The caption is no link, the name is.
+    let renamed = draw(&mut app, &mut frame);
+    let (_, line) = panel_text(&renamed, "Playing from:").unwrap();
+    let left = egui::pos2(line.left() + 4.0, line.center().y);
+    account_ui_click(&ctx, &mut app, size, &mut frame, left);
+    assert!(app.page == MusicPage::Library);
+    let name = egui::pos2(line.right() - 4.0, line.center().y);
+    account_ui_click(&ctx, &mut app, size, &mut frame, name);
+    assert!(app.page == MusicPage::Playlist(playlist("Renamed")));
+    // Open already: another click does not open it over itself.
+    let steps = app.back_history.len();
+    app.open_playing_place(&ctx, MusicPage::Playlist(playlist("Road songs")));
+    assert_eq!(app.back_history.len(), steps);
+}
+
+/// The labels of what plays from `origin`, in both languages, and the page.
+fn place(app: &mut MusicApp, origin: &str) -> (String, String, Option<MusicPage>) {
+    app.queue_origin = Some(origin.into());
+    app.language = Language::Russian;
+    let (russian, page) = app.playing_place().unwrap();
+    app.language = Language::English;
+    let (english, same) = app.playing_place().unwrap();
+    assert!(page == same);
+    (russian, english, page)
+}
+
+fn artist() -> ArtistRef {
+    ArtistRef {
+        id: "77".into(),
+        name: "Synthetic Artist".into(),
+    }
+}
+
+#[test]
+fn every_source_of_the_queue_is_named_and_opens_its_page() {
+    let ctx = egui::Context::default();
+    let mut app = prepared(&ctx);
+    app.home_collections = vec![home_ui::Collection {
+        id: "day".into(),
+        title: "Mix of the day".into(),
+        subtitle: String::new(),
+        cover_url: None,
+        tracks: Vec::new(),
+    }];
+    app.home_sources = vec![crate::vk::api::HomeCollection {
+        id: "day".into(),
+        owner_id: -1,
+        playlist_id: 1,
+        title: "Mix of the day".into(),
+        subtitle: String::new(),
+        cover_url: None,
+        access_key: None,
+        tracks: Vec::new(),
+    }];
+    let owner = crate::vk::api::PlaylistCreator {
+        owner_id: -5,
+        name: "Synthetic group".into(),
+    };
+    // Named as they start, by the page they start from.
+    for (page, russian, english) in [
+        (MusicPage::Playlist(playlist("Road")), "Road", "Road"),
+        (MusicPage::Album(playlist("Disc")), "Disc", "Disc"),
+        (
+            MusicPage::Artist(artist()),
+            "Synthetic Artist",
+            "Synthetic Artist",
+        ),
+        (
+            MusicPage::ArtistPopular(artist()),
+            "Популярное · Synthetic Artist",
+            "Popular · Synthetic Artist",
+        ),
+        (
+            MusicPage::ArtistLibrary(artist()),
+            "Вам понравилось · Synthetic Artist",
+            "You liked · Synthetic Artist",
+        ),
+        (
+            MusicPage::Owner(owner),
+            "Synthetic group",
+            "Synthetic group",
+        ),
+        (
+            MusicPage::Collection("day".into()),
+            "Mix of the day",
+            "Mix of the day",
+        ),
+        (MusicPage::Library, "Моя музыка", "My music"),
+        (MusicPage::Recent, "Недавнее", "Recent"),
+        (MusicPage::LocalFiles, "Локальные треки", "Local tracks"),
+        (
+            MusicPage::Search("two: words".into()),
+            "Поиск «two: words»",
+            "Search “two: words”",
+        ),
+    ] {
+        app.page = page.clone();
+        let origin = app.view_queue_origin();
+        app.replace_play_queue_from(Some(app.library.tracks.clone()), origin.clone());
+        assert!(
+            place(&mut app, &origin) == (russian.into(), english.into(), Some(page)),
+            "{origin}"
+        );
+    }
+    // Those without a page of their own.
+    assert!(place(&mut app, "mix") == ("VK Микс".into(), "VK Mix".into(), Some(MusicPage::Home)));
+    assert!(place(&mut app, "link:-2001_7") == ("Ссылка VK".into(), "VK link".into(), None));
+    assert!(place(&mut app, "resume") == ("Очередь".into(), "Queue".into(), None));
+    // A collection VK took down is named by its kind and opens nothing.
+    assert!(place(&mut app, "collection:gone") == ("Подборка".into(), "Playlist".into(), None));
+    // Without a saved name, the track tells its album and its artist.
+    let track = app.playing.as_mut().unwrap();
+    track.album = Some(playlist("Own album"));
+    track.artists = vec![artist()];
+    assert_eq!(place(&mut app, "album:42_9").1, "Own album");
+    assert_eq!(place(&mut app, "album:42_10").1, "Album");
+    assert_eq!(place(&mut app, "artist:77").1, "Synthetic Artist");
+    assert_eq!(place(&mut app, "artist-popular:78").1, "Popular");
+    assert_eq!(place(&mut app, "artist-name:Nobody").1, "Nobody");
+    // A track added by hand plays from the queue; the next one does not.
+    app.queue_origin = Some("library".into());
+    app.play_queue = Some(app.library.tracks.clone());
+    app.synchronize_order();
+    app.add_to_queue(&ctx, external(), false);
+    app.handle_system_media_command(&ctx, Command::Next);
+    assert_eq!(app.playing.as_ref().unwrap().key(), external().key());
+    assert!(app.playing_place().unwrap() == ("Queue".into(), None));
+    app.handle_system_media_command(&ctx, Command::Next);
+    assert!(app.playing_place().unwrap() == ("My music".into(), Some(MusicPage::Library)));
+    app.stop_playback();
+    assert!(app.playing_place().is_none());
+}
+
+#[test]
+fn mixes_are_named_by_what_they_are_made_from_and_keep_it_after_a_restart() {
+    let ctx = egui::Context::default();
+    let mut app = prepared(&ctx);
+    let tracks = page(3, &[21, 22, 23]).items;
+    let album = MusicPage::Album(playlist("Disc"));
+    let list = MusicPage::Playlist(playlist("Road"));
+    let start = |app: &mut MusicApp, seed: MixSeed| {
+        app.begin_mix(&ctx, Some(seed), tracks.clone(), false, None);
+        let origin = app.queue_origin.clone().unwrap();
+        let (russian, english, page) = place(app, &origin);
+        // The same after a restart, though for the album's mix the page is
+        // told by its ID alone.
+        let (_, saved) = app.playback_resume_snapshot().unwrap();
+        app.stop_playback();
+        app.resume_saved(saved);
+        let again = place(app, &origin);
+        assert_eq!((&again.0, &again.1), (&russian, &english));
+        assert!(again.2.is_some());
+        (russian, english, page)
+    };
+    let seed = MixSeed::Playlist((42, 9));
+    app.name_mix(seed, &album);
+    // Until its tracks come, the old queue keeps its own name.
+    assert_eq!(app.playing_place().unwrap().0, "Playlist");
+    assert!(
+        start(&mut app, seed)
+            == (
+                "Микс по альбому «Disc»".into(),
+                "Album mix “Disc”".into(),
+                Some(album)
+            )
+    );
+    app.name_mix(seed, &list);
+    assert!(
+        start(&mut app, seed)
+            == (
+                "Микс по плейлисту «Road»".into(),
+                "Playlist mix “Road”".into(),
+                Some(list)
+            )
+    );
+    // The track's own menu, from a list the app does not keep.
+    let mut track = external();
+    track.album = Some(playlist("Disc"));
+    app.name_track_mix((99, 700), &track);
+    assert!(
+        start(&mut app, MixSeed::Track((99, 700)))
+            == (
+                "Микс по треку «Queued entry»".into(),
+                "Track mix “Queued entry”".into(),
+                Some(MusicPage::Album(playlist("Disc")))
+            )
+    );
+    // The mix after the queue is named by the last track by itself.
+    let last = app.library.tracks[2].clone();
+    let named = start(&mut app, MixSeed::Track(last.key()));
+    assert_eq!(named.1, format!("Track mix “{}”", last.display_title()));
+    // An artist's mix opens the artist, a genre's opens Home.
+    for (session, name, page, russian, english) in [
+        (
+            5,
+            "Synthetic Artist",
+            MusicPage::Artist(artist()),
+            "Микс по исполнителю «Synthetic Artist»",
+            "Artist mix “Synthetic Artist”",
+        ),
+        (6, "Rock", MusicPage::Home, "Микс «Rock»", "Mix “Rock”"),
+    ] {
+        let seed = MixSeed::Catalog(session);
+        app.mix_place = Some(Place::new(
+            mix_app::mix_origin(Some(seed)),
+            name.into(),
+            Some(page.clone()),
+        ));
+        assert!(start(&mut app, seed) == (russian.into(), english.into(), Some(page)));
+    }
+    assert!(app.mix_place.is_none());
+}
+
+#[test]
+fn a_page_names_its_queue_by_its_loaded_title_and_a_restart_keeps_it() {
+    let ctx = egui::Context::default();
+    let mut app = prepared(&ctx);
+    // Opened by a link: only the loaded page knows its name.
+    app.page = MusicPage::Album(playlist(""));
+    app.details.insert(
+        "album:42_9".into(),
+        Arc::new(DetailPage::Album(crate::vk::api::AlbumPage {
+            kind: Default::default(),
+            album: playlist("Loaded name"),
+            artists: Vec::new(),
+            year: None,
+            description: None,
+            creator: None,
+            tracks: app.library.tracks.clone(),
+            total_tracks: Some(3),
+            stats: Default::default(),
+        })),
+    );
+    let key = app.library.tracks[1].key();
+    app.play_from_view(&ctx, key);
+    assert_eq!(app.queue_origin.as_deref(), Some("album:42_9"));
+    let named = (
+        "Loaded name".to_owned(),
+        Some(MusicPage::Album(playlist("Loaded name"))),
+    );
+    assert!(app.playing_place().unwrap() == named);
+    let (_, saved) = app.playback_resume_snapshot().unwrap();
+    app.stop_playback();
+    app.resume_saved(saved);
+    let (name, page) = app.playing_place().unwrap();
+    assert_eq!(name, "Loaded name");
+    assert_eq!(page.unwrap().detail_key().as_deref(), Some("album:42_9"));
+}

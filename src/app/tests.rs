@@ -342,6 +342,8 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         queue_ui: queue_app::PanelState::default(),
         lyrics: lyrics_app::State::default(),
         queue_origin: None,
+        queue_place: None,
+        mix_place: None,
         home_collections: Vec::new(),
         home_sources: Vec::new(),
         home_refused: None,

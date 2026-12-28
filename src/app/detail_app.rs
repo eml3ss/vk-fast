@@ -871,19 +871,12 @@ impl MusicApp {
                 }
             }
             Some(detail_ui::Action::ArtistMix) => {
-                if let Some(artist) = &artist
-                    && crate::model::valid_artist_id(&artist.id)
-                {
-                    self.play_catalog_mix(
-                        &ctx,
-                        crate::vk::api::CatalogMix::Artist {
-                            entity_id: artist.id.clone(),
-                        },
-                    );
+                if let Some(artist) = &artist {
+                    self.play_artist_mix(&ctx, artist.clone());
                 }
             }
             Some(detail_ui::Action::CollectionMix) => {
-                if let MusicPage::Album(reference) | MusicPage::Playlist(reference) = page
+                if let MusicPage::Album(reference) | MusicPage::Playlist(reference) = &page
                     && !self.demo
                     && self.search_ready()
                     && reference.owner_id != 0
@@ -892,11 +885,9 @@ impl MusicApp {
                     // The same playlist mix the sidebar starts for albums.
                     self.mix_request = None;
                     self.track_menu_error = None;
-                    self.load_mix_from(
-                        &ctx,
-                        true,
-                        Some(MixSeed::Playlist((reference.owner_id, reference.id))),
-                    );
+                    let seed = MixSeed::Playlist((reference.owner_id, reference.id));
+                    self.name_mix(seed, &page);
+                    self.load_mix_from(&ctx, true, Some(seed));
                 }
             }
             Some(detail_ui::Action::AddTracks) => {

@@ -264,11 +264,27 @@ impl MusicApp {
         }
     }
 
-    /// Start a Home genre, mood or artist mix, or toggle the one already playing.
+    /// Start an artist's mix, or toggle it when it already plays.
+    pub(super) fn play_artist_mix(&mut self, ctx: &egui::Context, artist: ArtistRef) {
+        if !crate::model::valid_artist_id(&artist.id) {
+            return;
+        }
+        // VK's artist mix takes the artist's own ID as its entity.
+        let mix = crate::vk::api::CatalogMix::Artist {
+            entity_id: artist.id.clone(),
+        };
+        let name = artist.name.clone();
+        self.play_catalog_mix(ctx, mix, name, MusicPage::Artist(artist));
+    }
+
+    /// Start a Home genre, mood or artist mix called `name`, or toggle the
+    /// one already playing. `page` is where it comes from.
     pub(super) fn play_catalog_mix(
         &mut self,
         ctx: &egui::Context,
         mix: crate::vk::api::CatalogMix,
+        name: String,
+        page: MusicPage,
     ) {
         if self.demo || !self.search_ready() {
             return;
@@ -287,7 +303,9 @@ impl MusicApp {
         self.mix_request = None;
         self.track_menu_error = None;
         self.catalog_mix = Some((session, mix));
-        self.load_mix_from(ctx, true, Some(MixSeed::Catalog(session)));
+        let seed = Some(MixSeed::Catalog(session));
+        self.mix_place = Some(queue_app::Place::new(mix_origin(seed), name, Some(page)));
+        self.load_mix_from(ctx, true, seed);
     }
 
     pub(super) fn load_mix(&mut self, ctx: &egui::Context, start: bool) {
@@ -538,14 +556,18 @@ impl MusicApp {
             self.mix_track_seeds.insert(key);
         }
         self.mix_advance = false;
-        let origin = seed.map_or_else(
-            || "mix".into(),
-            |seed| match seed {
-                MixSeed::Track(key) => format!("track-mix:{}_{}", key.0, key.1),
-                MixSeed::Playlist(key) => format!("playlist-mix:{}_{}", key.0, key.1),
-                MixSeed::Catalog(session) => format!("catalog-mix:{session}"),
-            },
-        );
+        let origin = mix_origin(seed);
+        let named = |place: &queue_app::Place| place.origin == origin;
+        if !self.mix_place.as_ref().is_some_and(named)
+            && let Some(MixSeed::Track(key)) = seed
+            && let Some(track) = self.known_track(key)
+        {
+            // The mix that follows the queue, made ready ahead.
+            self.name_track_mix(key, &track);
+        }
+        if let Some(place) = self.mix_place.take_if(|place| place.origin == origin) {
+            self.queue_place = Some(place);
+        }
         match first.filter(|key| tracks.iter().any(|track| track.key() == *key)) {
             Some(key) => {
                 self.unavailable_playback.clear();
@@ -582,6 +604,16 @@ impl MusicApp {
         self.mix_seed = Some(MixSeed::Track(next));
         self.load_mix(ctx, false);
         true
+    }
+}
+
+/// The queue origin of a mix.
+pub(super) fn mix_origin(seed: Option<MixSeed>) -> String {
+    match seed {
+        None => "mix".into(),
+        Some(MixSeed::Track(key)) => format!("track-mix:{}_{}", key.0, key.1),
+        Some(MixSeed::Playlist(key)) => format!("playlist-mix:{}_{}", key.0, key.1),
+        Some(MixSeed::Catalog(session)) => format!("catalog-mix:{session}"),
     }
 }
 

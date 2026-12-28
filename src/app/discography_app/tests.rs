@@ -201,6 +201,9 @@ fn open_list_sits_like_show_all_and_opens_every_release_with_its_tracks() {
         .collect();
     assert_eq!(queue, ["Трек один", "Трек два"]);
     assert_eq!(app.queue_origin.as_deref(), Some("album:-5_1"));
+    let place = app.queue_place.as_ref().expect("the queue's name");
+    assert_eq!(place.name, "Первый альбом");
+    assert_eq!(place.origin, "album:-5_1");
 
     // Only singles and EPs.
     app.discography.filter = Filter::Singles;

@@ -76,6 +76,8 @@ enum Action {
         neighbour: row_drag::Neighbour<TrackKey>,
     },
     Clear,
+    /// The page the current track plays from.
+    Open(MusicPage),
     Track(Box<TrackAction>),
     /// A row of the mix that follows the queue: the mix starts there.
     PlayPrepared((i64, i64)),
@@ -86,7 +88,376 @@ enum Action {
     },
 }
 
+/// What a queue came from.
+#[derive(Clone)]
+pub(super) struct Place {
+    /// The queue's origin (`queue_origin`) it belongs to.
+    pub(super) origin: String,
+    pub(super) name: String,
+    /// The page it opens; none when the origin alone tells it.
+    pub(super) page: Option<MusicPage>,
+    /// Deleted since: still named, but there is no page to open.
+    pub(super) gone: bool,
+}
+
+impl Place {
+    pub(super) fn new(origin: String, name: String, page: Option<MusicPage>) -> Self {
+        Self {
+            origin,
+            name,
+            page,
+            gone: false,
+        }
+    }
+
+    pub(super) fn opens(&self) -> Option<MusicPage> {
+        self.page.clone().or_else(|| {
+            let (kind, about) = self.origin.split_once(':')?;
+            origin_page(kind, about)
+        })
+    }
+}
+
+/// The page a queue's origin tells by itself, without its name.
+pub(super) fn origin_page(kind: &str, about: &str) -> Option<MusicPage> {
+    let release = || {
+        let (owner_id, id) = about.split_once('_')?;
+        Some(AlbumRef {
+            id: id.parse().ok()?,
+            owner_id: owner_id.parse().ok()?,
+            title: String::new(),
+            access_key: None,
+            cover_url: None,
+        })
+    };
+    let artist = || {
+        crate::model::valid_artist_id(about).then(|| ArtistRef {
+            id: about.to_owned(),
+            name: String::new(),
+        })
+    };
+    match kind {
+        "search" => Some(MusicPage::Search(about.to_owned())),
+        "collection" => Some(MusicPage::Collection(about.to_owned())),
+        "album" => release().map(MusicPage::Album),
+        "playlist" | "friend-playlist" | "playlist-mix" => release().map(MusicPage::Playlist),
+        "track-album" | "track-mix" => release()
+            .map(|release| MusicPage::TrackAlbum((release.owner_id, release.id), String::new())),
+        "artist" => artist().map(MusicPage::Artist),
+        "artist-name" => Some(MusicPage::Artist(ArtistRef {
+            id: String::new(),
+            name: about.to_owned(),
+        })),
+        "artist-library" => artist().map(MusicPage::ArtistLibrary),
+        "artist-popular" => artist().map(MusicPage::ArtistPopular),
+        "artist-discography" => artist().map(MusicPage::ArtistDiscography),
+        "owner" => Some(MusicPage::Owner(crate::vk::api::PlaylistCreator {
+            owner_id: about.parse().ok()?,
+            name: String::new(),
+        })),
+        // Home's genres, moods and artists.
+        "catalog-mix" => Some(MusicPage::Home),
+        _ => None,
+    }
+}
+
+/// "Playing from: name" above the current track. The name of a page is a
+/// link (`link`); returns whether it was clicked.
+fn playing_from(ui: &mut egui::Ui, caption: &str, name: &str, link: bool) -> bool {
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let name_font = egui::FontId::new(font.size, theme::semibold());
+    let width = ui.available_width().max(0.0);
+    // One text, so both parts share a baseline.
+    let galley = |ui: &egui::Ui, color| {
+        let mut job = egui::text::LayoutJob::default();
+        let format = egui::TextFormat::simple;
+        job.append(caption, 0.0, format(font.clone(), theme::muted()));
+        job.append(name, 4.0, format(name_font.clone(), color));
+        job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+        ui.painter().layout_job(job)
+    };
+    let text = galley(ui, ui.visuals().text_color());
+    let (line, _) = ui.allocate_exact_size(egui::vec2(width, text.size().y), Sense::hover());
+    if !link {
+        ui.painter().galley(line.min, text, theme::muted());
+        return false;
+    }
+    let start = text
+        .rows
+        .first()
+        .and_then(|row| row.row.glyphs.get(caption.chars().count()))
+        .map_or(0.0, |glyph| glyph.pos.x);
+    let link = egui::Rect::from_min_max(
+        line.min + egui::vec2(start, 0.0),
+        egui::pos2(line.left() + text.size().x, line.bottom()),
+    );
+    let mut response = ui
+        .interact(
+            // Easier to hit than the letters alone.
+            link.expand2(egui::vec2(2.0, 4.0)),
+            ui.id().with("queue-playing-from"),
+            Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, true, name));
+    if text.elided {
+        response = response.on_hover_text(name);
+    }
+    let text = if response.hovered() || response.has_focus() {
+        galley(ui, theme::accent())
+    } else {
+        text
+    };
+    ui.painter().galley(line.min, text, theme::muted());
+    release_pointer_focus(&response);
+    response.clicked()
+}
+
 impl MusicApp {
+    /// Remembers what the queue `origin`, about to start, is called: the name
+    /// of `page`.
+    pub(super) fn name_queue(&mut self, origin: &str, page: &MusicPage) {
+        if let Some((name, page)) = self.named_page(page) {
+            self.queue_place = Some(Place::new(origin.to_owned(), name, Some(page)));
+        }
+    }
+
+    /// The same for the mix of `seed`, made from `page`: it takes the name
+    /// once its tracks come.
+    pub(super) fn name_mix(&mut self, seed: MixSeed, page: &MusicPage) {
+        self.mix_place = self
+            .named_page(page)
+            .map(|(name, page)| Place::new(mix_app::mix_origin(Some(seed)), name, Some(page)));
+    }
+
+    /// Names the mix of `track`, whose ID in `seed` may be another copy's.
+    pub(super) fn name_track_mix(&mut self, seed: (i64, i64), track: &Track) {
+        let title = track.display_title().into_owned();
+        let page = track.album.clone().map_or_else(
+            || MusicPage::TrackAlbum(track.key(), title.clone()),
+            MusicPage::Album,
+        );
+        let origin = mix_app::mix_origin(Some(MixSeed::Track(seed)));
+        self.mix_place = Some(Place::new(origin, title, Some(page)));
+    }
+
+    /// The name of `page` as its loaded page has it, and the page itself
+    /// under that name. None for pages that are always called the same.
+    fn named_page(&self, page: &MusicPage) -> Option<(String, MusicPage)> {
+        let loaded = |page: &MusicPage| {
+            page.detail_key()
+                .and_then(|key| self.details.get(&key))
+                .map(Arc::as_ref)
+        };
+        let either = |own: &str, loaded: Option<&str>| {
+            loaded
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or(own)
+                .to_owned()
+        };
+        let release = match loaded(page) {
+            Some(DetailPage::Album(data) | DetailPage::Playlist(data)) => Some(&data.album),
+            _ => None,
+        };
+        let titled = |reference: &AlbumRef| AlbumRef {
+            title: either(&reference.title, release.map(|album| album.title.as_str())),
+            ..reference.clone()
+        };
+        let (name, page) = match page {
+            MusicPage::Album(album) => {
+                let album = titled(album);
+                (album.title.clone(), MusicPage::Album(album))
+            }
+            MusicPage::Playlist(playlist) => {
+                let playlist = titled(playlist);
+                (playlist.title.clone(), MusicPage::Playlist(playlist))
+            }
+            // The release found by one of its tracks.
+            MusicPage::TrackAlbum(..) => {
+                let album = release?.clone();
+                (album.title.clone(), MusicPage::Album(album))
+            }
+            MusicPage::Artist(artist)
+            | MusicPage::ArtistLibrary(artist)
+            | MusicPage::ArtistPopular(artist)
+            | MusicPage::ArtistDiscography(artist) => {
+                let name = match loaded(&MusicPage::Artist(artist.clone())) {
+                    Some(DetailPage::Artist(data)) => Some(data.artist.name.as_str()),
+                    _ => None,
+                };
+                (either(&artist.name, name), page.clone())
+            }
+            MusicPage::Owner(owner) => {
+                let name = match loaded(page) {
+                    Some(DetailPage::Owner(data)) => Some(data.creator.name.as_str()),
+                    _ => None,
+                };
+                (either(&owner.name, name), page.clone())
+            }
+            MusicPage::Collection(id) => {
+                let collection = self.home_collections.iter().find(|item| &item.id == id)?;
+                (collection.title.clone(), page.clone())
+            }
+            _ => return None,
+        };
+        (!name.trim().is_empty()).then_some((name, page))
+    }
+
+    /// What the current track plays from: its name, and the page it opens
+    /// when it has one.
+    pub(super) fn playing_place(&self) -> Option<(String, Option<MusicPage>)> {
+        let playing = self.playing.as_ref()?;
+        let t = |ru, en| self.language.text(ru, en);
+        // No origin is My music, as for the queue itself.
+        let origin = self.queue_origin.as_deref().unwrap_or("library");
+        if self.play_order.is_queued_current(playing.key()) || origin == "resume" {
+            // Added by hand: the queue itself.
+            return Some((t("Очередь", "Queue").to_owned(), None));
+        }
+        let (kind, about) = origin.split_once(':').unwrap_or((origin, ""));
+        let place = self
+            .queue_place
+            .as_ref()
+            .filter(|place| place.origin == origin);
+        // Always called the same.
+        let fixed = match kind {
+            "library" | "library-search" => {
+                Some((t("Моя музыка", "My music"), Some(MusicPage::Library)))
+            }
+            "recent" => Some((t("Недавнее", "Recent"), Some(MusicPage::Recent))),
+            "local" => Some((
+                t("Локальные треки", "Local tracks"),
+                Some(MusicPage::LocalFiles),
+            )),
+            "mix" => Some((t("VK Микс", "VK Mix"), Some(MusicPage::Home))),
+            "link" => Some((t("Ссылка VK", "VK link"), None)),
+            _ => None,
+        };
+        if let Some((name, page)) = fixed {
+            return Some((name.to_owned(), page));
+        }
+        let page = place.map_or_else(|| origin_page(kind, about), Place::opens);
+        // One of the library's is called as it is there now, renamed or not,
+        // and opens with its access.
+        let page = match page {
+            Some(MusicPage::Album(album)) => Some(MusicPage::Album(self.library_copy(album))),
+            Some(MusicPage::Playlist(playlist)) => {
+                Some(MusicPage::Playlist(self.library_copy(playlist)))
+            }
+            page => page,
+        };
+        let name = match (&page, place) {
+            // A track mix is named by the track, not by its album.
+            (Some(MusicPage::Album(album) | MusicPage::Playlist(album)), _)
+                if kind != "track-mix" && !album.title.trim().is_empty() =>
+            {
+                album.title.clone()
+            }
+            (_, Some(place)) => place.name.clone(),
+            // Saved before names were: what the track itself tells.
+            (Some(MusicPage::Album(album)), None) => playing
+                .album
+                .as_ref()
+                .filter(|own| (own.owner_id, own.id) == (album.owner_id, album.id))
+                .map(|own| own.title.clone())
+                .unwrap_or_default(),
+            (Some(MusicPage::Artist(artist)), None) if !artist.name.is_empty() => {
+                artist.name.clone()
+            }
+            (
+                Some(
+                    MusicPage::Artist(artist)
+                    | MusicPage::ArtistLibrary(artist)
+                    | MusicPage::ArtistPopular(artist)
+                    | MusicPage::ArtistDiscography(artist),
+                ),
+                None,
+            ) => playing
+                .artists
+                .iter()
+                .find(|own| own.id == artist.id)
+                .map(|own| own.name.clone())
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
+        let name = name.trim();
+        // "Popular · Artist", as the page's own heading.
+        let headed = |heading: &str| {
+            if name.is_empty() {
+                heading.to_owned()
+            } else {
+                format!("{heading} · {name}")
+            }
+        };
+        let quoted = |what: &str, name: &str| {
+            if name.is_empty() {
+                what.to_owned()
+            } else {
+                match self.language {
+                    Language::Russian => format!("{what} «{name}»"),
+                    Language::English => format!("{what} “{name}”"),
+                }
+            }
+        };
+        let or = |generic: &str| if name.is_empty() { generic } else { name }.to_owned();
+        let label = match kind {
+            "search" => quoted(t("Поиск", "Search"), about.trim()),
+            "album" | "track-album" => or(t("Альбом", "Album")),
+            "playlist" | "friend-playlist" => or(t("Плейлист", "Playlist")),
+            "collection" => or(t("Подборка", "Playlist")),
+            "artist" | "artist-name" | "artist-discography" => or(t("Исполнитель", "Artist")),
+            "artist-popular" => headed(t("Популярное", "Popular")),
+            "artist-library" => headed(t("Вам понравилось", "You liked")),
+            "owner" => or(t("Страница VK", "VK page")),
+            "track-mix" => quoted(t("Микс по треку", "Track mix"), name),
+            "playlist-mix" => quoted(
+                if matches!(page, Some(MusicPage::Album(_))) {
+                    t("Микс по альбому", "Album mix")
+                } else {
+                    t("Микс по плейлисту", "Playlist mix")
+                },
+                name,
+            ),
+            "catalog-mix" => quoted(
+                if matches!(page, Some(MusicPage::Artist(_))) {
+                    t("Микс по исполнителю", "Artist mix")
+                } else {
+                    t("Микс", "Mix")
+                },
+                name,
+            ),
+            _ => return None,
+        };
+        // Nothing to open once it is gone.
+        let page = page.filter(|page| match page {
+            MusicPage::Collection(id) => self.home_sources.iter().any(|item| &item.id == id),
+            _ => place.is_none_or(|place| !place.gone),
+        });
+        Some((label, page))
+    }
+
+    fn library_copy(&self, reference: AlbumRef) -> AlbumRef {
+        self.playlist_items
+            .iter()
+            .map(|item| &item.reference)
+            .find(|item| (item.owner_id, item.id) == (reference.owner_id, reference.id))
+            .cloned()
+            .unwrap_or(reference)
+    }
+
+    fn open_playing_place(&mut self, ctx: &egui::Context, page: MusicPage) {
+        // Already there, whatever name or cover it was opened with.
+        let here = page.detail_key();
+        if here.is_some() && !self.settings_open && self.page.detail_key() == here {
+            return;
+        }
+        match page {
+            // Its tracks may have to be loaded first.
+            MusicPage::Collection(id) => self.open_collection(ctx, id, false),
+            page => self.navigate_music(ctx, page),
+        }
+    }
+
     /// Adds `track` to the end of the queue (`at_end`, after the source's
     /// last track) or to play next, right after the current track.
     pub(super) fn add_to_queue(&mut self, ctx: &egui::Context, track: Track, at_end: bool) {
@@ -441,11 +812,18 @@ impl MusicApp {
                 });
                 ui.add_space(12.0);
                 if let Some(track) = self.playing.clone() {
-                    ui.label(
-                        RichText::new(t("Сейчас играет", "Now playing"))
-                            .small()
-                            .color(theme::muted()),
-                    );
+                    if let Some((name, page)) = self.playing_place() {
+                        let caption = t("Играет из:", "Playing from:");
+                        if playing_from(ui, caption, &name, page.is_some()) {
+                            action = page.map(Action::Open);
+                        }
+                    } else {
+                        ui.label(
+                            RichText::new(t("Сейчас играет", "Now playing"))
+                                .small()
+                                .color(theme::muted()),
+                        );
+                    }
                     ui.add_space(4.0);
                     if let Some(row_action) = self.queue_row(ui, &track, None, true) {
                         action = Some(match row_action {
@@ -783,6 +1161,7 @@ impl MusicApp {
                 self.play_order.clear_queued();
                 self.prune_queued_tracks();
             }
+            Some(Action::Open(page)) => self.open_playing_place(ctx, page),
             Some(Action::Track(action)) => self.handle_track_action(ctx, *action),
             Some(Action::PlayPrepared(key)) => {
                 self.start_prepared_mix(ctx, Some(key));

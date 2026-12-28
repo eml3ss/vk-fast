@@ -20,6 +20,7 @@ const TRACK_BYTES: u64 = 256 * 1024;
 pub const MAX_QUEUE: usize = 5_000;
 pub const MAX_ADDED: usize = 1_000;
 const MAX_ORIGIN: usize = 1024;
+const MAX_NAME: usize = 4096;
 
 #[derive(Clone, Debug)]
 pub struct Snapshot {
@@ -37,6 +38,34 @@ pub struct Queue {
     pub added: Vec<Track>,
     /// Added to the end of the queue, after the source.
     pub at_end: Vec<Track>,
+    /// What `origin` is called.
+    pub place: Option<Place>,
+}
+
+/// The name of a queue's source, and what its origin does not tell of the
+/// page it opens. No access keys.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Place {
+    pub name: String,
+    /// An album's, not a playlist's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub album: bool,
+    /// The artist whose mix it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artist: Option<String>,
+}
+
+impl Place {
+    fn valid(&self) -> bool {
+        !self.name.trim().is_empty()
+            && self.name.len() <= MAX_NAME
+            && !self.name.chars().any(char::is_control)
+            && self
+                .artist
+                .as_deref()
+                .is_none_or(crate::model::valid_artist_id)
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -63,6 +92,8 @@ struct StoredQueue {
     added: serde_json::Value,
     #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     at_end: serde_json::Value,
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    place: serde_json::Value,
 }
 
 fn valid_origin(origin: &str) -> bool {
@@ -135,6 +166,12 @@ fn encode(account_id: i64, snapshot: &Snapshot) -> io::Result<Vec<u8>> {
             } else {
                 encode_tracks(account_id, &queue.at_end, MAX_ADDED).ok()?
             },
+            place: queue
+                .place
+                .as_ref()
+                .filter(|place| place.valid())
+                .and_then(|place| serde_json::to_value(place).ok())
+                .unwrap_or_default(),
         })
     });
     let bytes = serde_json::to_vec(&StoredResume {
@@ -188,6 +225,10 @@ fn decode(account_id: i64, bytes: &[u8]) -> io::Result<Snapshot> {
             } else {
                 decode_tracks(account_id, &queue.at_end, MAX_ADDED).ok()?
             },
+            // A name that cannot be read only loses the name.
+            place: serde_json::from_value(queue.place)
+                .ok()
+                .filter(Place::valid),
         })
     });
     Ok(Snapshot {
@@ -365,6 +406,11 @@ mod tests {
             ],
             added: vec![snapshot(30, 0.0).track],
             at_end: vec![snapshot(31, 0.0).track],
+            place: Some(Place {
+                name: "Release".into(),
+                album: true,
+                artist: Some("canonical-artist".into()),
+            }),
         });
         save_at(&path, 42, &saved).unwrap();
         let raw = fs::read_to_string(&path).unwrap();
@@ -382,7 +428,26 @@ mod tests {
         assert_eq!(keys, [(-7, 7), (-7, 8), (-7, 9)]);
         assert_eq!(queue.added[0].key(), (-7, 30));
         assert_eq!(queue.at_end[0].key(), (-7, 31));
+        assert_eq!(queue.place, saved.queue.as_ref().unwrap().place);
         assert!(queue.tracks.iter().all(|track| track.url.is_none()));
+        // A queue saved before names were, or with one that cannot be read,
+        // is kept without it.
+        for place in [
+            None,
+            Some(serde_json::json!({"name": "\u{7}"})),
+            Some(serde_json::json!({"name": "Release", "artist": "a/b"})),
+            Some(serde_json::json!({"title": "Release"})),
+            Some(serde_json::json!(7)),
+        ] {
+            let mut other: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            match place {
+                Some(place) => other["queue"]["place"] = place,
+                None => drop(other["queue"].as_object_mut().unwrap().remove("place")),
+            }
+            fs::write(&path, serde_json::to_vec(&other).unwrap()).unwrap();
+            let queue = load_at(&path, 42).unwrap().unwrap().queue.unwrap();
+            assert!(queue.place.is_none() && queue.tracks.len() == 3);
+        }
         // A file from before queues were saved still restores its track.
         let mut old: serde_json::Value = serde_json::from_str(&raw).unwrap();
         old["format_version"] = 1.into();

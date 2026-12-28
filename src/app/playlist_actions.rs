@@ -344,6 +344,12 @@ impl MusicApp {
                 self.page = replacement.clone();
                 self.detail_request = None;
             }
+            // The queue it plays from opens the original as well.
+            if let Some(place) = &mut self.queue_place
+                && place.opens().and_then(|page| page.detail_key()).as_ref() == Some(&old_key)
+            {
+                place.page = Some(replacement.clone());
+            }
             for location in self
                 .back_history
                 .iter_mut()
@@ -684,7 +690,10 @@ impl MusicApp {
                 if self.search_ready() && !self.demo {
                     self.mix_request = None;
                     self.track_menu_error = None;
-                    self.load_mix_from(ctx, true, Some(MixSeed::Playlist(key(&reference))));
+                    let seed = MixSeed::Playlist(key(&reference));
+                    let page = self.sidebar_collection_page(reference);
+                    self.name_mix(seed, &page);
+                    self.load_mix_from(ctx, true, Some(seed));
                 }
             }
             playlist_ui::Action::CopyLink(reference, album) => {
@@ -838,7 +847,9 @@ impl MusicApp {
         let keys: Vec<_> = tracks.iter().map(Track::key).collect();
         self.play_order.set_shuffle(shuffle, &keys, None);
         self.save_playback_modes();
-        self.start_queue_from(ctx, tracks, page.detail_key().unwrap());
+        let origin = page.detail_key().unwrap();
+        self.name_queue(&origin, &page);
+        self.start_queue_from(ctx, tracks, origin);
     }
 
     pub(super) fn open_playlist_editor(
@@ -1248,6 +1259,14 @@ impl MusicApp {
                     .retain(|location| !routes.contains(&location.page.detail_key()));
                 self.forward_history
                     .retain(|location| !routes.contains(&location.page.detail_key()));
+                // It plays on, but there is no page left to open from the
+                // queue.
+                if let Some(place) = &mut self.queue_place
+                    && let Some(page) = place.opens()
+                    && routes.contains(&page.detail_key())
+                {
+                    place.gone = true;
+                }
                 self.playlist_request = None;
                 self.load_playlists(ctx, true);
                 self.playlist_notice(self.language.text(
