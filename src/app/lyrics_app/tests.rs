@@ -361,7 +361,7 @@ fn late_lyrics_replies_never_replace_the_current_track_or_restart_after_close() 
 }
 
 #[test]
-fn lyric_seek_uses_the_shared_player_position_and_musixmatch_offers_only_its_token() {
+fn lyric_seek_uses_the_shared_player_position_and_fallbacks_are_plain_source_names() {
     let ctx = egui::Context::default();
     let mut app = prepared(&ctx, Language::English);
     app.handle_lyrics_action(&ctx, lyrics_ui::Action::Seek(42.5));
@@ -388,8 +388,12 @@ fn lyric_seek_uses_the_shared_player_position_and_musixmatch_offers_only_its_tok
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     let output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
-    assert!(account_ui_text_rect(&output, "Renew Musixmatch token").is_some());
+    let title = account_ui_text_rect(&output, "Fallback lyrics sources").unwrap();
     for retired in [
+        "Renew Musixmatch token",
+        "The Musixmatch token is ready.",
+        "A Musixmatch token will be created when you first open lyrics.",
+        "Fallback to VK",
         "Personal API key",
         "Anonymous access",
         "Musixmatch API key",
@@ -405,9 +409,12 @@ fn lyric_seek_uses_the_shared_player_position_and_musixmatch_offers_only_its_tok
     // a rounded 22-point square next to each label.
     let shapes = account_ui_shapes(&output);
     // Every source but the chosen one, none greyed out.
-    assert!(account_ui_text_rect(&output, "Fallback to Musixmatch").is_none());
-    for label in ["Fallback to VK", "Fallback to LRCLIB", "Fallback to Genius"] {
+    // The chosen one is named once, in its own list above.
+    let chosen = account_ui_text_rect(&output, "Musixmatch").unwrap();
+    assert!(chosen.bottom() < title.top());
+    for label in ["VK", "LRCLIB", "NetEase", "Genius"] {
         let text = account_ui_text_rect(&output, label).unwrap();
+        assert!(text.top() > title.bottom(), "{label} is under the title");
         assert!(
             shapes
                 .iter()

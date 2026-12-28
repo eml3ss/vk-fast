@@ -27,7 +27,6 @@ pub enum ConfigAction {
     Source(Source),
     /// Whether a source is asked when the chosen one has nothing.
     Fallback(Source, bool),
-    Generate,
 }
 pub enum Event {
     Settings {
@@ -239,7 +238,6 @@ impl Service {
 /// Reads the settings, then applies every change as it comes: a few
 /// milliseconds to save, never behind a search.
 fn settings_thread(shared: &Shared, wakes: &Receiver<()>) {
-    let provider = Provider::new();
     let loaded = store::load();
     let status = loaded
         .as_ref()
@@ -284,10 +282,9 @@ fn settings_thread(shared: &Shared, wakes: &Receiver<()>) {
                 }
                 Err(error) => Err(error),
             },
-            action => match (&provider, &mut *config) {
-                (Ok(provider), Ok(config)) => configure(provider, config, action, &shutdown),
-                (Err(error), _) => Err(*error),
-                (_, Err(error)) => Err(*error),
+            action => match &mut *config {
+                Ok(config) => configure(config, action),
+                Err(error) => Err(*error),
             },
         };
         let current = config
@@ -581,16 +578,21 @@ fn fetch_source_now(
         return Err(Error::RateLimited(retry - now));
     }
     let result = match source {
-        Source::Musixmatch => prepare(provider, config, shutdown, persist).and_then(|()| {
-            let delays: &[Duration] = if cfg!(test) {
-                &[]
-            } else {
-                &MUSIXMATCH_RETRY_DELAYS
-            };
-            retry_transient(delays, canceled, || {
-                provider.fetch(config, &request.query, canceled)
-            })
-        }),
+        Source::Musixmatch => with_token(
+            config,
+            canceled,
+            |config| prepare(provider, config, shutdown, persist),
+            |config| {
+                let delays: &[Duration] = if cfg!(test) {
+                    &[]
+                } else {
+                    &MUSIXMATCH_RETRY_DELAYS
+                };
+                retry_transient(delays, canceled, || {
+                    provider.fetch(config, &request.query, canceled)
+                })
+            },
+        ),
         Source::Genius => provider.genius(&request.query, canceled),
         Source::Lrclib => provider.lrclib(&request.query, canceled),
         Source::NetEase => provider.netease(&request.query, canceled),
@@ -668,6 +670,29 @@ fn retry_transient(
     result
 }
 
+/// How long a new Musixmatch token is kept even when it is refused: another
+/// one would not help, and tokens are not made in a row.
+const TOKEN_REST: u64 = 3600;
+
+/// Asks Musixmatch with the saved token, and once more with a new one when
+/// the saved one is no longer accepted. A challenge or a limit is not a
+/// refused token: those only pause the source.
+fn with_token<T>(
+    config: &mut store::Config,
+    canceled: &impl Fn() -> bool,
+    mut prepare: impl FnMut(&mut store::Config) -> Result<(), Error>,
+    mut ask: impl FnMut(&store::Config) -> Result<T, Error>,
+) -> Result<T, Error> {
+    prepare(config)?;
+    let result = ask(config);
+    if !matches!(result, Err(Error::Auth)) || canceled() {
+        return result;
+    }
+    config.token_rejected = true;
+    prepare(config)?;
+    ask(config)
+}
+
 fn generate(
     provider: &Provider,
     config: &mut store::Config,
@@ -689,7 +714,9 @@ fn generate(
     candidate.user_token.zeroize();
     candidate.user_token = token.to_string();
     candidate.token_app_id = super::APP_ID.into();
-    candidate.token_created = now;
+    // Never before the one it replaces, even if the clock was moved back:
+    // the settings keep the newest token.
+    candidate.token_created = now.max(config.token_created);
     candidate.token_rejected = false;
     persist(&candidate)?;
     *config = candidate;
@@ -707,21 +734,16 @@ fn prepare(
     if retry > now {
         return Err(Error::RateLimited(retry - now));
     }
-    if config.token_rejected {
+    if config.token_rejected && config.token_created.abs_diff(now) < TOKEN_REST {
         Err(Error::Auth)
-    } else if !config.has_current_token() {
+    } else if config.token_rejected || !config.has_current_token() {
         generate(provider, config, canceled, persist)
     } else {
         Ok(())
     }
 }
 
-fn configure(
-    provider: &Provider,
-    config: &mut store::Config,
-    action: ConfigAction,
-    canceled: &impl Fn() -> bool,
-) -> Result<Status, Error> {
+fn configure(config: &mut store::Config, action: ConfigAction) -> Result<Status, Error> {
     match action {
         ConfigAction::Reload => {}
         ConfigAction::Source(source) => {
@@ -735,9 +757,6 @@ fn configure(
             candidate.set_fallback(source, enabled);
             store::save(&candidate)?;
             *config = candidate;
-        }
-        ConfigAction::Generate => {
-            generate(provider, config, canceled, &store::save)?;
         }
     }
     Ok(config.status())
@@ -1114,24 +1133,11 @@ mod tests {
 
     #[test]
     fn selecting_sources_preserves_credentials_and_independent_backoff() {
-        let provider = Provider::new().unwrap();
         let mut config = store::Config::default();
         config.user_token = "synthetic-existing-token".into();
         config.anonymous_retry_after = store::now() + 300;
-        configure(
-            &provider,
-            &mut config,
-            ConfigAction::Source(Source::Vk),
-            &|| false,
-        )
-        .unwrap();
-        configure(
-            &provider,
-            &mut config,
-            ConfigAction::Fallback(Source::Genius, true),
-            &|| false,
-        )
-        .unwrap();
+        configure(&mut config, ConfigAction::Source(Source::Vk)).unwrap();
+        configure(&mut config, ConfigAction::Fallback(Source::Genius, true)).unwrap();
         assert_eq!(config.source, Source::Vk);
         assert!(config.fallback_to_genius);
         assert_eq!(config.status().request_retry_after, 0);
@@ -1247,7 +1253,15 @@ mod tests {
             Err(Error::RateLimited(_))
         ));
         assert_eq!(config.user_token, "synthetic-current-token");
+        // A refused old token is replaced, within the same quota; one made
+        // just now is not.
         config.token_rejected = true;
+        assert!(matches!(
+            prepare(&provider, &mut config, &|| false, &|_| Ok(())),
+            Err(Error::RateLimited(_))
+        ));
+        config.token_retry_after = 0;
+        config.token_created = store::now();
         assert_eq!(
             prepare(&provider, &mut config, &|| false, &|_| Ok(())),
             Err(Error::Auth)
@@ -1255,6 +1269,49 @@ mod tests {
         let public = format!("{:?}", config.status());
         assert!(!public.contains("synthetic"));
         assert_eq!(config.user_token, "synthetic-current-token");
+    }
+
+    /// Nothing in Settings renews the token: a refused one is replaced on
+    /// the way, once, and only a refusal does it.
+    #[test]
+    fn a_refused_token_is_replaced_once_and_a_limit_or_challenge_keeps_it() {
+        // What Musixmatch answers in turn; how many tokens and requests it
+        // took, and the end.
+        let run = |answers: &[Result<u8, Error>], canceled: bool| {
+            let mut config = store::Config::default();
+            let (mut tokens, mut asked) = (0, 0);
+            let result = with_token(
+                &mut config,
+                &|| canceled,
+                |config| {
+                    if config.token_rejected {
+                        tokens += 1;
+                        config.token_rejected = false;
+                    }
+                    Ok(())
+                },
+                |_| {
+                    asked += 1;
+                    answers[asked - 1]
+                },
+            );
+            (tokens, asked, result)
+        };
+        assert_eq!(run(&[Ok(7)], false), (0, 1, Ok(7)));
+        assert_eq!(run(&[Err(Error::Auth), Ok(7)], false), (1, 2, Ok(7)));
+        assert_eq!(
+            run(&[Err(Error::Auth), Err(Error::Auth)], false),
+            (1, 2, Err(Error::Auth))
+        );
+        assert_eq!(run(&[Err(Error::Auth)], true), (0, 1, Err(Error::Auth)));
+        for refusal in [
+            Error::Captcha,
+            Error::RateLimited(60),
+            Error::Restricted,
+            Error::NotFound,
+        ] {
+            assert_eq!(run(&[Err(refusal)], false), (0, 1, Err(refusal)));
+        }
     }
 
     /// Two switches changed while the settings thread is busy: both count.

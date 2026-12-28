@@ -2406,8 +2406,10 @@ fn about_settings_contains_brand_and_package_version_in_both_languages() {
                 _ => None,
             })
             .expect("About should display the embedded application icon");
+        // The last "VK" on the page: the lyrics sources above have one too.
         let brand_center = account_ui_shapes(&output)
             .into_iter()
+            .rev()
             .find_map(|shape| match shape {
                 egui::Shape::Text(text) if text.galley.text() == "VK" && text.pos.x > 240.0 => {
                     Some(text.pos.y + text.galley.size().y * 0.5)

@@ -169,7 +169,7 @@ impl Query {
                 "общие транслировать трансляция статус страница моя аудиозаписи музыка друзья general broadcast status page profile now playing friends"
             }
             Setting::Lyrics => {
-                "воспроизведение текст тексты песни слова синхронизация мусиксматч музиксматч анонимный токен обновить playback lyrics musixmatch vk genius lrclib лрклиб netease нетиз 163 source fallback anonymous token renew synced источник резервный таймкоды"
+                "воспроизведение текст тексты песни слова синхронизация мусиксматч музиксматч playback lyrics musixmatch vk genius lrclib лрклиб netease нетиз 163 sources fallback synced источники источник запасные запасной резервный таймкоды"
             }
             Setting::Crossfade => {
                 "воспроизведение кроссфейд плавный переход между треками затухание наложение смена следующий трек длительность секунды playback crossfade cross fade smooth transition between tracks fade overlap next track length seconds gapless"

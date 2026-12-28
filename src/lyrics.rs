@@ -123,8 +123,8 @@ impl Error {
                 "Sign in to VK to load lyrics.",
             ),
             Self::Auth => t(
-                "Источник отклонил авторизацию. Проверьте подключение в настройках.",
-                "Authorization was rejected. Check the connection in Settings.",
+                "Источник отклонил авторизацию. Попробуйте позже или выберите другой источник.",
+                "Authorization was rejected. Try later or choose another source.",
             ),
             Self::Restricted => t(
                 "Источник ограничил доступ к тексту этого трека.",

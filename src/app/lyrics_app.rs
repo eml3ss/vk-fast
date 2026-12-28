@@ -981,87 +981,22 @@ impl MusicApp {
             self.lyrics.status = Some(Status { source, ..status });
             self.configure_lyrics(&ctx, ConfigAction::Source(source));
         }
-        ui.add_space(4.0);
+        ui.add_space(8.0);
         // Every source but the chosen one can be asked when it has nothing.
+        ui.label(
+            RichText::new(t("Запасные источники текстов", "Fallback lyrics sources"))
+                .family(theme::semibold()),
+        );
         for other in Source::ALL {
             if other == source {
                 continue;
             }
             let mut enabled = status.fallback(other);
-            let label = match other {
-                Source::Vk => t("Искать в VK, если текст недоступен", "Fallback to VK"),
-                Source::Musixmatch => t(
-                    "Искать в Musixmatch, если текст недоступен",
-                    "Fallback to Musixmatch",
-                ),
-                Source::Lrclib => t(
-                    "Искать в LRCLIB, если текст недоступен",
-                    "Fallback to LRCLIB",
-                ),
-                Source::NetEase => t(
-                    "Искать в NetEase, если текст недоступен",
-                    "Fallback to NetEase",
-                ),
-                Source::Genius => t(
-                    "Искать в Genius, если текст недоступен",
-                    "Fallback to Genius",
-                ),
-            };
-            if theme::check_row(ui, &mut enabled, label).changed() {
+            if theme::check_row(ui, &mut enabled, other.name()).changed() {
                 let mut changed = self.lyrics.status.unwrap_or(status);
                 changed.set_fallback(other, enabled);
                 self.lyrics.status = Some(changed);
                 self.configure_lyrics(&ctx, ConfigAction::Fallback(other, enabled));
-            }
-        }
-        ui.label(
-            RichText::new(t(
-                "Сначала ищется текст с таймкодами во всех источниках, и только без него — обычный.",
-                "Timed lyrics are looked for in every source first, plain ones only when none has timing.",
-            ))
-            .small()
-            .color(theme::muted()),
-        );
-        ui.add_space(8.0);
-        if source == Source::Musixmatch {
-            ui.label(
-                RichText::new(if status.token_rejected {
-                    t(
-                        "Токен Musixmatch отклонён. Обновите его.",
-                        "The Musixmatch token was rejected. Renew it.",
-                    )
-                } else if status.token_ready {
-                    t("Токен Musixmatch готов.", "The Musixmatch token is ready.")
-                } else {
-                    t(
-                        "Токен Musixmatch создастся при первом открытии текста.",
-                        "A Musixmatch token will be created when you first open lyrics.",
-                    )
-                })
-                .small()
-                .color(theme::muted()),
-            );
-            if ui
-                .add_enabled(
-                    !self.lyrics.settings_busy
-                        && self.lyrics.pending.is_none()
-                        && self.lyrics.status.is_some()
-                        && status.token_retry_after <= unix_now(),
-                    egui::Button::new(t("Обновить токен Musixmatch", "Renew Musixmatch token")),
-                )
-                .clicked()
-            {
-                self.configure_lyrics(&ctx, ConfigAction::Generate);
-            }
-            if status.token_retry_after > unix_now() {
-                ui.label(
-                    RichText::new(t(
-                        "Повторное обновление будет доступно позже.",
-                        "The token can be renewed again later.",
-                    ))
-                    .small()
-                    .color(theme::muted()),
-                );
             }
         }
         if let Some(error) = self.lyrics.settings_error {

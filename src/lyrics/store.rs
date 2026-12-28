@@ -178,9 +178,6 @@ pub struct Status {
     /// Whether each source is asked when the chosen one has nothing, by
     /// `Source::index`.
     pub fallbacks: [bool; 5],
-    pub token_ready: bool,
-    pub token_rejected: bool,
-    pub token_retry_after: u64,
     pub request_retry_after: u64,
 }
 /// What a new install has, shown until the saved settings are read.
@@ -202,9 +199,6 @@ impl Config {
         Status {
             source: self.source,
             fallbacks: Source::ALL.map(|source| self.fallback(source)),
-            token_ready: self.has_current_token() && !self.token_rejected,
-            token_rejected: self.token_rejected,
-            token_retry_after: self.token_retry_after.max(self.anonymous_retry_after),
             request_retry_after: {
                 let mut retry = self.source_retry_after();
                 for source in Source::ALL {
@@ -416,24 +410,21 @@ mod tests {
     }
 
     #[test]
-    fn legacy_and_placeholder_tokens_are_not_reported_as_ready() {
+    fn legacy_and_placeholder_tokens_are_not_used() {
         let mut config: Config =
             serde_json::from_str(r#"{"user_token":"synthetic-legacy-token"}"#).unwrap();
-        assert!(!config.status().token_ready);
+        assert!(!config.has_current_token());
         config.token_app_id = super::super::APP_ID.into();
-        assert!(config.status().token_ready);
+        assert!(config.has_current_token());
         for invalid in [
             "".to_owned(),
             "0".repeat(56),
             "UpgradeOnly-synthetic".into(),
         ] {
             config.user_token = invalid;
-            assert!(!config.status().token_ready);
+            assert!(!config.has_current_token());
             assert!(!valid_user_token(&config.user_token));
         }
-        config.user_token = "synthetic-current-token".into();
-        config.token_rejected = true;
-        assert!(!config.status().token_ready);
     }
     #[test]
     fn credentials_roundtrip_privately_and_corruption_is_not_overwritten_by_load() {
