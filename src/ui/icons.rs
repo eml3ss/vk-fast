@@ -616,10 +616,23 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(handle_start, handle_start), (21.0, 21.0)]);
         }
         Icon::Refresh => {
-            arc((12.0, 12.0), 8.5, 185.0, 340.0);
-            arc((12.0, 12.0), 8.5, 5.0, 160.0);
-            line(&[(20.0, 3.0), (20.0, 9.0), (14.0, 9.0)]);
-            line(&[(4.0, 21.0), (4.0, 15.0), (10.0, 15.0)]);
+            // One arrow round most of a circle, its head solid as Loop's are.
+            const RADIUS: f32 = 7.9;
+            const END: f32 = 308.0;
+            let pen = Stroke::new((2.1 * scale).max(stroke.width), color);
+            let on = |angle: f32| Vec2::angled(angle.to_radians()) * RADIUS;
+            let place = |at: Vec2| (12.0 + at.x, 12.0 + at.y);
+            let path = (0..=56).map(|index| {
+                let (x, y) = place(on(END - 5.0 * index as f32));
+                point(x, y)
+            });
+            rounded_stroke(painter, path.collect(), pen, 0.0);
+            // The head follows the circle: along its middle's tangent.
+            let along = Vec2::angled((END + 106.0).to_radians());
+            let across = along.rot90() * 5.0;
+            let base = on(END) - along * 1.2;
+            let head = [base + across, base + along * 7.4, base - across];
+            polygon(&head.map(place), 1.2);
         }
         Icon::Plus => {
             line(&[(5.0, 12.0), (19.0, 12.0)]);
@@ -645,21 +658,67 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
                 );
             }
         }
+        // Both lie beside previous, play and next: a heavier pen than the
+        // other icons' and solid arrowheads, as those are solid.
         Icon::Shuffle => {
-            line(&[(3.0, 6.0), (6.0, 6.0), (18.0, 18.0), (21.0, 18.0)]);
-            line(&[(3.0, 18.0), (6.0, 18.0), (10.0, 14.0)]);
-            line(&[(14.0, 10.0), (18.0, 6.0), (21.0, 6.0)]);
-            line(&[(18.0, 3.0), (21.0, 6.0), (18.0, 9.0)]);
-            line(&[(18.0, 15.0), (21.0, 18.0), (18.0, 21.0)]);
+            let pen = Stroke::new((2.1 * scale).max(stroke.width), color);
+            // Each a straight start and then the curves' two handles and end.
+            let strand = |start: &[(f32, f32)], curves: &[[(f32, f32); 3]]| {
+                let mut path: Vec<_> = start.iter().map(|(x, y)| point(*x, *y)).collect();
+                for curve in curves {
+                    let from = path[path.len() - 1].to_vec2();
+                    let [a, b, to] = curve.map(|(x, y)| point(x, y).to_vec2());
+                    path.extend((1..=12).map(|index| {
+                        let t = index as f32 / 12.0;
+                        let rest = 1.0 - t;
+                        (from * rest.powi(3)
+                            + a * (3.0 * rest * rest * t)
+                            + b * (3.0 * rest * t * t)
+                            + to * t.powi(3))
+                        .to_pos2()
+                    }));
+                }
+                rounded_stroke(painter, path, pen, 0.0);
+            };
+            strand(
+                &[(2.5, 6.0), (4.8, 6.0)],
+                &[
+                    [(8.8, 6.0), (10.0, 8.8), (11.5, 12.0)],
+                    [(13.0, 15.2), (14.4, 18.0), (18.0, 18.0)],
+                ],
+            );
+            // The other strand passes under it.
+            strand(
+                &[(2.5, 18.0), (4.8, 18.0)],
+                &[[(6.7, 18.0), (8.0, 17.3), (9.0, 16.0)]],
+            );
+            strand(&[(14.0, 8.0)], &[[(15.0, 6.7), (16.2, 6.0), (18.0, 6.0)]]);
+            for y in [6.0, 18.0] {
+                polygon(&[(17.3, y - 4.0), (22.7, y), (17.3, y + 4.0)], 1.2);
+            }
         }
         Icon::Loop | Icon::LoopOne => {
-            line(&[(4.0, 11.0), (4.0, 8.0), (6.0, 6.0), (20.0, 6.0)]);
-            line(&[(17.0, 3.0), (20.0, 6.0), (17.0, 9.0)]);
-            line(&[(20.0, 13.0), (20.0, 16.0), (18.0, 18.0), (4.0, 18.0)]);
-            line(&[(7.0, 15.0), (4.0, 18.0), (7.0, 21.0)]);
+            let pen = Stroke::new((2.1 * scale).max(stroke.width), color);
+            // The lower half is the upper one turned half round.
+            for turned in [false, true] {
+                let at = |x: f32, y: f32| {
+                    if turned { (24.0 - x, 24.0 - y) } else { (x, y) }
+                };
+                let mut half = vec![at(3.2, 12.0)];
+                half.extend((0..=12).map(|index| {
+                    let angle = std::f32::consts::PI * (1.0 + index as f32 / 24.0);
+                    at(7.0 + 3.8 * angle.cos(), 9.8 + 3.8 * angle.sin())
+                }));
+                half.push(at(18.0, 6.0));
+                let half = half.into_iter().map(|(x, y)| point(x, y)).collect();
+                rounded_stroke(painter, half, pen, 0.0);
+                // Its rounded tip ends flush with the other half's outer edge.
+                polygon(&[at(17.25, 2.0), at(22.65, 6.0), at(17.25, 10.0)], 1.2);
+            }
             if matches!(icon, Icon::LoopOne) {
-                line(&[(10.5, 10.0), (12.0, 9.0), (12.0, 15.0)]);
-                line(&[(10.0, 15.0), (14.0, 15.0)]);
+                let one = [(11.2, 10.7), (12.6, 9.8), (12.6, 14.3)];
+                let one = one.map(|(x, y)| point(x, y)).to_vec();
+                rounded_stroke(painter, one, pen, 0.5 * scale);
             }
         }
         Icon::More => {
