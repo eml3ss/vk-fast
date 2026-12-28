@@ -487,7 +487,7 @@ pub fn show(
         background(ui.painter(), rect, color);
         if let Some(backdrop) = backdrop {
             let image = covers.ready_image(ui.ctx(), cover_url, 512.0);
-            backdrop.paint(ui, rect, cover_url, image, view.playing);
+            backdrop.paint(ui, rect, cover_url, image, view.playing, true);
         }
     }
     caption(
@@ -867,6 +867,66 @@ pub fn show(
     action
 }
 
+/// The mini player's lyrics in `rect`: the lines alone, or why there are
+/// none. Returns the time of a line clicked.
+pub fn compact(ui: &mut egui::Ui, state: &mut State, rect: Rect, view: View<'_>) -> Option<f64> {
+    let t = |ru, en| view.language.text(ru, en);
+    let Some(lyrics) = view.lyrics else {
+        let text = if view.track.is_none() {
+            t(
+                "Включите трек, чтобы увидеть текст.",
+                "Play a track to see its lyrics.",
+            )
+        } else if let Some(error) = view.error.filter(|_| !view.loading) {
+            error.message(view.language)
+        } else {
+            t("Загружаем текст…", "Loading lyrics…")
+        };
+        centered(ui, rect, text);
+        return None;
+    };
+    if lyrics.instrumental && lyrics.lines.is_empty() {
+        centered(ui, rect, t("Инструментальный трек", "Instrumental track"));
+        return None;
+    }
+    // Too small for the "Follow current line" button: the lines scrolled
+    // away follow the song again once the pointer leaves them.
+    let over = ui.rect_contains_pointer(rect);
+    if !state.follow && !over && !state.selecting(ui.ctx()) {
+        state.follow = true;
+        state.followed = None;
+    }
+    fade_bar(ui, rect);
+    lines(
+        ui,
+        state,
+        rect,
+        lyrics,
+        view.position,
+        COMPACT_SIZE,
+        false,
+        view.playing,
+    )
+}
+
+/// Gives the lines in `rect`, drawn next, the pages' bar: thin and shown only
+/// while the user scrolls, never while the lines follow the song.
+fn fade_bar(ui: &egui::Ui, rect: Rect) {
+    let wheel_here = ui.input(|input| {
+        input
+            .pointer
+            .hover_pos()
+            .is_some_and(|point| rect.contains(point))
+            && input.events.iter().any(|event| {
+                matches!(event, egui::Event::MouseWheel { delta, .. } if *delta != egui::Vec2::ZERO)
+            })
+    });
+    theme::fade_next_scroll_bar_for_user(wheel_here);
+}
+
+/// The text size of the mini player's lyrics.
+const COMPACT_SIZE: f32 = 16.0;
+
 fn centered(ui: &mut egui::Ui, rect: Rect, text: &str) {
     ui.put(
         Rect::from_center_size(rect.center(), egui::vec2(rect.width(), 72.0)),
@@ -1010,15 +1070,7 @@ fn lines(
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
         ui.set_clip_rect(ui.clip_rect().intersect(rect));
         if fullscreen {
-            // The pages' bar: thin and shown only while the user scrolls,
-            // never while the lines follow the song.
-            let wheel_here = ui.input(|input| {
-                input.pointer.hover_pos().is_some_and(|point| rect.contains(point))
-                    && input.events.iter().any(|event| {
-                        matches!(event, egui::Event::MouseWheel { delta, .. } if *delta != egui::Vec2::ZERO)
-                    })
-            });
-            theme::fade_next_scroll_bar_for_user(wheel_here);
+            fade_bar(ui, rect);
         }
         // A fresh identity also discards the previous track's animated target
         // and kinetic scrolling, which setting only the offset would retain.

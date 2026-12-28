@@ -60,7 +60,8 @@ pub struct Backdrop {
 impl Backdrop {
     /// Draws the backdrop of `url`'s cover over `rect`, once its blurred copy
     /// is ready; until then the caller's own background shows. `image` is the
-    /// decoded cover, when the cover cache has it.
+    /// decoded cover, when the cover cache has it. Another cover's backdrop
+    /// fades in over the last one, or without `fade` takes its place at once.
     pub fn paint(
         &mut self,
         ui: &egui::Ui,
@@ -68,6 +69,7 @@ impl Backdrop {
         url: Option<&str>,
         image: Option<Arc<ColorImage>>,
         playing: bool,
+        fade: bool,
     ) {
         let ctx = ui.ctx();
         let now = ui.input(|input| input.time);
@@ -75,7 +77,7 @@ impl Backdrop {
             self.clock += (now - last).clamp(0.0, 0.1);
         }
         self.last_frame = Some(now);
-        self.poll(ctx, now);
+        self.poll(ctx, now, fade);
         if let Some(url) = url
             && self.current.as_ref().is_none_or(|layer| layer.url != url)
             && self.request.as_ref().is_none_or(|(asked, _)| asked != url)
@@ -125,7 +127,7 @@ impl Backdrop {
             .or_else(|| self.request.as_ref().map(|(url, _)| url.as_str()))
     }
 
-    fn poll(&mut self, ctx: &egui::Context, now: f64) {
+    fn poll(&mut self, ctx: &egui::Context, now: f64, fade: bool) {
         let Some((url, receiver)) = &self.request else {
             return;
         };
@@ -142,12 +144,12 @@ impl Backdrop {
         };
         let base = ctx.load_texture("vk-fast-backdrop", images.base, TextureOptions::LINEAR);
         let soft = ctx.load_texture("vk-fast-backdrop-soft", images.soft, TextureOptions::LINEAR);
-        self.previous = self.current.take();
+        self.previous = self.current.take().filter(|_| fade);
         self.current = Some(Layer {
             url,
             base,
             soft,
-            shown_at: now,
+            shown_at: if fade { now } else { now - FADE_SECONDS },
         });
     }
 }
@@ -304,7 +306,7 @@ mod tests {
                 },
                 |ui| {
                     let rect = ui.max_rect();
-                    backdrop.paint(ui, rect, Some(url), Some(image.clone()), playing);
+                    backdrop.paint(ui, rect, Some(url), Some(image.clone()), playing, true);
                 },
             );
             output.textures_delta.clear();

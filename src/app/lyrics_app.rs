@@ -130,6 +130,8 @@ impl State {
             service.rebind(ctx);
         }
         self.reset_views();
+        // Its textures went with the old window.
+        self.backdrop = crate::covers::backdrop::Backdrop::default();
         self.player_reveal = None;
     }
 
@@ -255,7 +257,7 @@ impl MusicApp {
             }
             return;
         }
-        if !self.lyrics.open || !self.lyrics.active {
+        if !self.lyrics_wanted() {
             return;
         }
         let query = self.playing.as_ref().map(Query::from_track);
@@ -274,9 +276,7 @@ impl MusicApp {
                 self.lyrics.query = query;
             }
         }
-        if self.lyrics.open
-            && self.lyrics.active
-            && (self.lyrics.data.is_none() || self.lyrics.provisional)
+        if (self.lyrics.data.is_none() || self.lyrics.provisional)
             && self.lyrics.error.is_none()
             && self.lyrics.pending.is_none()
             && !self.lyrics.settings_busy
@@ -297,6 +297,71 @@ impl MusicApp {
                     });
                 self.lyrics.pending = Some(service.fetch(query, vk));
             }
+        }
+    }
+
+    /// Whether lyrics are on screen: in the panel, fullscreen or, while the
+    /// mini player shows instead of the window, in it.
+    fn lyrics_wanted(&self) -> bool {
+        if self.mini.open {
+            self.mini.shows_lyrics()
+        } else {
+            self.lyrics.open && self.lyrics.active
+        }
+    }
+
+    /// The mini player's lyrics were opened or closed, or the window they
+    /// are shown in changed.
+    pub(super) fn follow_mini_lyrics(&mut self, ctx: &egui::Context) {
+        self.lyrics.view.reset();
+        if self.lyrics_wanted() {
+            self.poll_lyrics(ctx);
+        } else {
+            self.lyrics.cancel_pending();
+        }
+    }
+
+    /// Fullscreen lyrics' drifting patches of `cover`'s colours, under the
+    /// mini player's lyrics and queue. They stand still while the window is
+    /// not in focus, and with the animation turned off in Settings.
+    pub(super) fn mini_backdrop(&mut self, ui: &egui::Ui, rect: egui::Rect, cover: Option<&str>) {
+        let moving = self.animated_backdrop
+            && ui.input(|input| input.focused)
+            && matches!(self.playback_snapshot().state, PlaybackState::Playing);
+        let image = self.covers.ready_image(ui.ctx(), cover, 512.0);
+        self.lyrics
+            .backdrop
+            .paint(ui, rect, cover, image, moving, false);
+    }
+
+    pub(super) fn mini_lyrics(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+        let snapshot = self.playback_snapshot();
+        let seek = lyrics_ui::compact(
+            ui,
+            &mut self.lyrics.view,
+            rect,
+            lyrics_ui::View {
+                language: self.language,
+                track: self.playing.as_ref(),
+                lyrics: self.lyrics.data.as_deref(),
+                error: self.lyrics.error,
+                loading: self.lyrics.pending.is_some() || self.lyrics.settings_busy,
+                position: snapshot.position,
+                playing: matches!(snapshot.state, PlaybackState::Playing),
+                fullscreen: false,
+                retry_allowed: false,
+                show_track: false,
+                window_buttons: None,
+                hide_cover: false,
+                entrance: None,
+                hover_player_room: 0.0,
+            },
+        );
+        if self.lyrics.held.is_some() && !self.lyrics.selecting(ui.ctx()) {
+            ui.ctx().request_repaint();
+        }
+        if let Some(at) = seek {
+            self.handle_lyrics_action(ui.ctx(), lyrics_ui::Action::Seek(at));
         }
     }
 

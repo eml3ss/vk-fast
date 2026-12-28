@@ -47,6 +47,8 @@ pub enum Icon {
     Lyrics,
     Expand,
     Collapse,
+    /// A window with a small one in its corner: the mini player.
+    MiniPlayer,
     PlaylistAdd,
     PlaylistRemove,
     Radio,
@@ -737,6 +739,20 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(21.0, 16.0), (16.0, 16.0), (16.0, 21.0)]);
             line(&[(8.0, 21.0), (8.0, 16.0), (3.0, 16.0)]);
         }
+        Icon::MiniPlayer => {
+            // The window's outline stops short of the small one.
+            line(&[
+                (9.0, 19.0),
+                (3.0, 19.0),
+                (3.0, 4.0),
+                (21.0, 4.0),
+                (21.0, 9.5),
+            ]);
+            polygon(
+                &[(12.0, 12.5), (22.0, 12.5), (22.0, 20.0), (12.0, 20.0)],
+                1.8,
+            );
+        }
         Icon::Queue => {
             line(&[(3.0, 5.0), (21.0, 5.0)]);
             line(&[(3.0, 11.0), (21.0, 11.0)]);
@@ -1371,16 +1387,6 @@ fn smooth_convex_mesh(
 }
 
 /// Playback modes use a colored glyph and dot rather than an idle button frame.
-pub fn toggle_button(
-    ui: &mut egui::Ui,
-    icon: Icon,
-    label: &str,
-    enabled: bool,
-    selected: bool,
-) -> Response {
-    toggle_button_sized(ui, icon, label, enabled, selected, 38.0)
-}
-
 pub fn toggle_button_sized(
     ui: &mut egui::Ui,
     icon: Icon,
@@ -1431,10 +1437,15 @@ pub fn toggle_button_sized(
 }
 
 pub fn panel_button(ui: &mut egui::Ui, rect: Rect, icon: Icon, label: &str) -> Response {
+    panel_button_untold(ui, rect, icon, label).on_hover_text(label)
+}
+
+/// `panel_button` with `label` for screen readers alone: where something
+/// else opens under the pointer.
+pub fn panel_button_untold(ui: &mut egui::Ui, rect: Rect, icon: Icon, label: &str) -> Response {
     let response = ui
         .put(rect, egui::Button::new("").frame(false))
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(label);
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
     paint(
         ui.painter(),
         rect.shrink(6.0),
@@ -2110,6 +2121,7 @@ mod tests {
             Icon::Lyrics,
             Icon::Expand,
             Icon::Collapse,
+            Icon::MiniPlayer,
             Icon::PlaylistAdd,
             Icon::PlaylistRemove,
             Icon::Radio,
@@ -2690,7 +2702,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    toggle_button(ui, Icon::Shuffle, "Shuffle", true, selected);
+                    toggle_button_sized(ui, Icon::Shuffle, "Shuffle", true, selected, 38.0);
                 },
             );
             output.textures_delta.clear();

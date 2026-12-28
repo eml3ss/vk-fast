@@ -79,6 +79,8 @@ impl MusicApp {
             self.play_linked_track(ctx, track);
             return;
         }
+        // The page opens in the main window.
+        self.set_mini_player(ctx, false);
         if self.lyrics.fullscreen {
             self.set_lyrics_fullscreen(ctx, false);
         }

@@ -442,21 +442,7 @@ impl MusicApp {
                 .layout(Layout::left_to_right(Align::Center)),
             |ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
-                let shuffle = icons::toggle_button(
-                    ui,
-                    Icon::Shuffle,
-                    if self.play_order.shuffle() {
-                        t("Перемешивание: вкл.", "Shuffle: on")
-                    } else {
-                        t("Перемешивание: выкл.", "Shuffle: off")
-                    },
-                    ready,
-                    self.play_order.shuffle(),
-                );
-                release_pointer_focus(&shuffle);
-                if shuffle.clicked() {
-                    self.toggle_shuffle();
-                }
+                self.shuffle_button(ui, ready, 38.0);
                 let previous = icons::compact_button(
                     ui,
                     Icon::Previous,
@@ -494,34 +480,13 @@ impl MusicApp {
                 if next.clicked() {
                     self.next_track(&ctx);
                 }
-                let repeat = self.play_order.repeat();
-                let repeat_label = match repeat {
-                    RepeatMode::Off => t("Повтор: выключен", "Loop: off"),
-                    RepeatMode::All => t("Повтор очереди", "Loop: queue"),
-                    RepeatMode::One => t("Повтор трека", "Loop: track"),
-                };
-                let repeat_button = icons::toggle_button(
-                    ui,
-                    if repeat == RepeatMode::One {
-                        Icon::LoopOne
-                    } else {
-                        Icon::Loop
-                    },
-                    repeat_label,
-                    ready,
-                    repeat != RepeatMode::Off,
-                );
-                release_pointer_focus(&repeat_button);
-                if repeat_button.clicked() {
-                    self.play_order.cycle_repeat();
-                    self.save_playback_modes();
-                }
+                self.repeat_button(ui, ready, 38.0);
             },
         );
         let volume_left = if self.compact_seek_bar {
-            (side_row.right() - 252.0).max(seek_row.right() + PLAYER_COLUMN_GAP)
+            (side_row.right() - 288.0).max(seek_row.right() + PLAYER_COLUMN_GAP)
         } else {
-            side_row.right() - 252.0
+            (side_row.right() - 288.0).max(transport.right() + PLAYER_COLUMN_GAP)
         };
         let volume_rect = egui::Rect::from_min_max(
             egui::pos2(volume_left.min(side_row.right()), side_row.top()),
@@ -536,7 +501,7 @@ impl MusicApp {
                 ui.set_clip_rect(ui.clip_rect().intersect(volume_rect));
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let mut volume = snapshot.volume;
-                let volume_width = (volume_rect.width() - 124.0).clamp(17.0, 120.0);
+                let volume_width = (volume_rect.width() - 160.0).clamp(17.0, 120.0);
                 let response =
                     seek_bar::volume(ui, &mut volume, volume_width, t("Громкость", "Volume"));
                 if response.changed() {
@@ -595,6 +560,21 @@ impl MusicApp {
                 if lyrics.clicked() {
                     self.toggle_lyrics(&ctx);
                 }
+                // Not over fullscreen lyrics: the window is theirs.
+                if !self.lyrics.fullscreen {
+                    let mini = icons::toggle_button_sized(
+                        ui,
+                        Icon::MiniPlayer,
+                        t("Мини-плеер", "Mini player"),
+                        true,
+                        false,
+                        32.0,
+                    );
+                    release_pointer_focus(&mini);
+                    if mini.clicked() {
+                        self.set_mini_player(&ctx, true);
+                    }
+                }
             },
         );
         ui.scope_builder(
@@ -603,53 +583,6 @@ impl MusicApp {
                 .max_rect(seek_row)
                 .layout(Layout::left_to_right(Align::Center)),
             |ui| {
-                let mut position = bounded_track_position(
-                    if duration == 0 {
-                        snapshot.position
-                    } else {
-                        self.seek_position.unwrap_or(snapshot.position)
-                    },
-                    duration,
-                );
-                // An unknown total has no meaningful progress fraction. Keep
-                // its committed time visible without filling the disabled bar.
-                let mut progress = if duration == 0 { 0.0 } else { position };
-                let can_seek = self.playing.is_some()
-                    && !resolving
-                    && duration > 0
-                    && matches!(
-                        &snapshot.state,
-                        PlaybackState::Playing
-                            | PlaybackState::Paused
-                            | PlaybackState::Loading
-                            | PlaybackState::Ended
-                    );
-                // Fetching the link, or buffering from VK before the first
-                // sound; a track the cache keeps whole loads from disk.
-                let paused_buffering = snapshot.state == PlaybackState::Paused
-                    && !self.playing_offline
-                    && self.resume_position.is_none()
-                    && snapshot.buffered_until <= snapshot.position + 0.05;
-                let waiting = waits_on_network(
-                    self.playing.is_some(),
-                    resolving,
-                    &snapshot.state,
-                    self.playing_offline,
-                ) || (self.playing.is_some() && paused_buffering);
-                let now = ui.input(|input| input.time);
-                let since = if waiting {
-                    *self.loading_since.get_or_insert(now)
-                } else {
-                    self.loading_since = None;
-                    now
-                };
-                let loading = waiting && now - since >= LOADING_GLOW_DELAY;
-                if waiting && !loading {
-                    ui.ctx()
-                        .request_repaint_after(std::time::Duration::from_secs_f64(
-                            (LOADING_GLOW_DELAY - (now - since)).max(0.0),
-                        ));
-                }
                 let gap = PLAYER_TIME_GAP;
                 let elapsed_rect = egui::Rect::from_min_size(
                     seek_row.min,
@@ -663,55 +596,7 @@ impl MusicApp {
                     egui::pos2(elapsed_rect.right() + gap, seek_row.top()),
                     egui::pos2(duration_rect.left() - gap, seek_row.bottom()),
                 );
-                self.seek_pixels = control_rect.width() * ui.ctx().pixels_per_point();
-                let response = ui
-                    .scope_builder(
-                        egui::UiBuilder::new()
-                            .id_salt(("seek-control", self.playing.as_ref().map(Track::key)))
-                            .max_rect(control_rect)
-                            .layout(Layout::left_to_right(Align::Center)),
-                        |ui| {
-                            ui.add_enabled_ui(can_seek, |ui| {
-                                seek_bar::show(
-                                    ui,
-                                    &mut progress,
-                                    seek_bar::Progress {
-                                        duration: f64::from(duration.max(1)),
-                                        width: control_rect.width(),
-                                        label: t("Позиция воспроизведения", "Playback position"),
-                                        loading,
-                                    },
-                                )
-                            })
-                            .inner
-                        },
-                    )
-                    .inner;
-                if duration > 0 {
-                    position = progress;
-                }
-                if let Some(target) = seek_commit(
-                    &mut self.seek_position,
-                    position,
-                    f64::from(duration.max(1)),
-                    &response,
-                ) {
-                    position = target;
-                    crate::diagnostics::event(
-                        "playback",
-                        &format!(
-                            "seek to {:.0}% of the track",
-                            target / f64::from(duration.max(1)) * 100.0
-                        ),
-                    );
-                    self.cancel_mix_start();
-                    self.mix_advance = false;
-                    self.home_autoplay = None;
-                    self.advance_on_load = false;
-                    self.finished_handled = false;
-                    self.commit_playback_seek(target);
-                }
-                release_pointer_focus(&response);
+                let position = self.seek_control(ui, control_rect, duration);
                 paint_time(
                     ui,
                     elapsed_rect,
@@ -765,5 +650,152 @@ impl MusicApp {
         {
             ctx.set_cursor_icon(egui::CursorIcon::Default);
         }
+    }
+
+    pub(super) fn shuffle_button(&mut self, ui: &mut egui::Ui, enabled: bool, size: f32) {
+        let on = self.play_order.shuffle();
+        let label = if on {
+            self.language.text("Перемешивание: вкл.", "Shuffle: on")
+        } else {
+            self.language.text("Перемешивание: выкл.", "Shuffle: off")
+        };
+        let response = icons::toggle_button_sized(ui, Icon::Shuffle, label, enabled, on, size);
+        release_pointer_focus(&response);
+        if response.clicked() {
+            self.toggle_shuffle();
+        }
+    }
+
+    pub(super) fn repeat_button(&mut self, ui: &mut egui::Ui, enabled: bool, size: f32) {
+        let t = |ru, en| self.language.text(ru, en);
+        let repeat = self.play_order.repeat();
+        let label = match repeat {
+            RepeatMode::Off => t("Повтор: выключен", "Loop: off"),
+            RepeatMode::All => t("Повтор очереди", "Loop: queue"),
+            RepeatMode::One => t("Повтор трека", "Loop: track"),
+        };
+        let icon = if repeat == RepeatMode::One {
+            Icon::LoopOne
+        } else {
+            Icon::Loop
+        };
+        let on = repeat != RepeatMode::Off;
+        let response = icons::toggle_button_sized(ui, icon, label, enabled, on, size);
+        release_pointer_focus(&response);
+        if response.clicked() {
+            self.play_order.cycle_repeat();
+            self.save_playback_modes();
+        }
+    }
+
+    /// The playing track's seek bar in `control_rect`; returns the position
+    /// to show beside it, the one being dragged to included.
+    pub(super) fn seek_control(
+        &mut self,
+        ui: &mut egui::Ui,
+        control_rect: egui::Rect,
+        duration: u32,
+    ) -> f64 {
+        let language = self.language;
+        let t = |ru, en| language.text(ru, en);
+        let snapshot = self.playback_snapshot();
+        let resolving = self.playback_pending.is_some();
+        let mut position = bounded_track_position(
+            if duration == 0 {
+                snapshot.position
+            } else {
+                self.seek_position.unwrap_or(snapshot.position)
+            },
+            duration,
+        );
+        // An unknown total has no meaningful progress fraction. Keep
+        // its committed time visible without filling the disabled bar.
+        let mut progress = if duration == 0 { 0.0 } else { position };
+        let can_seek = self.playing.is_some()
+            && !resolving
+            && duration > 0
+            && matches!(
+                &snapshot.state,
+                PlaybackState::Playing
+                    | PlaybackState::Paused
+                    | PlaybackState::Loading
+                    | PlaybackState::Ended
+            );
+        // Fetching the link, or buffering from VK before the first
+        // sound; a track the cache keeps whole loads from disk.
+        let paused_buffering = snapshot.state == PlaybackState::Paused
+            && !self.playing_offline
+            && self.resume_position.is_none()
+            && snapshot.buffered_until <= snapshot.position + 0.05;
+        let waiting = waits_on_network(
+            self.playing.is_some(),
+            resolving,
+            &snapshot.state,
+            self.playing_offline,
+        ) || (self.playing.is_some() && paused_buffering);
+        let now = ui.input(|input| input.time);
+        let since = if waiting {
+            *self.loading_since.get_or_insert(now)
+        } else {
+            self.loading_since = None;
+            now
+        };
+        let loading = waiting && now - since >= LOADING_GLOW_DELAY;
+        if waiting && !loading {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(
+                    (LOADING_GLOW_DELAY - (now - since)).max(0.0),
+                ));
+        }
+        self.seek_pixels = control_rect.width() * ui.ctx().pixels_per_point();
+        let response = ui
+            .scope_builder(
+                egui::UiBuilder::new()
+                    .id_salt(("seek-control", self.playing.as_ref().map(Track::key)))
+                    .max_rect(control_rect)
+                    .layout(Layout::left_to_right(Align::Center)),
+                |ui| {
+                    ui.add_enabled_ui(can_seek, |ui| {
+                        seek_bar::show(
+                            ui,
+                            &mut progress,
+                            seek_bar::Progress {
+                                duration: f64::from(duration.max(1)),
+                                width: control_rect.width(),
+                                label: t("Позиция воспроизведения", "Playback position"),
+                                loading,
+                            },
+                        )
+                    })
+                    .inner
+                },
+            )
+            .inner;
+        if duration > 0 {
+            position = progress;
+        }
+        if let Some(target) = seek_commit(
+            &mut self.seek_position,
+            position,
+            f64::from(duration.max(1)),
+            &response,
+        ) {
+            position = target;
+            crate::diagnostics::event(
+                "playback",
+                &format!(
+                    "seek to {:.0}% of the track",
+                    target / f64::from(duration.max(1)) * 100.0
+                ),
+            );
+            self.cancel_mix_start();
+            self.mix_advance = false;
+            self.home_autoplay = None;
+            self.advance_on_load = false;
+            self.finished_handled = false;
+            self.commit_playback_seek(target);
+        }
+        release_pointer_focus(&response);
+        position
     }
 }

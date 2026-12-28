@@ -466,12 +466,16 @@ fn lyric_button_sits_to_the_left_of_queue_in_both_player_layouts() {
         for _ in 0..4 {
             account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
         }
-        let lyrics = egui::pos2(size.x - if compact { 220.0 } else { 240.0 }, size.y - 50.0);
+        let lyrics = egui::pos2(size.x - if compact { 184.0 } else { 213.0 }, size.y - 50.0);
         account_ui_click(&ctx, &mut app, size, &mut frame, lyrics);
         assert!(app.lyrics.open && app.lyrics.active && app.queue_ui.open);
-        let queue = egui::pos2(size.x - if compact { 172.0 } else { 192.0 }, size.y - 50.0);
+        let queue = egui::pos2(size.x - if compact { 136.0 } else { 165.0 }, size.y - 50.0);
         account_ui_click(&ctx, &mut app, size, &mut frame, queue);
         assert!(!app.queue_ui.open && app.lyrics.open && app.lyrics.active);
+        // The mini player's is left of both.
+        let mini = lyrics - egui::vec2(36.0, 0.0);
+        account_ui_click(&ctx, &mut app, size, &mut frame, mini);
+        assert!(app.mini.open && app.window_reopen_requested());
     }
 }
 

@@ -352,6 +352,17 @@ pub fn drag_region(ui: &egui::Ui, rect: Rect, id: Id) -> Response {
     response
 }
 
+/// The mini player's window is dragged by any place without a control: it
+/// has no caption, and a double press does nothing.
+pub fn drag_window(ui: &egui::Ui, rect: Rect, id: Id) {
+    let response = ui.interact(rect, id, Sense::click());
+    if response.is_pointer_button_down_on()
+        && ui.input(|input| input.pointer.button_pressed(egui::PointerButton::Primary))
+    {
+        send_once(ui.ctx(), egui::ViewportCommand::StartDrag);
+    }
+}
+
 fn resize_direction(bounds: Rect, pointer: egui::Pos2) -> Option<egui::ResizeDirection> {
     use egui::ResizeDirection::*;
     if !bounds.is_positive() || !bounds.contains(pointer) {

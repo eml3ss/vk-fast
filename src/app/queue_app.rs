@@ -239,6 +239,132 @@ impl MusicApp {
         }
     }
 
+    /// What the list of upcoming tracks depends on.
+    fn queue_stamp(&self) -> (u64, Option<TrackKey>, bool) {
+        let current = self.playing.as_ref().map(Track::key).or(self.selected);
+        (self.play_order.revision(), current, self.allow_queue_wrap())
+    }
+
+    /// Lists what comes next again if the queue or the track changed.
+    fn refresh_upcoming(&mut self) {
+        let source = self.play_queue.as_deref().unwrap_or(&self.library.tracks);
+        let source_stamp = (
+            source.as_ptr() as usize,
+            source.len(),
+            self.track_view_cache.revision(),
+        );
+        if self.queue_ui.source_stamp != Some(source_stamp) {
+            self.queue_ui.source_indices = source
+                .iter()
+                .enumerate()
+                .map(|(index, track)| (track.key(), index))
+                .collect();
+            self.queue_ui.source_stamp = Some(source_stamp);
+        }
+        let stamp = self.queue_stamp();
+        let current = stamp.1;
+        if self.queue_ui.stamp != Some(stamp) {
+            self.queue_ui.upcoming = if current.is_none() && !self.play_order.has_added() {
+                Vec::new()
+            } else {
+                self.play_order.upcoming(current, stamp.2)
+            };
+            self.queue_ui.keyed_from = None;
+            self.queue_ui.stamp = Some(stamp);
+        }
+    }
+
+    /// What plays next, in the mini player: a click plays a row.
+    pub(super) fn mini_queue(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+        const ROW: f32 = 40.0;
+        self.refresh_upcoming();
+        let language = self.language;
+        let len = self.queue_ui.upcoming.len();
+        // The mix that follows the queue, once it is ready: listed after it.
+        let extra = self.prepared_mix_tracks();
+        let total = len + extra.len();
+        if total == 0 {
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                language.text("Дальше ничего нет", "Nothing is up next"),
+                egui::FontId::proportional(14.0),
+                theme::muted(),
+            );
+            return;
+        }
+        let mut clicked = None;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+            ui.set_clip_rect(ui.clip_rect().intersect(rect));
+            ui.spacing_mut().item_spacing.y = 0.0;
+            // The pages' bar: thin, and only while the list scrolls.
+            theme::fade_next_scroll_bar();
+            theme::scroll_rows(
+                ui,
+                egui::ScrollArea::vertical()
+                    .id_salt("mini-player-queue")
+                    .auto_shrink([false, false]),
+                ROW,
+                total,
+                |ui, rows| {
+                    for index in rows {
+                        let track = match self.queue_ui.upcoming.get(index) {
+                            Some(entry) => self.queue_track(
+                                entry.key,
+                                self.queue_ui.source_indices.get(&entry.key).copied(),
+                            ),
+                            None => extra.get(index - len),
+                        };
+                        let (row, response) = ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), ROW),
+                            Sense::click(),
+                        );
+                        let Some(track) = track else { continue };
+                        if response.hovered() {
+                            ui.painter()
+                                .rect_filled(row, 8.0, Color32::from_white_alpha(20));
+                        }
+                        let text = row.shrink2(egui::vec2(8.0, 3.0));
+                        let middle = text.center().y;
+                        let title = theme::track_title(
+                            track,
+                            ui.visuals().text_color(),
+                            egui::FontId::new(13.0, theme::semibold()),
+                        );
+                        mini_player_app::text_line(ui, text.with_max_y(middle), title);
+                        let artist = egui::text::LayoutJob::simple_singleline(
+                            track.artist.clone(),
+                            egui::FontId::proportional(12.0),
+                            theme::muted(),
+                        );
+                        mini_player_app::text_line(ui, text.with_min_y(middle), artist);
+                        response.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::WidgetType::Button,
+                                ui.is_enabled(),
+                                format!("{} — {}", track.artist, track.display_title()),
+                            )
+                        });
+                        release_pointer_focus(&response);
+                        if response
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            clicked = Some((index, track.key()));
+                        }
+                    }
+                },
+            );
+        });
+        match clicked {
+            Some((index, _)) if index < len => self.play_queue_position(ui.ctx(), index),
+            Some((_, key)) => {
+                self.start_prepared_mix(ui.ctx(), Some(key));
+            }
+            None => {}
+        }
+    }
+
     /// The queue itself, in its own panel or above the lyrics. Returns
     /// whether its close button was clicked.
     pub(super) fn queue_contents(&mut self, ui: &mut egui::Ui) -> bool {
@@ -270,32 +396,12 @@ impl MusicApp {
             }
         }
         let mut adoption = None;
+        if self.queue_ui.open {
+            self.refresh_upcoming();
+        }
+        let stamp = self.queue_stamp();
+        let current = stamp.1;
         let mut panel = std::mem::take(&mut self.queue_ui);
-        let source = self.play_queue.as_deref().unwrap_or(&self.library.tracks);
-        let source_stamp = (
-            source.as_ptr() as usize,
-            source.len(),
-            self.track_view_cache.revision(),
-        );
-        if panel.open && panel.source_stamp != Some(source_stamp) {
-            panel.source_indices = source
-                .iter()
-                .enumerate()
-                .map(|(index, track)| (track.key(), index))
-                .collect();
-            panel.source_stamp = Some(source_stamp);
-        }
-        let current = self.playing.as_ref().map(Track::key).or(self.selected);
-        let stamp = (self.play_order.revision(), current, self.allow_queue_wrap());
-        if panel.open && panel.stamp != Some(stamp) {
-            panel.upcoming = if current.is_none() && !self.play_order.has_added() {
-                Vec::new()
-            } else {
-                self.play_order.upcoming(current, stamp.2)
-            };
-            panel.keyed_from = None;
-            panel.stamp = Some(stamp);
-        }
         // Captions and rows of the queue are not text to select.
         ui.style_mut().interaction.selectable_labels = false;
         // The mix that follows the queue, once it is ready: listed after it.

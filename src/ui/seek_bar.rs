@@ -66,40 +66,92 @@ pub fn volume(ui: &mut egui::Ui, value: &mut f32, width: f32, label: &str) -> Re
     // The wheel over the slider turns the volume: up louder, down quieter,
     // a notch per 5 %, and a touchpad in proportion. Ctrl + wheel stays zoom.
     if ui.is_enabled() && response.hovered() && !response.dragged() {
-        let delta: f32 = ui.input(|input| {
-            input
-                .raw
-                .events
-                .iter()
-                .filter_map(|event| match event {
-                    egui::Event::MouseWheel {
-                        unit,
-                        delta,
-                        modifiers,
-                        ..
-                    } if !modifiers.command && !modifiers.ctrl => {
-                        let points = match unit {
-                            egui::MouseWheelUnit::Point => 1.0,
-                            egui::MouseWheelUnit::Line => WHEEL_POINTS_PER_STEP,
-                            egui::MouseWheelUnit::Page => WHEEL_POINTS_PER_STEP * 4.0,
-                        };
-                        Some((delta.y + delta.x) * points)
-                    }
-                    _ => None,
-                })
-                .sum()
-        });
-        if delta != 0.0 {
-            // Taken here: the page under the player does not scroll too.
-            ui.input_mut(|input| input.smooth_scroll_delta = egui::Vec2::ZERO);
-            let next = (*value + delta / WHEEL_POINTS_PER_STEP * 0.05).clamp(0.0, 1.0);
-            if next != *value {
-                *value = next;
-                response.mark_changed();
-            }
+        let next = (*value + take_volume_wheel(ui.ctx())).clamp(0.0, 1.0);
+        if next != *value {
+            *value = next;
+            response.mark_changed();
         }
     }
     response
+}
+
+/// An upright volume slider in the middle of `rect`, which all of it drags:
+/// loud at the top. Keys turn the volume without it.
+pub fn volume_column(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    rect: egui::Rect,
+    value: &mut f32,
+    label: &str,
+) -> Response {
+    let mut response = ui.interact(rect, id, Sense::CLICK | Sense::DRAG);
+    // Laid out lying down, then turned round its middle: the left end goes
+    // to the bottom.
+    let length = (rect.height() - KNOB_RADIUS * 2.0).max(1.0);
+    let track = egui::Rect::from_center_size(rect.center(), egui::vec2(length, TRACK_HEIGHT));
+    let bottom = rect.center().y + length * 0.5;
+    let held = response.is_pointer_button_down_on() || response.dragged() || response.clicked();
+    if held && let Some(pointer) = response.interact_pointer_pos() {
+        let next = ((bottom - pointer.y) / length).clamp(0.0, 1.0);
+        if next != *value {
+            *value = next;
+            response.mark_changed();
+        }
+    }
+    let fraction = value.clamp(0.0, 1.0);
+    let feather = 1.0 / ui.ctx().pixels_per_point();
+    let upright = |shape: egui::Shape| match shape {
+        egui::Shape::Mesh(mesh) => {
+            let mut mesh = std::sync::Arc::unwrap_or_clone(mesh);
+            mesh.rotate(egui::emath::Rot2::from_angle(-FRAC_PI_2), rect.center());
+            egui::Shape::mesh(mesh)
+        }
+        other => other,
+    };
+    let painter = ui.painter();
+    // It lies on a dark picture: lighter than the player's own bar.
+    let remaining = Color32::from_white_alpha(60);
+    painter.add(upright(capsule(track, feather, 0, |_| remaining)));
+    if fraction > 0.0 {
+        let end = track.left() + track.width() * fraction;
+        painter.add(upright(played_part(track, end, feather, theme::accent())));
+    }
+    let knob = egui::pos2(rect.center().x, bottom - length * fraction);
+    painter.circle_filled(knob, KNOB_RADIUS - 1.0, Color32::WHITE);
+    response.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), f64::from(fraction), label));
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// How far this frame's wheel turns the volume. It is taken: nothing under
+/// the pointer scrolls too.
+pub fn take_volume_wheel(ctx: &egui::Context) -> f32 {
+    let delta: f32 = ctx.input(|input| {
+        input
+            .raw
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                egui::Event::MouseWheel {
+                    unit,
+                    delta,
+                    modifiers,
+                    ..
+                } if !modifiers.command && !modifiers.ctrl => {
+                    let points = match unit {
+                        egui::MouseWheelUnit::Point => 1.0,
+                        egui::MouseWheelUnit::Line => WHEEL_POINTS_PER_STEP,
+                        egui::MouseWheelUnit::Page => WHEEL_POINTS_PER_STEP * 4.0,
+                    };
+                    Some((delta.y + delta.x) * points)
+                }
+                _ => None,
+            })
+            .sum()
+    });
+    if delta != 0.0 {
+        ctx.input_mut(|input| input.smooth_scroll_delta = egui::Vec2::ZERO);
+    }
+    delta / WHEEL_POINTS_PER_STEP * 0.05
 }
 
 /// Converts the final pointer location of an already captured seek gesture.

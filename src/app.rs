@@ -44,6 +44,7 @@ mod library_membership_tests;
 mod links_app;
 mod local_music_app;
 mod lyrics_app;
+mod mini_player_app;
 mod mix_app;
 mod mix_prepare;
 mod notice_fade;
@@ -1764,6 +1765,8 @@ pub struct MusicApp {
     /// Debounced status update waiting for rapid track skipping to settle.
     broadcast_pending: Option<(Option<(i64, i64)>, Instant)>,
     window_reopen: bool,
+    /// The small window that can stand in for the main one.
+    mini: mini_player_app::State,
     /// Outer widths of the navigation and the lyrics/queue panels, as the
     /// user last dragged them. Saved with the window geometry.
     panel_widths: [f32; 2],
@@ -2391,6 +2394,7 @@ impl MusicApp {
             broadcast_sent: None,
             broadcast_pending: None,
             window_reopen: false,
+            mini: mini_player_app::State::new(!cfg!(test) && prefs.mini_player_controls()),
             panel_widths: DEFAULT_PANEL_WIDTHS,
             left_sidebar_collapsed: false,
             left_sidebar_drag: None,
@@ -2504,6 +2508,7 @@ impl MusicApp {
             self.ui_context = ctx.clone();
         }
         self.window_reopen = false;
+        self.mini.window_made(ctx);
         self.last_history_frame = None;
         self.search.swipe.clear();
         self.scrolling.stop();
@@ -2889,6 +2894,11 @@ impl MusicApp {
             self.choose_theme(ui.ctx(), chosen);
         }
         theme::set_explicit_badges(ui.ctx(), self.explicit_badge);
+        if self.mini.open {
+            self.mini_player(ui);
+            self.log_frame(ui.ctx(), started);
+            return;
+        }
         self.cover_flight.begin_frame();
         crate::ui::page_flight::set_enabled(
             ui.ctx(),

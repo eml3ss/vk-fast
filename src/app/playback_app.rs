@@ -1526,7 +1526,7 @@ impl MusicApp {
     }
 
     /// Changes VK Fast's own volume by `delta` and saves it shortly after.
-    fn nudge_volume(&mut self, delta: f32) {
+    pub(super) fn nudge_volume(&mut self, delta: f32) {
         let previous = self.player.snapshot().volume;
         let value = (previous + delta).clamp(0.0, 1.0);
         if value != previous {

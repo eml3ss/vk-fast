@@ -578,6 +578,7 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         broadcast_sent: None,
         broadcast_pending: None,
         window_reopen: false,
+        mini: mini_player_app::State::default(),
         panel_widths: DEFAULT_PANEL_WIDTHS,
         left_sidebar_collapsed: false,
         left_sidebar_drag: None,

@@ -7,6 +7,7 @@
 - `docs/features/auth.md` — вход по QR и логину/паролю с 2FA, токен-сессии, шифрование `music-session.json` и хранилище ключей.
 - `docs/features/vk-api.md` — клиент `vk::http`, ограничение темпа `vk::pace`, антибот-пауза, выбор аудиопотоков (`audio_streams`) и качество звука (`quality`).
 - `docs/features/playback.md` — аудиотракт, пробуждения окна, полосы прогресса/громкости, битрейт, повторы при ошибках, ручная очередь, «Микс по треку» и горячие клавиши.
+- `docs/features/mini-player.md` — мини-плеер: отдельное маленькое окно вместо большого, размытие под кнопками, текст и очередь в нём.
 - `docs/features/audio-effects.md` — нормализация громкости (`loudness`), эквалайзер (`equalizer`) и плавный переход между треками (crossfade).
 - `docs/features/lyrics.md` — источники текстов (VK, Musixmatch, LRCLIB, NetEase, Genius), правая панель и полноэкранный режим.
 - `docs/features/covers.md` — кэш и предзагрузка обложек, разбор поля обложек VK, поиск недостающих обложек (`cover_lookup`) и меню крупной обложки (`image_menu`).

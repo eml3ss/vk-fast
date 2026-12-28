@@ -19,6 +19,7 @@ use reqwest::{Url, blocking::Client, redirect::Policy};
 
 use crate::{
     covers::cover_cache::DiskCache,
+    covers::glass,
     ui::icons::{self, Icon},
     ui::repaint_target::RepaintTarget,
     ui::theme,
@@ -272,32 +273,127 @@ pub struct CoverCache {
     fullscreen_status: Option<(u64, String)>,
     /// The blurred picture behind an artist's header.
     blurred: Blurred,
+    /// The mini player's frosted glass, and the copy being made for it.
+    glass: glass::Glass,
+    glass_source: Blurred,
     /// The open release's or playlist's cover as last shown (`header_url`).
     header: Option<((i64, i64), String)>,
 }
 
 /// One picture's blurred copy, made on a worker thread from the file the
 /// picture itself left on disk.
-#[derive(Default)]
 struct Blurred {
     url: String,
     state: BlurredState,
+    /// The copies to make: each one's longer side in pixels, and its blur.
+    levels: &'static [(u32, f32)],
+    /// Tries that found no file yet.
+    misses: u8,
 }
 
 #[derive(Default)]
 enum BlurredState {
     #[default]
     Idle,
-    Pending(Receiver<Option<ColorImage>>),
-    Ready(TextureHandle),
+    Pending(Receiver<Option<Vec<ColorImage>>>),
+    Ready(Vec<TextureHandle>),
     /// Not on disk yet (the picture may still be being stored): asked again
     /// a moment later.
     Missing(f64),
 }
 
+/// A picture just downloaded is on disk a moment later: asked again soon the
+/// first few times, then once a second.
+const BLURRED_QUICK_RETRIES: u8 = 8;
+
+impl Blurred {
+    fn new(levels: &'static [(u32, f32)]) -> Self {
+        Self {
+            url: String::new(),
+            state: BlurredState::Idle,
+            levels,
+            misses: 0,
+        }
+    }
+
+    fn retry_after(&self) -> f64 {
+        if self.misses <= BLURRED_QUICK_RETRIES {
+            0.08
+        } else {
+            1.0
+        }
+    }
+
+    fn missed(&mut self, now: f64) {
+        self.misses = self.misses.saturating_add(1);
+        self.state = BlurredState::Missing(now);
+    }
+
+    /// The blurred copies of `url`'s picture, once made; starts making them.
+    fn textures(
+        &mut self,
+        disk: &Arc<DiskCache>,
+        context: &egui::Context,
+        url: &str,
+        now: f64,
+    ) -> Option<Vec<TextureHandle>> {
+        if self.url != url {
+            *self = Self {
+                url: url.to_owned(),
+                ..Self::new(self.levels)
+            };
+        }
+        let start = match &self.state {
+            BlurredState::Ready(textures) => return Some(textures.clone()),
+            BlurredState::Pending(receiver) => match receiver.try_recv() {
+                Ok(Some(images)) => {
+                    let textures: Vec<_> = images
+                        .into_iter()
+                        .map(|image| {
+                            context.load_texture("vk-fast-blurred", image, TextureOptions::LINEAR)
+                        })
+                        .collect();
+                    self.state = BlurredState::Ready(textures.clone());
+                    return Some(textures);
+                }
+                Ok(None) | Err(mpsc::TryRecvError::Disconnected) => {
+                    self.missed(now);
+                    false
+                }
+                Err(mpsc::TryRecvError::Empty) => false,
+            },
+            BlurredState::Missing(since) => now - since >= self.retry_after(),
+            BlurredState::Idle => true,
+        };
+        if start {
+            let (sender, receiver) = mpsc::sync_channel(1);
+            let disk = disk.clone();
+            let url = url.to_owned();
+            let levels = self.levels;
+            let repaint = context.clone();
+            let spawned = thread::Builder::new()
+                .name("vk-blurred-picture".into())
+                .spawn(move || {
+                    let _ =
+                        sender.send(stored(&disk, &url).and_then(|bytes| blurred(&bytes, levels)));
+                    repaint.request_repaint();
+                });
+            match spawned {
+                Ok(_) => self.state = BlurredState::Pending(receiver),
+                Err(_) => self.missed(now),
+            }
+        }
+        if matches!(self.state, BlurredState::Missing(_)) {
+            context.request_repaint_after(Duration::from_secs_f64(self.retry_after()));
+        }
+        None
+    }
+}
+
 /// The blurred copy's longer side, in pixels, and its blur.
 const BLURRED_EDGE: u32 = 96;
 const BLURRED_SIGMA: f32 = 6.0;
+const HEADER_BLUR: &[(u32, f32)] = &[(BLURRED_EDGE, BLURRED_SIGMA)];
 /// How opaque the blurred picture lies over its header's backing.
 const BLURRED_ALPHA: u8 = 120;
 
@@ -373,7 +469,9 @@ impl CoverCache {
             kept: None,
             stand_ins: HashMap::new(),
             fullscreen_status: None,
-            blurred: Blurred::default(),
+            blurred: Blurred::new(HEADER_BLUR),
+            glass: glass::Glass::default(),
+            glass_source: Blurred::new(glass::LEVELS),
             header: None,
         }
     }
@@ -454,6 +552,10 @@ impl CoverCache {
         self.repaint_target.set_context(context);
         // The new window counts its frames from the start.
         self.drawn = None;
+        // Their textures went with the old window: blurred again when drawn.
+        self.blurred = Blurred::new(HEADER_BLUR);
+        self.glass = glass::Glass::default();
+        self.glass_source = Blurred::new(glass::LEVELS);
         self.entries.retain(|_, entry| match &mut entry.state {
             State::Ready(texture, _, Some(image)) => {
                 *texture =
@@ -985,7 +1087,11 @@ impl CoverCache {
             return false;
         }
         let now = ui.input(|input| input.time);
-        let Some(texture) = self.blurred_texture(ui.ctx(), url, now) else {
+        let Some(texture) = self
+            .blurred
+            .textures(&self.disk, ui.ctx(), url, now)
+            .and_then(|textures| textures.into_iter().next())
+        else {
             return false;
         };
         // Half see-through over the header's own backing: dimmer than the
@@ -999,57 +1105,74 @@ impl CoverCache {
         true
     }
 
-    /// The blurred copy of `url`'s picture, once made; starts making it.
-    fn blurred_texture(
-        &mut self,
-        context: &egui::Context,
-        url: &str,
-        now: f64,
-    ) -> Option<TextureHandle> {
-        if self.blurred.url != url {
-            self.blurred = Blurred {
-                url: url.to_owned(),
-                state: BlurredState::Idle,
-            };
+    /// Turns the frosted glass (`paint_frosted`, `paint_reflection`) to
+    /// `url`'s picture as soon as its blurred copies are made; until then
+    /// the last one's stay. Returns whether it is `url`'s now.
+    pub fn follow_glass(&mut self, ctx: &egui::Context, url: &str) -> bool {
+        if self.glass.shows(url) {
+            return true;
         }
-        let start = match &self.blurred.state {
-            BlurredState::Ready(texture) => return Some(texture.clone()),
-            BlurredState::Pending(receiver) => match receiver.try_recv() {
-                Ok(Some(image)) => {
-                    let texture =
-                        context.load_texture("vk-fast-blurred", image, TextureOptions::LINEAR);
-                    self.blurred.state = BlurredState::Ready(texture.clone());
-                    return Some(texture);
-                }
-                Ok(None) | Err(mpsc::TryRecvError::Disconnected) => {
-                    self.blurred.state = BlurredState::Missing(now);
-                    false
-                }
-                Err(mpsc::TryRecvError::Empty) => false,
-            },
-            BlurredState::Missing(since) => now - since >= 1.0,
-            BlurredState::Idle => true,
+        let now = ctx.input(|input| input.time);
+        let Some(textures) = self.glass_source.textures(&self.disk, ctx, url, now) else {
+            return false;
         };
-        if start {
-            let (sender, receiver) = mpsc::sync_channel(1);
-            let disk = self.disk.clone();
-            let url = url.to_owned();
-            let repaint = context.clone();
-            let spawned = thread::Builder::new()
-                .name("vk-blurred-picture".into())
-                .spawn(move || {
-                    let _ = sender.send(stored(&disk, &url).and_then(|bytes| blurred(&bytes)));
-                    repaint.request_repaint();
-                });
-            self.blurred.state = match spawned {
-                Ok(_) => BlurredState::Pending(receiver),
-                Err(_) => BlurredState::Missing(now),
-            };
+        self.glass.show(url, textures);
+        true
+    }
+
+    pub fn clear_glass(&mut self) {
+        self.glass = glass::Glass::default();
+    }
+
+    /// Over the picture filling `rect`, its blurred copy in the same place,
+    /// as if seen through frosted glass: `opacity` says how blurred each
+    /// height is, from not at all (0) to fully (1).
+    pub fn paint_frosted(&self, ui: &egui::Ui, rect: egui::Rect, opacity: impl Fn(f32) -> f32) {
+        self.paint_glass(ui, rect, false, rect.y_range(), opacity);
+    }
+
+    /// The blurred picture of `rect` turned over below it for `depth`
+    /// points: it goes on from the picture's lower edge without a break.
+    pub fn paint_reflection(
+        &self,
+        ui: &egui::Ui,
+        rect: egui::Rect,
+        depth: f32,
+        opacity: impl Fn(f32) -> f32,
+    ) {
+        let below = rect.translate(egui::vec2(0.0, rect.height()));
+        let span = egui::Rangef::new(below.top(), below.top() + depth);
+        self.paint_glass(ui, below, true, span, opacity);
+    }
+
+    fn paint_glass(
+        &self,
+        ui: &egui::Ui,
+        rect: egui::Rect,
+        turned: bool,
+        span: egui::Rangef,
+        opacity: impl Fn(f32) -> f32,
+    ) {
+        let textures = &self.glass.textures;
+        // Turned over, it fades out at its softest: through the lighter
+        // copies it would grow sharper on the way.
+        let skipped = if turned {
+            textures.len().saturating_sub(1)
+        } else {
+            0
+        };
+        let copies = &textures[skipped..];
+        for (index, texture) in copies.iter().enumerate() {
+            let mut uv = fill_uv(texture.size_vec2(), rect, 0.0);
+            if turned {
+                std::mem::swap(&mut uv.min.y, &mut uv.max.y);
+            }
+            let mesh = glass::mesh(texture.id(), rect, uv, span, |y| {
+                let level = glass::copy_opacity(opacity(y), index, copies.len());
+                Color32::from_white_alpha((255.0 * level).round() as u8)
+            });
+            ui.painter().add(egui::Shape::mesh(mesh));
         }
-        if matches!(self.blurred.state, BlurredState::Missing(_)) {
-            context.request_repaint_after(Duration::from_secs(1));
-        }
-        None
     }
 
     /// The best loaded copy of `url` kept in its proportions for `rect`,
@@ -1731,9 +1854,9 @@ pub(crate) fn decode_full(bytes: &[u8]) -> Result<ColorImage, ()> {
     decode_sized(bytes, HIGH_RES_TEXTURE_SIZE | KEEP_ASPECT)
 }
 
-/// A picture shrunk and heavily blurred, for a header's backdrop. Call on a
-/// worker thread.
-fn blurred(bytes: &[u8]) -> Option<ColorImage> {
+/// Copies of a picture shrunk and blurred as `levels` say. Call on a worker
+/// thread.
+fn blurred(bytes: &[u8], levels: &[(u32, f32)]) -> Option<Vec<ColorImage>> {
     let image = decode_sized(bytes, FILL_TEXTURE_SIZE | KEEP_ASPECT).ok()?;
     let [width, height] = image.size;
     let rgba: Vec<u8> = image
@@ -1742,25 +1865,34 @@ fn blurred(bytes: &[u8]) -> Option<ColorImage> {
         .flat_map(|pixel| pixel.to_srgba_unmultiplied())
         .collect();
     let source = image::RgbaImage::from_raw(width as u32, height as u32, rgba)?;
-    let scale = BLURRED_EDGE as f32 / width.max(height) as f32;
+    let copies = levels
+        .iter()
+        .map(|(edge, sigma)| soft_copy(&source, *edge, *sigma))
+        .collect();
+    Some(copies)
+}
+
+fn soft_copy(source: &image::RgbaImage, edge: u32, sigma: f32) -> ColorImage {
+    let (width, height) = source.dimensions();
+    let scale = edge as f32 / width.max(height) as f32;
     let columns = ((width as f32 * scale).round() as u32).max(1);
     let rows = ((height as f32 * scale).round() as u32).max(1);
-    let small = image::imageops::resize(&source, columns, rows, FilterType::Triangle);
+    let small = image::imageops::resize(source, columns, rows, FilterType::Triangle);
     // Blurred with its border pixels repeated around it: blurring the bare
     // image darkened its rim, as if black lay beyond it.
-    let pad = (BLURRED_SIGMA * 3.0).ceil() as u32;
+    let pad = (sigma * 3.0).ceil() as u32;
     let padded = image::RgbaImage::from_fn(columns + 2 * pad, rows + 2 * pad, |x, y| {
         let x = x.saturating_sub(pad).min(columns - 1);
         let y = y.saturating_sub(pad).min(rows - 1);
         *small.get_pixel(x, y)
     });
-    let soft = image::imageops::blur(&padded, BLURRED_SIGMA);
+    let soft = image::imageops::blur(&padded, sigma);
     let soft = image::imageops::crop_imm(&soft, pad, pad, columns, rows).to_image();
     let pixels = soft
         .pixels()
         .map(|pixel| Color32::from_rgb(pixel[0], pixel[1], pixel[2]))
         .collect();
-    Some(ColorImage::new([columns as usize, rows as usize], pixels))
+    ColorImage::new([columns as usize, rows as usize], pixels)
 }
 
 pub(crate) fn decode(bytes: &[u8]) -> Result<ColorImage, ()> {
@@ -2773,13 +2905,61 @@ mod tests {
     }
 
     #[test]
+    fn the_glass_keeps_the_last_cover_until_the_next_one_s_blur_is_ready() {
+        let fixture = CacheFixture::new();
+        let context = egui::Context::default();
+        let mut cache = CoverCache::new();
+        cache.disk = Arc::new(fixture.disk());
+        let picture = jpeg(&ColorImage::filled([96, 96], Color32::RED)).unwrap();
+        let urls = ["first", "second"]
+            .map(|name| format!("https://images.example.test/{name}.jpg?signature=synthetic"));
+        cache.disk.save(&urls[0], 96, &picture).unwrap();
+        let mut time = 0.0;
+        let mut frame = |cache: &mut CoverCache, url: &str| {
+            time += 0.1;
+            let input = egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut ready = false;
+            context
+                .run_ui(input, |ui| ready = cache.follow_glass(ui.ctx(), url))
+                .textures_delta
+                .clear();
+            ready
+        };
+        let mut wait = |cache: &mut CoverCache, url: &str| {
+            for _ in 0..1000 {
+                if frame(cache, url) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(5));
+                assert!(url == urls[0] || cache.glass.shows(&urls[0]));
+            }
+            panic!("the blur never came");
+        };
+        wait(&mut cache, &urls[0]);
+        assert_eq!(cache.glass.textures.len(), glass::LEVELS.len());
+        // The next cover comes to disk later: no frame is left without a blur.
+        let disk = cache.disk.clone();
+        let (late, bytes) = (urls[1].clone(), picture.clone());
+        let saver = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(60));
+            disk.save(&late, 96, &bytes).unwrap();
+        });
+        wait(&mut cache, &urls[1]);
+        saver.join().unwrap();
+        assert!(cache.glass.shows(&urls[1]) && !cache.glass.shows(&urls[0]));
+    }
+
+    #[test]
     fn a_blurred_picture_keeps_its_proportions_and_has_no_dark_rim() {
         let picture = image::RgbaImage::from_pixel(1440, 720, image::Rgba([20, 40, 220, 255]));
         let mut bytes = Cursor::new(Vec::new());
         image::DynamicImage::ImageRgba8(picture)
             .write_to(&mut bytes, ImageFormat::Png)
             .unwrap();
-        let soft = blurred(bytes.get_ref()).unwrap();
+        let soft = blurred(bytes.get_ref(), HEADER_BLUR).unwrap().remove(0);
         assert_eq!(
             soft.size,
             [BLURRED_EDGE as usize, BLURRED_EDGE as usize / 2]

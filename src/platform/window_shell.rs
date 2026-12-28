@@ -30,10 +30,35 @@ pub fn decorations(
     }
 }
 
+/// The mini player's small window: without a frame or window buttons of its
+/// own (it draws them), above other windows where the system lets a window
+/// ask for that, and of one size. Tiling compositors float windows of one
+/// size instead of tiling them.
+fn mini_viewport(viewport: egui::ViewportBuilder, size: egui::Vec2) -> egui::ViewportBuilder {
+    let viewport = viewport
+        .with_inner_size(size)
+        .with_min_inner_size(size)
+        .with_max_inner_size(size)
+        .with_maximized(false)
+        .with_fullscreen(false)
+        .with_always_on_top();
+    if cfg!(target_os = "macos") {
+        // The native frame gives rounded corners and a shadow (`decorations`).
+        decorations(viewport, false).with_titlebar_buttons_shown(false)
+    } else {
+        viewport.with_decorations(false)
+    }
+}
+
 pub trait ResidentApp: eframe::App {
     fn window_reopen_requested(&self) -> bool;
     fn prepare_reopened_window(&mut self, ctx: &egui::Context);
     fn uses_system_titlebar(&self) -> bool;
+    /// The size of the mini player's window, in the system's points, while
+    /// the app shows it in place of the main window.
+    fn mini_window(&self) -> Option<egui::Vec2> {
+        None
+    }
     fn background_window_hidden(&self) -> bool {
         false
     }
@@ -70,6 +95,9 @@ impl ResidentApp for MusicApp {
 
     fn uses_system_titlebar(&self) -> bool {
         MusicApp::uses_system_titlebar(self)
+    }
+    fn mini_window(&self) -> Option<egui::Vec2> {
+        self.mini_window_size()
     }
     fn background_window_hidden(&self) -> bool {
         self.tray_background_requested()
@@ -260,18 +288,35 @@ fn usable_size(size: egui::Vec2) -> bool {
 struct Handoff<A> {
     app: Option<A>,
     geometry: WindowGeometry,
+    mini_geometry: WindowGeometry,
 }
 
 struct WindowApp<A> {
     app: Option<A>,
+    /// The main window's, kept as it was while the mini player shows.
     geometry: WindowGeometry,
+    /// Where the mini player's window was last, for this run only.
+    mini_geometry: WindowGeometry,
+    /// Whether this window was made for the mini player.
+    mini: bool,
     handoff: Rc<RefCell<Handoff<A>>>,
+}
+
+impl<A> WindowApp<A> {
+    fn remember(&mut self, ctx: &egui::Context) {
+        let zoom = ctx.zoom_factor();
+        let geometry = if self.mini {
+            &mut self.mini_geometry
+        } else {
+            &mut self.geometry
+        };
+        ctx.input(|input| geometry.remember(input.viewport(), zoom));
+    }
 }
 
 impl<A: ResidentApp> eframe::App for WindowApp<A> {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        let zoom = ctx.zoom_factor();
-        ctx.input(|input| self.geometry.remember(input.viewport(), zoom));
+        self.remember(ctx);
         if let Some(app) = &mut self.app {
             app.logic(ctx, frame);
         }
@@ -286,8 +331,7 @@ impl<A: ResidentApp> eframe::App for WindowApp<A> {
             }
             self.geometry.right_panel = app.right_panel_state().or(self.geometry.right_panel);
         }
-        let zoom = ui.ctx().zoom_factor();
-        ui.input(|input| self.geometry.remember(input.viewport(), zoom));
+        self.remember(ui.ctx());
     }
 
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
@@ -306,6 +350,7 @@ impl<A: ResidentApp> eframe::App for WindowApp<A> {
         {
             let mut handoff = self.handoff.borrow_mut();
             handoff.geometry = self.geometry;
+            handoff.mini_geometry = self.mini_geometry;
             handoff.app = self.app.take();
         } else if let Some(app) = &mut self.app {
             app.on_exit(gl);
@@ -370,16 +415,21 @@ pub fn run_native<A: ResidentApp + 'static>(
     let handoff = Rc::new(RefCell::new(Handoff::<A> {
         app: None,
         geometry: first_geometry,
+        mini_geometry: WindowGeometry::from_viewport(&egui::ViewportBuilder::default()),
     }));
     let mut first_options = Some(first_options);
     loop {
         let mut options = first_options.take().unwrap_or_else(&mut native_options);
         options.run_and_return = true;
-        let (retained, geometry) = {
+        let (retained, geometry, mini_geometry) = {
             let mut state = handoff.borrow_mut();
-            (state.app.take(), state.geometry)
+            (state.app.take(), state.geometry, state.mini_geometry)
         };
-        if let Some(app) = &retained {
+        let mini = retained.as_ref().and_then(ResidentApp::mini_window);
+        if let Some(size) = mini {
+            options = mini_geometry.apply_options(options);
+            options.viewport = mini_viewport(options.viewport, size);
+        } else if let Some(app) = &retained {
             options = geometry.apply_options(options);
             options.viewport = decorations(options.viewport, app.uses_system_titlebar());
         }
@@ -410,6 +460,8 @@ pub fn run_native<A: ResidentApp + 'static>(
                 Ok(Box::new(WindowApp {
                     app: Some(app),
                     geometry,
+                    mini_geometry,
+                    mini: mini.is_some(),
                     handoff: destination,
                 }))
             }),
@@ -573,6 +625,7 @@ mod tests {
         let handoff = Rc::new(RefCell::new(Handoff {
             app: None,
             geometry,
+            mini_geometry: geometry,
         }));
         let mut window = WindowApp {
             app: Some(TestApp {
@@ -582,6 +635,8 @@ mod tests {
                 drops: drops.clone(),
             }),
             geometry,
+            mini_geometry: geometry,
+            mini: false,
             handoff: handoff.clone(),
         };
         window.on_exit(None);
@@ -593,6 +648,8 @@ mod tests {
         let mut replacement = WindowApp {
             app: Some(app),
             geometry,
+            mini_geometry: geometry,
+            mini: false,
             handoff: handoff.clone(),
         };
         replacement.on_exit(None);
@@ -610,6 +667,7 @@ mod tests {
         let handoff = Rc::new(RefCell::new(Handoff {
             app: None,
             geometry,
+            mini_geometry: geometry,
         }));
         let mut window = WindowApp {
             app: Some(TestApp {
@@ -619,6 +677,8 @@ mod tests {
                 drops: drops.clone(),
             }),
             geometry,
+            mini_geometry: geometry,
+            mini: false,
             handoff: handoff.clone(),
         };
         window.on_exit(None);
@@ -930,5 +990,58 @@ mod tests {
         );
         assert_eq!(geometry.size, egui::vec2(1100.0, 800.0));
         assert!(!geometry.maximized);
+    }
+
+    #[test]
+    fn the_mini_player_window_has_one_size_and_leaves_the_main_window_s_place_alone() {
+        let main = WindowGeometry {
+            maximized: true,
+            ..WindowGeometry::from_viewport(
+                &egui::ViewportBuilder::default().with_inner_size([1100.0, 800.0]),
+            )
+        };
+        let size = egui::vec2(300.0, 300.0);
+        let mut window = WindowApp::<TestApp> {
+            app: None,
+            geometry: main,
+            mini_geometry: WindowGeometry::from_viewport(&egui::ViewportBuilder::default()),
+            mini: true,
+            handoff: Rc::new(RefCell::new(Handoff {
+                app: None,
+                geometry: main,
+                mini_geometry: main,
+            })),
+        };
+        let mut input = egui::RawInput::default();
+        *input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap() = egui::ViewportInfo {
+            inner_rect: Some(egui::Rect::from_min_size(egui::pos2(700.0, 500.0), size)),
+            outer_rect: Some(egui::Rect::from_min_size(egui::pos2(700.0, 500.0), size)),
+            maximized: Some(false),
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        ctx.run_ui(input, |ui| window.remember(ui.ctx()))
+            .textures_delta
+            .clear();
+        assert_eq!(window.geometry, main);
+        assert_eq!(
+            window.mini_geometry.position,
+            Some(egui::pos2(700.0, 500.0))
+        );
+
+        let options = window
+            .mini_geometry
+            .apply(egui::ViewportBuilder::default().with_min_inner_size([800.0, 540.0]));
+        let viewport = mini_viewport(options, size);
+        assert_eq!(viewport.position, Some(egui::pos2(700.0, 500.0)));
+        for bound in [
+            viewport.inner_size,
+            viewport.min_inner_size,
+            viewport.max_inner_size,
+        ] {
+            assert_eq!(bound, Some(size));
+        }
+        assert_eq!(viewport.maximized, Some(false));
+        assert_eq!(viewport.window_level, Some(egui::WindowLevel::AlwaysOnTop));
     }
 }

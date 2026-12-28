@@ -976,7 +976,8 @@ impl MusicApp {
     /// queue's copy may have only a list row's small cover, and the large
     /// album cover comes with the metadata.
     pub(super) fn fullscreen_metadata_key(&mut self) -> Option<(i64, i64)> {
-        if !self.lyrics.fullscreen {
+        // The mini player's cover is as large as its window.
+        if !self.lyrics.fullscreen && !self.mini.open {
             self.fullscreen_metadata = None;
             return None;
         }
