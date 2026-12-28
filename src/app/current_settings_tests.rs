@@ -1517,7 +1517,7 @@ fn the_animations_section_turns_each_one_off_and_times_it() {
     // The heart keeps its own length; the mix card has none.
     assert!(!Kind::MixCard.timed());
     // Shown as it is: opening the section neither rounds nor saves it.
-    assert!(account_ui_text_rect(&output, "Length: 0.22 s").is_some());
+    assert!(account_ui_text_rect(&output, "Length: 0.25 s").is_some());
     assert_eq!(animations::current(), animations::Settings::default());
 
     // The animated fullscreen background moved here from Interface.
@@ -1525,7 +1525,7 @@ fn the_animations_section_turns_each_one_off_and_times_it() {
 
     // Reset takes a changed length back to its own.
     let mut slower = animations::current();
-    slower.set(Kind::PlayPause, animations::Setting { on: true, ms: 1000 });
+    slower.set(Kind::Selection, animations::Setting { on: true, ms: 1000 });
     animations::apply(slower);
     let output = warm(&ctx, &mut app, size, &mut tick);
     assert!(account_ui_text_rect(&output, "Length: 1.00 s").is_some());
@@ -1544,12 +1544,12 @@ fn the_animations_section_turns_each_one_off_and_times_it() {
     let output = warm(&ctx, &mut app, size, &mut tick);
 
     // Off, it finishes at once and its length is hidden.
-    let switch = content_text(&output, Kind::PlayPause.label(Language::English)).center();
+    let switch = content_text(&output, Kind::Selection.label(Language::English)).center();
     account_ui_click(&ctx, &mut app, size, &mut tick, switch);
     let output = warm(&ctx, &mut app, size, &mut tick);
-    assert!(!animations::on(Kind::PlayPause));
-    assert_eq!(animations::seconds(Kind::PlayPause), None);
-    assert!(account_ui_text_rect(&output, "Length: 0.22 s").is_none());
+    assert!(!animations::on(Kind::Selection));
+    assert_eq!(animations::seconds(Kind::Selection), None);
+    assert!(account_ui_text_rect(&output, "Length: 0.25 s").is_none());
     assert!(!app.animations_save_failed);
 
     // Turned on, its length shows and the rows below move down: their

@@ -14,8 +14,7 @@ use eframe::egui::{
 use crate::ui::theme::Theme;
 
 /// How long the circle takes to cover the window.
-#[cfg(test)]
-const DURATION: f32 = crate::ui::animations::Kind::Theme.default_seconds();
+const DURATION: f32 = 0.9;
 /// How long to wait for the capture before changing the theme at once.
 const CAPTURE_WAIT: Duration = Duration::from_millis(300);
 /// Points around the circle.
@@ -129,11 +128,7 @@ impl Reveal {
         else {
             return;
         };
-        let progress = crate::ui::animations::progress(
-            crate::ui::animations::Kind::Theme,
-            (ctx.input(|input| input.time) - started) as f32,
-        )
-        .max(0.0);
+        let progress = ((ctx.input(|input| input.time) - started) as f32 / DURATION).max(0.0);
         // A window resized meanwhile no longer matches its capture.
         if progress >= 1.0 || ctx.viewport_rect() != *screen {
             self.state = State::Idle;

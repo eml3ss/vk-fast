@@ -1261,8 +1261,7 @@ pub fn compact_button(
 const PLAY_INSET: f32 = 5.0;
 const PAUSE_INSET: f32 = 7.0;
 /// How long Play takes to become Pause and back, in seconds.
-#[cfg(test)]
-const PLAY_PAUSE_MORPH: f32 = crate::ui::animations::Kind::PlayPause.default_seconds();
+const PLAY_PAUSE_MORPH: f32 = 0.22;
 /// Points along each corner of the morphing shapes.
 const CORNER_POINTS: usize = 13;
 
@@ -1330,10 +1329,7 @@ fn play_pause_position(ctx: &egui::Context, id: egui::Id, pause: bool) -> f32 {
         });
     morph.frame = frame;
     if morph.pause == pause {
-        let step = crate::ui::animations::progress(
-            crate::ui::animations::Kind::PlayPause,
-            (now - morph.tick).max(0.0) as f32,
-        );
+        let step = (now - morph.tick).max(0.0) as f32 / PLAY_PAUSE_MORPH;
         morph.position = if pause {
             (morph.position + step).min(1.0)
         } else {

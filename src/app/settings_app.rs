@@ -340,7 +340,7 @@ impl MusicApp {
                                     ui,
                                     &mut seconds,
                                     f32::from(MIN_MS) / 1000.0..=f32::from(MAX_MS) / 1000.0,
-                                    // Fine enough for every default (0.22 s) to
+                                    // Fine enough for every default (0.25 s) to
                                     // stand as it is.
                                     0.01,
                                 );
@@ -832,10 +832,7 @@ impl MusicApp {
                     ) {
                         Some(crate::ui::appearance_ui::CardAction::Picked) => {
                             // The new theme spreads from the card clicked.
-                            if self.theme_reveal_enabled
-                                && crate::ui::animations::on(crate::ui::animations::Kind::Theme)
-                                && chosen != self.theme
-                            {
+                            if self.theme_reveal_enabled && chosen != self.theme {
                                 let center = ctx
                                     .input(|input| input.pointer.interact_pos())
                                     .unwrap_or_else(|| ctx.viewport_rect().center());

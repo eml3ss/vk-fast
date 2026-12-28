@@ -15,10 +15,6 @@ pub const MAX_MS: u16 = 2000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// The new theme spreading from the card clicked (`theme_reveal`).
-    Theme,
-    /// The play sign turning into pause and back (`icons`).
-    PlayPause,
     /// A small copy of the cover flying from the track to the queue button
     /// (`queue_flight`).
     QueueAdd,
@@ -39,9 +35,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Self; 8] = [
-        Self::Theme,
-        Self::PlayPause,
+    pub const ALL: [Self; 6] = [
         Self::QueueAdd,
         Self::FullscreenLyrics,
         Self::FullscreenPlayer,
@@ -57,8 +51,6 @@ impl Kind {
     /// Its key in `preferences.json`.
     pub fn key(self) -> &'static str {
         match self {
-            Self::Theme => "theme",
-            Self::PlayPause => "play_pause",
             Self::QueueAdd => "queue_add",
             Self::FullscreenLyrics => "fullscreen_lyrics",
             Self::FullscreenPlayer => "fullscreen_player",
@@ -71,8 +63,6 @@ impl Kind {
     /// How long it takes unless the user changed it.
     pub const fn default_ms(self) -> u16 {
         match self {
-            Self::Theme => 900,
-            Self::PlayPause => 220,
             Self::QueueAdd => 600,
             Self::FullscreenLyrics => 400,
             Self::FullscreenPlayer => 200,
@@ -95,8 +85,6 @@ impl Kind {
 
     pub fn label(self, language: Language) -> &'static str {
         match self {
-            Self::Theme => language.text("Смена темы", "Theme change"),
-            Self::PlayPause => language.text("Кнопка воспроизведения", "Play button"),
             Self::QueueAdd => language.text("Добавление в очередь", "Adding to the queue"),
             Self::FullscreenLyrics => language.text("Полноэкранный текст", "Fullscreen lyrics"),
             Self::FullscreenPlayer => language.text(
@@ -111,14 +99,6 @@ impl Kind {
 
     pub fn hint(self, language: Language) -> &'static str {
         match self {
-            Self::Theme => language.text(
-                "Новая тема расходится кругом от места клика.",
-                "The new theme spreads in a circle from where you clicked.",
-            ),
-            Self::PlayPause => language.text(
-                "Значок воспроизведения плавно превращается в паузу и обратно.",
-                "The play sign smoothly turns into pause and back.",
-            ),
             Self::QueueAdd => language.text(
                 "Маленькая копия обложки летит от трека к кнопке очереди.",
                 "A small copy of the cover flies from the track to the queue button.",
@@ -282,7 +262,7 @@ mod tests {
     fn settings_round_trip_and_bad_entries_keep_their_defaults() {
         let mut settings = Settings::default();
         settings.set(
-            Kind::Theme,
+            Kind::AlbumCover,
             Setting {
                 on: false,
                 ms: 1500,
@@ -294,20 +274,21 @@ mod tests {
         let restored: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(restored, settings);
 
+        // `theme` and `play_pause` had settings once: now they are ignored.
         let odd: Settings = serde_json::from_str(
-            r#"{"theme":{"on":"no","ms":5},"play_pause":7,"mix_card":{"ms":900},"later":{}}"#,
+            r#"{"theme":{"on":false,"ms":5},"play_pause":{"on":false,"ms":9},"album_cover":{"on":"no","ms":5},"selection":7,"mix_card":{"ms":900},"later":{}}"#,
         )
         .unwrap();
         assert_eq!(
-            odd.get(Kind::Theme),
+            odd.get(Kind::AlbumCover),
             Setting {
                 on: true,
                 ms: MIN_MS
             }
         );
         assert_eq!(
-            odd.get(Kind::PlayPause),
-            Setting::default_for(Kind::PlayPause)
+            odd.get(Kind::Selection),
+            Setting::default_for(Kind::Selection)
         );
         assert_eq!(odd.get(Kind::MixCard), Setting { on: true, ms: 0 });
         let broken: Settings = serde_json::from_str("[1, 2]").unwrap();
@@ -316,12 +297,12 @@ mod tests {
 
     #[test]
     fn an_animation_turned_off_finishes_at_once_and_a_slower_one_takes_longer() {
-        assert_eq!(progress(Kind::PlayPause, 0.11), 0.5);
+        assert_eq!(progress(Kind::QueueAdd, 0.3), 0.5);
         let mut settings = Settings::default();
-        settings.set(Kind::PlayPause, Setting { on: true, ms: 2000 });
+        settings.set(Kind::QueueAdd, Setting { on: true, ms: 2000 });
         settings.set(Kind::Selection, Setting { on: false, ms: 250 });
         apply(settings);
-        assert_eq!(progress(Kind::PlayPause, 1.0), 0.5);
+        assert_eq!(progress(Kind::QueueAdd, 1.0), 0.5);
         assert_eq!(seconds(Kind::Selection), None);
         assert!(progress(Kind::Selection, 0.0) >= 1.0);
         assert_eq!(seconds(Kind::MixCard), None);
