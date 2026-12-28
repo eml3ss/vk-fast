@@ -56,11 +56,61 @@ pub fn carousel_with_arrow_y(
     language: Language,
     mut item: impl FnMut(&mut egui::Ui, usize),
 ) {
+    let draw = |ui: &mut egui::Ui, rect: egui::Rect, offset: f32, clip: egui::Rect| {
+        for (index, (x, width)) in spans.iter().enumerate() {
+            let left = rect.left() + x - offset;
+            if left + width < rect.left() || left > rect.right() {
+                continue;
+            }
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt((key, index))
+                    .max_rect(egui::Rect::from_min_size(
+                        egui::pos2(left, rect.top()),
+                        egui::vec2(*width, height),
+                    ))
+                    .layout(Layout::top_down(Align::Min)),
+            );
+            child.set_clip_rect(clip);
+            item(&mut child, index);
+        }
+    };
+    sliding_row(ui, key, spans, height, arrow_y, language, draw);
+}
+
+fn row_id(key: &str) -> egui::Id {
+    egui::Id::new(("home-carousel", key))
+}
+
+/// Before a row whose items change: it stands where it will with the new
+/// `spans`, without sliding there.
+pub fn stand(ui: &egui::Ui, key: &str, spans: &[(f32, f32)]) {
+    let content = spans.last().map_or(0.0, |(x, width)| x + width);
+    let max = (content - ui.available_width()).max(0.0);
+    let id = row_id(key);
+    ui.data_mut(|data| {
+        let target = data.get_temp::<f32>(id).unwrap_or(0.0).clamp(0.0, max);
+        data.insert_temp(id, target);
+        data.insert_temp(id.with("offset"), target);
+    });
+}
+
+/// The row under [`carousel`], its items drawn by `draw`: it is told the row's
+/// place, how far aside its items are slid, and what can be seen of them.
+pub fn sliding_row(
+    ui: &mut egui::Ui,
+    key: &str,
+    spans: &[(f32, f32)],
+    height: f32,
+    arrow_y: f32,
+    language: Language,
+    draw: impl FnOnce(&mut egui::Ui, egui::Rect, f32, egui::Rect),
+) {
     let visible = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(visible, height), Sense::hover());
     let content = spans.last().map_or(0.0, |(x, width)| x + width);
     let max = (content - visible).max(0.0);
-    let id = egui::Id::new(("home-carousel", key));
+    let id = row_id(key);
     let mut target = ui
         .data(|data| data.get_temp::<f32>(id))
         .unwrap_or(0.0)
@@ -100,23 +150,7 @@ pub fn carousel_with_arrow_y(
         egui::pos2(rect.right(), rect.bottom() + 2.0),
     )
     .intersect(ui.clip_rect());
-    for (index, (x, width)) in spans.iter().enumerate() {
-        let left = rect.left() + x - offset;
-        if left + width < rect.left() || left > rect.right() {
-            continue;
-        }
-        let mut child = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt((key, index))
-                .max_rect(egui::Rect::from_min_size(
-                    egui::pos2(left, rect.top()),
-                    egui::vec2(*width, height),
-                ))
-                .layout(Layout::top_down(Align::Min)),
-        );
-        child.set_clip_rect(clip);
-        item(&mut child, index);
-    }
+    draw(ui, rect, offset, clip);
 
     let mut moved = None;
     for (next, available) in [(false, target > 0.5), (true, target < max - 0.5)] {

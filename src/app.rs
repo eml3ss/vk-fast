@@ -1827,7 +1827,7 @@ pub struct MusicApp {
     page_order: Option<track_sort::PageOrder>,
     /// The search over the open album, playlist or local files; what is
     /// typed there is `filter`, as in My music.
-    list_search: crate::ui::list_search::ListSearch,
+    list_search: crate::ui::search_field::SearchField,
     /// My music read from its end for a reversed list: tracks in VK's order
     /// starting at `library_tail_start`.
     library_tail: Vec<Track>,

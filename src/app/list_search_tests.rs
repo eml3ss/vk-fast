@@ -122,7 +122,7 @@ impl Window {
     }
 
     fn button(&self) -> egui::Pos2 {
-        self.widget("list-search")
+        self.widget("search-field")
     }
 
     /// The middle of a part of the search in the last frame.
@@ -212,7 +212,7 @@ fn the_magnifier_opens_a_field_that_finds_tracks_and_moves_nothing() {
             if escape {
                 window.press(egui::Key::Escape, egui::Modifiers::NONE);
             } else {
-                let cross = window.widget("list-search-clear");
+                let cross = window.widget("search-field-clear");
                 window.click(cross);
             }
             let output = window.settle();

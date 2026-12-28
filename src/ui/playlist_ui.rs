@@ -9,6 +9,8 @@ use crate::{
     i18n::Language,
     model::{AlbumRef, ArtistRef},
     ui::icons::{self, Icon},
+    ui::library_tags::{self, Tags},
+    ui::search_field::{Place, SearchField},
     ui::theme,
     ui::unfold::{self, Unfold},
     vk::api::{CollectionKind, FollowedArtist},
@@ -97,15 +99,15 @@ pub enum LibraryFilter {
 
 #[derive(Default)]
 pub struct SearchState {
-    open: bool,
+    field: SearchField,
     query: String,
     filter: Option<LibraryFilter>,
     /// Within playlists: only the ones this account created.
     own: bool,
+    tags: Tags,
     stamp: Option<(String, u64)>,
     items: Vec<PlaylistItem>,
     artists: Vec<FollowedArtist>,
-    input_id: Option<egui::Id>,
 }
 
 impl SearchState {
@@ -193,7 +195,6 @@ pub fn show_sidebar(
         unfold,
     } = view;
     let mut action = None;
-    let mut focus_search = false;
     let drag_id = ui.id().with("sidebar-playlist-drag");
     if unfold.is_icons() {
         if compact_expand_button(ui, language.text("Развернуть библиотеку", "Expand library"))
@@ -208,9 +209,29 @@ pub fn show_sidebar(
         let top = list.available_rect_before_wrap();
         let mut part = unfold.part(list, "library-header");
         let ui = &mut part;
+        // The open search covers the header, and wipes it as it widens.
+        let row = ui.available_rect_before_wrap().with_max_y(top.top() + 24.0);
+        let place = Place::over_header(
+            language,
+            row,
+            // Left of the two other buttons.
+            egui::Rect::from_min_size(
+                egui::pos2(row.right() - 3.0 * 24.0 - 2.0 * 4.0, row.top()),
+                egui::Vec2::splat(24.0),
+            ),
+        );
+        let escape = search.field.was_focused()
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        let covered = search
+            .field
+            .step(ui.ctx(), "library", &place, &mut search.query, escape);
+        let clip = ui.clip_rect();
+        let before = clip.with_max_x(clip.right().min(covered.left()));
+        let after = clip.with_min_x(clip.left().max(covered.right()));
         ui.scope(|ui| {
             ui.spacing_mut().interact_size.y = 24.0;
             ui.horizontal(|ui| {
+                ui.set_clip_rect(before);
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.add_space(4.0);
                 // The icon is drawn below: it does not fade.
@@ -226,6 +247,7 @@ pub fn show_sidebar(
                     .selectable(false),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.set_clip_rect(after);
                     if header_button(
                         ui,
                         Icon::Refresh,
@@ -246,57 +268,24 @@ pub fn show_sidebar(
                     {
                         action = Some(Action::Create);
                     }
-                    if header_button(
-                        ui,
-                        Icon::Search,
-                        language.text("Поиск в библиотеке", "Search in library"),
-                        true,
-                    )
-                    .clicked()
-                    {
-                        search.open = !search.open;
-                        if search.open {
-                            focus_search = true;
-                        } else {
-                            search.query.clear();
-                            if let Some(id) = search.input_id {
-                                ui.ctx().memory_mut(|memory| memory.surrender_focus(id));
-                            }
-                        }
-                    }
                 });
             });
         });
+        search.field.show(ui, language, &place, &mut search.query);
         ui.add_space(4.0);
-        if search.open {
-            egui::Frame::new()
-                .fill(theme::tone(Color32::from_rgb(37, 42, 50)))
-                .corner_radius(8)
-                .inner_margin(egui::Margin::symmetric(10, 8))
-                .show(ui, |ui| {
-                    ui.spacing_mut().interact_size.y = 22.0;
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        icons::show(ui, Icon::Search, theme::muted(), 16.0);
-                        let input = ui.add(
-                            egui::TextEdit::singleline(&mut search.query)
-                                .id_salt("library-search-input")
-                                .frame(egui::Frame::NONE)
-                                .desired_width(ui.available_width())
-                                .char_limit(256)
-                                .hint_text(
-                                    language.text("Поиск в библиотеке", "Search in library"),
-                                ),
-                        );
-                        search.input_id = Some(input.id);
-                        if focus_search {
-                            input.request_focus();
-                        }
-                    });
-                });
-            ui.add_space(4.0);
-        }
-        filter_chips(ui, language, search, items, artists);
+        let present = library_tags::Present {
+            playlists: items
+                .iter()
+                .any(|item| item.kind == CollectionKind::Playlist),
+            albums: items.iter().any(|item| item.kind == CollectionKind::Album),
+            artists: !artists.is_empty(),
+            own: items
+                .iter()
+                .any(|item| item.kind == CollectionKind::Playlist && item.can_edit),
+        };
+        search
+            .tags
+            .show(ui, language, present, &mut search.filter, &mut search.own);
         if let Some(error) = error {
             ui.add(
                 egui::Label::new(RichText::new(error).small().color(theme::error()))
@@ -311,8 +300,11 @@ pub fn show_sidebar(
             unfold.icon_x(top, 4.0 + LIBRARY_ICON * 0.5),
             top.top() + unfold.at(EXPAND_HEIGHT * 0.5, 12.0),
         );
+        let clip = list.clip_rect();
         icons::paint(
-            list.painter(),
+            &list
+                .painter()
+                .with_clip_rect(clip.with_max_x(clip.right().min(covered.left()))),
             egui::Rect::from_center_size(
                 icon,
                 egui::Vec2::splat(unfold.at(EXPAND_ICON, LIBRARY_ICON)),
@@ -325,7 +317,7 @@ pub fn show_sidebar(
         list.advance_cursor_after_rect(header);
     }
     let compact = unfold.is_icons();
-    let searching = !compact && search.open && !search.query.trim().is_empty();
+    let searching = !compact && search.field.is_open() && !search.query.trim().is_empty();
     let filtering = !compact && (searching || search.filter.is_some());
     let query = if searching {
         search.query.trim().to_lowercase()
@@ -1007,188 +999,6 @@ fn menu_row(ui: &mut egui::Ui, icon: Icon, label: &str, enabled: bool) -> egui::
     .inner
 }
 
-/// Tags under the header, in one row that slides like Home's carousels when
-/// it does not fit. Picking one hides the others behind a reset button;
-/// playlists also offer "Created by you".
-fn filter_chips(
-    ui: &mut egui::Ui,
-    language: Language,
-    search: &mut SearchState,
-    items: &[PlaylistItem],
-    artists: &[FollowedArtist],
-) {
-    #[derive(Clone, Copy)]
-    enum Tag {
-        Reset,
-        Kind(LibraryFilter),
-        Own,
-    }
-    let available = |filter| match filter {
-        LibraryFilter::Playlists => items
-            .iter()
-            .any(|item| item.kind == CollectionKind::Playlist),
-        LibraryFilter::Albums => items.iter().any(|item| item.kind == CollectionKind::Album),
-        LibraryFilter::Artists => !artists.is_empty(),
-    };
-    let label = |filter| match filter {
-        LibraryFilter::Playlists => language.text("Плейлисты", "Playlists"),
-        LibraryFilter::Albums => language.text("Альбомы", "Albums"),
-        LibraryFilter::Artists => language.text("Исполнители", "Artists"),
-    };
-    let all = [
-        LibraryFilter::Playlists,
-        LibraryFilter::Albums,
-        LibraryFilter::Artists,
-    ];
-    let tags: Vec<Tag> = match search.filter {
-        None => all
-            .into_iter()
-            .filter(|filter| available(*filter))
-            .map(Tag::Kind)
-            .collect(),
-        Some(filter) => {
-            let mut tags = vec![Tag::Reset, Tag::Kind(filter)];
-            if filter == LibraryFilter::Playlists
-                && items
-                    .iter()
-                    .any(|item| item.kind == CollectionKind::Playlist && item.can_edit)
-            {
-                tags.push(Tag::Own);
-            }
-            tags
-        }
-    };
-    if search.filter.is_none() && tags.len() < 2 {
-        return;
-    }
-    let own = language.text("Созданные вами", "By you");
-    let text = |tag| match tag {
-        Tag::Reset => "",
-        Tag::Kind(filter) => label(filter),
-        Tag::Own => own,
-    };
-    let mut spans = Vec::with_capacity(tags.len());
-    let mut x = 0.0;
-    for tag in &tags {
-        let width = match tag {
-            Tag::Reset => CHIP_HEIGHT,
-            _ => chip_width(ui, text(*tag)),
-        };
-        spans.push((x, width));
-        x += width + 6.0;
-    }
-    let (filter, own_only) = (search.filter, search.own);
-    let mut clicked = None;
-    crate::ui::carousel::carousel(
-        ui,
-        "library-tags",
-        &spans,
-        CHIP_HEIGHT,
-        language,
-        |ui, index| {
-            let tag = tags[index];
-            let response = match tag {
-                Tag::Reset => reset_chip(ui, language.text("Сбросить фильтр", "Clear filter")),
-                Tag::Kind(kind) => chip(ui, text(tag), filter == Some(kind)),
-                Tag::Own => chip(ui, text(tag), own_only),
-            };
-            if response.clicked() {
-                clicked = Some(tag);
-            }
-        },
-    );
-    match clicked {
-        // The selected tag also clears the filter, like the reset button.
-        Some(Tag::Reset | Tag::Kind(_)) if search.filter.is_some() => {
-            search.filter = None;
-            search.own = false;
-        }
-        Some(Tag::Kind(kind)) => {
-            search.filter = Some(kind);
-            search.own = false;
-        }
-        Some(Tag::Own) => search.own = !search.own,
-        _ => {}
-    }
-    ui.add_space(8.0);
-}
-
-const CHIP_HEIGHT: f32 = 28.0;
-
-/// A tag's fill: the theme's own control colours (the accent when chosen),
-/// returned so the label can pick a colour that reads on it.
-fn chip_paint(
-    ui: &egui::Ui,
-    rect: egui::Rect,
-    response: &egui::Response,
-    selected: bool,
-) -> Color32 {
-    let hovered = response.hovered() || response.has_focus();
-    let widgets = &ui.visuals().widgets;
-    let fill = match (selected, hovered) {
-        (true, false) => theme::accent(),
-        (true, true) => theme::accent_tone(Color32::from_rgb(72, 132, 216)),
-        (false, false) => widgets.inactive.bg_fill,
-        (false, true) => widgets.hovered.bg_fill,
-    };
-    ui.painter().rect_filled(rect, rect.height() * 0.5, fill);
-    fill
-}
-
-/// The label on a tag: white (or the theme's `on_primary`) on the accent,
-/// the usual text on a control, each switched where it would not read.
-fn chip_text(fill: Color32, selected: bool) -> Color32 {
-    if selected {
-        // Judged on the accent itself, so hovering never flips the label.
-        theme::on_fill(theme::accent(), Color32::WHITE)
-    } else {
-        theme::on_fill(fill, crate::ui::palette::current().text)
-    }
-}
-
-fn chip_width(ui: &egui::Ui, text: &str) -> f32 {
-    ui.painter()
-        .layout_no_wrap(text.to_owned(), FontId::proportional(13.0), Color32::WHITE)
-        .size()
-        .x
-        + 24.0
-}
-
-fn chip(ui: &mut egui::Ui, text: &str, selected: bool) -> egui::Response {
-    // Laid out in the placeholder colour: a fixed colour here would win
-    // over the one picked for the fill below.
-    let galley = ui.painter().layout_no_wrap(
-        text.to_owned(),
-        FontId::proportional(13.0),
-        Color32::PLACEHOLDER,
-    );
-    let size = egui::vec2(chip_width(ui, text), CHIP_HEIGHT);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    let fill = chip_paint(ui, rect, &response, selected);
-    let color = chip_text(fill, selected);
-    ui.painter()
-        .galley(rect.center() - galley.size() * 0.5, galley, color);
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, selected, text)
-    });
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-fn reset_chip(ui: &mut egui::Ui, label: &str) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(CHIP_HEIGHT), Sense::click());
-    let fill = chip_paint(ui, rect, &response, false);
-    icons::paint(
-        ui.painter(),
-        rect.shrink(8.0),
-        Icon::Close,
-        chip_text(fill, false),
-    );
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
-    response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(label)
-}
-
 /// The library's icon in its header, and over the icons of the folded sidebar,
 /// where it is a button this tall.
 const LIBRARY_ICON: f32 = 16.0;
@@ -1628,6 +1438,13 @@ mod tests {
                 output.textures_delta.clear();
                 (output, action)
             }
+            /// Long enough for the search to stand open or closed.
+            fn settle(&mut self) -> egui::FullOutput {
+                for _ in 0..5 {
+                    self.draw(Vec::new());
+                }
+                self.draw(Vec::new()).0
+            }
             fn click(&mut self, point: egui::Pos2) -> (egui::FullOutput, Option<Action>) {
                 self.draw(vec![
                     egui::Event::PointerMoved(point),
@@ -1692,10 +1509,16 @@ mod tests {
                     _ => None,
                 })
                 .expect("Library search icon");
-            let (opened, _) = h.click(search_button);
-            assert!(h.search.open && text_rect(&opened, caption).is_some());
+            h.click(search_button);
+            let opened = h.settle();
+            assert!(h.search.field.is_open() && text_rect(&opened, caption).is_some());
             assert!(opened.shapes.iter().any(|shape| matches!(&shape.shape,
-                egui::Shape::Rect(rect) if rect.fill == Color32::from_rgb(37, 42, 50) && rect.rect.width() > 200.0 && (rect.rect.height() - 38.0).abs() < 0.5)));
+                egui::Shape::Rect(rect) if rect.fill == Color32::from_rgb(37, 42, 50) && rect.rect.width() > 200.0 && (rect.rect.height() - 32.0).abs() < 0.5)));
+            assert_eq!(
+                text_rect(&opened, "Saved release"),
+                text_rect(&initial, "Saved release"),
+                "the list stays where it is"
+            );
             let (filtered, _) = h.draw(vec![egui::Event::Text("Subscribed".into())]);
             assert_eq!(h.search.query, "Subscribed");
             assert!(text_rect(&filtered, "Saved release").is_none());
@@ -1703,15 +1526,29 @@ mod tests {
             h.search.query = "Saved".into();
             let (filtered_album, _) = h.draw(Vec::new());
             assert!(
-                // Below the header, the search field and one row of tags.
-                text_rect(&filtered_album, "Saved release").unwrap().top() < 166.0,
+                // Below the header with the search and one row of tags.
+                text_rect(&filtered_album, "Saved release").unwrap().top() < 120.0,
                 "Filtered rows must appear immediately at the start of the list"
             );
-            let (closed, _) = h.click(search_button);
-            assert!(!h.search.open && h.search.query.is_empty());
+            // The cross stands at the end of the row.
+            h.click(egui::pos2(232.0 - 18.0, search_button.y));
+            let closed = h.settle();
+            assert!(!h.search.field.is_open() && h.search.query.is_empty());
             assert!(text_rect(&closed, caption).is_none());
             assert!(text_rect(&closed, "Saved release").is_some());
             assert!(!h.ctx.text_edit_focused());
+            // Escape ends it too, while it is typed in.
+            h.click(search_button);
+            h.draw(vec![egui::Event::Text("Saved".into())]);
+            h.draw(vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+            let closed = h.settle();
+            assert!(!h.search.field.is_open() && h.search.query.is_empty());
             let point = text_rect(&closed, "Saved release").unwrap().center();
             let (_, action) = h.click(point);
             assert_eq!(action, Some(Action::OpenAlbum(album.reference)));
@@ -1741,8 +1578,10 @@ mod tests {
             image_url: None,
         }];
         let mut tick = 0;
+        // Long enough for the tags to stand in their places.
         let mut draw = |search: &mut SearchState, events: Vec<egui::Event>| {
-            tick += 1;
+            let still = events.is_empty();
+            tick += if still { 6 } else { 1 };
             let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
@@ -1806,6 +1645,7 @@ mod tests {
         }
         let albums = text_rect(&all, "Альбомы").unwrap().center();
         draw(&mut search, click(albums));
+        draw(&mut search, Vec::new());
         let only_albums = draw(&mut search, Vec::new());
         assert_eq!(search.filter, Some(LibraryFilter::Albums));
         assert!(text_rect(&only_albums, "Saved release").is_some());
@@ -1817,8 +1657,8 @@ mod tests {
             .iter()
             .find_map(|shape| match &shape.shape {
                 egui::Shape::Rect(rect)
-                    if (rect.rect.width() - CHIP_HEIGHT).abs() < 0.5
-                        && (rect.rect.height() - CHIP_HEIGHT).abs() < 0.5 =>
+                    if (rect.rect.width() - library_tags::HEIGHT).abs() < 0.5
+                        && (rect.rect.height() - library_tags::HEIGHT).abs() < 0.5 =>
                 {
                     Some(rect.rect.center())
                 }
@@ -1826,12 +1666,14 @@ mod tests {
             })
             .expect("Reset tag");
         draw(&mut search, click(reset));
+        draw(&mut search, Vec::new());
         let restored = draw(&mut search, Vec::new());
         assert_eq!(search.filter, None);
         assert!(text_rect(&restored, "My playlist").is_some());
         assert!(text_rect(&restored, "Subscribed").is_some());
         let playlists = text_rect(&restored, "Плейлисты").unwrap().center();
         draw(&mut search, click(playlists));
+        draw(&mut search, Vec::new());
         let only_playlists = draw(&mut search, Vec::new());
         assert!(text_rect(&only_playlists, "Saved playlist").is_some());
         assert!(text_rect(&only_playlists, "Saved release").is_none());
@@ -1843,6 +1685,7 @@ mod tests {
             + egui::vec2(4.0, 0.0);
         assert!(by_you.x < 232.0 - 40.0, "{by_you:?}");
         draw(&mut search, click(by_you));
+        draw(&mut search, Vec::new());
         let own_only = draw(&mut search, Vec::new());
         assert!(search.own);
         assert!(text_rect(&own_only, "My playlist").is_some());
@@ -2166,6 +2009,26 @@ mod tests {
         // Three 24 px header buttons with 4 px gaps sit at the right edge.
         let search_button = width - 3.0 * 24.0 - 2.0 * 4.0;
         assert!(heading.right() + 4.0 <= search_button, "{heading:?}");
+
+        // The open search's hint fits there too, before the cross.
+        let row = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 24.0));
+        for language in [Language::Russian, Language::English] {
+            let place = Place::over_header(language, row, row.with_min_x(width - 24.0));
+            let mut hint = 0.0;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                hint = ui
+                    .painter()
+                    .layout_no_wrap(place.label.into(), font, Color32::WHITE)
+                    .size()
+                    .x;
+            });
+            output.textures_delta.clear();
+            // Between the magnifier and the cross, 24 wide with a gap of 4.
+            let (_, letters, cross) = place.insets;
+            let room = width - letters - cross - 16.0;
+            assert!(hint + 1.0 <= room, "{language:?}: {hint} in {room}");
+        }
     }
 
     struct MenuHarness {

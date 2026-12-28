@@ -248,13 +248,18 @@ impl MusicApp {
         let escape = free
             && self.list_search.is_open()
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-        let place = crate::ui::list_search::Place {
+        let page = ui.available_rect_before_wrap();
+        let place = crate::ui::search_field::Place::over_tracks(
+            self.language,
+            page,
             heading,
-            clock: track_sort::clock_x(ui.available_rect_before_wrap().right()),
-        };
+            track_sort::clock_x(page.right()),
+        );
         let list = self.view_queue_origin();
         self.list_search
-            .show(ui, self.language, &list, place, &mut self.filter, escape);
+            .step(ui.ctx(), &list, &place, &mut self.filter, escape);
+        self.list_search
+            .show(ui, self.language, &place, &mut self.filter);
     }
 
     /// After the rows of a searched page: it stays at least as long as the
