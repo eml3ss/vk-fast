@@ -41,26 +41,14 @@ impl MusicApp {
             }
         };
         let title_track = track.cloned();
-        let bitrate_label = self
-            .show_bitrate
-            .then_some(())
-            .and(track)
+        let sound = track
             .filter(|track| {
-                self.playing
-                    .as_ref()
-                    .is_some_and(|playing| playing.key() == track.key())
+                self.show_bitrate && self.playing.as_ref().map(Track::key) == Some(track.key())
             })
-            .zip(self.session.as_ref())
-            .and_then(|(track, session)| {
-                crate::audio::playback::bitrate(CacheKey {
-                    account_id: session.profile.id,
-                    owner_id: track.owner_id,
-                    track_id: track.id,
-                    duration: track.duration,
-                    format: crate::audio::quality::Format::Mp3,
-                })
-            })
-            .map(|kbps| kbps.to_string());
+            .and_then(|track| crate::audio::playback::sound(self.cache_key(track)?));
+        let bitrate_label = sound.as_ref().and_then(sound_info_app::label);
+        let sound_route = sound.and_then(|_| self.sound_output.route());
+        let mut sound_looked_at = false;
         let has_track = track.is_some();
         // "Remove from playlist" works while the track's own playlist is open.
         use crate::ui::track_buttons::Button as TrackButton;
@@ -224,7 +212,7 @@ impl MusicApp {
                     },
                 );
                 let title_width = ui.painter().layout_job(title_job.clone()).size().x;
-                // The playing track's measured bitrate after its title, on
+                // The playing track's codec and bitrate after its title, on
                 // the title's baseline; the title gives way to it.
                 let bitrate = bitrate_label.as_ref().map(|label| {
                     ui.painter().layout_no_wrap(
@@ -297,12 +285,12 @@ impl MusicApp {
                                     .inner;
                                 menu_areas.push(title_response.rect);
                                 if let Some(galley) = bitrate.clone() {
-                                    let (rect, _) = ui.allocate_exact_size(
+                                    let (rect, response) = ui.allocate_exact_size(
                                         egui::vec2(bitrate_pill_width(&galley), title_line_height),
                                         Sense::hover(),
                                     );
-                                    // Centred on the title's letters: from
-                                    // its capitals to its baseline.
+                                    // Centred on the title's letters, where
+                                    // they are drawn: on whole pixels.
                                     let title_galley = ui.painter().layout_job(title_job.clone());
                                     let baseline = title_galley.rows.first().map_or(
                                         title_galley.size().y,
@@ -316,14 +304,27 @@ impl MusicApp {
                                     );
                                     let title_top = title_response.rect.center().y
                                         - title_galley.size().y * 0.5;
-                                    let middle = title_top + baseline
-                                        - title_font.size * INTER_CAP_HEIGHT * 0.5;
+                                    let pixels = ui.pixels_per_point();
+                                    let baseline =
+                                        ((title_top + baseline) * pixels).round() / pixels;
+                                    let middle = baseline - title_font.size * INTER_MIDDLE;
                                     paint_bitrate_pill(
                                         ui.painter(),
                                         egui::pos2(rect.left(), middle),
                                         galley,
                                         ui.visuals().widgets.inactive.bg_fill,
                                     );
+                                    sound_looked_at = response.hovered();
+                                    if let Some(sound) = &sound {
+                                        response.on_hover_ui(|ui| {
+                                            sound_info_app::details(
+                                                ui,
+                                                language,
+                                                sound,
+                                                sound_route.as_deref(),
+                                            );
+                                        });
+                                    }
                                 }
                                 if let Some(key) = track_key
                                     && title_response
@@ -419,6 +420,9 @@ impl MusicApp {
             )
         {
             metadata_action = Some(action);
+        }
+        if sound_looked_at {
+            self.sound_output.refresh(&ctx);
         }
         if let Some(action) = metadata_action {
             self.handle_track_action(&ctx, action);

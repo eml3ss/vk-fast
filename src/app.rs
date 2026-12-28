@@ -65,6 +65,7 @@ mod search_popup_app;
 mod settings_app;
 mod settings_scroll;
 mod sidebar_playlists_app;
+mod sound_info_app;
 mod system_media_app;
 mod track_actions_app;
 mod track_list_app;
@@ -1108,8 +1109,9 @@ fn bounded_track_position(position: f64, duration: u32) -> f64 {
     )
 }
 
-/// Inter's capital height in ems.
-const INTER_CAP_HEIGHT: f32 = 0.727;
+/// Where a line of Inter looks centred, in ems above its baseline: between the
+/// middle of the capitals (0.727 high) and that of the small letters (0.546).
+const INTER_MIDDLE: f32 = (0.727 + 0.546) / 4.0;
 /// The bitrate pill's text size and height.
 const BITRATE_PILL_FONT: f32 = 11.0;
 const BITRATE_PILL_HEIGHT: f32 = 17.0;
@@ -1417,11 +1419,11 @@ pub struct MusicApp {
     queue_origin: Option<String>,
     home_collections: Vec<home_ui::Collection>,
     home_sources: Vec<crate::vk::api::HomeCollection>,
-    home_catalog: crate::vk::api::HomeCatalog,
-    catalog_request: Option<CatalogRequest>,
     /// The collection whose tracks VK refused, and how, while Home is asked
     /// whether it is still there.
     home_refused: Option<(String, ApiError)>,
+    home_catalog: crate::vk::api::HomeCatalog,
+    catalog_request: Option<CatalogRequest>,
     catalog_mix: Option<(u64, crate::vk::api::CatalogMix)>,
     /// The user's VK Mix settings, sent with every VK Mix batch.
     mix_tuning: Option<crate::vk::api::MixTuning>,
@@ -1619,8 +1621,10 @@ pub struct MusicApp {
     /// The "E" badge by explicit tracks' titles.
     explicit_badge: bool,
     explicit_badge_save_failed: bool,
-    /// The playing track's measured bitrate after its title in the player.
+    /// The playing track's codec and bitrate after its title in the player.
     show_bitrate: bool,
+    /// The device named in the details of that sound.
+    sound_output: sound_info_app::Output,
     show_bitrate_save_failed: bool,
     /// Covers from Deezer for tracks VK has none for (`cover_lookup`).
     deezer_covers: bool,
@@ -2136,11 +2140,11 @@ impl MusicApp {
             queue_origin: None,
             home_collections: Vec::new(),
             home_sources: Vec::new(),
+            home_refused: None,
             home_catalog: Default::default(),
             catalog_request: None,
             catalog_mix: None,
             mix_tuning: None,
-            home_refused: None,
             saved_mix,
             mix_settings: MixSettingsDialog::default(),
             mix_icons: crate::covers::mix_icons::MixIconCache::new(),
@@ -2302,6 +2306,7 @@ impl MusicApp {
             explicit_badge: prefs.explicit_badge(),
             explicit_badge_save_failed: false,
             show_bitrate: !cfg!(test) && prefs.show_bitrate(),
+            sound_output: Default::default(),
             show_bitrate_save_failed: false,
             deezer_covers: prefs.deezer_covers(),
             deezer_covers_save_failed: false,

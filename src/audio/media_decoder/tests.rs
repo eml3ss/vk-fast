@@ -814,19 +814,50 @@ fn a_stored_track_is_saved_byte_for_byte_and_named_by_its_content() {
     assert!(save_whole(None, None, &canceled, &mut Vec::new()).is_err());
 }
 #[test]
-fn decoding_measures_the_bitrate_from_the_packets() {
-    let input = Box::new(File::open(fixture("tone.mp3")).unwrap());
-    let mut decoder = pipeline(input, 0.0, 0.0);
-    let bitrate = decoder.bitrate.clone();
-    assert_eq!(bitrate.kbps(), None, "nothing before a second is decoded");
-    let mut bytes = Vec::new();
-    decoder.read_to_end(&mut bytes).unwrap();
-    let size = std::fs::metadata(fixture("tone.mp3")).unwrap().len() as f64;
+fn decoding_tells_what_the_sound_is_and_measures_its_bitrate() {
+    let heard = |input: Box<dyn MediaSource>| {
+        let mut decoder = pipeline(input, 0.0, 0.0);
+        let heard = decoder.heard.clone();
+        assert_eq!(heard.sound(), None, "nothing is decoded yet");
+        decoder.read_to_end(&mut Vec::new()).unwrap();
+        heard.sound().unwrap()
+    };
+    let path = fixture("tone.mp3");
+    let sound = heard(Box::new(File::open(&path).unwrap()));
+    assert_eq!(
+        (sound.codec, sound.lossless(), sound.bits),
+        ("MP3", false, None)
+    );
+    assert!(sound.rate >= 8000 && sound.channels > 0);
     // About the file's own average over its 12 seconds.
-    let expected = size * 8.0 / 12.0 / 1000.0;
-    let kbps = f64::from(bitrate.kbps().expect("measured"));
+    let expected = std::fs::metadata(path).unwrap().len() as f64 * 8.0 / 12.0 / 1000.0;
+    let kbps = f64::from(sound.kbps.expect("measured"));
     assert!(
         (kbps - expected).abs() < expected * 0.1,
         "{kbps} vs {expected}"
+    );
+
+    let sound = heard(Box::new(File::open(fixture("tone.aac")).unwrap()));
+    assert_eq!((sound.codec, sound.bits, sound.channels), ("AAC", None, 1));
+    let sound = heard(Box::new(Cursor::new(mp4::tests::flac_mp4(2, 0))));
+    let kbps = sound.kbps.expect("measured");
+    // Its samples are kept as they are: 16 bits of two channels.
+    assert!((1400..1430).contains(&kbps), "{kbps}");
+    let expected = Sound {
+        codec: "FLAC",
+        kbps: Some(kbps),
+        rate: 44_100,
+        bits: Some(16),
+        channels: 2,
+    };
+    assert_eq!(sound, expected);
+    assert!(sound.lossless());
+    // Names of a user's own files.
+    let named = |codec| Sound::new(codec, Some(24), 48_000, 2);
+    assert_eq!(named("pcm_s24le").codec, "PCM");
+    assert_eq!(named("alac").bits, Some(24));
+    assert_eq!(
+        (named("vorbis").codec, named("vorbis").bits),
+        ("Vorbis", None)
     );
 }

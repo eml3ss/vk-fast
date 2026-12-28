@@ -1093,7 +1093,7 @@ fn the_bitrate_pill_follows_its_switch_and_sits_on_the_titles_letters() {
     app.playing = Some(track.clone());
     app.selected = Some(track.key());
     let account = app.session.as_ref().unwrap().profile.id;
-    crate::audio::playback::measured_for_test(
+    crate::audio::playback::heard_for_test(
         crate::audio::audio_cache::CacheKey {
             account_id: account,
             owner_id: track.owner_id,
@@ -1101,7 +1101,13 @@ fn the_bitrate_pill_follows_its_switch_and_sits_on_the_titles_letters() {
             duration: track.duration,
             format: crate::audio::quality::Format::Mp3,
         },
-        256,
+        crate::audio::media_decoder::Sound {
+            codec: "AAC",
+            kbps: Some(251),
+            rate: 44_100,
+            bits: None,
+            channels: 2,
+        },
     );
     let size = egui::vec2(1120.0, 850.0);
     let mut tick = 0;
@@ -1109,7 +1115,7 @@ fn the_bitrate_pill_follows_its_switch_and_sits_on_the_titles_letters() {
         account_ui_shapes(output)
             .into_iter()
             .find_map(|shape| match shape {
-                egui::Shape::Text(text) if text.galley.text() == "256" => Some(text.clone()),
+                egui::Shape::Text(text) if text.galley.text() == "256 AAC" => Some(text.clone()),
                 _ => None,
             })
     };
@@ -1159,9 +1165,16 @@ fn the_bitrate_pill_follows_its_switch_and_sits_on_the_titles_letters() {
         })
         .expect("the pill");
     assert!(pill.left() > title.visual_bounding_rect().right());
+    // Between the middles of its capitals and small letters, with the pill's
+    // own letters on the title's line.
+    let middle = baseline.round() - 14.0 * INTER_MIDDLE;
     assert!(
-        ((cap + baseline) * 0.5 - pill.center().y).abs() <= 0.75,
+        (middle - pill.center().y).abs() <= 0.55,
         "pill {pill:?}, title letters {cap}..{baseline}"
+    );
+    assert!(
+        (letters.bottom() - baseline).abs() <= 1.0,
+        "{letters:?} on {baseline}"
     );
     assert!(
         (letters.center() - pill.center()).length() <= 0.75,

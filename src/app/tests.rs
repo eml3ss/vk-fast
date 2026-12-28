@@ -500,6 +500,7 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         explicit_badge: true,
         explicit_badge_save_failed: false,
         show_bitrate: false,
+        sound_output: Default::default(),
         show_bitrate_save_failed: false,
         deezer_covers: true,
         deezer_covers_save_failed: false,

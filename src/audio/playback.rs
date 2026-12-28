@@ -4,6 +4,7 @@ pub(crate) use crate::audio::audio_cache::completed_duration_plausible;
 use crate::{
     audio::audio_cache::{AudioCache, CacheKey, CachePin, MediaStore},
     audio::audio_output::{self, CHANNELS, OutputStream, SAMPLE_RATE},
+    audio::media_decoder::{Heard, Sound},
     i18n::Language,
 };
 use std::{
@@ -1208,41 +1209,49 @@ fn prefill(pcm: &Pcm, bytes: &[u8], was_started: bool) {
 }
 type DecoderFactory = fn(&str, f64) -> std::io::Result<crate::audio::media_decoder::Stream>;
 type DecoderSlot = Arc<Mutex<Option<crate::audio::media_decoder::Cancellation>>>;
-/// Each track's bitrate as its decoders measure it, by cache key: playing,
+/// Each track's sound as its decoders find it, by cache key: playing,
 /// prefetching or preloading, they read the same file. A new decoder (a
-/// seek, a replay) starts from zero, so the last measurement stays shown
-/// until it has its own.
-static BITRATES: Mutex<VecDeque<(CacheKey, crate::audio::media_decoder::Bitrate, Option<u32>)>> =
-    Mutex::new(VecDeque::new());
-const BITRATES_KEPT: usize = 32;
+/// seek, a replay) starts from nothing, so what the last one found stays
+/// shown until it has measured its own.
+static HEARD: Mutex<VecDeque<(CacheKey, Heard, Option<Sound>)>> = Mutex::new(VecDeque::new());
+const HEARD_KEPT: usize = 32;
 
-fn watch_bitrate(key: CacheKey, bitrate: crate::audio::media_decoder::Bitrate) {
-    let Ok(mut watched) = BITRATES.lock() else {
+/// `new`, or `last` until `new` has a bitrate too.
+fn heard_last(new: &Heard, last: Option<Sound>) -> Option<Sound> {
+    let new = new.sound();
+    new.filter(|sound| sound.kbps.is_some()).or(last).or(new)
+}
+
+fn watch_sound(key: CacheKey, heard: Heard) {
+    let Ok(mut watched) = HEARD.lock() else {
         return;
     };
     let last = watched
         .iter()
         .position(|(watched, ..)| *watched == key)
         .and_then(|at| watched.remove(at))
-        .and_then(|(_, old, last)| old.kbps().or(last));
-    watched.push_front((key, bitrate, last));
-    watched.truncate(BITRATES_KEPT);
+        .and_then(|(_, old, last)| heard_last(&old, last));
+    watched.push_front((key, heard, last));
+    watched.truncate(HEARD_KEPT);
 }
 
 #[cfg(test)]
-pub(crate) fn measured_for_test(key: CacheKey, kbps: u32) {
-    watch_bitrate(key, crate::audio::media_decoder::Bitrate::measured(kbps));
+pub(crate) fn heard_for_test(key: CacheKey, sound: Sound) {
+    watch_sound(key, Heard::found(sound));
 }
 
-/// The bitrate measured for the track with this cache key, whatever format it
-/// last played in, in kbit/s; `None` until a decoder has measured a second
-/// of it.
-pub fn bitrate(key: CacheKey) -> Option<u32> {
-    let watched = BITRATES.lock().ok()?;
-    watched
+/// The sound of the track with this cache key in the format it last played
+/// in; in the one before while the new one is not measured yet, and `None`
+/// until a decoder has begun.
+pub fn sound(key: CacheKey) -> Option<Sound> {
+    let watched = HEARD.lock().ok()?;
+    let mut found = watched
         .iter()
-        .find(|(watched, ..)| watched.in_format(key.format) == key)
-        .and_then(|(_, bitrate, last)| bitrate.kbps().or(*last))
+        .filter(|(watched, ..)| watched.in_format(key.format) == key)
+        .filter_map(|(_, heard, last)| heard_last(heard, *last))
+        .peekable();
+    let newest = found.peek().copied();
+    found.find(|sound| sound.kbps.is_some()).or(newest)
 }
 
 fn spawn_decoder(url: &str, offset: f64) -> std::io::Result<crate::audio::media_decoder::Stream> {
@@ -1392,7 +1401,7 @@ fn pump_mode(
         })?;
         control.decoder_starts.fetch_add(1, Ordering::Relaxed);
         if let Some(key) = source.key {
-            watch_bitrate(key, stream.bitrate);
+            watch_sound(key, stream.heard);
         }
         *decoder_slot.lock().map_err(|_| PlaybackError::Worker)? = Some(stream.cancellation);
         let plain_file = stream.plain_file;
@@ -2756,6 +2765,45 @@ mod tests {
         pcm.primed.store(epoch | 1, Ordering::Release);
     }
     #[test]
+    fn a_new_decoder_shows_the_last_sound_until_it_has_measured_its_own() {
+        use crate::audio::quality::Format;
+        let key = CacheKey {
+            account_id: 1,
+            owner_id: 987_001,
+            track_id: 1,
+            duration: 200,
+            format: Format::Mp3,
+        };
+        let mp3 = Sound {
+            codec: "MP3",
+            kbps: Some(320),
+            rate: 44_100,
+            bits: None,
+            channels: 2,
+        };
+        let aac = |kbps| Sound {
+            codec: "AAC",
+            kbps,
+            ..mp3
+        };
+        assert_eq!(sound(key), None);
+        heard_for_test(key, mp3);
+        assert_eq!(sound(key.in_format(Format::Aac)), Some(mp3));
+        // A seek: its decoder has found nothing, then all but the bitrate.
+        watch_sound(key, Heard::default());
+        assert_eq!(sound(key), Some(mp3));
+        heard_for_test(key, Sound { kbps: None, ..mp3 });
+        assert_eq!(sound(key), Some(mp3));
+        // Another quality takes its place once it is measured.
+        heard_for_test(key.in_format(Format::Aac), aac(None));
+        assert_eq!(sound(key), Some(mp3));
+        heard_for_test(key.in_format(Format::Aac), aac(Some(251)));
+        assert_eq!(sound(key), Some(aac(Some(251))));
+        // Another track is none of it.
+        assert_eq!(sound(CacheKey { track_id: 2, ..key }), None);
+    }
+
+    #[test]
     fn normalization_eases_to_the_measured_level_and_holds_it_after_two_seconds() {
         let gain = Arc::new(crate::audio::loudness::TrackGain::new(-6.0));
         let p = Pcm {
@@ -3709,7 +3757,7 @@ mod tests {
                 cancellation: cancellation.clone(),
             }),
             cancellation,
-            bitrate: crate::audio::media_decoder::Bitrate::default(),
+            heard: Heard::default(),
             plain_file: Default::default(),
         })
     }

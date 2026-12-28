@@ -1228,8 +1228,8 @@ impl MusicApp {
                     }
                     ui.label(
                         RichText::new(t(
-                            "Битрейт играющего трека рядом с его названием в плеере.",
-                            "The playing track's bitrate next to its title in the player.",
+                            "Формат и битрейт играющего трека рядом с его названием в плеере, подробности — при наведении.",
+                            "The playing track's format and bitrate next to its title in the player; hover over it for details.",
                         ))
                         .small()
                         .color(theme::muted()),

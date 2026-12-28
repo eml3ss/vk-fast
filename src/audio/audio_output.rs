@@ -91,6 +91,9 @@ pub fn open(
     }
 }
 
+mod route;
+pub use route::{Route, route};
+
 #[cfg(any(target_os = "windows", target_os = "macos", test))]
 mod windows_channels;
 #[cfg(any(target_os = "windows", target_os = "macos", test))]
@@ -366,6 +369,8 @@ mod linux {
     use super::*;
 
     const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
+    /// The stream's name among PipeWire's nodes.
+    pub(super) const NODE_NAME: &str = "vk-fast-player";
     const STRIDE: usize = CHANNELS as usize * std::mem::size_of::<f32>();
     const SCRATCH_SAMPLES: usize = 65_536;
 
@@ -503,10 +508,10 @@ mod linux {
 
         let stream = pw::stream::StreamRc::new(
             core.clone(),
-            "vk-fast-player",
+            NODE_NAME,
             properties! {
                 *pw::keys::APP_NAME => "VK Fast",
-                *pw::keys::NODE_NAME => "vk-fast-player",
+                *pw::keys::NODE_NAME => NODE_NAME,
                 *pw::keys::NODE_DESCRIPTION => "VK Fast",
                 *pw::keys::MEDIA_NAME => "VK Fast music",
                 *pw::keys::MEDIA_TYPE => "Audio",

@@ -48,7 +48,7 @@ pub struct Stream {
     pub reader: Box<dyn Read + Send>,
     pub cancellation: Cancellation,
     /// What the stream's packets measure while it decodes.
-    pub bitrate: Bitrate,
+    pub heard: Heard,
     /// Whether it decodes a plain file rather than a playlist of parts.
     pub plain_file: PlainFile,
 }
@@ -72,24 +72,69 @@ impl PlainFile {
     }
 }
 
-/// A stream's average bitrate, measured from the compressed packets it
-/// decodes (VK gives none): bytes over the time they play. Shared, so the
-/// player can read it while the decoder runs.
-#[derive(Clone, Default)]
-pub struct Bitrate(Arc<std::sync::atomic::AtomicU32>);
-impl Bitrate {
-    /// In kbit/s, once a second of audio has been measured.
-    pub fn kbps(&self) -> Option<u32> {
-        Some(self.0.load(Ordering::Relaxed)).filter(|kbps| *kbps > 0)
+/// What a stream's sound is like, as its decoder finds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sound {
+    /// Its codec's usual name, such as "MP3".
+    pub codec: &'static str,
+    /// Average, in kbit/s, once a second of audio has been measured: VK gives
+    /// none, so it is the compressed bytes over the time they play.
+    pub kbps: Option<u32>,
+    /// In Hz.
+    pub rate: u32,
+    /// Of a lossless sound; the others have none.
+    pub bits: Option<u32>,
+    pub channels: usize,
+}
+impl Sound {
+    /// `codec` is the decoder's own short name for it.
+    fn new(codec: &'static str, bits: Option<u32>, rate: u32, channels: usize) -> Self {
+        let (codec, lossless) = match codec {
+            "mp1" => ("MP1", false),
+            "mp2" => ("MP2", false),
+            "mp3" => ("MP3", false),
+            "aac" => ("AAC", false),
+            "vorbis" => ("Vorbis", false),
+            "flac" => ("FLAC", true),
+            "alac" => ("ALAC", true),
+            pcm if pcm.starts_with("pcm") => ("PCM", true),
+            other => (other, false),
+        };
+        Self {
+            codec,
+            kbps: None,
+            rate,
+            bits: bits.filter(|_| lossless),
+            channels,
+        }
     }
-    fn set(&self, kbps: u32) {
-        self.0.store(kbps, Ordering::Relaxed);
+    pub fn lossless(&self) -> bool {
+        matches!(self.codec, "FLAC" | "ALAC" | "PCM")
+    }
+}
+
+/// A stream's [`Sound`], shared so the player can read it while the decoder
+/// runs.
+#[derive(Clone, Default)]
+pub struct Heard(Arc<(std::sync::OnceLock<Sound>, std::sync::atomic::AtomicU32)>);
+impl Heard {
+    /// None until something has been decoded.
+    pub fn sound(&self) -> Option<Sound> {
+        let kbps = Some(self.0.1.load(Ordering::Relaxed)).filter(|kbps| *kbps > 0);
+        self.0.0.get().map(|sound| Sound { kbps, ..*sound })
+    }
+    fn set(&self, sound: Sound) {
+        let _ = self.0.0.set(sound);
+    }
+    fn measure(&self, kbps: u32) {
+        self.0.1.store(kbps, Ordering::Relaxed);
     }
     #[cfg(test)]
-    pub fn measured(kbps: u32) -> Self {
-        let bitrate = Self::default();
-        bitrate.set(kbps);
-        bitrate
+    pub fn found(sound: Sound) -> Self {
+        let heard = Self::default();
+        heard.set(sound);
+        heard.measure(sound.kbps.unwrap_or(0));
+        heard
     }
 }
 
@@ -119,7 +164,7 @@ pub fn open_stored(
         return Err(invalid());
     }
     let cancellation = Cancellation::default();
-    let bitrate = Bitrate::default();
+    let heard = Heard::default();
     let plain_file = PlainFile::default();
     Ok(Stream {
         reader: Box::new(Lazy {
@@ -129,11 +174,11 @@ pub fn open_stored(
             pipeline: None,
             store,
             file: None,
-            bitrate: bitrate.clone(),
+            heard: heard.clone(),
             plain_file: plain_file.clone(),
         }),
         cancellation,
-        bitrate,
+        heard,
         plain_file,
     })
 }
@@ -143,7 +188,7 @@ pub fn open_file(path: &std::path::Path, offset: f64) -> io::Result<Stream> {
         return Err(invalid());
     }
     let cancellation = Cancellation::default();
-    let bitrate = Bitrate::default();
+    let heard = Heard::default();
     let plain_file = PlainFile::default();
     Ok(Stream {
         reader: Box::new(Lazy {
@@ -153,11 +198,11 @@ pub fn open_file(path: &std::path::Path, offset: f64) -> io::Result<Stream> {
             pipeline: None,
             store: None,
             file: Some(path.to_path_buf()),
-            bitrate: bitrate.clone(),
+            heard: heard.clone(),
             plain_file: plain_file.clone(),
         }),
         cancellation,
-        bitrate,
+        heard,
         plain_file,
     })
 }
@@ -465,7 +510,7 @@ struct Lazy {
     store: Option<crate::audio::audio_cache::MediaStore>,
     /// A file on this computer, opened as it is.
     file: Option<std::path::PathBuf>,
-    bitrate: Bitrate,
+    heard: Heard,
     plain_file: PlainFile,
 }
 impl Read for Lazy {
@@ -509,7 +554,7 @@ impl Read for Lazy {
             };
             let mut pipeline =
                 Pipeline::new(source, origin, self.offset, self.canceled.clone(), probe)?;
-            pipeline.bitrate = self.bitrate.clone();
+            pipeline.heard = self.heard.clone();
             self.pipeline = Some(pipeline);
         }
         let pipeline = self.pipeline.as_mut().ok_or_else(|| invalid())?;
@@ -532,7 +577,7 @@ struct Pipeline {
     failures: usize,
     packets: u64,
     skipped: u64,
-    bitrate: Bitrate,
+    heard: Heard,
     /// Compressed bytes and the seconds they play, measured so far.
     measured: (u64, f64),
     /// A decode for measuring, not playback: it writes nothing to the log.
@@ -665,7 +710,7 @@ impl Pipeline {
             failures: 0,
             packets: 0,
             skipped: 0,
-            bitrate: Bitrate::default(),
+            heard: Heard::default(),
             measured: (0, 0.0),
             quiet: quiet.is_some(),
         })
@@ -764,6 +809,12 @@ impl Pipeline {
                     return Err(invalid());
                 }
                 self.converter = Some(convert::Converter::new(&spec, 48000)?);
+                self.heard.set(Sound::new(
+                    self.decoder.codec_info().short_name,
+                    self.decoder.codec_params().bits_per_sample,
+                    spec.rate(),
+                    spec.channels().count(),
+                ));
             }
             if self.position.is_none() {
                 let time = self
@@ -819,7 +870,7 @@ impl Pipeline {
         if *seconds >= 1.0 {
             let kbps = (*bytes as f64 * 8.0 / *seconds / 1000.0).round();
             if (1.0..=10_000.0).contains(&kbps) {
-                self.bitrate.set(kbps as u32);
+                self.heard.measure(kbps as u32);
             }
         }
     }
