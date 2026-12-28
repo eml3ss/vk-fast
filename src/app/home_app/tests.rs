@@ -165,3 +165,40 @@ fn a_refused_collection_that_is_still_there_shows_the_error() {
     assert_eq!(app.home_error, Some(ApiError::Network));
     assert!(app.home_request.is_none());
 }
+
+#[test]
+fn a_loading_collection_says_so_as_close_to_the_search_as_my_music() {
+    use crate::app::tests::{account_ui_frame, account_ui_text_rect};
+    let ctx = egui::Context::default();
+    let mut app = signed_in(&ctx);
+    app.language = Language::English;
+    lists(&mut app, &ctx, &[DISCOVERIES]);
+    app.library.tracks.clear();
+    app.library.total = None;
+    let mut tick = 0;
+    let mut gap = |app: &mut MusicApp| {
+        // Held so that the page keeps loading.
+        let (_tracks, pending) = mpsc::sync_channel(1);
+        let (_reply, receiver) = mpsc::sync_channel(1);
+        app.pending = Some(pending);
+        app.home_request = Some(HomeRequest {
+            owner: 42,
+            collection: Some("42_-24".into()),
+            canceled: Arc::default(),
+            receiver,
+        });
+        let mut output = egui::FullOutput::default();
+        for _ in 0..3 {
+            let size = egui::vec2(1120.0, 800.0);
+            output = account_ui_frame(&ctx, app, size, &mut tick, Vec::new());
+        }
+        let search = account_ui_text_rect(&output, "Search tracks").expect("the search");
+        let loading = account_ui_text_rect(&output, "Loading tracks…").expect("the spinner's text");
+        loading.top() - search.bottom()
+    };
+    app.page = MusicPage::Collection("42_-24".into());
+    let collection = gap(&mut app);
+    app.page = MusicPage::Library;
+    let library = gap(&mut app);
+    assert!((collection - library).abs() < 0.5, "{collection} {library}");
+}

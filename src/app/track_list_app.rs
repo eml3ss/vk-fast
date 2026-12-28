@@ -587,7 +587,6 @@ impl MusicApp {
             });
         }
         if self.view_tracks().is_empty() && !is_library {
-            ui.add_space(28.0);
             if (artist_popular && self.artist_popular_request.is_some())
                 || (!artist_popular && !artist_library && self.home_request.is_some())
             {
