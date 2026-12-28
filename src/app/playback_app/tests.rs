@@ -63,13 +63,15 @@ fn found(app: &mut MusicApp) {
     let track = app.known_track(key).unwrap();
     sender
         .send(Ok(ResolvedTrack {
+            stand_in: false,
             cache_key: CacheKey {
                 account_id: 42,
                 owner_id: key.0,
                 track_id: key.1,
                 duration: track.duration,
+                format: crate::audio::quality::Format::Mp3,
             },
-            url: Some("https://example.com/next.mp3".into()),
+            link: Some("https://example.com/next.mp3".into()).into(),
             track,
         }))
         .unwrap();

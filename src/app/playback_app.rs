@@ -255,10 +255,10 @@ impl MusicApp {
         if self.demo {
             return;
         }
-        let Some(account_id) = self.playback_account(key) else {
+        let Some(track) = self.known_track(key) else {
             return;
         };
-        let Some(track) = self.known_track(key) else {
+        let Some(cache_key) = self.cache_key(&track) else {
             return;
         };
         if track.unavailable == Some(true) {
@@ -278,12 +278,8 @@ impl MusicApp {
         let keys = self.playback_keys();
         self.play_order.sync(&keys, Some(key));
         self.play_order.record_played(key);
-        let cache_key = CacheKey {
-            account_id,
-            owner_id: key.0,
-            track_id: key.1,
-            duration: track.duration,
-        };
+        self.quality_switch = None;
+        self.quality_stand_in = false;
         if let Some(cancel) = self.playback_cancel.take() {
             cancel.store(true, Ordering::Release);
         }
@@ -331,7 +327,7 @@ impl MusicApp {
     }
 
     /// The account `key` plays under. A local file plays without VK.
-    fn playback_account(&self, key: (i64, i64)) -> Option<i64> {
+    pub(super) fn playback_account(&self, key: (i64, i64)) -> Option<i64> {
         match &self.session {
             Some(session) => Some(session.profile.id),
             None => crate::audio::local_music::is_local_key(key).then_some(0),
@@ -359,7 +355,7 @@ impl MusicApp {
 
     /// Finds `track`'s audio in the background: the complete cache, VK, or
     /// the track's own link.
-    fn spawn_resolve(
+    pub(super) fn spawn_resolve(
         &mut self,
         ctx: &egui::Context,
         track: Track,
@@ -377,6 +373,7 @@ impl MusicApp {
             .as_ref()
             .map_or(0, |session| session.profile.id);
         let cache = self.audio_cache.clone();
+        let wanted = quality_app::Wanted::to_play(self.quality);
         let (sender, receiver) = mpsc::sync_channel(1);
         let ctx = self.repaint_target.with_context(ctx);
         self.workers.retain(|worker| !worker.is_finished());
@@ -390,8 +387,9 @@ impl MusicApp {
                         return match track.url.clone() {
                             Some(url) => Ok(ResolvedTrack {
                                 track,
-                                url: Some(url),
+                                link: Some(url).into(),
                                 cache_key,
+                                stand_in: false,
                             }),
                             None => Err(UiError::NoStream),
                         };
@@ -411,59 +409,55 @@ impl MusicApp {
                     if cancel.load(Ordering::Acquire) {
                         return Err(UiError::Interrupted);
                     }
-                    // The original file kept whole plays from disk too.
-                    let media = !complete
-                        && cache.as_ref().is_some_and(|cache| {
-                            cache.media_complete(&cache_key).ok().flatten().is_some()
-                        });
-                    let url = if complete {
+                    if complete {
                         crate::diagnostics::event("playback", "resolve: complete_pcm_cache");
-                        None
-                    } else if media {
-                        crate::diagnostics::event("playback", "resolve: complete_media_cache");
-                        None
-                    } else if let Some(music) = music {
-                        crate::diagnostics::event("playback", "resolve: vk_session");
-                        let first = if retry {
-                            music.resolve_retry(key, &cancel)
-                        } else {
-                            music.resolve_cached(key, &cancel)
-                        };
-                        let url = match first {
-                            // VK may want the sign-in renewed first: the
-                            // viewer page renews it as a browser would, and
-                            // a session confirmed alive gets one more try.
-                            Err(ApiError::Expired) => {
-                                match music.confirm_expired(owner, ApiError::Expired) {
-                                    ApiError::Temporary => {
-                                        crate::diagnostics::event(
-                                            "playback",
-                                            "resolve: session_confirmed; retry",
-                                        );
-                                        music.resolve_cached(key, &cancel)
+                        return Ok(ResolvedTrack {
+                            track,
+                            link: Default::default(),
+                            cache_key,
+                            stand_in: false,
+                        });
+                    }
+                    // The original file kept whole plays from disk too.
+                    let reachable = music.as_ref().is_some_and(ApiClient::verified);
+                    let (cache_key, link) =
+                        quality_app::find(cache.as_ref(), cache_key, wanted, reachable, || {
+                            let Some(music) = music else {
+                                return own_link(&track);
+                            };
+                            let first = if retry {
+                                music.resolve_retry(key, &cancel)
+                            } else {
+                                music.resolve_cached(key, &cancel)
+                            };
+                            match first {
+                                // VK may want the sign-in renewed first: the
+                                // viewer page renews it as a browser would, and
+                                // a session confirmed alive gets one more try.
+                                Err(ApiError::Expired) => {
+                                    match music.confirm_expired(owner, ApiError::Expired) {
+                                        ApiError::Temporary => {
+                                            crate::diagnostics::event(
+                                                "playback",
+                                                "resolve: session_confirmed; retry",
+                                            );
+                                            music.resolve_cached(key, &cancel)
+                                        }
+                                        error => Err(error),
                                     }
-                                    error => Err(error),
                                 }
+                                result => result,
                             }
-                            result => result,
-                        };
-                        Some(url.map_err(UiError::Music)?)
-                    } else {
-                        if !track.has_stream() {
-                            return Err(UiError::NoStream);
-                        }
-                        Some(
-                            track
-                                .url
-                                .clone()
-                                .filter(|url| url.starts_with("https://"))
-                                .ok_or(UiError::NoStream)?,
-                        )
-                    };
+                            .map_err(UiError::Music)
+                        })?;
+                    let stand_in = !reachable
+                        && link.url.is_none()
+                        && !wanted.enough.contains(&cache_key.format);
                     Ok(ResolvedTrack {
                         track,
-                        url,
+                        link,
                         cache_key,
+                        stand_in,
                     })
                 })();
                 let _ = sender.send(result);
@@ -1188,6 +1182,7 @@ impl MusicApp {
 
     pub(super) fn poll_playback(&mut self, ctx: &egui::Context) {
         self.poll_resolved(ctx);
+        self.poll_quality_switch(ctx);
         self.preload_next(ctx);
         self.start_crossfade(ctx);
         if self.playback_pending.is_none()
@@ -1268,7 +1263,9 @@ impl MusicApp {
                                     .filter(|key| !crate::audio::local_music::is_local_key(*key)),
                             );
                         }
-                        self.playing_offline = resolved.url.is_none();
+                        self.playing_offline = resolved.link.url.is_none();
+                        self.playing_format = Some(resolved.cache_key.format);
+                        self.quality_stand_in = resolved.stand_in;
                         let position = self.resume_position.take().unwrap_or(0.0);
                         let start_paused = std::mem::take(&mut self.pause_after_resolve);
                         if !start_paused && position == 0.0 && self.crossfading() {
@@ -1278,12 +1275,12 @@ impl MusicApp {
                             );
                             self.player.crossfade_cached(
                                 resolved.cache_key,
-                                resolved.url,
+                                resolved.link,
                                 f32::from(self.crossfade_seconds),
                             );
                         } else {
                             self.player
-                                .play_cached(resolved.cache_key, resolved.url, position);
+                                .play_cached(resolved.cache_key, resolved.link, position);
                             if start_paused {
                                 self.player.pause();
                             }
@@ -1319,7 +1316,7 @@ impl MusicApp {
     }
 
     /// Drops the next track found or opened ahead of its start.
-    fn drop_preload(&mut self) {
+    pub(super) fn drop_preload(&mut self) {
         if let Some(preload) = self.crossfade_preload.take() {
             preload.cancel.store(true, Ordering::Release);
             if preload.resolved.is_some() {
@@ -1397,7 +1394,7 @@ impl MusicApp {
             match result {
                 Some(Ok(resolved)) => {
                     self.player
-                        .preload_cached(resolved.cache_key, resolved.url.clone());
+                        .preload_cached(resolved.cache_key, resolved.link.clone());
                     preload.receiver = None;
                     preload.resolved = Some(resolved);
                 }
@@ -1444,14 +1441,8 @@ impl MusicApp {
         let Some(next) = self.known_track(key).filter(|next| !self.unplayable(next)) else {
             return;
         };
-        let Some(account_id) = self.playback_account(key) else {
+        let Some(cache_key) = self.cache_key(&next) else {
             return;
-        };
-        let cache_key = CacheKey {
-            account_id,
-            owner_id: key.0,
-            track_id: key.1,
-            duration: next.duration,
         };
         let cancel = Arc::new(AtomicBool::new(false));
         let Some(receiver) = self.spawn_resolve(ctx, next, cache_key, cancel.clone(), false) else {
@@ -1554,4 +1545,18 @@ impl MusicApp {
             self.nudge_volume(change);
         }
     }
+}
+
+/// The link a track came with, for playing without a VK session.
+fn own_link(track: &Track) -> Result<crate::vk::api::AudioLink, UiError> {
+    track
+        .url
+        .clone()
+        .filter(|url| track.has_stream() && url.starts_with("https://"))
+        .map(|url| crate::vk::api::AudioLink {
+            url,
+            format: crate::audio::quality::Format::Mp3,
+            twin: None,
+        })
+        .ok_or(UiError::NoStream)
 }

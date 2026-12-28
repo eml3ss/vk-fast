@@ -634,13 +634,13 @@ fn check_playback() -> Result<(), String> {
         .iter()
         .find(|track| track.duration > 45)
         .ok_or("В библиотеке нет подходящего трека для проверки.")?;
-    let url = client
+    let link = client
         .resolve(track.key())
         .map_err(|error| error.localized(language))?;
     println!("Аудиоссылка получена. Проверяем декодер и устройство вывода с нулевой громкостью.");
     let mut player = Player::new();
     player.set_volume(0.0);
-    player.play(url, track.duration, 0.0);
+    player.play(link.url, track.duration, 0.0);
     let wait_for = |player: &Player,
                     predicate: &dyn Fn(&audio::playback::Snapshot) -> bool|
      -> Result<(), String> {
@@ -778,7 +778,7 @@ fn check_audio_cache() -> Result<(), String> {
         .iter()
         .find(|track| track.duration > 70)
         .ok_or("Нет подходящего трека для проверки кэша.")?;
-    let url = client
+    let link = client
         .resolve(track.key())
         .map_err(|error| error.localized(language))?;
     let key = CacheKey {
@@ -786,11 +786,12 @@ fn check_audio_cache() -> Result<(), String> {
         owner_id: track.owner_id,
         track_id: track.id,
         duration: track.duration,
+        format: link.format,
     };
     let cache = AudioCache::new(DEFAULT_LIMIT_BYTES).map_err(|_| "Не удалось открыть аудиокэш.")?;
     let mut player = Player::with_cache(cache.clone());
     player.set_volume(0.0);
-    player.play_cached(key, Some(url.clone()), 0.0);
+    player.play_cached(key, Some(link.url), 0.0);
     wait_audio(&player, |snapshot| {
         matches!(snapshot.state, PlaybackState::Playing) && snapshot.position > 0.3
     })?;
@@ -834,7 +835,6 @@ fn check_audio_cache() -> Result<(), String> {
         matches!(snapshot.state, PlaybackState::Playing) && snapshot.position > 1.3
     })?;
     replay.stop();
-    drop(url);
     println!(
         "Дисковый кэш работает: трек сохранён целиком, перемотка по нему и повторное воспроизведение без ссылки идут с диска. Проверка выполнена без звука."
     );

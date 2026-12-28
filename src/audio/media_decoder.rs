@@ -22,6 +22,7 @@ use zeroize::Zeroizing;
 mod convert;
 mod hls;
 mod mp3;
+pub(in crate::audio) mod mp4;
 mod net;
 mod source;
 mod transport;
@@ -194,21 +195,32 @@ impl ChunkReader {
             canceled: cancellation.0.clone(),
         })
     }
+    /// The file's size, asked of VK.
+    pub fn size(&mut self) -> io::Result<u64> {
+        let (net, url) = self.connect()?;
+        source::file_size(net, url)
+    }
+    /// Chunk `index` of a file of `total` bytes; without a store it is
+    /// fetched and not kept.
     pub fn read(
         &mut self,
-        store: &crate::audio::audio_cache::MediaStore,
+        store: Option<&crate::audio::audio_cache::MediaStore>,
         total: u64,
         index: u64,
     ) -> io::Result<Vec<u8>> {
-        if let Some(bytes) = store.read(total, index) {
+        if let Some(bytes) = store.and_then(|store| store.read(total, index)) {
             return Ok(bytes);
         }
+        let (net, url) = self.connect()?;
+        source::fetch_chunk(net, url, total, index, store)
+    }
+    fn connect(&mut self) -> io::Result<(&net::Net, &reqwest::Url)> {
         let url = self.url.as_ref().ok_or_else(|| invalid())?;
         if self.net.is_none() {
             self.net = Some(net::Net::new(self.canceled.clone())?);
         }
         let net = self.net.as_ref().ok_or_else(|| invalid())?;
-        source::fetch_chunk(net, url, total, index, store)
+        Ok((net, url))
     }
 }
 /// Recognises VK's files: the formats of Symphonia's default probe, but of the
@@ -234,8 +246,28 @@ fn vk_probe() -> &'static Probe {
 /// frame, into 48 kHz stereo PCM, without logging it as playback.
 pub fn decode_part(bytes: &[u8], cancellation: &Cancellation) -> io::Result<Vec<f32>> {
     let start = crate::audio::loudness::first_frame(bytes).ok_or_else(|| invalid())?;
-    let input = Box::new(Cursor::new(bytes[start..].to_vec()));
-    let mut pipeline = Pipeline::quiet(input, cancellation.0.clone(), Some("mp3"), vk_probe())?;
+    decode_piece(bytes[start..].to_vec(), "mp3", cancellation)
+}
+/// The same for a piece cut at byte `at` of the MP4 file starting with
+/// `head`: what of it decodes on its own.
+pub fn decode_mp4_part(
+    head: &[u8],
+    at: u64,
+    bytes: &[u8],
+    cancellation: &Cancellation,
+) -> io::Result<Vec<f32>> {
+    let piece = mp4::Parts::of(head)
+        .and_then(|parts| parts.whole_within(at, bytes))
+        .ok_or_else(|| invalid())?;
+    decode_piece(piece, "m4a", cancellation)
+}
+fn decode_piece(
+    piece: Vec<u8>,
+    extension: &str,
+    cancellation: &Cancellation,
+) -> io::Result<Vec<f32>> {
+    let input = Box::new(Cursor::new(piece));
+    let mut pipeline = Pipeline::quiet(input, cancellation.0.clone(), Some(extension), vk_probe())?;
     let mut pcm = Vec::new();
     drain(&mut pipeline, &mut |samples| pcm.extend_from_slice(samples))?;
     Ok(pcm)
@@ -319,7 +351,7 @@ pub fn save_whole(
 ) -> io::Result<&'static str> {
     let stored = store.clone().and_then(|store| source::stored(store, 0.0));
     let mut source = match (stored, url) {
-        (Some(stored), _) => stored,
+        (Some((stored, _)), _) => stored,
         (None, Some(url)) => {
             let parsed = reqwest::Url::parse(url).map_err(|_| invalid())?;
             if !net::valid_url(&parsed) {
@@ -370,6 +402,57 @@ fn audio_extension(head: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// A FLAC inside an MP4, as VK serves it: what a plain `.flac` file is made of.
+pub struct PackedFlac {
+    format: Box<dyn FormatReader>,
+    track: u32,
+    /// The contents of its STREAMINFO block.
+    pub info: Box<[u8]>,
+}
+impl PackedFlac {
+    /// None for an MP4 with another sound inside.
+    pub fn open(file: std::fs::File) -> io::Result<Option<Self>> {
+        let input = MediaSourceStream::new(Box::new(file), Default::default());
+        let mut hint = Hint::new();
+        hint.with_extension("m4a");
+        let format = vk_probe()
+            .probe(
+                &hint,
+                input,
+                FormatOptions::default(),
+                MetadataOptions::default(),
+            )
+            .map_err(map_error)?;
+        let track = format
+            .default_track(TrackType::Audio)
+            .ok_or_else(|| invalid())?;
+        let params = track
+            .codec_params
+            .as_ref()
+            .and_then(|params| params.audio())
+            .ok_or_else(|| invalid())?;
+        if params.codec != symphonia::core::codecs::audio::well_known::CODEC_ID_FLAC {
+            return Ok(None);
+        }
+        let info = params.extra_data.clone().ok_or_else(|| invalid())?;
+        let track = track.id;
+        Ok(Some(Self {
+            format,
+            track,
+            info,
+        }))
+    }
+    /// The next FLAC frame, as it is.
+    pub fn frame(&mut self) -> io::Result<Option<Box<[u8]>>> {
+        while let Some(packet) = self.format.next_packet().map_err(map_error)? {
+            if packet.track_id == self.track {
+                return Ok(Some(packet.data));
+            }
+        }
+        Ok(None)
+    }
+}
+
 /// Seconds decoded before the wanted moment and dropped, so that the codec
 /// and the resampler have settled by then.
 const PREROLL: f64 = 2.0;
@@ -401,12 +484,13 @@ impl Read for Lazy {
             let local = match &self.file {
                 Some(path) => {
                     crate::diagnostics::event("decoder", "source=local file");
-                    Some(Box::new(std::fs::File::open(path)?) as Box<dyn MediaSource>)
+                    let file: Box<dyn MediaSource> = Box::new(std::fs::File::open(path)?);
+                    Some((file, 0.0))
                 }
                 None => None,
             };
             let (source, origin) = match (local.or(stored), &self.url) {
-                (Some(stored), _) => (stored, 0.0),
+                (Some(stored), _) => stored,
                 (None, Some(url)) => {
                     source::open(url, self.offset, self.canceled.clone(), self.store.clone())?
                 }

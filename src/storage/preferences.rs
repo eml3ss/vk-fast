@@ -12,6 +12,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 
 use crate::audio::play_order::RepeatMode;
+use crate::audio::quality::Quality;
 use crate::i18n::Language;
 #[cfg(test)]
 use crate::ui::palette::Accent;
@@ -99,6 +100,13 @@ struct Preferences {
     /// The page the window opens on.
     #[serde(deserialize_with = "deserialize_start_page")]
     start_page: StartPage,
+    /// AAC 256 from the first start on. Files from before there was a choice
+    /// lack the key: their owners keep the MP3 they have been listening to.
+    #[serde(
+        default = "quality_before_choice",
+        deserialize_with = "deserialize_quality"
+    )]
+    quality: Quality,
     /// What the user chose in "Configure VK Mix".
     #[serde(
         deserialize_with = "deserialize_vk_mix",
@@ -230,6 +238,7 @@ impl Default for Preferences {
             auto_updates: DEFAULT_AUTO_UPDATES,
             update_channel: UpdateChannel::Stable,
             start_page: StartPage::default(),
+            quality: Quality::default(),
             vk_mix: None,
             update_check_hours: DEFAULT_UPDATE_CHECK_HOURS,
             search_on_enter: DEFAULT_SEARCH_ON_ENTER,
@@ -433,6 +442,17 @@ fn deserialize_start_page<'de, D: serde::Deserializer<'de>>(
 ) -> Result<StartPage, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+fn quality_before_choice() -> Quality {
+    Quality::High
+}
+
+fn deserialize_quality<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Quality, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_else(|_| quality_before_choice()))
 }
 
 /// VK Mix settings, kept for the account that chose them.
@@ -1256,6 +1276,10 @@ impl Snapshot {
         self.prefs.vk_mix.clone()
     }
 
+    pub fn quality(&self) -> Quality {
+        self.prefs.quality
+    }
+
     pub fn start_page(&self) -> StartPage {
         self.prefs.start_page
     }
@@ -1529,6 +1553,12 @@ pub fn save_vk_mix(mix: Option<SavedMix>) -> io::Result<()> {
     update_at(&preferences_path()?, |preferences| preferences.vk_mix = mix)
 }
 
+pub fn save_quality(quality: Quality) -> io::Result<()> {
+    update_at(&preferences_path()?, |preferences| {
+        preferences.quality = quality
+    })
+}
+
 pub fn save_start_page(page: StartPage) -> io::Result<()> {
     update_at(&preferences_path()?, |preferences| {
         preferences.start_page = page
@@ -1614,6 +1644,30 @@ mod tests {
             assert_eq!(preferences.update_check_hours, hours);
         }
         assert!(save_update_check_hours(5).is_err());
+    }
+
+    #[test]
+    fn a_first_start_plays_aac_and_an_update_keeps_mp3_until_another_is_chosen() {
+        for json in [r#"{}"#, r#"{"quality":"hires"}"#, r#"{"quality":1}"#] {
+            let preferences: Preferences = serde_json::from_str(json).unwrap();
+            assert_eq!(preferences.quality, Quality::High);
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("preferences.json");
+        // No file yet: the first start, and saving something else keeps it.
+        assert_eq!(Snapshot::from_path(&path).quality(), Quality::Medium);
+        save_at(&path, 0.375).unwrap();
+        assert_eq!(Snapshot::from_path(&path).quality(), Quality::Medium);
+        for quality in Quality::ALL {
+            update_at(&path, |preferences| preferences.quality = quality).unwrap();
+            assert_eq!(Snapshot::from_path(&path).quality(), quality);
+        }
+        update_at(&path, |preferences| preferences.quality = Quality::Lossless).unwrap();
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains(r#""quality":"lossless""#)
+        );
     }
 
     #[test]

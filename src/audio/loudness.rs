@@ -14,14 +14,17 @@
 //!   one refines the level, eased over a fraction of a second, but only during
 //!   the first two seconds of playback (`FREEZE_SECONDS`) and only by 1 dB or
 //!   more. After that the level stays put whatever comes later.
+//!   A FLAC's pieces come from the same track's MP3 instead, not kept: a
+//!   piece of it is worth four of the FLAC's, and it is as loud.
 //! * Once the whole file is in the audio cache it is measured whole, and that
-//!   exact level is stored for the next time.
+//!   exact level is stored for the next time, for every format of the track.
 //!
 //! Loudness is ITU-R BS.1770-4 / EBU R128 integrated loudness (K-weighting,
 //! 400 ms blocks every 100 ms, absolute and relative gates), own code.
 use crate::{
     audio::audio_cache::{CacheKey, MEDIA_CHUNK, MediaStore},
-    audio::media_decoder::Cancellation,
+    audio::media_decoder::{Cancellation, ChunkReader},
+    audio::quality::Format,
 };
 use std::{
     collections::HashMap,
@@ -492,13 +495,14 @@ impl Job {
         Some(Self { cancellation })
     }
 
-    /// Measures the track `store` keeps (fetching from `url` what it lacks)
-    /// and refines `gain` with what it finds. Nothing to do for a track
-    /// whose exact level is known.
+    /// Measures the track `store` keeps (fetching from `url` what it lacks,
+    /// or pieces of its MP3 from `twin`) and refines `gain` with what it
+    /// finds. Nothing to do for a track whose exact level is known.
     pub fn start(
         levels: Arc<Levels>,
         key: CacheKey,
         url: Option<Zeroizing<String>>,
+        twin: Option<Zeroizing<String>>,
         store: MediaStore,
         gain: Arc<TrackGain>,
     ) -> Option<Self> {
@@ -511,25 +515,69 @@ impl Job {
         thread::Builder::new()
             .name("vk-loudness".into())
             .spawn(move || {
-                let url = url.as_deref().map(String::as_str);
-                measure(&levels, key, url, &store, &gain, known.is_some(), &canceled);
+                let pieces = match key.format {
+                    Format::Mp3 => Some(Pieces::Mp3(url, Some(&store))),
+                    Format::Aac | Format::AacLow => Some(Pieces::Mp4(url, &store)),
+                    Format::Flac => twin.map(|twin| Pieces::Mp3(Some(twin), None)),
+                };
+                // An estimate from before needs no second one.
+                let pieces = pieces.filter(|_| known.is_none());
+                measure(&levels, key, pieces.as_ref(), &store, &gain, &canceled);
             })
             .ok()?;
         Some(Self { cancellation })
     }
 }
 
+/// Where the pieces to estimate a track by come from: a link, and the store
+/// its chunks are in and go to.
+enum Pieces<'a> {
+    /// An MP3; without a store, the one of a track that plays as FLAC.
+    Mp3(Option<Zeroizing<String>>, Option<&'a MediaStore>),
+    Mp4(Option<Zeroizing<String>>, &'a MediaStore),
+}
+impl Pieces<'_> {
+    fn reader(&self, canceled: &Cancellation) -> std::io::Result<ChunkReader> {
+        let (Self::Mp3(url, _) | Self::Mp4(url, _)) = self;
+        ChunkReader::new(url.as_deref().map(String::as_str), canceled)
+    }
+    /// Its file's size, when the playing one, `total` long, is another.
+    fn total(&self, total: u64, canceled: &Cancellation) -> std::io::Result<u64> {
+        match self {
+            Self::Mp3(_, None) => self.reader(canceled)?.size(),
+            _ => Ok(total),
+        }
+    }
+    /// The sound of chunk `index` of its file, `total` bytes long.
+    fn decode(
+        &self,
+        reader: &mut ChunkReader,
+        total: u64,
+        index: u64,
+        canceled: &Cancellation,
+    ) -> std::io::Result<Vec<f32>> {
+        use crate::audio::media_decoder::{decode_mp4_part, decode_part};
+        match self {
+            Self::Mp3(_, store) => decode_part(&reader.read(*store, total, index)?, canceled),
+            Self::Mp4(_, store) => {
+                let head = reader.read(Some(store), total, 0)?;
+                let bytes = reader.read(Some(store), total, index)?;
+                decode_mp4_part(&head, index * MEDIA_CHUNK, &bytes, canceled)
+            }
+        }
+    }
+}
+
 fn measure(
     levels: &Levels,
     key: CacheKey,
-    url: Option<&str>,
+    pieces: Option<&Pieces<'_>>,
     store: &MediaStore,
     gain: &TrackGain,
-    estimated: bool,
     canceled: &Cancellation,
 ) {
     let started = Instant::now();
-    if !estimated {
+    if let Some(pieces) = pieces {
         let total = store.complete().or_else(|| {
             // The first chunk arriving tells the size; waiting long for it
             // means the network is slow, and pieces would only slow the start.
@@ -543,7 +591,8 @@ fn measure(
         });
         match total {
             Some(total) => {
-                if let Some(level) = sample(url, store, total, gain, canceled, started)
+                if let Ok(total) = pieces.total(total, canceled)
+                    && let Some(level) = sample(pieces, total, gain, canceled, started)
                     && !canceled.is_canceled()
                 {
                     levels.put(key, level);
@@ -622,8 +671,7 @@ fn piece_gain_db(wanted_db: f64, start_db: f64, measured: usize, pieces: usize) 
 
 /// Fetches and measures the pieces, refining `gain` after each one.
 fn sample(
-    url: Option<&str>,
-    store: &MediaStore,
+    source: &Pieces<'_>,
     total: u64,
     gain: &TrackGain,
     canceled: &Cancellation,
@@ -651,8 +699,7 @@ fn sample(
             let sender = sender.clone();
             let (next, indices) = (&next, &indices);
             scope.spawn(move || {
-                let Ok(mut reader) = crate::audio::media_decoder::ChunkReader::new(url, canceled)
-                else {
+                let Ok(mut reader) = source.reader(canceled) else {
                     return;
                 };
                 loop {
@@ -663,9 +710,7 @@ fn sample(
                     if canceled.is_canceled() {
                         break;
                     }
-                    let pcm = reader.read(store, total, *index).and_then(|bytes| {
-                        crate::audio::media_decoder::decode_part(&bytes, canceled)
-                    });
+                    let pcm = source.decode(&mut reader, total, *index, canceled);
                     if sender.send(pcm).is_err() {
                         break;
                     }
@@ -926,6 +971,7 @@ mod tests {
             owner_id: 2,
             track_id: 3,
             duration: 180,
+            format: Format::Mp3,
         };
         let exact = Level {
             lufs: Some(-9.0),
@@ -969,6 +1015,7 @@ mod tests {
             owner_id: 2,
             track_id: 3,
             duration: 80,
+            format: Format::Mp3,
         };
         let store = MediaStore::new(cache, key);
         let bytes = std::fs::read(
@@ -983,7 +1030,7 @@ mod tests {
         assert_eq!(store.complete(), Some(total));
         let levels = Arc::new(Levels::at(directory.path().join("levels.json")));
         let gain = Arc::new(TrackGain::new(FALLBACK_DB));
-        let job = Job::start(levels.clone(), key, None, store.clone(), gain.clone()).unwrap();
+        let job = Job::start(levels.clone(), key, None, None, store.clone(), gain.clone()).unwrap();
         let started = Instant::now();
         let level = loop {
             if let Some(level) = levels.get(key).filter(|level| level.exact) {
@@ -998,7 +1045,48 @@ mod tests {
         drop(job);
         assert!((gain.target_db() - level.gain_db()).abs() < MIN_CHANGE_DB);
         // Known exactly, a track is not measured again.
-        assert!(Job::start(levels, key, None, store, gain).is_none());
+        assert!(Job::start(levels, key, None, None, store, gain).is_none());
+    }
+
+    #[test]
+    fn pieces_of_an_mp4_are_read_through_its_index_and_a_flac_needs_its_mp3() {
+        let directory = tempfile::tempdir().unwrap();
+        let cache = crate::audio::audio_cache::AudioCache::test_at(
+            directory.path().join("audio"),
+            64 * 1024 * 1024,
+        )
+        .unwrap();
+        let key = CacheKey {
+            account_id: 1,
+            owner_id: 2,
+            track_id: 3,
+            duration: 12,
+            format: Format::AacLow,
+        };
+        let store = MediaStore::new(cache.clone(), key);
+        let file = crate::audio::media_decoder::mp4::tests::flac_mp4(8, 0);
+        let total = file.len() as u64;
+        for (index, chunk) in file.chunks(MEDIA_CHUNK as usize).enumerate() {
+            assert!(store.write(total, index as u64, chunk));
+        }
+        let canceled = Cancellation::default();
+        let pieces = Pieces::Mp4(None, &store);
+        assert_eq!(pieces.total(total, &canceled).unwrap(), total);
+        let mut reader = pieces.reader(&canceled).unwrap();
+        // These parts are a little larger than a chunk, so none lies whole in
+        // one: such a piece is left out, and never read as an MP3.
+        assert!(pieces.decode(&mut reader, total, 3, &canceled).is_err());
+
+        // Measured whole, it is known for the track in every format.
+        let levels = Arc::new(Levels::at(directory.path().join("levels.json")));
+        let flac = key.in_format(Format::Flac);
+        let gain = Arc::new(TrackGain::new(FALLBACK_DB));
+        measure(&levels, key, None, &store, &gain, &canceled);
+        let level = levels.get(flac).expect("known by the track");
+        assert!(level.exact);
+        assert!(level.lufs.is_some_and(|lufs| (-14.0..-6.0).contains(&lufs)));
+        let store = MediaStore::new(cache, flac);
+        assert!(Job::start(levels, flac, None, None, store, gain).is_none());
     }
 
     #[test]

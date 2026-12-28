@@ -1,4 +1,5 @@
 use super::*;
+use crate::audio::quality::{Format, Quality};
 use serde_json::json;
 
 fn client() -> ApiClient {
@@ -85,6 +86,7 @@ fn a_linked_track_is_asked_for_with_the_links_hash_and_keeps_it() {
 
 #[test]
 fn audio_streams_mp3_is_played_first_and_its_fallback_on_the_retry() {
+    crate::audio::quality::set(Quality::High);
     let streams = json!({"audio_streams": [
         {"type": "aac", "url": "https://vd1.okcdn.example/?type=1"},
         {"type": "mp3", "url": "https://vd1.okcdn.example/?type=2",
@@ -101,16 +103,22 @@ fn audio_streams_mp3_is_played_first_and_its_fallback_on_the_retry() {
         servers.fallback.as_deref().map(String::as_str),
         Some("https://vd2.okcdn.example/?type=2")
     );
-    // An object: its own field or `extra`; no MP3 or a bad link: none.
-    assert!(media_servers(&streams).is_some());
-    assert!(media_servers(&json!({"extra": streams})).is_some());
+    // An object: its own field or `extra`; no known format or a bad link: none.
+    assert!(media_servers(&streams, Quality::High).is_some());
+    assert!(media_servers(&json!({"extra": streams}), Quality::High).is_some());
     assert!(
-        media_servers(&json!({"audio_streams": [{"type": "aac", "url": "https://a.example/"}]}))
-            .is_none()
+        media_servers(
+            &json!({"audio_streams": [{"type": "hls_ts", "url": "https://a.example/"}]}),
+            Quality::High
+        )
+        .is_none()
     );
     assert!(
-        media_servers(&json!({"audio_streams": [{"type": "mp3", "url": "http://a.example/"}]}))
-            .is_none()
+        media_servers(
+            &json!({"audio_streams": [{"type": "mp3", "url": "http://a.example/"}]}),
+            Quality::High
+        )
+        .is_none()
     );
 
     let client = client();
@@ -120,14 +128,14 @@ fn audio_streams_mp3_is_played_first_and_its_fallback_on_the_retry() {
         .commit_home_streams(42, generation, HashMap::from([((-5, 7), info)]), &canceled)
         .unwrap();
     assert_eq!(
-        client.resolve((-5, 7)).unwrap(),
+        client.resolve((-5, 7)).unwrap().url,
         "https://vd1.okcdn.example/?type=2",
         "the site's own delivery first, not the older link"
     );
     // Nothing goes to VK here: asking for a new link fails at once.
     hold_vk_for(Some(Duration::from_secs(60)));
     assert_eq!(
-        client.resolve_retry((-5, 7), &canceled).unwrap(),
+        client.resolve_retry((-5, 7), &canceled).unwrap().url,
         "https://vd2.okcdn.example/?type=2"
     );
     // A later row without them keeps what was learned.
@@ -146,7 +154,7 @@ fn audio_streams_mp3_is_played_first_and_its_fallback_on_the_retry() {
         )
         .unwrap();
     assert_eq!(
-        client.resolve((-5, 7)).unwrap(),
+        client.resolve((-5, 7)).unwrap().url,
         "https://vd1.okcdn.example/?type=2"
     );
     // No fallback server: the older link.
@@ -162,7 +170,7 @@ fn audio_streams_mp3_is_played_first_and_its_fallback_on_the_retry() {
         )
         .unwrap();
     assert_eq!(
-        client.resolve_on((-5, 8), Server::Fallback).unwrap(),
+        client.resolve_on((-5, 8), Server::Fallback).unwrap().url,
         "https://psv.example/old.mp3"
     );
 }
@@ -351,6 +359,76 @@ fn late_cancellation_and_account_generation_changes_cannot_confirm_or_remove_lin
     }
 }
 
+/// All the formats VK may name for a track, with FLAC only when it has one.
+fn every_format(flac: bool) -> Value {
+    let formats = ["aac", "aac_low", "dash", "flac", "hls_range", "mp3"];
+    let streams: Vec<_> = formats
+        .iter()
+        .filter(|format| flac || **format != "flac")
+        .map(|format| json!({"type": format, "url": format!("https://cdn.example/{format}")}))
+        .collect();
+    json!({"id": 7, "owner_id": -5, "url": "https://psv.example/old.mp3", "audio_streams": streams})
+}
+
+#[test]
+fn each_quality_takes_its_own_format_or_the_next_best() {
+    for (quality, flac, format) in [
+        (Quality::Lossless, true, Format::Flac),
+        (Quality::Lossless, false, Format::Mp3),
+        (Quality::High, true, Format::Mp3),
+        (Quality::Medium, true, Format::Aac),
+        (Quality::Low, true, Format::AacLow),
+    ] {
+        let servers = media_servers(&every_format(flac), quality).unwrap();
+        assert_eq!(servers.format, format, "{quality:?}");
+        let link = servers.link(Server::Main).unwrap();
+        assert_eq!(
+            link.url,
+            format!("https://cdn.example/{}", format.vk_name())
+        );
+        // A FLAC brings its MP3 along, to measure the loudness by.
+        assert_eq!(
+            link.twin.as_deref().map(String::as_str),
+            (format == Format::Flac).then_some("https://cdn.example/mp3")
+        );
+    }
+    // A track that has only one format plays in it, whatever is chosen.
+    let lone = json!({"audio_streams": [{"type": "aac", "url": "https://cdn.example/aac"}]});
+    for quality in Quality::ALL {
+        assert_eq!(media_servers(&lone, quality).unwrap().format, Format::Aac);
+    }
+}
+
+#[test]
+fn a_new_quality_asks_vk_again_and_the_old_link_plays_only_without_an_answer() {
+    let client = client();
+    let generation = client.state.lock().unwrap().generation;
+    let key = (-5, 7);
+    let canceled = AtomicBool::new(false);
+    let learn = || {
+        client
+            .commit_reload_metadata(42, generation, key, &every_format(true))
+            .unwrap()
+    };
+    crate::audio::quality::set(Quality::High);
+    learn();
+    // Nothing goes to VK here: asking it fails at once.
+    hold_vk_for(Some(Duration::from_secs(60)));
+    let format = || client.resolve_cached(key, &canceled).unwrap().format;
+    assert_eq!(format(), Format::Mp3);
+    crate::audio::quality::set(Quality::Lossless);
+    assert_eq!(format(), Format::Mp3, "VK did not answer");
+    learn();
+    assert_eq!(format(), Format::Flac);
+    // A file to keep is asked for in its own quality.
+    crate::audio::quality::set(Quality::Low);
+    learn();
+    assert_eq!(format(), Format::AacLow);
+    let saved = |quality| client.resolve_to_save(key, quality, &canceled, false);
+    assert_eq!(saved(Quality::Low).unwrap().format, Format::AacLow);
+    assert_eq!(saved(Quality::High).err(), Some(ApiError::Temporary));
+}
+
 /// A link kept since yesterday no longer plays: the retry takes the new one
 /// VK gives, and the other server only when the link is still the same.
 #[test]
@@ -372,7 +450,7 @@ fn a_retry_takes_a_new_link_before_the_other_server() {
     learn(old);
     let retry = |failed: &str| {
         let server = client.server_after(key, Some(failed)).unwrap();
-        client.resolve_on(key, server).unwrap()
+        client.resolve_on(key, server).unwrap().url
     };
     assert_eq!(retry(old), "https://vd2.okcdn.example/?x=1");
     learn("https://vd1.okcdn.example/?expires=2");

@@ -122,7 +122,7 @@ fn api_library_page_and_audio_get_by_id_populate_playable_streams_without_cookie
     client
         .commit_home_streams(42, generation, streams, &canceled)
         .unwrap();
-    let url = client.resolve((42, 101)).expect("direct url resolve");
+    let url = client.resolve((42, 101)).expect("direct url resolve").url;
     assert_eq!(url, "https://cs1-88v4.vkuseraudio.net/p1/synthetic.mp3");
 
     let by_id = json!([{
@@ -138,7 +138,7 @@ fn api_library_page_and_audio_get_by_id_populate_playable_streams_without_cookie
         .commit_reload_metadata(42, generation, (42, 202), row)
         .unwrap();
     assert_eq!(
-        client.resolve((42, 202)).unwrap(),
+        client.resolve((42, 202)).unwrap().url,
         "https://cs1-88v4.vkuseraudio.net/p2/reloaded.mp3"
     );
     assert!(parse_audio_get_by_id_row(&by_id, (42, 999)).is_err());

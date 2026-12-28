@@ -442,6 +442,7 @@ fn media_store(
         owner_id: -7,
         track_id: 9,
         duration: 36,
+        format: crate::audio::quality::Format::Mp3,
     };
     let store = crate::audio::audio_cache::MediaStore::new(cache.clone(), key);
     (cache, store)
@@ -469,9 +470,9 @@ fn a_played_mp3_is_kept_whole_and_plays_again_from_disk_alone() {
     drop(server);
     // No server now: the stored file decodes to the very same samples, and
     // a seek inside it lands where it does online.
-    let offline = decode(source::stored(store.clone(), 0.0).unwrap(), 0.0, 0.0);
+    let offline = decode(source::stored(store.clone(), 0.0).unwrap().0, 0.0, 0.0);
     assert_eq!(offline, online);
-    let tail = decode(source::stored(store.clone(), 8.0).unwrap(), 0.0, 8.0);
+    let tail = decode(source::stored(store.clone(), 8.0).unwrap().0, 0.0, 8.0);
     let reference = &online[8 * 48000 * 2..];
     assert!((tail.len() / 2).abs_diff(reference.len() / 2) < 64);
     // A chunk lost since (a cleared cache) is an error, not silence.
@@ -564,6 +565,72 @@ fn a_far_seek_fetches_only_that_place_of_a_constant_bitrate_mp3() {
     same(&pcm, 114.0);
     assert!(!log.contains("media_http initial"), "{log}");
     assert!(!store.has_byte(chunk) && store.has_byte(file.len() as u64 - 1));
+}
+
+/// The FLAC and AAC of VK are read by the parts their index lists.
+#[test]
+fn a_far_seek_fetches_only_that_part_of_an_mp4() {
+    let chunk = crate::audio::audio_cache::MEDIA_CHUNK;
+    for delay in [0, 2048] {
+        let file = mp4::tests::flac_mp4(9, delay);
+        assert!(file.len() as u64 > 8 * chunk);
+        let whole = decode(
+            Box::new(Cursor::new(file.clone())),
+            mp4::Parts::of(&file).unwrap().origin(),
+            0.0,
+        );
+        // The samples before zero are gone from the start.
+        let length = 9.0 * mp4::tests::PART_SECONDS - f64::from(delay) / 44_100.0;
+        assert!((whole.len() as f64 / 96_000.0 - length).abs() < 0.01);
+        let server = Server::new(HashMap::from([("/track.m4a".into(), file.clone())]));
+        let directory = tempfile::tempdir().unwrap();
+        let (_cache, store) = media_store(directory.path());
+        let play = |offset: f64, store: Option<_>| {
+            crate::diagnostics::capture_for_test(|| {
+                let url = server.url.join("track.m4a").unwrap();
+                let (input, origin) = source::from_net(server.net(), url, offset, store).unwrap();
+                let pcm = decode(input, origin, offset);
+                let from = (offset * 48_000.0) as usize * 2;
+                let reference = &whole[from.min(whole.len())..];
+                assert!((pcm.len() / 2).abs_diff(reference.len() / 2) < 64);
+                let compared = pcm.iter().zip(reference).skip(4800);
+                let count = compared.len().max(1) as f32;
+                let error = compared.map(|(a, b)| (a - b).powi(2)).sum::<f32>() / count;
+                assert!(error < 1e-6, "seek to {offset} s: MSE {error}");
+            })
+            .1
+        };
+        // The last part and the one before it: three chunks at most.
+        let log = play(12.0, None);
+        assert!(log.contains("jump to_s=10.00"), "{log}");
+        assert!(log.matches("media_http range").count() <= 4, "{log}");
+        // Close to the start, everything is read in order.
+        assert!(!play(1.0, None).contains("jump"));
+        assert!(!play(2.5, None).contains("jump"));
+        play(500.0, None);
+        // With the first chunk stored, even that one is not asked for again.
+        assert!(store.write(file.len() as u64, 0, &file[..chunk as usize]));
+        let log = play(12.0, Some(store.clone()));
+        assert!(!log.contains("media_http initial"), "{log}");
+        assert!(!store.has_byte(chunk) && store.has_byte(file.len() as u64 - 1));
+        // Stored whole, it plays the same from disk.
+        for (index, bytes) in file.chunks(chunk as usize).enumerate() {
+            assert!(store.write(file.len() as u64, index as u64, bytes));
+        }
+        let (input, origin) = source::stored(store, 0.0).unwrap();
+        assert_eq!(decode(input, origin, 0.0), whole);
+    }
+}
+#[test]
+fn a_piece_of_an_mp4_decodes_on_its_own() {
+    let file = mp4::tests::flac_mp4(4, 0);
+    let canceled = Cancellation::default();
+    let head = &file[..4096];
+    let at = file.len() / 5;
+    let pcm = decode_mp4_part(head, at as u64, &file[at..], &canceled).unwrap();
+    assert!((pcm.len() as f64 / 96_000.0 - 3.0 * mp4::tests::PART_SECONDS).abs() < 0.01);
+    assert!(decode_mp4_part(head, 5000, &file[5000..9000], &canceled).is_err());
+    assert!(decode_mp4_part(b"ID3", 0, &file, &canceled).is_err());
 }
 
 /// `even_mp3` as VK may send it: bare, without its Info frame, and with tags
@@ -698,7 +765,7 @@ fn a_background_download_stores_the_file_and_skips_playlists() {
     )
     .unwrap();
     assert_eq!(store.complete(), Some(file.len() as u64));
-    let bytes = decode(source::stored(store.clone(), 0.0).unwrap(), 0.0, 0.0);
+    let bytes = decode(source::stored(store.clone(), 0.0).unwrap().0, 0.0, 0.0);
     assert!((bytes.len() / 2).abs_diff(12 * 48000) < 4800);
     // A cleared cache stops a download that started before it.
     cache.clear().unwrap();
@@ -714,6 +781,7 @@ fn a_background_download_stores_the_file_and_skips_playlists() {
             owner_id: -7,
             track_id: 10,
             duration: 36,
+            format: crate::audio::quality::Format::Mp3,
         },
     );
     let playlist_url = server.url.join("index.m3u8").unwrap();

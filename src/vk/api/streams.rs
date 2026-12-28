@@ -2,6 +2,7 @@
 //! VK's obfuscated links and resolving a track to its stream.
 
 use super::*;
+use crate::audio::quality::{self, Format, Quality};
 
 // Per-track URL hashes are credentials for the private reload endpoint.
 #[derive(Clone, Default)]
@@ -10,17 +11,56 @@ pub(super) struct StreamInfo {
     pub(super) original_url: Option<Zeroizing<String>>,
     pub(super) access_key: Option<Zeroizing<String>>,
     pub(super) track_code: Option<String>,
-    /// VK's current delivery (`audio_streams`): the MP3 on its main server
-    /// and a fallback one. VK's site plays these; the older link (row
+    /// VK's current delivery (`audio_streams`): the track's file on its main
+    /// server and a fallback one. VK's site plays these; the older link (row
     /// index 2, `original_url`/`reload_id`) can point at a media proxy that
     /// answers 504 for a track the site plays fine.
     pub(super) servers: Option<MediaServers>,
 }
 
+/// The one file of `audio_streams` that suits the chosen quality. The rest
+/// are not kept: after a change of the quality VK is asked again.
 #[derive(Clone)]
 pub(super) struct MediaServers {
+    /// The quality it was picked for.
+    pub(super) quality: Quality,
+    pub(super) format: Format,
     pub(super) main: Zeroizing<String>,
     pub(super) fallback: Option<Zeroizing<String>>,
+    /// The MP3 of a track served as FLAC (`AudioLink::twin`).
+    pub(super) twin: Option<Zeroizing<String>>,
+}
+
+impl MediaServers {
+    pub(super) fn link(&self, server: Server) -> Result<AudioLink, ApiError> {
+        let (name, url) = match server {
+            Server::Main => ("main", Some(&self.main)),
+            Server::Fallback => ("fallback", self.fallback.as_ref()),
+        };
+        let url = validate_stream(url.ok_or(ApiError::NoStream)?)?;
+        crate::diagnostics::event(
+            "stream",
+            &format!(
+                "link: audio_streams {name} server; {}",
+                self.format.vk_name()
+            ),
+        );
+        Ok(AudioLink {
+            url,
+            format: self.format,
+            twin: self.twin.clone(),
+        })
+    }
+}
+
+/// Where a track's audio is.
+#[derive(Clone)]
+pub struct AudioLink {
+    pub url: String,
+    pub format: Format,
+    /// The same track as MP3, for a FLAC: its loudness is estimated from
+    /// pieces of this much smaller file.
+    pub twin: Option<Zeroizing<String>>,
 }
 
 /// Which link of a track to play.
@@ -33,13 +73,13 @@ pub(super) enum Server {
     Fallback,
 }
 
-/// The MP3 of VK's `audio_streams`: in a website row a JSON string (or
-/// object) at index 12, in an object its own field or `extra`.
 /// How long a track asked for right after the start waits for the account to
 /// be confirmed.
 const VERIFICATION_WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 20 });
 
-pub(super) fn media_servers(raw: &Value) -> Option<MediaServers> {
+/// What VK's `audio_streams` has for the chosen quality: in a website row a
+/// JSON string (or object) at index 12, in an object its own field or `extra`.
+pub(super) fn media_servers(raw: &Value, quality: Quality) -> Option<MediaServers> {
     let extra = if let Some(row) = raw.as_array() {
         row.get(12)?
     } else if raw.get("audio_streams").is_some() {
@@ -55,21 +95,27 @@ pub(super) fn media_servers(raw: &Value) -> Option<MediaServers> {
         }
         other => other,
     };
-    let mp3 = extra
-        .get("audio_streams")?
-        .as_array()?
-        .iter()
-        .find(|stream| stream.get("type").and_then(Value::as_str) == Some("mp3"))?;
-    let link = |field| {
-        mp3.get(field)
+    let streams = extra.get("audio_streams")?.as_array()?;
+    let link = |format: Format, field| {
+        streams
+            .iter()
+            .find(|stream| stream.get("type").and_then(Value::as_str) == Some(format.vk_name()))?
+            .get(field)
             .and_then(Value::as_str)
             .filter(|url| !url.is_empty() && url.len() <= 32_768)
             .and_then(|url| validate_stream(url).ok())
             .map(Zeroizing::new)
     };
-    Some(MediaServers {
-        main: link("url")?,
-        fallback: link("fallback_url"),
+    quality.formats().into_iter().find_map(|format| {
+        Some(MediaServers {
+            quality,
+            format,
+            main: link(format, "url")?,
+            fallback: link(format, "fallback_url"),
+            twin: (format == Format::Flac)
+                .then(|| link(Format::Mp3, "url"))
+                .flatten(),
+        })
     })
 }
 
@@ -110,7 +156,7 @@ pub(super) fn stream_info(raw: &Value, key: (i64, i64)) -> StreamInfo {
     StreamInfo {
         reload_id,
         original_url,
-        servers: media_servers(raw),
+        servers: media_servers(raw, quality::current()),
         // These are request credentials/context, kept only in this verified
         // client's RAM. They are never serialized into Track or metadata caches.
         access_key: home_access(if let Some(row) = raw.as_array() {
@@ -371,7 +417,7 @@ impl ApiClient {
         &self,
         key: (i64, i64),
         canceled: &AtomicBool,
-    ) -> Result<String, ApiError> {
+    ) -> Result<AudioLink, ApiError> {
         self.resolve_with(key, canceled, false)
     }
 
@@ -383,8 +429,47 @@ impl ApiClient {
         &self,
         key: (i64, i64),
         canceled: &AtomicBool,
-    ) -> Result<String, ApiError> {
+    ) -> Result<AudioLink, ApiError> {
         self.resolve_with(key, canceled, true)
+    }
+
+    /// The link to save the track's file by, in `quality`: a better one than
+    /// tracks play in is asked of VK for this file alone.
+    pub fn resolve_to_save(
+        &self,
+        key: (i64, i64),
+        quality: Quality,
+        canceled: &AtomicBool,
+        retry: bool,
+    ) -> Result<AudioLink, ApiError> {
+        if quality == quality::current() {
+            return self.resolve_with(key, canceled, retry);
+        }
+        let lookup = CatalogLookup {
+            canceled,
+            deadline: Instant::now() + LOOKUP_BUDGET,
+        };
+        let (owner, generation) = {
+            let state = self.state.lock().map_err(|_| ApiError::Unverified)?;
+            let owner = state.verified_owner.ok_or(ApiError::Unverified)?;
+            (owner, state.generation)
+        };
+        let value = self.request_metadata(owner, generation, key, &lookup)?;
+        let row = parse_audio_get_by_id_row(&value, key)?;
+        match media_servers(row, quality) {
+            Some(servers) if retry => servers
+                .link(Server::Fallback)
+                .or_else(|_| servers.link(Server::Main)),
+            Some(servers) => servers.link(Server::Main),
+            None => self.resolve_with(key, canceled, retry),
+        }
+    }
+
+    /// Whether the account is confirmed, so that VK can be asked at once.
+    pub fn verified(&self) -> bool {
+        self.state
+            .lock()
+            .is_ok_and(|state| state.verified_owner.is_some())
     }
 
     pub(super) fn resolve_with(
@@ -392,19 +477,25 @@ impl ApiClient {
         key: (i64, i64),
         canceled: &AtomicBool,
         retry: bool,
-    ) -> Result<String, ApiError> {
+    ) -> Result<AudioLink, ApiError> {
         let lookup = CatalogLookup {
             canceled,
             deadline: Instant::now() + LOOKUP_BUDGET,
         };
         lookup.check()?;
         let verification_deadline = Instant::now() + VERIFICATION_WAIT;
-        let (owner, generation, mut known) = loop {
+        // A link picked for another quality is only good for when VK does not
+        // answer.
+        let (owner, generation, mut known, stale) = loop {
             lookup.check()?;
             {
                 let state = self.state.lock().map_err(|_| ApiError::Unverified)?;
                 if let Some(owner) = state.verified_owner {
-                    break (owner, state.generation, state.streams.contains_key(&key));
+                    let info = state.streams.get(&key);
+                    let stale = info
+                        .and_then(|info| info.servers.as_ref())
+                        .is_some_and(|servers| servers.quality != quality::current());
+                    break (owner, state.generation, info.is_some() && !stale, stale);
                 }
             }
             if Instant::now() >= verification_deadline {
@@ -430,7 +521,7 @@ impl ApiClient {
             let result = self.resolve_on(key, server);
             lookup.check()?;
             match result {
-                Ok(url) => return Ok(url),
+                Ok(link) => return Ok(link),
                 // Catalog placeholders and expired per-track metadata can be
                 // refreshed without discarding the library's logical cursor.
                 Err(ApiError::NoStream) => known = false,
@@ -438,7 +529,10 @@ impl ApiClient {
             }
         }
         if !known {
-            self.reload_metadata(owner, generation, key, &lookup)?;
+            match self.reload_metadata(owner, generation, key, &lookup) {
+                Err(error) if !stale || error == ApiError::Canceled => return Err(error),
+                _ => {}
+            }
         }
         lookup.check()?;
         let result = self.resolve(key);
@@ -476,6 +570,19 @@ impl ApiClient {
         key: (i64, i64),
         lookup: &CatalogLookup<'_>,
     ) -> Result<(), ApiError> {
+        let value = self.request_metadata(owner, generation, key, lookup)?;
+        let row = parse_audio_get_by_id_row(&value, key)?;
+        lookup.check()?;
+        self.commit_reload_metadata(owner, generation, key, row)
+    }
+
+    fn request_metadata(
+        &self,
+        owner: i64,
+        generation: u64,
+        key: (i64, i64),
+        lookup: &CatalogLookup<'_>,
+    ) -> Result<Value, ApiError> {
         lookup.check()?;
         let access_key = self
             .state
@@ -486,16 +593,13 @@ impl ApiClient {
             Some(access_key) => format!("{}_{}_{}", key.0, key.1, access_key.as_str()),
             None => format!("{}_{}", key.0, key.1),
         };
-        let value = self.detail_request(
+        self.detail_request(
             owner,
             generation,
             "audio.getById",
             vec![("audios", audio_id)],
             lookup.canceled,
-        )?;
-        let row = parse_audio_get_by_id_row(&value, key)?;
-        lookup.check()?;
-        self.commit_reload_metadata(owner, generation, key, row)
+        )
     }
 
     pub(super) fn commit_reload_metadata(
@@ -524,7 +628,7 @@ impl ApiClient {
 
     /// Resolve one track already returned by this verified session.
     /// The short-lived media URL is returned to the decoder, never logged.
-    pub fn resolve(&self, key: (i64, i64)) -> Result<String, ApiError> {
+    pub fn resolve(&self, key: (i64, i64)) -> Result<AudioLink, ApiError> {
         self.resolve_on(key, Server::Main)
     }
 
@@ -540,34 +644,32 @@ impl ApiClient {
         .then(|| access.to_owned())
     }
 
-    pub(super) fn resolve_on(&self, key: (i64, i64), server: Server) -> Result<String, ApiError> {
+    pub(super) fn resolve_on(
+        &self,
+        key: (i64, i64),
+        server: Server,
+    ) -> Result<AudioLink, ApiError> {
         let (viewer, info) = {
             let state = self.state.lock().map_err(|_| ApiError::Unverified)?;
             let viewer = state.verified_owner.ok_or(ApiError::Unverified)?;
             let info = state.streams.get(&key).cloned().ok_or(ApiError::NoStream)?;
             (viewer, info)
         };
-        let chosen = info.servers.as_ref().and_then(|servers| match server {
-            Server::Main => Some(&servers.main),
-            Server::Fallback => servers.fallback.as_ref(),
-        });
-        if let Some(url) = chosen {
-            crate::diagnostics::event(
-                "stream",
-                match server {
-                    Server::Main => "link: audio_streams main server",
-                    Server::Fallback => "link: audio_streams fallback server",
-                },
-            );
-            return validate_stream(url);
+        match info.servers.map(|servers| servers.link(server)) {
+            None | Some(Err(ApiError::NoStream)) => {}
+            Some(link) => return link,
         }
         crate::diagnostics::event("stream", "link: older link");
-        decode_stream(
-            info.original_url
-                .as_deref()
-                .map(|s| s.as_str())
-                .ok_or(ApiError::NoStream)?,
-            viewer,
-        )
+        Ok(AudioLink {
+            url: decode_stream(
+                info.original_url
+                    .as_deref()
+                    .map(|s| s.as_str())
+                    .ok_or(ApiError::NoStream)?,
+                viewer,
+            )?,
+            format: Format::Mp3,
+            twin: None,
+        })
     }
 }

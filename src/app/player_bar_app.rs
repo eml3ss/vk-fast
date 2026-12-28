@@ -57,6 +57,7 @@ impl MusicApp {
                     owner_id: track.owner_id,
                     track_id: track.id,
                     duration: track.duration,
+                    format: crate::audio::quality::Format::Mp3,
                 })
             })
             .map(|kbps| kbps.to_string());

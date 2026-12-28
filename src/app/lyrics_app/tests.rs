@@ -995,14 +995,16 @@ fn late_playback_resolve_keeps_the_large_album_cover_fetched_meanwhile() {
     let (sender, receiver) = mpsc::sync_channel(1);
     sender
         .send(Ok(ResolvedTrack {
+            stand_in: false,
             cache_key: CacheKey {
                 account_id: 42,
                 owner_id: stale.owner_id,
                 track_id: stale.id,
                 duration: stale.duration,
+                format: crate::audio::quality::Format::Mp3,
             },
             track: stale,
-            url: None,
+            link: None.into(),
         }))
         .unwrap();
     app.playback_pending = Some(receiver);

@@ -539,6 +539,7 @@ impl MusicApp {
                 Setting::TrackButtons,
             ],
             SettingsSection::Playback => &[
+                Setting::Quality,
                 Setting::Normalization,
                 Setting::VolumeKeys,
                 Setting::MixAfterQueue,
@@ -1360,6 +1361,10 @@ impl MusicApp {
             SettingsSection::Playback => {
                 // A gap above every setting shown after another one.
                 let mut shown = false;
+                if query.matches(Setting::Quality) {
+                    shown = true;
+                    self.quality_setting(ui);
+                }
                 if query.matches(Setting::Normalization) {
                     if shown {
                         ui.add_space(16.0);

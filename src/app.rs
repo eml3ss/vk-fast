@@ -55,6 +55,7 @@ mod player_bar_app;
 mod playlist_actions;
 mod playlist_add_app;
 mod playlist_removal;
+mod quality_app;
 mod queue_app;
 mod recommendations_app;
 mod row_drag;
@@ -956,8 +957,13 @@ impl UiError {
 
 struct ResolvedTrack {
     track: Track,
-    url: Option<String>,
+    /// None of it for a track the cache keeps whole.
+    link: crate::audio::playback::Link,
+    /// Names the very file: its format too.
     cache_key: CacheKey,
+    /// A stored file below the chosen quality, taken only because the account
+    /// is not confirmed yet: VK is asked for the right one once it is.
+    stand_in: bool,
 }
 
 /// How long the seek bar waits on the network before its loading glow
@@ -1542,6 +1548,13 @@ pub struct MusicApp {
     /// The current track plays from the audio cache, without a link: its
     /// loading needs no network, so the seek bar shows no loading glow.
     playing_offline: bool,
+    /// The format the track in the player was loaded in.
+    playing_format: Option<crate::audio::quality::Format>,
+    quality: crate::audio::quality::Quality,
+    quality_save_failed: bool,
+    quality_switch: Option<quality_app::Switch>,
+    /// The playing track is a `ResolvedTrack::stand_in`.
+    quality_stand_in: bool,
     /// Since when the seek bar has been waiting on the network; the glow
     /// shows only after `LOADING_GLOW_DELAY`, so a quick start never
     /// flashes it.
@@ -2079,6 +2092,12 @@ impl MusicApp {
         // UI tests never read the user's preferences for it.
         let loudness_normalization = !cfg!(test) && prefs.loudness_normalization();
         player.set_normalization(loudness_normalization);
+        let quality = if cfg!(test) {
+            Default::default()
+        } else {
+            prefs.quality()
+        };
+        crate::audio::quality::set(quality);
         #[cfg(not(test))]
         let (crossfade, crossfade_seconds) = prefs.crossfade();
         // UI tests never read the user's preferences for it.
@@ -2226,6 +2245,11 @@ impl MusicApp {
             playback_pending: None,
             pause_after_resolve: false,
             playing_offline: false,
+            playing_format: None,
+            quality,
+            quality_save_failed: false,
+            quality_switch: None,
+            quality_stand_in: false,
             loading_since: None,
             playback_cancel: None,
             playback_error: None,

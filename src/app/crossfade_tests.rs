@@ -174,11 +174,13 @@ fn the_next_track_is_found_ten_seconds_before_the_crossfade_and_used_by_it() {
         owner_id: next.owner_id,
         track_id: next.id,
         duration: next.duration,
+        format: crate::audio::quality::Format::Mp3,
     };
     sender
         .send(Ok(ResolvedTrack {
+            stand_in: false,
             track: next.clone(),
-            url: Some("https://example.com/next.mp3".into()),
+            link: Some("https://example.com/next.mp3".into()).into(),
             cache_key,
         }))
         .unwrap();

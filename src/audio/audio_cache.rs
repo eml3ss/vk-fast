@@ -14,6 +14,8 @@ use std::{
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use sha2::{Digest, Sha256};
 
+use crate::audio::quality::Format;
+
 pub const DEFAULT_LIMIT_BYTES: u64 = 1024 * 1024 * 1024;
 pub const MAX_LIMIT_BYTES: u64 = 5 * 1024 * 1024 * 1024;
 pub const BYTES_PER_FRAME: u64 = 8; // 48 kHz, stereo, little-endian f32.
@@ -40,17 +42,30 @@ pub struct CacheKey {
     pub owner_id: i64,
     pub track_id: i64,
     pub duration: u32,
+    /// The file VK served: each format is a file of its own.
+    pub format: Format,
 }
 
 impl CacheKey {
+    /// The same track in another format.
+    pub fn in_format(self, format: Format) -> Self {
+        Self { format, ..self }
+    }
     fn name(self) -> io::Result<String> {
         self.hashed(b"vk-fast-pcm-v1-48000-stereo-f32le")
     }
     /// The folder of the track's original file, apart from its PCM.
     fn media_name(self) -> io::Result<String> {
-        self.hashed(b"vk-fast-media-v1-chunks-256k")
+        self.hashed(match self.format {
+            // The only one before the quality could be chosen.
+            Format::Mp3 => b"vk-fast-media-v1-chunks-256k",
+            Format::Flac => b"vk-fast-media-v1-chunks-256k-flac",
+            Format::Aac => b"vk-fast-media-v1-chunks-256k-aac",
+            Format::AacLow => b"vk-fast-media-v1-chunks-256k-aac-low",
+        })
     }
-    /// The track's name among the measured loudness levels.
+    /// The track's name among the measured loudness levels: every format of
+    /// it is as loud.
     pub(crate) fn loudness_id(self) -> io::Result<String> {
         Ok(self.hashed(b"vk-fast-loudness-v1")?[..16].to_owned())
     }
@@ -1577,12 +1592,31 @@ mod tests {
             track_id: track,
             // Raw frame-range tests intentionally use a tiny, unknown-duration stream.
             duration: 0,
+            format: Format::Mp3,
         }
     }
     fn bytes(start: u64, count: usize) -> Vec<u8> {
         (start..start + count as u64)
             .flat_map(u64::to_le_bytes)
             .collect()
+    }
+
+    #[test]
+    fn every_format_is_a_file_of_its_own_and_as_loud() {
+        let mp3 = key(7);
+        let formats = [Format::Flac, Format::Mp3, Format::Aac, Format::AacLow];
+        let names: HashSet<_> = formats
+            .iter()
+            .map(|format| mp3.in_format(*format).media_name().unwrap())
+            .collect();
+        assert_eq!(names.len(), formats.len());
+        // Files stored before there was a choice are found under their names.
+        let old = mp3.hashed(b"vk-fast-media-v1-chunks-256k").unwrap();
+        assert_eq!(mp3.media_name().unwrap(), old);
+        for format in formats {
+            let same = mp3.in_format(format);
+            assert_eq!(same.loudness_id().unwrap(), mp3.loudness_id().unwrap());
+        }
     }
 
     #[test]

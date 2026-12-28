@@ -346,23 +346,23 @@ impl Player {
     pub fn play(&mut self, url: String, duration: u32, offset: f64) {
         self.play_source(Source::new(Some(url), duration, None), offset);
     }
-    pub fn play_cached(&mut self, key: CacheKey, url: Option<String>, offset: f64) {
-        self.play_source(Source::new(url, key.duration, Some(key)), offset);
+    pub fn play_cached(&mut self, key: CacheKey, link: impl Into<Link>, offset: f64) {
+        self.play_source(Source::new(link, key.duration, Some(key)), offset);
     }
 
     /// Starts the next track while the playing one fades out over
     /// `seconds`: the new one only starts loading now, and the old one fades
     /// once the new one is heard (sooner if it ends first).
-    pub fn crossfade_cached(&mut self, key: CacheKey, url: Option<String>, seconds: f32) {
-        self.play_source_with(Source::new(url, key.duration, Some(key)), 0.0, seconds);
+    pub fn crossfade_cached(&mut self, key: CacheKey, link: impl Into<Link>, seconds: f32) {
+        self.play_source_with(Source::new(link, key.duration, Some(key)), 0.0, seconds);
     }
 
     /// Prepares the next track and decodes its first seconds, so it starts at
     /// once: by a crossfade (`crossfade_cached` with the same key)
     /// or after the playing one's end (`play_cached`).
-    pub fn preload_cached(&mut self, key: CacheKey, url: Option<String>) {
+    pub fn preload_cached(&mut self, key: CacheKey, link: impl Into<Link>) {
         self.send(Command::Preload(Some(Source::new(
-            url,
+            link,
             key.duration,
             Some(key),
         ))));
@@ -539,9 +539,23 @@ fn valid_url(v: &str) -> bool {
                 && u.port_or_known_default() == Some(443)
         })
 }
+/// Where a track plays from: its address, or none for one the cache keeps
+/// whole.
+#[derive(Clone, Default)]
+pub struct Link {
+    pub url: Option<String>,
+    /// Its MP3 when it plays as FLAC, to estimate its loudness by.
+    pub twin: Option<Zeroizing<String>>,
+}
+impl From<Option<String>> for Link {
+    fn from(url: Option<String>) -> Self {
+        Self { url, twin: None }
+    }
+}
 #[derive(Clone)]
 struct Source {
     url: Option<Zeroizing<String>>,
+    twin: Option<Zeroizing<String>>,
     duration: u32,
     key: Option<CacheKey>,
     /// A plain file (MP3) is cached as VK's original file and decoded on
@@ -556,10 +570,12 @@ struct Source {
 impl Source {
     /// A track's audio at `url`; a local file's link (`local_music`) plays
     /// that file.
-    fn new(url: Option<String>, duration: u32, key: Option<CacheKey>) -> Self {
+    fn new(link: impl Into<Link>, duration: u32, key: Option<CacheKey>) -> Self {
+        let Link { url, twin } = link.into();
         let file = url.as_deref().and_then(crate::audio::local_music::file_of);
         Self {
             url: url.filter(|_| file.is_none()).map(Zeroizing::new),
+            twin,
             duration,
             key,
             store: None,
@@ -1218,13 +1234,14 @@ pub(crate) fn measured_for_test(key: CacheKey, kbps: u32) {
     watch_bitrate(key, crate::audio::media_decoder::Bitrate::measured(kbps));
 }
 
-/// The bitrate measured for the track with this cache key, in kbit/s;
-/// `None` until a decoder has measured a second of it.
+/// The bitrate measured for the track with this cache key, whatever format it
+/// last played in, in kbit/s; `None` until a decoder has measured a second
+/// of it.
 pub fn bitrate(key: CacheKey) -> Option<u32> {
     let watched = BITRATES.lock().ok()?;
     watched
         .iter()
-        .find(|(watched, ..)| *watched == key)
+        .find(|(watched, ..)| watched.in_format(key.format) == key)
         .and_then(|(_, bitrate, last)| bitrate.kbps().or(*last))
 }
 
@@ -2218,6 +2235,7 @@ fn start(
                 levels.clone(),
                 key,
                 source.url.clone(),
+                source.twin.clone(),
                 store.clone(),
                 source.gain.clone(),
             )
@@ -3564,6 +3582,7 @@ mod tests {
         let cache = AudioCache::test_at(directory.0.join("audio"), 4 * 1024 * 1024).unwrap();
         let source = Source {
             url: None,
+            twin: None,
             duration: key.duration,
             key: Some(key),
             store: None,
@@ -3603,6 +3622,7 @@ mod tests {
         cache.write_range(&key, 0, &bytes).unwrap();
         let source = Source {
             url: None,
+            twin: None,
             duration: key.duration,
             key: Some(key),
             store: None,
@@ -3720,6 +3740,7 @@ mod tests {
         let cache = AudioCache::test_at(directory.0.join("audio"), 16 * 1024 * 1024).unwrap();
         let source = Source {
             url: Some(Zeroizing::new("https://example.test/synthetic".into())),
+            twin: None,
             duration: 24,
             key: Some(key),
             store: None,
@@ -4093,6 +4114,7 @@ mod tests {
             owner_id: 42,
             track_id: 7,
             duration,
+            format: crate::audio::quality::Format::Mp3,
         }
     }
 
@@ -4102,6 +4124,7 @@ mod tests {
         let cache = AudioCache::test_at(directory.0.join("audio"), 4 * 1024 * 1024).unwrap();
         let key = cache_key(30);
         let source = |url: Option<&str>| Source {
+            twin: None,
             url: url.map(|url| Zeroizing::new(url.into())),
             duration: key.duration,
             key: Some(key),
@@ -4325,6 +4348,7 @@ mod tests {
             owner_id: 0,
             track_id: -number,
             duration: seconds,
+            format: crate::audio::quality::Format::Mp3,
         };
         let prefix = crate::audio::local_music::PREFIX;
         (key, format!("{prefix}{}", path.to_str().unwrap()))

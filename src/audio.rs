@@ -11,3 +11,4 @@ pub(crate) mod play_order;
 pub(crate) mod playback;
 pub(crate) mod playback_modes;
 pub(crate) mod playback_resume;
+pub(crate) mod quality;

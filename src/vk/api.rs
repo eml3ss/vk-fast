@@ -56,6 +56,7 @@ pub use playlist_follow::PlaylistFollowChange;
 pub use playlist_manage::{
     PLAYLIST_DESCRIPTION_MAX_CHARS, PlaylistCoverChange, PlaylistEditDetails, PlaylistEditUpdate,
 };
+pub use streams::AudioLink;
 pub use types::*;
 
 const MAX_RESPONSE: u64 = 16 * 1024 * 1024;

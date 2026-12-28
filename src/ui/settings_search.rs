@@ -28,6 +28,7 @@ pub enum Setting {
     FullscreenInWindow,
     HidePlayerInFullscreen,
     TrackButtons,
+    Quality,
     VolumeKeys,
     MixAfterQueue,
     Crossfade,
@@ -154,6 +155,9 @@ impl Query {
             }
             Setting::DownloadFolder => {
                 "общие папка сохранения скачивание скачать загрузки загрузить треки музыка файлы путь general download folder save location downloads tracks music files path"
+            }
+            Setting::Quality => {
+                "воспроизведение качество звука звук без потерь лослесс высокое среднее экономия трафика трафик битрейт кбит флак аудио playback sound audio quality lossless high medium data saver traffic bitrate kbps flac mp3 aac hifi hi-fi"
             }
             Setting::VolumeKeys => {
                 "воспроизведение громкость клавиши кнопки мультимедийные ctrl контрол глобально горячие сочетание приложения playback volume keys media multimedia keyboard ctrl control global hotkey shortcut app"

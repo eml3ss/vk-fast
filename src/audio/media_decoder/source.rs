@@ -1,7 +1,7 @@
 use super::{
     PREROLL,
     hls::Hls,
-    mp3,
+    mp3, mp4,
     net::{Initial, Net, Reply, invalid},
 };
 use crate::audio::audio_cache::{MAX_MEDIA_BYTES, MEDIA_CHUNK as CHUNK, MediaStore};
@@ -23,16 +23,26 @@ pub(super) fn open(
     from_net(net, url, offset, store)
 }
 /// A file kept whole in the cache plays from disk alone.
-pub(super) fn stored(store: MediaStore, offset: f64) -> Option<Box<dyn MediaSource>> {
+pub(super) fn stored(store: MediaStore, offset: f64) -> Option<(Box<dyn MediaSource>, f64)> {
     let total = store.complete()?;
     log_source("cache", total, offset);
-    Some(Box::new(Stored {
-        store,
-        total,
-        position: 0,
-        start: 0,
-        buffer: Vec::new(),
-    }))
+    let head = store.read(total, 0).unwrap_or_default();
+    let origin = origin(&head);
+    Some((
+        Box::new(Stored {
+            store,
+            total,
+            position: 0,
+            start: 0,
+            buffer: head,
+        }),
+        origin,
+    ))
+}
+/// When the first sample of the file starting with `head` plays. Symphonia
+/// itself drops an MP3's encoder delay, but not an MP4's.
+fn origin(head: &[u8]) -> f64 {
+    mp4::Parts::of(head).map_or(0.0, |parts| parts.origin())
 }
 /// The same, for measuring: nothing in the log.
 pub(super) fn stored_quietly(store: MediaStore) -> Option<Box<dyn MediaSource>> {
@@ -45,13 +55,21 @@ pub(super) fn stored_quietly(store: MediaStore) -> Option<Box<dyn MediaSource>> 
         buffer: Vec::new(),
     }))
 }
+/// The size of a plain file on VK's server.
+pub(super) fn file_size(net: &Net, url: &Url) -> io::Result<u64> {
+    let reply = net.get("loudness", url, Some((0, 1)), 2)?;
+    reply
+        .total
+        .filter(|total| reply.ranged && (1..=MAX_MEDIA_BYTES).contains(total))
+        .ok_or_else(|| invalid())
+}
 /// One whole chunk of a plain file from VK, kept as it arrives.
 pub(super) fn fetch_chunk(
     net: &Net,
     url: &Url,
     total: u64,
     index: u64,
-    store: &MediaStore,
+    store: Option<&MediaStore>,
 ) -> io::Result<Vec<u8>> {
     let start = index
         .checked_mul(CHUNK)
@@ -62,7 +80,7 @@ pub(super) fn fetch_chunk(
     if !reply.ranged || reply.total != Some(total) || reply.data.len() as u64 != end - start + 1 {
         return Err(invalid());
     }
-    keep(Some(store), total, start, &reply.data);
+    keep(store, total, start, &reply.data);
     Ok(reply.data)
 }
 /// Fetch every chunk of a plain file the store lacks, in order, on the
@@ -172,21 +190,41 @@ pub(super) fn from_net(
                 buffer: reply.data,
                 store,
             };
-            if let Some(grid) = far_grid(&http.buffer, offset)
-                && let Some(origin) = http.jump(&grid, offset)?
+            let origin = origin(&http.buffer);
+            if let Some(layout) = far_layout(&http.buffer, offset)
+                && let Some((head, origin)) = http.jump(&layout, offset)?
             {
-                return Ok((Box::new(Tail(http)), origin));
+                return Ok((Box::new(Tail::new(head, http)), origin));
             }
             // Read from the start again, whatever a refused jump left.
             http.position = 0;
-            Ok((Box::new(http), 0.0))
+            Ok((Box::new(http), origin))
         }
     }
 }
-/// The frame grid of the file starting with `head`, for a start at `offset`
+/// What tells where a moment lies in a file.
+enum Layout {
+    Frames(mp3::Grid),
+    Parts(mp4::Parts),
+}
+impl Layout {
+    /// The first byte to read for a start `PREROLL` before `offset`.
+    fn byte(&self, offset: f64, total: u64) -> Option<u64> {
+        match self {
+            Self::Frames(grid) => Some(grid.landing(offset - PREROLL, total)?.window),
+            Self::Parts(parts) => parts.landing(offset - PREROLL, total),
+        }
+    }
+}
+/// The layout of the file starting with `head`, for a start at `offset`
 /// seconds that is worth computing.
-fn far_grid(head: &[u8], offset: f64) -> Option<mp3::Grid> {
-    (offset > PREROLL).then(|| mp3::Grid::of(head)).flatten()
+fn far_layout(head: &[u8], offset: f64) -> Option<Layout> {
+    if offset <= PREROLL {
+        return None;
+    }
+    mp4::Parts::of(head)
+        .map(Layout::Parts)
+        .or_else(|| mp3::Grid::of(head).map(Layout::Frames))
 }
 /// A start far into a file whose first chunk is stored asks VK for that
 /// place alone. Only when the chunk there has to be fetched: its answer
@@ -197,12 +235,12 @@ fn jump_from_stored(
     offset: f64,
     store: Option<&MediaStore>,
 ) -> Result<(Box<dyn MediaSource>, f64), Net> {
-    let Some((store, total, head, grid)) = store.and_then(|store| {
+    let Some((store, total, head, layout)) = store.and_then(|store| {
         let total = store.total().filter(|_| offset > PREROLL)?;
         let head = store.read(total, 0)?;
-        let grid = far_grid(&head, offset)?;
-        let landing = grid.landing(offset - PREROLL, total)?;
-        (!store.has_byte(landing.window)).then_some((store, total, head, grid))
+        let layout = far_layout(&head, offset)?;
+        let byte = layout.byte(offset, total)?;
+        (!store.has_byte(byte)).then_some((store, total, head, layout))
     }) else {
         return Err(net);
     };
@@ -215,10 +253,10 @@ fn jump_from_stored(
         buffer: head,
         store: Some(store.clone()),
     };
-    match http.jump(&grid, offset) {
-        Ok(Some(origin)) => {
+    match http.jump(&layout, offset) {
+        Ok(Some((head, origin))) => {
             log_source("ranges", total, offset);
-            Ok((Box::new(Tail(http)), origin))
+            Ok((Box::new(Tail::new(head, http)), origin))
         }
         // The usual way tells what is wrong, if anything is.
         _ => Err(http.net),
@@ -264,10 +302,50 @@ struct Http {
     store: Option<MediaStore>,
 }
 impl Http {
-    /// Move to the frame that plays just before `offset` seconds, and tell
-    /// when it plays; none when it is in the first chunk anyway or not where
-    /// the grid puts it.
-    fn jump(&mut self, grid: &mp3::Grid, offset: f64) -> io::Result<Option<f64>> {
+    /// Move to what plays just before `offset` seconds, and tell what goes
+    /// before it for a reader and when it plays; none when it is in the first
+    /// chunk anyway or not where the layout puts it.
+    fn jump(&mut self, layout: &Layout, offset: f64) -> io::Result<Option<(Vec<u8>, f64)>> {
+        let landed = match layout {
+            Layout::Frames(grid) => self
+                .jump_to_frame(grid, offset)?
+                .map(|seconds| (Vec::new(), seconds)),
+            Layout::Parts(parts) => self
+                .jump_to_part(parts, offset)?
+                .map(|seconds| (parts.init().to_vec(), seconds)),
+        };
+        if let Some((_, seconds)) = &landed {
+            crate::diagnostics::event(
+                "decoder",
+                &format!(
+                    "jump to_s={:.2} landed_s={seconds:.2} at_mib={:.2}",
+                    offset - PREROLL,
+                    self.position as f64 / 1048576.0
+                ),
+            );
+        }
+        Ok(landed)
+    }
+    fn jump_to_part(&mut self, parts: &mp4::Parts, offset: f64) -> io::Result<Option<f64>> {
+        let Some(start) = parts
+            .landing(offset - PREROLL, self.total)
+            .filter(|start| *start >= CHUNK)
+        else {
+            return Ok(None);
+        };
+        // The part's own header states its exact time.
+        const HEADER: u64 = 4096;
+        self.position = start;
+        let mut header = Vec::with_capacity(HEADER as usize);
+        self.by_ref().take(HEADER).read_to_end(&mut header)?;
+        self.position = start;
+        let seconds = parts.plays_at(&header);
+        if seconds.is_none() {
+            crate::diagnostics::event("decoder", "jump_refused no_part");
+        }
+        Ok(seconds)
+    }
+    fn jump_to_frame(&mut self, grid: &mp3::Grid, offset: f64) -> io::Result<Option<f64>> {
         let Some(landing) = grid
             .landing(offset - PREROLL, self.total)
             .filter(|landing| landing.window >= CHUNK)
@@ -284,15 +362,6 @@ impl Http {
             return Ok(None);
         };
         self.position = landing.window + start as u64;
-        crate::diagnostics::event(
-            "decoder",
-            &format!(
-                "jump to_s={:.2} landed_s={:.2} at_mib={:.2}",
-                offset - PREROLL,
-                landing.seconds,
-                self.position as f64 / 1048576.0
-            ),
-        );
         Ok(Some(landing.seconds))
     }
 }
@@ -362,12 +431,27 @@ impl MediaSource for Http {
         Some(self.total)
     }
 }
-/// The rest of a file from a frame `Http::jump` found. It reads on from
-/// there only: its bytes no longer tell the time from the file's start.
-struct Tail(Http);
+/// The rest of a file from the place `Http::jump` found, after the header its
+/// reader needs. It reads on from there only: its bytes no longer tell the
+/// time from the file's start.
+struct Tail {
+    head: Cursor<Vec<u8>>,
+    rest: Http,
+}
+impl Tail {
+    fn new(head: Vec<u8>, rest: Http) -> Self {
+        Self {
+            head: Cursor::new(head),
+            rest,
+        }
+    }
+}
 impl Read for Tail {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        self.0.read(out)
+        match self.head.read(out)? {
+            0 => self.rest.read(out),
+            count => Ok(count),
+        }
     }
 }
 impl Seek for Tail {
@@ -383,7 +467,7 @@ impl MediaSource for Tail {
         false
     }
     fn byte_len(&self) -> Option<u64> {
-        self.0.byte_len()
+        self.rest.byte_len()
     }
 }
 /// A file kept whole in the cache. A chunk that went missing since (the

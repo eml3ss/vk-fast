@@ -1,9 +1,10 @@
 //! Saving tracks to the user's folder: the system's Downloads folder unless
-//! the user picks another, a file name from the track, and our own ID3 tag
-//! with the title, artists, album and cover in place of whatever tag VK's
-//! file came with (often only its encoder's name).
+//! the user picks another, a file name from the track, and our own tag with
+//! the title, artists, album and cover in place of whatever tag VK's file
+//! came with (often only its encoder's name).
+use crate::audio::media_decoder::PackedFlac;
 use std::{
-    io::{self, Read, Seek, SeekFrom},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 
@@ -171,7 +172,7 @@ pub fn place(file: tempfile::NamedTempFile, dir: &Path, name: &str) -> io::Resul
     ))
 }
 
-/// What an MP3's ID3 tag says.
+/// What a saved file's tag says.
 pub struct Tags<'a> {
     pub title: &'a str,
     pub artist: &'a str,
@@ -207,13 +208,8 @@ pub fn id3(tags: &Tags<'_>) -> Vec<u8> {
         text(&mut frames, b"TALB", album);
     }
     if let Some(cover) = tags.cover {
-        let mime: &[u8] = if cover.starts_with(b"\x89PNG") {
-            b"image/png"
-        } else {
-            b"image/jpeg"
-        };
         let mut body = vec![0];
-        body.extend_from_slice(mime);
+        body.extend_from_slice(cover_mime(cover));
         // A zero after the type, picture type 3 (front cover), no description.
         body.extend_from_slice(&[0, 3, 0]);
         body.extend_from_slice(cover);
@@ -230,6 +226,75 @@ pub fn id3(tags: &Tags<'_>) -> Vec<u8> {
     ]);
     tag.extend_from_slice(&frames);
     tag
+}
+
+/// Writes a FLAC that VK keeps inside an MP4 as a plain `.flac` file with our
+/// tags: the same frames, which any player reads.
+pub fn flac(mut packed: PackedFlac, tags: &Tags<'_>, out: &mut impl Write) -> io::Result<()> {
+    out.write_all(b"fLaC")?;
+    let mut blocks = vec![(0, packed.info.to_vec()), (4, vorbis_comment(tags))];
+    if let Some(cover) = tags.cover {
+        blocks.push((6, flac_picture(cover)));
+    }
+    // A block states its size in 24 bits.
+    blocks.retain(|(_, body)| body.len() < 1 << 24);
+    let last = blocks.len() - 1;
+    for (at, (kind, body)) in blocks.iter().enumerate() {
+        let kind = if at == last { kind | 0x80 } else { *kind };
+        out.write_all(&[kind])?;
+        out.write_all(&(body.len() as u32).to_be_bytes()[1..])?;
+        out.write_all(body)?;
+    }
+    while let Some(frame) = packed.frame()? {
+        out.write_all(&frame)?;
+    }
+    Ok(())
+}
+
+/// The body of a FLAC's tag block.
+fn vorbis_comment(tags: &Tags<'_>) -> Vec<u8> {
+    fn text(out: &mut Vec<u8>, value: &str) {
+        out.extend_from_slice(&(value.len() as u32).to_le_bytes());
+        out.extend_from_slice(value.as_bytes());
+    }
+    let fields: Vec<_> = [
+        ("TITLE", Some(tags.title)),
+        ("ARTIST", Some(tags.artist)),
+        ("ALBUM", tags.album),
+    ]
+    .into_iter()
+    .filter_map(|(name, value)| Some((name, value?.trim())))
+    .filter(|(_, value)| !value.is_empty())
+    .map(|(name, value)| format!("{name}={value}"))
+    .collect();
+    let mut body = Vec::new();
+    text(&mut body, "VK Fast");
+    body.extend_from_slice(&(fields.len() as u32).to_le_bytes());
+    for field in fields {
+        text(&mut body, &field);
+    }
+    body
+}
+
+/// The body of a FLAC's picture block: the front cover.
+fn flac_picture(cover: &[u8]) -> Vec<u8> {
+    let mime = cover_mime(cover);
+    let mut body = 3_u32.to_be_bytes().to_vec();
+    body.extend_from_slice(&(mime.len() as u32).to_be_bytes());
+    body.extend_from_slice(mime);
+    // No description; its size and colours are left for the reader to see.
+    body.extend_from_slice(&[0; 4 * 5]);
+    body.extend_from_slice(&(cover.len() as u32).to_be_bytes());
+    body.extend_from_slice(cover);
+    body
+}
+
+fn cover_mime(cover: &[u8]) -> &'static [u8] {
+    if cover.starts_with(b"\x89PNG") {
+        b"image/png"
+    } else {
+        b"image/jpeg"
+    }
 }
 
 /// Where the audio of an MP3 or AAC file lies: after any ID3v2 tags at
@@ -406,6 +471,81 @@ mod tests {
             xdg_user_dir("XDG_MUSIC_DIR=\"$HOME/Музыка\"", UserDir::Music, home),
             Some(home.join("Музыка"))
         );
+    }
+
+    /// What a `.flac` file consists of: its blocks and where its sound starts.
+    fn flac_blocks(file: &[u8]) -> (Vec<(u8, &[u8])>, usize) {
+        assert!(file.starts_with(b"fLaC"));
+        let (mut at, mut blocks) = (4, Vec::new());
+        loop {
+            let size = u32::from_be_bytes([0, file[at + 1], file[at + 2], file[at + 3]]) as usize;
+            blocks.push((file[at] & 0x7f, &file[at + 4..at + 4 + size]));
+            let last = file[at] & 0x80 != 0;
+            at += 4 + size;
+            if last {
+                return (blocks, at);
+            }
+        }
+    }
+
+    #[test]
+    fn a_flac_is_saved_as_a_file_of_its_own_with_its_names_and_cover() {
+        use crate::audio::media_decoder::{Cancellation, decode_file, mp4::tests::flac_mp4};
+        let directory = tempfile::tempdir().unwrap();
+        let packed = directory.path().join("track.m4a");
+        std::fs::write(&packed, flac_mp4(2, 0)).unwrap();
+        let open = || {
+            let file = std::fs::File::open(&packed).unwrap();
+            PackedFlac::open(file).unwrap().expect("a FLAC inside")
+        };
+        let cover = b"\x89PNG synthetic".to_vec();
+        let mut saved = Vec::new();
+        let tags = Tags {
+            title: "Песня",
+            artist: "Кто-то, Someone",
+            album: Some("Альбом"),
+            cover: Some(&cover),
+        };
+        flac(open(), &tags, &mut saved).unwrap();
+        let (blocks, _) = flac_blocks(&saved);
+        let kinds: Vec<_> = blocks.iter().map(|(kind, _)| *kind).collect();
+        assert_eq!(kinds, [0, 4, 6]);
+        assert_eq!(blocks[0].1.len(), 34);
+        for text in ["TITLE=Песня", "ARTIST=Кто-то, Someone", "ALBUM=Альбом"] {
+            let size = (text.len() as u32).to_le_bytes();
+            let field = [&size[..], text.as_bytes()].concat();
+            let written = blocks[1].1.windows(field.len()).any(|bytes| bytes == field);
+            assert!(written, "{text}");
+        }
+        assert!(blocks[2].1.ends_with(&cover));
+        assert!(blocks[2].1.windows(9).any(|bytes| bytes == b"image/png"));
+
+        // Without an album and a cover neither is mentioned.
+        let mut plain = Vec::new();
+        let tags = Tags {
+            album: None,
+            cover: None,
+            ..tags
+        };
+        flac(open(), &tags, &mut plain).unwrap();
+        let (blocks, _) = flac_blocks(&plain);
+        assert_eq!(blocks.len(), 2);
+        assert!(!blocks[1].1.windows(5).any(|bytes| bytes == b"ALBUM"));
+
+        // It sounds the same as what VK sent, sample for sample.
+        let file = directory.path().join("track.flac");
+        std::fs::write(&file, saved).unwrap();
+        let sound = |path: &Path| {
+            let mut pcm = Vec::new();
+            decode_file(path, &Cancellation::default(), |part| {
+                pcm.extend_from_slice(part)
+            })
+            .unwrap();
+            pcm
+        };
+        let (saved, original) = (sound(&file), sound(&packed));
+        assert!(saved.len() > 2 * 48_000);
+        assert!(saved == original);
     }
 
     #[test]

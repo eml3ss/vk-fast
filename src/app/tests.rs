@@ -444,6 +444,11 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         playback_pending: None,
         pause_after_resolve: false,
         playing_offline: false,
+        playing_format: None,
+        quality: Default::default(),
+        quality_save_failed: false,
+        quality_switch: None,
+        quality_stand_in: false,
         loading_since: None,
         playback_cancel: None,
         playback_error: None,
@@ -3007,6 +3012,7 @@ fn cache_schedule_key(track_id: i64) -> CacheKey {
         owner_id: 42,
         track_id,
         duration: 60,
+        format: crate::audio::quality::Format::Mp3,
     }
 }
 
@@ -3370,13 +3376,15 @@ fn playback_resume_play_keeps_the_offset_through_transient_resolution_failure_an
     assert!(
         sender
             .send(Ok(ResolvedTrack {
+                stand_in: false,
                 track: app.playing.clone().unwrap(),
-                url: None,
+                link: None.into(),
                 cache_key: CacheKey {
                     account_id: 42,
                     owner_id: 1,
                     track_id: 7,
-                    duration: 200
+                    duration: 200,
+                    format: crate::audio::quality::Format::Mp3,
                 },
             }))
             .is_ok()
@@ -3419,13 +3427,15 @@ fn toggle_playback_works_while_track_is_resolving_and_loading() {
     // Once resolved, the track starts paused and one toggle resumes it immediately.
     sender
         .send(Ok(ResolvedTrack {
+            stand_in: false,
             track: track.clone(),
-            url: Some("https://audio.example.test/55.mp3".into()),
+            link: Some("https://audio.example.test/55.mp3".into()).into(),
             cache_key: CacheKey {
                 account_id: 42,
                 owner_id: track.owner_id,
                 track_id: track.id,
                 duration: track.duration,
+                format: crate::audio::quality::Format::Mp3,
             },
         }))
         .ok()
@@ -3517,6 +3527,7 @@ fn playback_resume_snapshot_captures_live_committed_time_while_loading() {
             owner_id: 1,
             track_id: 7,
             duration: 200,
+            format: crate::audio::quality::Format::Mp3,
         },
         None,
         65.5,

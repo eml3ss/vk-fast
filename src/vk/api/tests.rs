@@ -268,7 +268,7 @@ fn cached_resolution_waits_for_initial_verification_and_can_be_canceled_without_
         );
     }
     assert_eq!(
-        worker.join().unwrap().unwrap(),
+        worker.join().unwrap().unwrap().url,
         "https://cdn.example.test/test.mp3"
     );
     client.reset_verification().unwrap();
@@ -277,7 +277,7 @@ fn cached_resolution_waits_for_initial_verification_and_can_be_canceled_without_
     let worker_flag = flag.clone();
     let worker = thread::spawn(move || worker_client.resolve_cached((42, 7), &worker_flag));
     flag.store(true, Ordering::Release);
-    assert_eq!(worker.join().unwrap(), Err(ApiError::Canceled));
+    assert_eq!(worker.join().unwrap().err(), Some(ApiError::Canceled));
 }
 
 #[test]

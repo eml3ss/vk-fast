@@ -2,9 +2,17 @@
 //! choice of buttons beside a track. The file comes from the audio cache
 //! when it is stored whole, otherwise from VK (filling the cache), on a
 //! worker; names never reach the log.
-use super::*;
-use crate::audio::media_decoder::Cancellation;
-use crate::ui::track_buttons::{Button, Set};
+use super::{quality_app::Wanted, *};
+use crate::{
+    audio::{
+        audio_cache::MediaStore,
+        downloads,
+        media_decoder::{Cancellation, PackedFlac},
+        quality::{Format, Quality},
+    },
+    ui::track_buttons::{Button, Set},
+    vk::api::AudioLink,
+};
 
 #[cfg(test)]
 mod tests;
@@ -39,7 +47,10 @@ struct DownloadTask {
     key: Key,
     owner: i64,
     music: Option<ApiClient>,
-    store: Option<crate::audio::audio_cache::MediaStore>,
+    cache: Option<AudioCache>,
+    /// The track's file in the cache, whatever its format.
+    cache_key: CacheKey,
+    quality: Quality,
     own_url: Option<String>,
     dir: PathBuf,
     artist: String,
@@ -80,20 +91,13 @@ impl MusicApp {
             return None;
         }
         let session = self.session.as_ref()?;
-        let cache_key = CacheKey {
-            account_id: session.profile.id,
-            owner_id: key.0,
-            track_id: key.1,
-            duration: track.duration,
-        };
         Some(DownloadTask {
             key,
             owner: session.profile.id,
             music: session.music.clone(),
-            store: self
-                .audio_cache
-                .clone()
-                .map(|cache| crate::audio::audio_cache::MediaStore::new(cache, cache_key)),
+            cache: self.audio_cache.clone(),
+            cache_key: self.cache_key(track)?,
+            quality: self.quality.saved(),
             own_url: track.url.clone().filter(|url| url.starts_with("https://")),
             dir: self.download_dir(),
             artist: track.artist.clone(),
@@ -675,7 +679,9 @@ impl DownloadTask {
             key,
             owner,
             music,
-            store,
+            cache,
+            cache_key,
+            quality,
             own_url,
             dir,
             artist,
@@ -685,68 +691,92 @@ impl DownloadTask {
             cover_urls,
             disk,
         } = self;
-        let complete = store
-            .as_ref()
-            .is_some_and(|store| store.complete().is_some());
-        let url = if complete {
-            None
-        } else {
-            match music
-                .as_ref()
-                .map(|music| music.resolve_cached(key, stop.flag()))
-            {
-                Some(Ok(url)) => Some(url),
-                _ => Some(own_url.ok_or(())?),
-            }
-        };
+        let reachable = music.as_ref().is_some_and(ApiClient::verified);
+        let wanted = Wanted::to_save(quality);
+        let (cache_key, link) =
+            quality_app::find(cache.as_ref(), cache_key, wanted, reachable, || {
+                let asked = music
+                    .as_ref()
+                    .map(|music| music.resolve_to_save(key, quality, stop.flag(), false));
+                match (asked, own_url) {
+                    (Some(Ok(link)), _) => Ok(link),
+                    (_, Some(url)) => Ok(AudioLink {
+                        url,
+                        format: Format::Mp3,
+                        twin: None,
+                    }),
+                    _ => Err(UiError::NoStream),
+                }
+            })
+            .map_err(|_| ())?;
+        let store = |key| cache.clone().map(|cache| MediaStore::new(cache, key));
+        let url = link.url;
         std::fs::create_dir_all(&dir).map_err(|_| ())?;
         let mut audio = tempfile::NamedTempFile::new_in(&dir).map_err(|_| ())?;
-        let mut fetch = |url: Option<&str>| {
+        let mut fetch = |url: Option<&str>, key: CacheKey| {
             let file = audio.as_file_mut();
             file.set_len(0)?;
             file.rewind()?;
-            crate::audio::media_decoder::save_whole(url, store.clone(), stop, file)
+            crate::audio::media_decoder::save_whole(url, store(key), stop, file)
         };
-        let extension = match fetch(url.as_deref()) {
+        let mut extension = match fetch(url.as_deref(), cache_key) {
             Err(_) if url.is_some() && !stop.is_canceled() => {
                 // The link may be old, as for a track that does not play.
                 let fresh = music
                     .as_ref()
-                    .and_then(|music| music.resolve_retry(key, stop.flag()).ok())
+                    .and_then(|music| music.resolve_to_save(key, quality, stop.flag(), true).ok())
                     .ok_or(())?;
-                fetch(Some(&fresh)).map_err(|_| ())?
+                fetch(Some(&fresh.url), cache_key.in_format(fresh.format)).map_err(|_| ())?
             }
             other => other.map_err(|_| ())?,
         };
         let mut file = tempfile::NamedTempFile::new_in(&dir).map_err(|_| ())?;
         let source = audio.as_file_mut();
-        // MP3 and AAC get our tag in place of VK's (which names
-        // only the encoder); an M4A keeps its own atoms.
-        let (start, end) = if matches!(extension, "mp3" | "aac") {
-            let range = crate::audio::downloads::audio_range(source).map_err(|_| ())?;
-            // The largest real cover: never VK's note stand-in for
-            // a track without one.
+        // The largest real cover: never VK's note stand-in for a track
+        // without one.
+        let cover = || {
             let largest = music
                 .as_ref()
                 .zip(album_ref.as_ref())
                 .and_then(|(music, album)| music.album_cover(owner, album, stop.flag()));
-            let cover = largest
+            largest
                 .into_iter()
                 .chain(cover_urls)
                 .find_map(|url| {
                     crate::covers::cover_art::original(&disk, &url)
                         .ok()
-                        .filter(|bytes| !crate::audio::downloads::vk_placeholder(bytes))
+                        .filter(|bytes| !downloads::vk_placeholder(bytes))
                 })
-                .and_then(crate::audio::downloads::tag_cover);
-            let tag = crate::audio::downloads::id3(&crate::audio::downloads::Tags {
-                title: &title,
-                artist: &artist,
-                album: album.as_deref(),
-                cover: cover.as_deref(),
-            });
-            file.write_all(&tag).map_err(|_| ())?;
+                .and_then(downloads::tag_cover)
+        };
+        source.rewind().map_err(|_| ())?;
+        // MP3 and AAC get our tag in place of VK's (which names only the
+        // encoder), a FLAC becomes a file of its own with it, and another
+        // M4A keeps its own atoms.
+        let mut tags = downloads::Tags {
+            title: &title,
+            artist: &artist,
+            album: album.as_deref(),
+            cover: None,
+        };
+        let picture;
+        let (start, end) = if matches!(extension, "mp3" | "aac") {
+            let range = downloads::audio_range(source).map_err(|_| ())?;
+            picture = cover();
+            tags.cover = picture.as_deref();
+            file.write_all(&downloads::id3(&tags)).map_err(|_| ())?;
             range
+        } else if let Ok(copy) = source.try_clone()
+            && let Ok(Some(packed)) = PackedFlac::open(copy)
+        {
+            extension = "flac";
+            let mut out = std::io::BufWriter::new(file.as_file_mut());
+            picture = cover();
+            tags.cover = picture.as_deref();
+            downloads::flac(packed, &tags, &mut out)
+                .and_then(|()| out.flush())
+                .map_err(|_| ())?;
+            (0, 0)
         } else {
             (0, source.seek(std::io::SeekFrom::End(0)).map_err(|_| ())?)
         };
@@ -755,8 +785,8 @@ impl DownloadTask {
             .map_err(|_| ())?;
         std::io::copy(&mut (&mut *source).take(end - start), file.as_file_mut()).map_err(|_| ())?;
         file.as_file_mut().sync_all().map_err(|_| ())?;
-        let name = crate::audio::downloads::file_name(&artist, &title, extension);
-        crate::audio::downloads::place(file, &dir, &name).map_err(|_| ())
+        let name = downloads::file_name(&artist, &title, extension);
+        downloads::place(file, &dir, &name).map_err(|_| ())
     }
 }
 

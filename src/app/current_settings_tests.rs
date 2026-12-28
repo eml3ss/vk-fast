@@ -1099,6 +1099,7 @@ fn the_bitrate_pill_follows_its_switch_and_sits_on_the_titles_letters() {
             owner_id: track.owner_id,
             track_id: track.id,
             duration: track.duration,
+            format: crate::audio::quality::Format::Mp3,
         },
         256,
     );
