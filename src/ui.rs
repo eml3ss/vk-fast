@@ -15,6 +15,7 @@ pub(crate) mod flow;
 pub(crate) mod home_ui;
 pub(crate) mod icons;
 pub(crate) mod keybinds;
+pub(crate) mod list_search;
 pub(crate) mod lyrics_ui;
 pub(crate) mod mix_settings_ui;
 pub(crate) mod nav_pill;

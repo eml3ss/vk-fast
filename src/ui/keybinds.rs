@@ -11,6 +11,8 @@ pub enum Command {
     Next,
     /// Ctrl+R or F5: refresh the open page, like its Refresh button.
     Reload,
+    /// Ctrl+F: type in the open list's search field.
+    Find,
     /// Page Down (1) or Page Up (-1): scroll the list under the pointer by
     /// about a screen.
     Page(f32),
@@ -46,6 +48,7 @@ fn binding(key: Key, modifiers: Modifiers) -> Option<Binding> {
             Key::ArrowLeft => Command::Previous,
             Key::ArrowRight => Command::Next,
             Key::R => Command::Reload,
+            Key::F => Command::Find,
             _ => return None,
         };
         return Some(Binding {

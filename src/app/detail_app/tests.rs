@@ -167,7 +167,12 @@ fn sorted_anew(app: &MusicApp) -> Vec<Track> {
 
 fn assert_shown_in_order(app: &MusicApp, output: &egui::FullOutput, when: &str) {
     let tracks = app.view_tracks();
-    let kept = app.page_order.as_ref().expect("a sorted page").rows();
+    let kept = app
+        .page_order
+        .as_ref()
+        .expect("a sorted page")
+        .rows()
+        .indices;
     assert_eq!(
         kept[..],
         track_sort::order(tracks, 0..tracks.len(), app.current_sort())[..],
@@ -228,10 +233,10 @@ fn follow(route: MusicPage, first: fn() -> DetailPage, changes: &[Change]) {
             let keys =
                 |app: &MusicApp| -> Vec<_> { sorted_anew(app).iter().map(Track::key).collect() };
             let before = keys(&app);
-            let kept = app.page_order.as_ref().unwrap().rows();
+            let kept = app.page_order.as_ref().unwrap().rows().indices;
             frame(&ctx, &mut app, &mut tick, Vec::new());
             assert!(
-                Arc::ptr_eq(&kept, &app.page_order.as_ref().unwrap().rows()),
+                Arc::ptr_eq(&kept, &app.page_order.as_ref().unwrap().rows().indices),
                 "a frame without a change sorted the page again"
             );
             change(&ctx, &mut app);
@@ -385,8 +390,13 @@ fn rows_of_an_order_are_drawn_exactly_like_a_sorted_copy() {
         column: Column::Title,
         descending: true,
     };
-    let order = track_sort::order(&tracks, 0..tracks.len(), sort);
-    let copy: Vec<_> = order.iter().map(|index| tracks[*index].clone()).collect();
+    let page: Arc<[Track]> = tracks.clone().into();
+    let order = track_sort::PageOrder::new(track_sort::PageList::Local(&page), sort, "").rows();
+    let copy: Vec<_> = order
+        .indices
+        .iter()
+        .map(|index| tracks[*index].clone())
+        .collect();
     let extra = Extra {
         album: true,
         date: true,
@@ -429,7 +439,7 @@ fn rows_of_an_order_are_drawn_exactly_like_a_sorted_copy() {
                             let (rows, order) = if sorted {
                                 (&copy, None)
                             } else {
-                                (&tracks, Some(order.as_slice()))
+                                (&tracks, Some(&order))
                             };
                             action = app.ordered_track_rows(
                                 ui, rows, order, 1, false, "rows", extra, false,

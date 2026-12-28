@@ -146,19 +146,19 @@ impl MusicApp {
         &mut self,
         ui: &mut egui::Ui,
         tracks: &[Track],
-        order: Option<&[usize]>,
+        order: Option<&track_sort::PageRows>,
         columns: usize,
         active: bool,
         id: &'static str,
         show_date: track_sort::Extra,
         reorder: bool,
     ) -> Option<TrackAction> {
-        let count = order.map_or(tracks.len(), <[usize]>::len);
+        let count = order.map_or(tracks.len(), |order| order.indices.len());
         if count == 0 {
             return None;
         }
         let track_at = |row: usize| match order {
-            Some(order) => tracks.get(*order.get(row)?),
+            Some(order) => tracks.get(*order.indices.get(row)?),
             None => tracks.get(row),
         };
         let stride = 58.0;
@@ -219,9 +219,11 @@ impl MusicApp {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 for row in first..last {
                     let row_id = ui.make_persistent_id(("clipped-track-row", row));
+                    let number = order.map_or(row, |order| order.number(row));
                     ui.scope_builder(egui::UiBuilder::new().id(row_id), |ui| {
                         if let Some(track) = track_at(row)
-                            && let Some(intent) = self.track_row(ui, track, row, active, show_date)
+                            && let Some(intent) =
+                                self.track_row(ui, track, number, active, show_date)
                         {
                             action = Some(intent);
                         }
@@ -233,13 +235,55 @@ impl MusicApp {
         action
     }
 
+    /// The search over the tracks of an open album, playlist or the local
+    /// files, at the end of their `heading`.
+    pub(super) fn search_in_list(&mut self, ui: &mut egui::Ui, heading: egui::Rect) {
+        // A menu or a window over the page and a dragged row take Escape for
+        // themselves.
+        let free = !egui::Popup::is_any_open(ui.ctx())
+            && self.playlist_create_form.is_none()
+            && !self.playlist_controls.has_modal()
+            && !self.audio_upload.has_modal()
+            && crate::ui::track_drag::carried(ui.ctx()).is_none();
+        let escape = free
+            && self.list_search.is_open()
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        let place = crate::ui::list_search::Place {
+            heading,
+            clock: track_sort::clock_x(ui.available_rect_before_wrap().right()),
+        };
+        let list = self.view_queue_origin();
+        self.list_search
+            .show(ui, self.language, &list, place, &mut self.filter, escape);
+    }
+
+    /// After the rows of a searched page: it stays at least as long as the
+    /// window shows of it. A list cut to a few rows would otherwise pull the
+    /// page, and the field being typed in, down under the pointer.
+    pub(super) fn hold_searched_page(&self, ui: &mut egui::Ui, bottom: f32) {
+        if self.list_search.is_open() {
+            ui.expand_to_include_y(bottom);
+        }
+    }
+
+    /// What stands in place of a list the search found nothing in.
+    pub(super) fn nothing_found(&self, ui: &mut egui::Ui) {
+        ui.add_space(8.0);
+        theme::inset_heading(ui, |ui| {
+            ui.label(
+                self.language
+                    .text("Ничего не найдено.", "No matching tracks."),
+            )
+        });
+    }
+
     /// Rows side by side in `columns`, or on their way between those and a
     /// plain list. Too narrow for Album and Date added.
     fn track_cells(
         &mut self,
         ui: &mut egui::Ui,
         tracks: &[Track],
-        order: Option<&[usize]>,
+        order: Option<&track_sort::PageRows>,
         columns: crate::ui::flow::Columns,
         active: bool,
         id: &'static str,
@@ -250,12 +294,12 @@ impl MusicApp {
             let width = (room - gap.x * (columns - 1) as f32) / columns as f32;
             egui::vec2(width.max(1.0), 54.0)
         };
-        let count = order.map_or(tracks.len(), <[usize]>::len);
+        let count = order.map_or(tracks.len(), |order| order.indices.len());
         // As many ids as the plain list takes: what is below keeps its own.
         ui.skip_ahead_auto_ids(1);
         ui.push_id(id, |ui| {
             crate::ui::flow::grid(ui, columns, count, cell, gap, |ui, row| {
-                let index = order.map_or(Some(row), |order| order.get(row).copied());
+                let index = order.map_or(Some(row), |order| order.indices.get(row).copied());
                 if let Some(track) = index.and_then(|index| tracks.get(index))
                     && let Some(intent) =
                         self.track_row(ui, track, row, active, track_sort::Extra::default())
@@ -488,12 +532,15 @@ impl MusicApp {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     ui.horizontal(|ui| {
                         icons::show(ui, Icon::Search, theme::muted(), 16.0);
-                        ui.add(
+                        let input = ui.add(
                             egui::TextEdit::singleline(&mut self.filter)
                                 .frame(Frame::NONE)
                                 .desired_width(ui.available_width())
                                 .hint_text(t("Поиск по трекам", "Search tracks")),
                         );
+                        if self.list_search.take_asked(&ctx) {
+                            input.request_focus();
+                        }
                     });
                 });
             ui.add_space(8.0);

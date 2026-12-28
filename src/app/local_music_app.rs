@@ -962,6 +962,7 @@ impl MusicApp {
         let folder = self.local.folder().to_string_lossy().into_owned();
         let cover_url = self.local_cover_url();
         let more = self.more_view(&tracks, false);
+        let page_bottom = ui.available_rect_before_wrap().bottom();
         let mut action = None;
         let mut track_action = None;
         theme::fade_next_scroll_bar();
@@ -995,7 +996,10 @@ impl MusicApp {
                 // As on any playlist's page.
                 ui.add_space(5.0);
                 let length = crate::vk::release_info::total_length(&tracks, language);
-                detail_ui::tracks_heading(ui, language, Some(tracks.len()), length);
+                let heading = detail_ui::tracks_heading(ui, language, Some(tracks.len()), length);
+                if !tracks.is_empty() {
+                    self.search_in_list(ui, heading);
+                }
                 ui.add_space(8.0);
                 if tracks.is_empty() {
                     self.local_files_empty(ui);
@@ -1041,6 +1045,14 @@ impl MusicApp {
                     album: true,
                     date: tracks.iter().any(|track| track.added.is_some()),
                 };
+                let list = track_sort::PageList::Local(&tracks);
+                let mut rows = self.page_rows(list);
+                let nothing = rows.as_ref().is_some_and(|rows| rows.indices.is_empty());
+                if nothing {
+                    self.nothing_found(ui);
+                    self.hold_searched_page(ui, page_bottom);
+                    return;
+                }
                 let sort = self.current_sort();
                 let index_width = track_index_width(ui, tracks.len());
                 if let Some(column) = track_sort::header(
@@ -1052,20 +1064,21 @@ impl MusicApp {
                     download_app::controls_width(self.list_buttons(ui.available_width())),
                 ) {
                     self.set_sort(column);
+                    rows = self.page_rows(list);
                     ui.ctx().request_repaint();
                 }
                 // No "Shuffle" line over the tracks: the header has the button.
-                let sorted = self.sorted_page_rows(track_sort::PageList::Local(&tracks));
                 track_action = self.ordered_track_rows(
                     ui,
                     &tracks,
-                    sorted.as_deref(),
+                    rows.as_ref(),
                     1,
                     active,
                     "local-track-rows",
                     show_date,
-                    sorted.is_none() && self.local_reorderable(),
+                    rows.is_none() && self.local_reorderable(),
                 );
+                self.hold_searched_page(ui, page_bottom);
             },
         );
         if let Some(action) = track_action {

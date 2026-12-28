@@ -43,6 +43,8 @@ mod library_check;
 #[cfg(test)]
 mod library_membership_tests;
 mod links_app;
+#[cfg(test)]
+mod list_search_tests;
 mod local_music_app;
 mod lyrics_app;
 mod mini_player_app;
@@ -1821,6 +1823,9 @@ pub struct MusicApp {
     sort_cache: Option<track_sort::Cached>,
     /// The same for the open playlist, album, owner's page or local files.
     page_order: Option<track_sort::PageOrder>,
+    /// The search over the open album, playlist or local files; what is
+    /// typed there is `filter`, as in My music.
+    list_search: crate::ui::list_search::ListSearch,
     /// My music read from its end for a reversed list: tracks in VK's order
     /// starting at `library_tail_start`.
     library_tail: Vec<Track>,
@@ -2467,6 +2472,7 @@ impl MusicApp {
             track_sorts: HashMap::new(),
             sort_cache: None,
             page_order: None,
+            list_search: Default::default(),
             library_tail: Vec::new(),
             library_tail_start: None,
             library_tail_request: None,

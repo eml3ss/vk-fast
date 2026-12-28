@@ -1013,13 +1013,13 @@ pub fn popular_tracks_heading(ui: &mut egui::Ui, language: Language, show_all: b
 
 /// The "Tracks" heading above a track list, inset like the other headings,
 /// with the list's track count, and how long it plays when known, after it as
-/// smaller muted text on the same baseline.
+/// smaller muted text on the same baseline. Returns where the text stands.
 pub fn tracks_heading(
     ui: &mut egui::Ui,
     language: Language,
     count: Option<usize>,
     length: Option<String>,
-) {
+) -> egui::Rect {
     theme::inset_heading(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
@@ -1031,7 +1031,7 @@ pub fn tracks_heading(
             let response =
                 ui.add(egui::Label::new(RichText::new(text).font(font)).selectable(false));
             let Some(count) = count.filter(|count| *count > 0) else {
-                return;
+                return response.rect;
             };
             let details = match length {
                 Some(length) => format!("{count} · {length}"),
@@ -1063,8 +1063,10 @@ pub fn tracks_heading(
             });
             let pos = egui::pos2(rect.left(), line - baseline(&number));
             theme::paint_dotted(ui.painter(), pos, number, TRACKS_COUNT_SIZE, theme::muted());
-        });
-    });
+            response.rect.union(rect)
+        })
+        .inner
+    })
 }
 
 /// The same size as the count beside "My music".

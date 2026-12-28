@@ -576,6 +576,7 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         track_sorts: HashMap::new(),
         sort_cache: None,
         page_order: None,
+        list_search: Default::default(),
         library_tail: Vec::new(),
         library_tail_start: None,
         library_tail_request: None,

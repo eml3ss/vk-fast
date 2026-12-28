@@ -659,6 +659,7 @@ impl MusicApp {
                 keybinds::Command::Reload if !self.demo && self.session.is_some() => {
                     self.reload_page(ctx)
                 }
+                keybinds::Command::Find => self.list_search.ask(ctx),
                 keybinds::Command::Page(direction) => {
                     self.page_key = Some((direction, ctx.input(|input| input.time)));
                     self.key_scroll(ctx, crate::ui::autoscroll::KeyScroll::Page(direction));

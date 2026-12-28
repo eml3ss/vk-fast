@@ -768,10 +768,10 @@ fn the_sorted_local_files_follow_every_scan_and_play_the_row_clicked() {
                 .insert("local".into(), Sort { column, descending });
             let rows = frame(&mut app, Vec::new());
             check(&app, &rows, "sorted");
-            let kept = app.page_order.as_ref().unwrap().rows();
+            let kept = app.page_order.as_ref().unwrap().rows().indices;
             frame(&mut app, Vec::new());
             assert!(
-                Arc::ptr_eq(&kept, &app.page_order.as_ref().unwrap().rows()),
+                Arc::ptr_eq(&kept, &app.page_order.as_ref().unwrap().rows().indices),
                 "a frame without a change sorted the files again"
             );
             // Scans of as many files, one after another: the old list goes

@@ -44,7 +44,46 @@ enum PageSource {
     Local(Weak<[Track]>),
 }
 
-/// A sorted page's row order and the list it was made from.
+/// The tracks a page shows of its list, in the order it shows them.
+#[derive(Clone)]
+pub(super) struct PageRows {
+    /// Their places in the list.
+    pub indices: Arc<[usize]>,
+    /// The number of each row, from 0, when it is not the row's own: a track
+    /// found by a search keeps the one it has in the whole list.
+    numbers: Option<Arc<[usize]>>,
+}
+
+impl PageRows {
+    fn new(tracks: &[Track], sort: Sort, query: &str) -> Self {
+        let all = order(tracks, 0..tracks.len(), sort);
+        if query.is_empty() {
+            return Self {
+                indices: all.into(),
+                numbers: None,
+            };
+        }
+        let query = query.to_lowercase();
+        let (numbers, indices): (Vec<_>, Vec<_>) = all
+            .into_iter()
+            .enumerate()
+            .filter(|(_, index)| tracks[*index].matches(&query))
+            .unzip();
+        Self {
+            indices: indices.into(),
+            numbers: Some(numbers.into()),
+        }
+    }
+
+    pub(super) fn number(&self, row: usize) -> usize {
+        self.numbers
+            .as_ref()
+            .and_then(|numbers| numbers.get(row).copied())
+            .unwrap_or(row)
+    }
+}
+
+/// The rows of a sorted or searched page and the list they were made from.
 ///
 /// The weak pointer is a stamp that cannot go stale: while it lives, its
 /// address is not given to another list, and a change in place
@@ -53,24 +92,25 @@ enum PageSource {
 pub(super) struct PageOrder {
     source: PageSource,
     sort: Sort,
-    rows: Arc<[usize]>,
+    query: String,
+    rows: PageRows,
 }
 
 impl PageOrder {
-    pub(super) fn new(list: PageList, sort: Sort) -> Self {
-        let tracks = list.tracks();
+    pub(super) fn new(list: PageList, sort: Sort, query: &str) -> Self {
         Self {
             source: match list {
                 PageList::Detail(page) => PageSource::Detail(Arc::downgrade(page)),
                 PageList::Local(tracks) => PageSource::Local(Arc::downgrade(tracks)),
             },
             sort,
-            rows: order(tracks, 0..tracks.len(), sort).into(),
+            query: query.to_owned(),
+            rows: PageRows::new(list.tracks(), sort, query),
         }
     }
 
-    /// The kept rows, if they are of this very list in this sort.
-    pub(super) fn rows_of(&self, list: PageList, sort: Sort) -> Option<Arc<[usize]>> {
+    /// The kept rows, if they are of this very list in this sort and search.
+    pub(super) fn rows_of(&self, list: PageList, sort: Sort, query: &str) -> Option<PageRows> {
         let same = match (&self.source, list) {
             (PageSource::Detail(kept), PageList::Detail(page)) => {
                 std::ptr::addr_eq(kept.as_ptr(), Arc::as_ptr(page))
@@ -80,10 +120,10 @@ impl PageOrder {
             }
             _ => false,
         };
-        (same && self.sort == sort).then(|| self.rows.clone())
+        (same && self.sort == sort && self.query == query).then(|| self.rows.clone())
     }
 
-    pub(super) fn rows(&self) -> Arc<[usize]> {
+    pub(super) fn rows(&self) -> PageRows {
         self.rows.clone()
     }
 }
@@ -93,6 +133,13 @@ impl PageOrder {
 pub(super) const DATE_WIDTH: f32 = 138.0;
 /// The middle of a usual duration ("2:14"), from the row's inner right edge.
 const DURATION_CENTER: f32 = 37.0;
+/// The space a row, and the header with it, leaves free on either side.
+const ROW_INSET: f32 = 4.0;
+
+/// The middle of the header's clock in a list that ends at `right`.
+pub(super) fn clock_x(right: f32) -> f32 {
+    right - ROW_INSET - DURATION_CENTER
+}
 /// Narrowest title before the list drops a column.
 const TITLE_MIN: f32 = 200.0;
 const ALBUM_MIN: f32 = 140.0;
@@ -533,7 +580,7 @@ fn columns_header(
     // As wide as the rows: a list's own scroll bar lies over them.
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), Sense::hover());
     // The same insets as a track row: 4 px, then index, cover and title.
-    let inner = rect.shrink2(egui::vec2(4.0, 0.0));
+    let inner = rect.shrink2(egui::vec2(ROW_INSET, 0.0));
     let title_left = inner.left() + index_width + 6.0;
     let rest = inner.width() - index_width - 6.0 - 40.0 - 6.0 - controls;
     let columns = extra.flow(ui.ctx(), rest);
@@ -884,21 +931,26 @@ mod tests {
         };
         let sort = Sort::default().clicked(Column::Title);
         let local: Arc<[Track]> = tracks(1).into();
-        let kept = PageOrder::new(PageList::Local(&local), sort);
+        let kept = PageOrder::new(PageList::Local(&local), sort, "");
         let list = PageList::Local(&local);
         assert_eq!(
-            kept.rows_of(list, sort).as_deref(),
-            Some(&order(&local, 0..5, sort)[..])
+            kept.rows_of(list, sort, "")
+                .map(|rows| rows.indices.to_vec()),
+            Some(order(&local, 0..5, sort))
         );
-        assert!(kept.rows_of(list, sort.clicked(Column::Title)).is_none());
+        assert!(
+            kept.rows_of(list, sort.clicked(Column::Title), "")
+                .is_none()
+        );
+        assert!(kept.rows_of(list, sort, "1").is_none());
         // A list freed and another made in its place, as after a scan: the
         // allocator likes to give the same address again.
         let mut local = local;
         for first in 2..200 {
-            let kept = PageOrder::new(PageList::Local(&local), sort);
+            let kept = PageOrder::new(PageList::Local(&local), sort, "");
             drop(std::mem::take(&mut local));
             local = tracks(first).into();
-            assert!(kept.rows_of(PageList::Local(&local), sort).is_none());
+            assert!(kept.rows_of(PageList::Local(&local), sort, "").is_none());
         }
         // Every edit of a stored page goes through `make_mut`, whether or
         // not something else holds the page then.
@@ -920,13 +972,13 @@ mod tests {
             stats: Default::default(),
         }));
         for held in [false, true] {
-            let kept = PageOrder::new(PageList::Detail(&page), sort);
-            assert!(kept.rows_of(PageList::Detail(&page), sort).is_some());
+            let kept = PageOrder::new(PageList::Detail(&page), sort, "");
+            assert!(kept.rows_of(PageList::Detail(&page), sort, "").is_some());
             let _held = held.then(|| page.clone());
             if let DetailPage::Album(album) = Arc::make_mut(&mut page) {
                 album.tracks[0].title = "9".into();
             }
-            assert!(kept.rows_of(PageList::Detail(&page), sort).is_none());
+            assert!(kept.rows_of(PageList::Detail(&page), sort, "").is_none());
         }
     }
 

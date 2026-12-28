@@ -302,22 +302,24 @@ impl MusicApp {
         track_view_cache::VisibleRows::Matching(rows)
     }
 
-    /// The rows of a page's own list in the chosen order (`None`: VK's or
-    /// the folder's), reused until the list or the sort changes.
-    pub(super) fn sorted_page_rows(&mut self, list: track_sort::PageList) -> Option<Arc<[usize]>> {
+    /// The rows of a page's own list in the chosen order, those that match
+    /// the search over it (`None`: all of them as VK or the folder has them),
+    /// reused until the list, the sort or the search changes.
+    pub(super) fn page_rows(&mut self, list: track_sort::PageList) -> Option<track_sort::PageRows> {
         let sort = self.current_sort();
-        if !sort.active() {
+        let query = self.filter.trim();
+        if !sort.active() && query.is_empty() {
             self.page_order = None;
             return None;
         }
         if let Some(rows) = self
             .page_order
             .as_ref()
-            .and_then(|kept| kept.rows_of(list, sort))
+            .and_then(|kept| kept.rows_of(list, sort, query))
         {
             return Some(rows);
         }
-        let order = track_sort::PageOrder::new(list, sort);
+        let order = track_sort::PageOrder::new(list, sort, query);
         let rows = order.rows();
         self.page_order = Some(order);
         Some(rows)

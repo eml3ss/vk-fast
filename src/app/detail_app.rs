@@ -574,6 +574,7 @@ impl MusicApp {
         let mut open_popular = false;
         let connected = !self.demo && self.search_ready();
         let more = self.more_view(tracks, loading);
+        let page_bottom = ui.available_rect_before_wrap().bottom();
         theme::fade_next_scroll_bar();
         theme::scroll_area(
             ui,
@@ -681,7 +682,10 @@ impl MusicApp {
                     };
                     let count = total.map_or(tracks.len(), |total| total.max(tracks.len()));
                     let length = release_info::total_length(tracks, language);
-                    detail_ui::tracks_heading(ui, language, Some(count), length);
+                    let heading = detail_ui::tracks_heading(ui, language, Some(count), length);
+                    if !tracks.is_empty() {
+                        self.search_in_list(ui, heading);
+                    }
                     if let Some(DetailPage::Album(page) | DetailPage::Playlist(page)) = data {
                         under_heading = theme::inset_heading(ui, |ui| {
                             release_info::show(ui, language, &page.stats)
@@ -741,7 +745,16 @@ impl MusicApp {
                     date: artist.is_none() && self.show_date_column(),
                 };
                 // No "Shuffle" line over the tracks: the header has the button.
-                let sorted = if artist.is_none() && !tracks.is_empty() {
+                let list = stored
+                    .as_ref()
+                    .filter(|_| artist.is_none())
+                    .map(track_sort::PageList::Detail);
+                let mut rows = list.and_then(|list| self.page_rows(list));
+                let nothing =
+                    !tracks.is_empty() && rows.as_ref().is_some_and(|rows| rows.indices.is_empty());
+                if nothing {
+                    self.nothing_found(ui);
+                } else if artist.is_none() && !tracks.is_empty() {
                     let sort = self.current_sort();
                     let index_width = track_index_width(ui, tracks.len());
                     if let Some(column) = track_sort::header(
@@ -753,20 +766,16 @@ impl MusicApp {
                         download_app::controls_width(self.list_buttons(ui.available_width())),
                     ) {
                         self.set_sort(column);
+                        rows = list.and_then(|list| self.page_rows(list));
                         ui.ctx().request_repaint();
                     }
-                    stored
-                        .as_ref()
-                        .and_then(|page| self.sorted_page_rows(track_sort::PageList::Detail(page)))
-                } else {
-                    None
-                };
-                let reorder = artist.is_none() && sorted.is_none() && self.playlist_reorderable();
+                }
+                let reorder = artist.is_none() && rows.is_none() && self.playlist_reorderable();
                 track_action = self.ordered_track_rows(
                     ui,
                     // Shortened only for an artist, whose tracks never sort.
                     &tracks[..count],
-                    sorted.as_deref(),
+                    rows.as_ref(),
                     columns,
                     active,
                     "detail-track-rows",
@@ -775,6 +784,7 @@ impl MusicApp {
                 );
                 if matches!(data, Some(DetailPage::Album(_) | DetailPage::Playlist(_))) {
                     ui.add_space(20.0);
+                    self.hold_searched_page(ui, page_bottom);
                 }
                 if artist.is_some()
                     && tracks.len() > 6
@@ -1146,13 +1156,12 @@ impl MusicApp {
             ui.ctx().request_repaint();
         }
         let shuffle = track_sort::shuffle_row(ui, language, index_width);
-        let sorted =
-            stored.and_then(|page| self.sorted_page_rows(track_sort::PageList::Detail(page)));
+        let rows = stored.and_then(|page| self.page_rows(track_sort::PageList::Detail(page)));
         let active = self.shows_pause();
         let mut track_action = self.ordered_track_rows(
             ui,
             tracks,
-            sorted.as_deref(),
+            rows.as_ref(),
             1,
             active,
             "owner-track-rows",
