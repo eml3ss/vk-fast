@@ -30,18 +30,31 @@ pub fn decorations(
     }
 }
 
+/// The mini player's window, shown in place of the main one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MiniWindow {
+    /// In the system's points.
+    pub size: egui::Vec2,
+    /// Above other windows, where the system lets a window ask for that.
+    pub on_top: bool,
+}
+
 /// The mini player's small window: without a frame or window buttons of its
-/// own (it draws them), above other windows where the system lets a window
-/// ask for that, and of one size. Tiling compositors float windows of one
-/// size instead of tiling them.
-fn mini_viewport(viewport: egui::ViewportBuilder, size: egui::Vec2) -> egui::ViewportBuilder {
+/// own (it draws them), and of one size. Tiling compositors float windows of
+/// one size instead of tiling them.
+fn mini_viewport(viewport: egui::ViewportBuilder, mini: MiniWindow) -> egui::ViewportBuilder {
+    let MiniWindow { size, on_top } = mini;
     let viewport = viewport
         .with_inner_size(size)
         .with_min_inner_size(size)
         .with_max_inner_size(size)
         .with_maximized(false)
         .with_fullscreen(false)
-        .with_always_on_top();
+        .with_window_level(if on_top {
+            egui::WindowLevel::AlwaysOnTop
+        } else {
+            egui::WindowLevel::Normal
+        });
     if cfg!(target_os = "macos") {
         // The native frame gives rounded corners and a shadow (`decorations`).
         decorations(viewport, false).with_titlebar_buttons_shown(false)
@@ -54,9 +67,9 @@ pub trait ResidentApp: eframe::App {
     fn window_reopen_requested(&self) -> bool;
     fn prepare_reopened_window(&mut self, ctx: &egui::Context);
     fn uses_system_titlebar(&self) -> bool;
-    /// The size of the mini player's window, in the system's points, while
-    /// the app shows it in place of the main window.
-    fn mini_window(&self) -> Option<egui::Vec2> {
+    /// The mini player's window, while the app shows it in place of the main
+    /// one.
+    fn mini_window(&self) -> Option<MiniWindow> {
         None
     }
     fn background_window_hidden(&self) -> bool {
@@ -96,8 +109,8 @@ impl ResidentApp for MusicApp {
     fn uses_system_titlebar(&self) -> bool {
         MusicApp::uses_system_titlebar(self)
     }
-    fn mini_window(&self) -> Option<egui::Vec2> {
-        self.mini_window_size()
+    fn mini_window(&self) -> Option<MiniWindow> {
+        MusicApp::mini_window(self)
     }
     fn background_window_hidden(&self) -> bool {
         self.tray_background_requested()
@@ -426,9 +439,9 @@ pub fn run_native<A: ResidentApp + 'static>(
             (state.app.take(), state.geometry, state.mini_geometry)
         };
         let mini = retained.as_ref().and_then(ResidentApp::mini_window);
-        if let Some(size) = mini {
+        if let Some(mini) = mini {
             options = mini_geometry.apply_options(options);
-            options.viewport = mini_viewport(options.viewport, size);
+            options.viewport = mini_viewport(options.viewport, mini);
         } else if let Some(app) = &retained {
             options = geometry.apply_options(options);
             options.viewport = decorations(options.viewport, app.uses_system_titlebar());
@@ -1032,7 +1045,9 @@ mod tests {
         let options = window
             .mini_geometry
             .apply(egui::ViewportBuilder::default().with_min_inner_size([800.0, 540.0]));
-        let viewport = mini_viewport(options, size);
+        let made = |on_top| mini_viewport(options.clone(), MiniWindow { size, on_top });
+        assert_eq!(made(false).window_level, Some(egui::WindowLevel::Normal));
+        let viewport = made(true);
         assert_eq!(viewport.position, Some(egui::pos2(700.0, 500.0)));
         for bound in [
             viewport.inner_size,

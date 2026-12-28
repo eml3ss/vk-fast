@@ -80,13 +80,15 @@ fn the_mini_player_replaces_the_window_and_gives_it_back_with_playback_kept() {
     let ctx = egui::Context::default();
     let (mut app, _commands) = mini(&ctx);
     let key = app.playing.as_ref().unwrap().key();
-    assert_eq!(app.mini_window_size(), Some(WINDOW * ctx.zoom_factor()));
+    let made = app.mini_window().unwrap();
+    assert_eq!(made.size, WINDOW * ctx.zoom_factor());
+    assert!(made.on_top);
     let mut tick = 0;
     let close = egui::pos2(SIDE - 22.0, 22.0);
     let sent = click(&ctx, &mut app, WINDOW, &mut tick, close);
     assert_eq!(sent, [egui::ViewportCommand::Close]);
     assert!(app.window_reopen_requested());
-    assert_eq!(app.mini_window_size(), None);
+    assert_eq!(app.mini_window(), None);
     assert_eq!(app.playing.as_ref().unwrap().key(), key);
     assert_eq!(app.player.snapshot().state, PlaybackState::Paused);
 }
@@ -146,6 +148,33 @@ fn the_eye_keeps_the_controls_shown_but_the_corner_buttons_still_hide() {
     assert!(title_at_rest(&mut app));
     assert!(!app.mini.controls_stay);
     assert!(!title_at_rest(&mut app));
+}
+
+#[test]
+fn the_pin_lets_the_window_under_others_and_back_and_is_hidden_on_wayland() {
+    use crate::platform::volume_keys::{Support, TEST_SUPPORT};
+    use egui::{ViewportCommand, WindowLevel};
+    let ctx = egui::Context::default();
+    let (mut app, _commands) = mini(&ctx);
+    let mut tick = 0;
+    let pin = corner(egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW), 2);
+    for (level, on_top) in [
+        (WindowLevel::Normal, false),
+        (WindowLevel::AlwaysOnTop, true),
+    ] {
+        let sent = click(&ctx, &mut app, WINDOW, &mut tick, pin);
+        assert_eq!(sent, [ViewportCommand::WindowLevel(level)]);
+        // A window made anew, after the main one, keeps the choice.
+        assert_eq!(app.mini_window().unwrap().on_top, on_top);
+    }
+    // There the sound stands in its place.
+    TEST_SUPPORT.with(|support| support.set(Support::Wayland));
+    for _ in 0..6 {
+        account_ui_frame(&ctx, &mut app, WINDOW, &mut tick, moved(pin));
+    }
+    let slider = ctx.read_response(volume_id());
+    TEST_SUPPORT.with(|support| support.set(Support::Available));
+    assert_eq!(slider.unwrap().rect.center().x, pin.x);
 }
 
 #[test]
@@ -255,7 +284,7 @@ fn the_volume_slides_out_of_the_speaker_under_the_pointer_and_drags() {
     let (mut app, _commands) = mini(&ctx);
     app.player.set_volume(0.5);
     let cover = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
-    let speaker = corner(cover, 2);
+    let speaker = corner(cover, 3);
     let mut time = 0.0;
     // Not `account_ui_frame`: here the volume is to be saved.
     let mut frame = |app: &mut MusicApp, events: Vec<egui::Event>| {

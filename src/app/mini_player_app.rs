@@ -2,6 +2,7 @@
 //! all of it, with the controls on its blurred lower part; lyrics or the
 //! queue open below it.
 use super::*;
+use crate::platform::window_shell::MiniWindow;
 use crate::ui::track_buttons::Button as TrackButton;
 
 #[cfg(test)]
@@ -54,12 +55,15 @@ pub(super) struct State {
     /// The controls stay over the cover without the pointer, as chosen with
     /// the eye.
     controls_stay: bool,
+    /// The window stays above the others, as chosen with the pin.
+    on_top: bool,
 }
 
 impl State {
-    pub(super) fn new(controls_stay: bool) -> Self {
+    pub(super) fn new(controls_stay: bool, on_top: bool) -> Self {
         Self {
             controls_stay,
+            on_top,
             ..Self::default()
         }
     }
@@ -172,11 +176,12 @@ impl MusicApp {
         ctx.request_repaint();
     }
 
-    /// The mini player's window size in the system's points, while it is on.
-    pub(crate) fn mini_window_size(&self) -> Option<egui::Vec2> {
-        self.mini
-            .open
-            .then(|| self.mini.size() * self.ui_context.zoom_factor())
+    /// The mini player's window, while it is on.
+    pub(crate) fn mini_window(&self) -> Option<MiniWindow> {
+        self.mini.open.then(|| MiniWindow {
+            size: self.mini.size() * self.ui_context.zoom_factor(),
+            on_top: self.mini.on_top,
+        })
     }
 
     fn toggle_mini_panel(&mut self, ctx: &egui::Context, panel: Panel) {
@@ -366,11 +371,15 @@ impl MusicApp {
     }
 
     /// From the right: the cross, which gives the full window back, the eye,
-    /// which keeps the controls on the cover, and the sound.
+    /// which keeps the controls on the cover, the pin, which keeps the window
+    /// above the others, and the sound.
     fn mini_corner_buttons(&mut self, ui: &mut egui::Ui, cover: egui::Rect) {
         let language = self.language;
         let t = |ru, en| language.text(ru, en);
         let stay = self.mini.controls_stay;
+        let on_top = self.mini.on_top;
+        // On Wayland a window cannot ask to be above the others: no pin.
+        let pin = !wayland_session();
         let button = |ui: &mut egui::Ui, center: egui::Pos2, icon, label, selected: bool| {
             let rect = egui::Rect::from_center_size(center, egui::Vec2::splat(28.0));
             // The cover under it can be of any colour.
@@ -383,7 +392,24 @@ impl MusicApp {
             release_pointer_focus(&response);
             response.clicked()
         };
-        self.mini_volume(ui, corner(cover, 2));
+        self.mini_volume(ui, corner(cover, if pin { 3 } else { 2 }));
+        let label = if on_top {
+            t("Не держать поверх окон", "Don't keep above other windows")
+        } else {
+            t("Держать поверх окон", "Keep above other windows")
+        };
+        if pin && button(ui, corner(cover, 2), Icon::Pin, label, on_top) {
+            self.mini.on_top = !on_top;
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::WindowLevel(if on_top {
+                    egui::WindowLevel::Normal
+                } else {
+                    egui::WindowLevel::AlwaysOnTop
+                }));
+            if !cfg!(test) && preferences::save_mini_player_on_top(!on_top).is_err() {
+                crate::diagnostics::event("window", "mini_player: pin choice not saved");
+            }
+        }
         let (icon, label) = if stay {
             (Icon::Eye, t("Скрывать кнопки", "Hide the controls"))
         } else {

@@ -192,6 +192,9 @@ struct Preferences {
     /// Off unless turned on: the mini player's controls stay over its cover.
     #[serde(deserialize_with = "deserialize_off")]
     mini_player_controls: bool,
+    /// On unless turned off: the mini player stays above other windows.
+    #[serde(deserialize_with = "deserialize_on")]
+    mini_player_on_top: bool,
     /// Each newer animation on or off and its length (Settings → Animations);
     /// left out of the file while all are as by default.
     #[serde(skip_serializing_if = "crate::ui::animations::Settings::is_default")]
@@ -268,6 +271,7 @@ impl Default for Preferences {
             fullscreen_in_window: false,
             hide_player_in_fullscreen: false,
             mini_player_controls: false,
+            mini_player_on_top: true,
             animations: crate::ui::animations::Settings::default(),
             track_columns: TrackColumns::default(),
             volume_keys: false,
@@ -1258,6 +1262,10 @@ impl Snapshot {
         self.prefs.mini_player_controls
     }
 
+    pub fn mini_player_on_top(&self) -> bool {
+        self.prefs.mini_player_on_top
+    }
+
     pub fn broadcast(&self) -> bool {
         self.prefs.broadcast
     }
@@ -1522,6 +1530,12 @@ pub fn save_hide_player_in_fullscreen(enabled: bool) -> io::Result<()> {
 pub fn save_mini_player_controls(stay: bool) -> io::Result<()> {
     update_at(&preferences_path()?, |preferences| {
         preferences.mini_player_controls = stay
+    })
+}
+
+pub fn save_mini_player_on_top(on_top: bool) -> io::Result<()> {
+    update_at(&preferences_path()?, |preferences| {
+        preferences.mini_player_on_top = on_top
     })
 }
 
@@ -1936,19 +1950,21 @@ mod tests {
         let path = directory.0.join("preferences.json");
         for json in [
             r#"{}"#,
-            r#"{"cover_opens_fullscreen":"invalid","fullscreen_in_window":"invalid","hide_player_in_fullscreen":"invalid","mini_player_controls":"invalid"}"#,
+            r#"{"cover_opens_fullscreen":"invalid","fullscreen_in_window":"invalid","hide_player_in_fullscreen":"invalid","mini_player_controls":"invalid","mini_player_on_top":"invalid"}"#,
         ] {
             let preferences: Preferences = serde_json::from_str(json).unwrap();
             assert!(preferences.cover_opens_fullscreen);
             assert!(!preferences.fullscreen_in_window);
             assert!(!preferences.hide_player_in_fullscreen);
             assert!(!preferences.mini_player_controls);
+            assert!(preferences.mini_player_on_top);
         }
         update_at(&path, |preferences| {
             preferences.cover_opens_fullscreen = false;
             preferences.fullscreen_in_window = true;
             preferences.hide_player_in_fullscreen = true;
             preferences.mini_player_controls = true;
+            preferences.mini_player_on_top = false;
         })
         .unwrap();
         save_at(&path, 0.375).unwrap();
@@ -1958,6 +1974,7 @@ mod tests {
                 && restored.fullscreen_in_window
                 && restored.hide_player_in_fullscreen
                 && restored.mini_player_controls
+                && !restored.mini_player_on_top
         );
         assert_eq!(restored.volume, 0.375);
     }

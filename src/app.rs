@@ -2477,7 +2477,10 @@ impl MusicApp {
             broadcast_sent: None,
             broadcast_pending: None,
             window_reopen: false,
-            mini: mini_player_app::State::new(!cfg!(test) && prefs.mini_player_controls()),
+            mini: mini_player_app::State::new(
+                !cfg!(test) && prefs.mini_player_controls(),
+                cfg!(test) || prefs.mini_player_on_top(),
+            ),
             panel_widths: DEFAULT_PANEL_WIDTHS,
             left_sidebar_collapsed: false,
             left_sidebar_drag: None,
