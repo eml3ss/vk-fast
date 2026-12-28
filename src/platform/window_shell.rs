@@ -266,6 +266,25 @@ impl WindowGeometry {
             panels: self.panels,
             left_panel_collapsed: self.left_panel_collapsed,
             right_panel: self.right_panel,
+            mini_position: None,
+        }
+    }
+
+    /// The mini player's place, as `SavedWindow::mini_position` keeps it.
+    fn mini_position(self) -> Option<[i32; 2]> {
+        if cfg!(windows) {
+            return self.position_pixels;
+        }
+        self.position
+            .filter(|position| position.x.abs() <= 1_000_000.0 && position.y.abs() <= 1_000_000.0)
+            .map(|position| [position.x.round() as i32, position.y.round() as i32])
+    }
+
+    fn restore_mini_position(&mut self, position: Option<[i32; 2]>) {
+        if cfg!(windows) {
+            self.position_pixels = position;
+        } else {
+            self.position = position.map(|[x, y]| egui::pos2(x as f32, y as f32));
         }
     }
 
@@ -308,7 +327,7 @@ struct WindowApp<A> {
     app: Option<A>,
     /// The main window's, kept as it was while the mini player shows.
     geometry: WindowGeometry,
-    /// Where the mini player's window was last, for this run only.
+    /// Where the mini player's window was last.
     mini_geometry: WindowGeometry,
     /// Whether this window was made for the mini player.
     mini: bool,
@@ -355,7 +374,7 @@ impl<A: ResidentApp> eframe::App for WindowApp<A> {
             }
             self.geometry.right_panel = app.right_panel_state().or(self.geometry.right_panel);
         }
-        save_geometry(self.geometry);
+        save_geometry(self.geometry, self.mini_geometry);
         if self
             .app
             .as_ref()
@@ -416,19 +435,21 @@ pub fn run_native<A: ResidentApp + 'static>(
     let mut initial = Some(create_app);
     let first_options = native_options();
     let mut first_geometry = WindowGeometry::from_viewport(&first_options.viewport);
+    let mut first_mini = WindowGeometry::from_viewport(&egui::ViewportBuilder::default());
     #[cfg(test)]
     let saved = None;
     #[cfg(not(test))]
     let saved = crate::platform::window_state::load().ok().flatten();
     if let Some(saved) = saved {
         first_geometry.restore(saved);
+        first_mini.restore_mini_position(saved.mini_position);
         crate::diagnostics::event("window", "restore: saved_geometry");
     }
     let first_options = first_geometry.apply_options(first_options);
     let handoff = Rc::new(RefCell::new(Handoff::<A> {
         app: None,
         geometry: first_geometry,
-        mini_geometry: WindowGeometry::from_viewport(&egui::ViewportBuilder::default()),
+        mini_geometry: first_mini,
     }));
     let mut first_options = Some(first_options);
     loop {
@@ -503,13 +524,17 @@ pub fn run_native<A: ResidentApp + 'static>(
     }
 }
 
-fn save_geometry(geometry: WindowGeometry) {
+fn save_geometry(geometry: WindowGeometry, mini: WindowGeometry) {
+    let saved = crate::platform::window_state::SavedWindow {
+        mini_position: mini.mini_position(),
+        ..geometry.saved()
+    };
     #[cfg(not(test))]
-    if crate::platform::window_state::save(geometry.saved()).is_err() {
+    if crate::platform::window_state::save(saved).is_err() {
         crate::diagnostics::event("window", "save: failed");
     }
     #[cfg(test)]
-    let _ = geometry;
+    let _ = saved;
 }
 
 #[derive(Default)]
@@ -1041,6 +1066,18 @@ mod tests {
             window.mini_geometry.position,
             Some(egui::pos2(700.0, 500.0))
         );
+
+        // The next run opens it at the same place.
+        window.mini_geometry.position_pixels = Some([700, 500]);
+        let kept = window.mini_geometry.mini_position();
+        assert_eq!(kept, Some([700, 500]));
+        let mut next = WindowGeometry::from_viewport(&egui::ViewportBuilder::default());
+        next.restore_mini_position(kept);
+        if cfg!(windows) {
+            assert_eq!(next.position_pixels, kept);
+        } else {
+            assert_eq!(next.position, Some(egui::pos2(700.0, 500.0)));
+        }
 
         let options = window
             .mini_geometry

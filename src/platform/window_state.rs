@@ -30,6 +30,9 @@ pub struct SavedWindow {
     pub panels: Option<[f32; 2]>,
     pub left_panel_collapsed: bool,
     pub right_panel: Option<RightPanel>,
+    /// Where the mini player's window was, in what the system places windows
+    /// in: physical pixels on Windows, its own points elsewhere.
+    pub mini_position: Option<[i32; 2]>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -50,6 +53,8 @@ struct StoredWindow {
     left_panel_collapsed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     right_panel: Option<RightPanel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mini_position: Option<[i32; 2]>,
 }
 
 fn invalid() -> io::Error {
@@ -60,11 +65,11 @@ fn valid(window: SavedWindow) -> bool {
     window.size.iter().all(|value| value.is_finite())
         && (320.0..=16384.0).contains(&window.size[0])
         && (240.0..=16384.0).contains(&window.size[1])
-        && window.position_pixels.is_none_or(|position| {
-            position
-                .iter()
-                .all(|value| (-1_000_000..=1_000_000).contains(value))
-        })
+        && [window.position_pixels, window.mini_position]
+            .into_iter()
+            .flatten()
+            .flatten()
+            .all(|value| (-1_000_000..=1_000_000).contains(&value))
         && window.panels.is_none_or(|panels| {
             panels
                 .iter()
@@ -148,6 +153,7 @@ fn load_from(path: &Path) -> io::Result<Option<SavedWindow>> {
         panels: stored.panels,
         left_panel_collapsed: stored.left_panel_collapsed,
         right_panel: stored.right_panel,
+        mini_position: stored.mini_position,
     };
     if stored.format_version != 1 || !valid(window) {
         return Err(invalid());
@@ -179,6 +185,7 @@ fn save_to(path: &Path, window: SavedWindow) -> io::Result<()> {
         panels: window.panels,
         left_panel_collapsed: window.left_panel_collapsed,
         right_panel: window.right_panel,
+        mini_position: window.mini_position,
     })
     .map_err(|_| invalid())?;
     if bytes.len() as u64 > MAX_BYTES {
@@ -255,6 +262,7 @@ mod tests {
                     queue_open: maximized,
                     split: 0.35,
                 }),
+                mini_position: Some([-420, 60]),
             };
             save_to(&path, window).unwrap();
             assert_eq!(load_from(&path).unwrap(), Some(window));
@@ -262,7 +270,7 @@ mod tests {
         let value: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(value["format_version"], 1);
         assert_eq!(value["left_panel_collapsed"], true);
-        assert_eq!(value.as_object().unwrap().len(), 7);
+        assert_eq!(value.as_object().unwrap().len(), 8);
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
     }
 
@@ -277,6 +285,7 @@ mod tests {
             panels: None,
             left_panel_collapsed: false,
             right_panel: None,
+            mini_position: None,
         };
         save_to(&path, old).unwrap();
         let before = fs::read(&path).unwrap();
@@ -284,6 +293,7 @@ mod tests {
         assert!(!String::from_utf8_lossy(&before).contains("panels"));
         assert!(!String::from_utf8_lossy(&before).contains("left_panel_collapsed"));
         assert!(!String::from_utf8_lossy(&before).contains("right_panel"));
+        assert!(!String::from_utf8_lossy(&before).contains("mini_position"));
         assert_eq!(load_from(&path).unwrap(), Some(old));
         for position in [[i32::MIN, 0], [0, i32::MAX], [1_000_001, 0]] {
             assert!(
@@ -291,6 +301,16 @@ mod tests {
                     &path,
                     SavedWindow {
                         position_pixels: Some(position),
+                        ..old
+                    }
+                )
+                .is_err()
+            );
+            assert!(
+                save_to(
+                    &path,
+                    SavedWindow {
+                        mini_position: Some(position),
                         ..old
                     }
                 )
@@ -341,6 +361,7 @@ mod tests {
             panels: None,
             left_panel_collapsed: false,
             right_panel: None,
+            mini_position: None,
         };
         save_to(&path, saved).unwrap();
         let before = fs::read(&path).unwrap();
@@ -362,6 +383,7 @@ mod tests {
                         panels: None,
                         left_panel_collapsed: false,
                         right_panel: None,
+                        mini_position: None,
                     }
                 )
                 .is_err()
@@ -384,6 +406,7 @@ mod tests {
                 panels: None,
                 left_panel_collapsed: false,
                 right_panel: None,
+                mini_position: None,
             },
         )
         .unwrap();
@@ -413,6 +436,7 @@ mod tests {
             panels: None,
             left_panel_collapsed: false,
             right_panel: None,
+            mini_position: None,
         };
         save_to(&path, saved).unwrap();
         assert_eq!(
