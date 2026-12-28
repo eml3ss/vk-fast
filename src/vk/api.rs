@@ -50,7 +50,7 @@ use self::{catalog::*, mix::*, parse::*, search::*, streams::*};
 pub use artist_follow::{ArtistPicks, FollowedArtist};
 pub use hold::*;
 pub use home_catalog::MixTile;
-pub use home_catalog::{ArtistMix, CatalogMix, FriendPlaylist, HomeCatalog};
+pub use home_catalog::{ArtistMix, CatalogMix, FriendPlaylist, HomeCatalog, order_collections};
 pub use owner_page::{OwnerClosed, OwnerPage};
 pub use playlist_follow::PlaylistFollowChange;
 pub use playlist_manage::{

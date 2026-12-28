@@ -165,6 +165,7 @@ impl MusicApp {
                         tracks: Vec::new(),
                     })
                     .collect();
+                crate::vk::api::order_collections(&mut self.home_sources);
             }
             let catalog = &mut self.home_catalog;
             if catalog.genres.is_empty()

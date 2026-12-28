@@ -582,14 +582,42 @@ pub(super) fn parse_home_collections(value: &Value) -> Result<ParsedHome, ApiErr
     })
 }
 
+const FOR_YOU_PLAYLIST_ID: i64 = -21;
+const NEW_YEAR_PLAYLIST_ID: i64 = -41;
+/// What VK shows all year round: «Для вас», the new releases, discoveries
+/// and the daily playlists.
+const USUAL_PLAYLIST_IDS: std::ops::RangeInclusive<i64> = -29..=-21;
+
+/// Puts the New Year's collection first, after it any other seasonal one VK
+/// leads with, and then «Для вас»; the rest keeps VK's order. Without them
+/// nothing moves. Home saved before is put in the same order as VK's reply,
+/// so the cards do not change places when it comes.
+pub fn order_collections(collections: &mut Vec<HomeCollection>) {
+    let personal = |item: &HomeCollection| item.owner_id > 0 && item.playlist_id < 0;
+    let is = |item: &HomeCollection, id: i64| personal(item) && item.playlist_id == id;
+    collections.sort_by_key(|item| !is(item, NEW_YEAR_PLAYLIST_ID));
+    let Some(at) = collections
+        .iter()
+        .position(|item| is(item, FOR_YOU_PLAYLIST_ID))
+    else {
+        return;
+    };
+    let for_you = collections.remove(at);
+    let place = collections
+        .iter()
+        .take_while(|item| personal(item) && !USUAL_PLAYLIST_IDS.contains(&item.playlist_id))
+        .count();
+    collections.insert(place, for_you);
+}
+
 pub(super) type StreamMap = HashMap<(i64, i64), StreamInfo>;
 
 impl ApiClient {
     /// VK's Home from one `catalog.getAudio`. Its genres, moods, friends and
     /// artist mixes go to `catalog` as soon as VK answers; the collections
     /// are returned after them, with VK's personal «Для вас» playlist
-    /// (`playlist_id=-21`) put first when modern Android `recomms_slider`
-    /// omits it. Preview tracks become playable like Home rows.
+    /// (`playlist_id=-21`) added when modern Android `recomms_slider` omits
+    /// it, in the order of `order_collections`. Preview tracks become playable like Home rows.
     ///
     /// `canceled` stops only the collections; the reply both parts share is
     /// given up with `reply_canceled`.
@@ -624,7 +652,6 @@ impl ApiClient {
             &AtomicBool,
         ) -> Result<Value, ApiError>,
     ) -> Result<Vec<HomeCollection>, ApiError> {
-        const FOR_YOU_PLAYLIST_ID: i64 = -21;
         let reply = self
             .home_owner(expected_owner, reply_canceled)
             .and_then(|generation| {
@@ -669,8 +696,9 @@ impl ApiClient {
             && collection.owner_id == expected_owner
             && collection.playlist_id == FOR_YOU_PLAYLIST_ID
         {
-            parsed.collections.insert(0, collection);
+            parsed.collections.push(collection);
         }
+        order_collections(&mut parsed.collections);
         self.commit_home_streams(expected_owner, generation, parsed.streams, canceled)?;
         Ok(parsed.collections)
     }

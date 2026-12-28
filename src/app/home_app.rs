@@ -1,5 +1,8 @@
 use super::*;
 
+#[cfg(test)]
+mod tests;
+
 impl MusicApp {
     pub fn open_home(&mut self, ctx: &egui::Context) {
         self.navigate_music(ctx, MusicPage::Home);
@@ -79,6 +82,7 @@ impl MusicApp {
     pub(super) fn open_collection(&mut self, ctx: &egui::Context, id: String, reload: bool) {
         self.home_autoplay = None;
         if !self.home_sources.iter().any(|source| source.id == id) {
+            self.leave_gone_collection();
             return;
         }
         self.navigate_music(ctx, MusicPage::Collection(id.clone()));
@@ -203,6 +207,7 @@ impl MusicApp {
             return;
         };
         self.home_request = None;
+        self.home_refused = None;
         let Some(session) = &self.session else {
             return;
         };
@@ -264,22 +269,15 @@ impl MusicApp {
         }
     }
 
-    /// The legacy Home repeats VK's genre and mood tiles as large playlist
-    /// cards; Home shows those tiles as compact chips instead. Tracks already
-    /// loaded into a card are kept.
+    /// Every collection VK names gets its card, even one named like a mood
+    /// ("New Year" is both). Tracks already loaded into a card are kept, and
+    /// so is a collection VK no longer lists, after the others and without a
+    /// card: its page may be open, or a step Back away.
     pub(super) fn rebuild_home_collections(&mut self) {
-        let chips: HashSet<&str> = self
-            .home_catalog
-            .genres
-            .iter()
-            .chain(&self.home_catalog.moods)
-            .map(|tile| tile.title.as_str())
-            .collect();
-        let previous = std::mem::take(&mut self.home_collections);
+        let mut previous = std::mem::take(&mut self.home_collections);
         self.home_collections = self
             .home_sources
             .iter()
-            .filter(|source| !chips.contains(source.title.as_str()))
             .map(|source| home_ui::Collection {
                 id: source.id.clone(),
                 title: source.title.clone(),
@@ -294,19 +292,46 @@ impl MusicApp {
                     ),
             })
             .collect();
+        previous.retain(|collection| {
+            !collection.tracks.is_empty()
+                && !self
+                    .home_sources
+                    .iter()
+                    .any(|source| source.id == collection.id)
+        });
+        self.home_collections.append(&mut previous);
+    }
+
+    /// How many of the collections have a card: those VK lists.
+    fn home_cards(&self) -> usize {
+        self.home_sources.len().min(self.home_collections.len())
+    }
+
+    /// The page of a collection VK no longer lists, with nothing to show,
+    /// gives way to Home.
+    fn leave_gone_collection(&mut self) {
+        if let MusicPage::Collection(id) = &self.page
+            && !self
+                .home_collections
+                .iter()
+                .any(|collection| collection.id == *id)
+        {
+            self.page = MusicPage::Home;
+        }
     }
 
     pub(super) fn poll_home(&mut self, ctx: &egui::Context) {
         let Some(request) = &self.home_request else {
             return;
         };
-        let owner = request.owner;
+        let (owner, asked) = (request.owner, request.collection.clone());
         let result = match request.receiver.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => Err(ApiError::Network),
         };
         self.home_request = None;
+        let refused = self.home_refused.take();
         if self
             .session
             .as_ref()
@@ -321,7 +346,12 @@ impl MusicApp {
             Ok(HomeReply::Catalog(sources)) => {
                 self.home_sources = sources;
                 self.rebuild_home_collections();
-                self.home_error = None;
+                // A collection VK took down has just lost its card, and
+                // nothing is wrong; one still there does have a problem.
+                self.home_error = refused
+                    .filter(|(id, _)| self.home_sources.iter().any(|source| source.id == *id))
+                    .map(|(_, error)| error);
+                self.leave_gone_collection();
                 self.save_home_cache();
             }
             Ok(HomeReply::Tracks(id, tracks)) => {
@@ -337,7 +367,10 @@ impl MusicApp {
                     collection.tracks = tracks.clone();
                 }
                 self.home_error = None;
-                if autoplay {
+                if tracks.is_empty() {
+                    // Perhaps VK took it down: Home tells what is there now.
+                    self.load_home(ctx);
+                } else if autoplay {
                     self.start_queue_from(ctx, tracks, format!("collection:{id}"));
                 }
             }
@@ -347,6 +380,13 @@ impl MusicApp {
             Err(ApiError::Canceled) => {}
             Err(error) => {
                 self.home_autoplay = None;
+                if let (Some(id), ApiError::Rejected) = (asked, &error) {
+                    self.load_home(ctx);
+                    if self.home_request.is_some() {
+                        self.home_refused = Some((id, error));
+                        return;
+                    }
+                }
                 self.home_error = Some(error);
             }
         }
@@ -412,6 +452,7 @@ impl MusicApp {
         if let Some(playlist) = &mut self.home_catalog.recent {
             self.album_titles.name_release(playlist);
         }
+        let cards = self.home_cards();
         let playback = self.cover_playback();
         let catalog_mix = self.catalog_mix.as_ref();
         let mut track_rows = Vec::new();
@@ -439,7 +480,7 @@ impl MusicApp {
                 mix_playing: self.mix_active && self.mix_seed.is_none() && shows_pause,
                 loading: self.home_request.is_some()
                     || (!self.home_requested && self.pending.is_some() && self.session.is_some()),
-                collections: &self.home_collections,
+                collections: &self.home_collections[..cards],
                 active_collection: self
                     .queue_origin
                     .as_deref()

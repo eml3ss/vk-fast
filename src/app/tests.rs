@@ -344,6 +344,7 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         queue_origin: None,
         home_collections: Vec::new(),
         home_sources: Vec::new(),
+        home_refused: None,
         home_catalog: Default::default(),
         catalog_request: None,
         catalog_mix: None,
@@ -1065,7 +1066,7 @@ fn home_navigation_sits_above_music_and_keeps_the_current_queue() {
 }
 
 #[test]
-fn a_late_catalog_hides_duplicate_genre_cards_and_keeps_loaded_tracks() {
+fn a_late_catalog_keeps_loaded_tracks_and_a_collection_named_like_a_mood() {
     let ctx = egui::Context::default();
     let mut app = account_ui_app(&ctx, Language::English);
     app.session = Some(Session {
@@ -1088,18 +1089,17 @@ fn a_late_catalog_hides_duplicate_genre_cards_and_keeps_loaded_tracks() {
         access_key: None,
         tracks: Vec::new(),
     };
-    app.home_sources = vec![source("for-you", "Для вас"), source("pop", "Поп")];
+    app.home_sources = vec![source("year", "Новый год"), source("for-you", "Для вас")];
     app.rebuild_home_collections();
-    assert_eq!(app.home_collections.len(), 2, "legacy Home shows first");
-    app.home_collections[0].tracks = page(2, &[7, 8]).items;
+    app.home_collections[1].tracks = page(2, &[7, 8]).items;
 
     let mut catalog = crate::vk::api::HomeCatalog::default();
-    catalog.genres.push(crate::vk::api::MixTile {
-        id: "pop_genre".into(),
-        title: "Поп".into(),
+    catalog.moods.push(crate::vk::api::MixTile {
+        id: "new_year_vibe".into(),
+        title: "Новый год".into(),
         image_url: None,
         mix: crate::vk::api::CatalogMix::Common {
-            options: vec![("additionals".into(), "pop".into())],
+            options: vec![("vibes".into(), "new_year".into())],
         },
     });
     let (sender, receiver) = mpsc::sync_channel(1);
@@ -1116,10 +1116,10 @@ fn a_late_catalog_hides_duplicate_genre_cards_and_keeps_loaded_tracks() {
             .iter()
             .map(|collection| collection.id.as_str())
             .collect::<Vec<_>>(),
-        ["for-you"]
+        ["year", "for-you"]
     );
-    assert_eq!(app.home_collections[0].tracks.len(), 2);
-    assert_eq!(app.home_catalog.genres.len(), 1);
+    assert_eq!(app.home_collections[1].tracks.len(), 2);
+    assert_eq!(app.home_catalog.moods.len(), 1);
 }
 
 #[test]

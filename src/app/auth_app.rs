@@ -99,6 +99,7 @@ impl MusicApp {
         self.home_requested = false;
         self.home_collections.clear();
         self.home_sources.clear();
+        self.home_refused = None;
         self.home_catalog = Default::default();
         self.artist_popular.clear();
         self.artist_popular_request = None;

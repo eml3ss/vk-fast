@@ -1419,6 +1419,9 @@ pub struct MusicApp {
     home_sources: Vec<crate::vk::api::HomeCollection>,
     home_catalog: crate::vk::api::HomeCatalog,
     catalog_request: Option<CatalogRequest>,
+    /// The collection whose tracks VK refused, and how, while Home is asked
+    /// whether it is still there.
+    home_refused: Option<(String, ApiError)>,
     catalog_mix: Option<(u64, crate::vk::api::CatalogMix)>,
     /// The user's VK Mix settings, sent with every VK Mix batch.
     mix_tuning: Option<crate::vk::api::MixTuning>,
@@ -2137,6 +2140,7 @@ impl MusicApp {
             catalog_request: None,
             catalog_mix: None,
             mix_tuning: None,
+            home_refused: None,
             saved_mix,
             mix_settings: MixSettingsDialog::default(),
             mix_icons: crate::covers::mix_icons::MixIconCache::new(),

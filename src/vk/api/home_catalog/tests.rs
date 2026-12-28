@@ -271,6 +271,46 @@ fn home_collections_picks_only_recomms_slider_and_prefers_tall_photo_1200() {
     );
 }
 
+#[test]
+fn a_seasonal_collection_stays_before_the_personal_one() {
+    let order = |slider: &[i64]| {
+        let playlist = |id: &i64| json!({"owner_id": 42, "id": id, "title": id.to_string()});
+        let reply = json!({
+            "playlists": slider.iter().map(playlist).collect::<Vec<_>>(),
+            "catalog": {"default_section": "main", "sections": [{"id": "main", "blocks": [{
+                "data_type": "music_playlists",
+                "layout": {"name": "recomms_slider"},
+                "playlists_ids": slider.iter().map(|id| format!("42_{id}")).collect::<Vec<_>>(),
+            }]}]}
+        });
+        let canceled = AtomicBool::new(false);
+        let answer = |method: &str| match method {
+            "catalog.getAudio" => Ok(reply.clone()),
+            _ => Ok(playlist(&-21)),
+        };
+        verified_client()
+            .home_with(
+                42,
+                &canceled,
+                &canceled,
+                |_| {},
+                |_, method, _, _| answer(method),
+            )
+            .expect("collections")
+            .iter()
+            .map(|collection| collection.playlist_id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(order(&[-41, -24, -23, -25]), [-41, -21, -24, -23, -25]);
+    assert_eq!(order(&[-24, -23]), [-21, -24, -23]);
+    // Wherever VK names either of them.
+    assert_eq!(order(&[-41, -21, -24]), [-41, -21, -24]);
+    assert_eq!(order(&[-24, -41, -23]), [-41, -21, -24, -23]);
+    // Another season VK leads with; a new usual one is not taken for it.
+    assert_eq!(order(&[-45, -24]), [-45, -21, -24]);
+    assert_eq!(order(&[-24, -30]), [-21, -24, -30]);
+}
+
 /// A Home reply with both parts: blocks and one collection.
 fn home_reply() -> Value {
     let mut reply = catalog();
