@@ -333,7 +333,8 @@ fn drag_panel_edge(
         account_ui_frame(ctx, app, size, frame, vec![egui::Event::PointerMoved(at)]);
     }
     account_ui_frame(ctx, app, size, frame, vec![button(to, false)]);
-    for _ in 0..3 {
+    // The left sidebar takes a while to fold or unfold.
+    for _ in 0..6 {
         account_ui_frame(ctx, app, size, frame, Vec::new());
     }
 }

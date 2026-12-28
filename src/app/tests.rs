@@ -341,6 +341,7 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         queued_tracks: HashMap::new(),
         queue_ui: queue_app::PanelState::default(),
         right_motion: right_panel_app::State::default(),
+        left_motion: left_panel_app::State::default(),
         lyrics: lyrics_app::State::default(),
         queue_origin: None,
         queue_place: None,

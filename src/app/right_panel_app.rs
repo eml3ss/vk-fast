@@ -14,7 +14,7 @@ use crate::ui::flow::{self, Motion};
 use eframe::egui::emath::GuiRounding as _;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// The least height the divider leaves to either of the two.
 const MIN_PART: f32 = 140.0;
@@ -84,9 +84,10 @@ impl Places {
     }
 }
 
-/// The widest the panel may be, leaving the page `MIN_CONTENT_WIDTH`.
-fn widest(ui: &egui::Ui) -> f32 {
-    (ui.available_width() - super::MIN_CONTENT_WIDTH)
+/// The widest the panel may be in `room`, leaving the page
+/// `MIN_CONTENT_WIDTH`.
+fn widest(room: f32) -> f32 {
+    (room - super::MIN_CONTENT_WIDTH)
         .clamp(super::RIGHT_PANEL_WIDTHS.0, super::RIGHT_PANEL_WIDTHS.1)
 }
 
@@ -159,15 +160,41 @@ impl MusicApp {
     /// The right lyrics/queue panel: resizable from its left edge, keeping
     /// the central page at least `MIN_CONTENT_WIDTH` wide.
     fn right_side_panel(&self, ui: &egui::Ui) -> egui::Panel {
-        self.seed_panel_width(ui.ctx(), 1, RIGHT_PANEL_ID);
+        Self::seed_panel_width(ui.ctx(), RIGHT_PANEL_ID, self.panel_widths[1]);
         egui::Panel::right(RIGHT_PANEL_ID)
             // Neither a drag nor a double click on the edge closes the panel;
             // its own close button does.
             .resizable(true)
             .default_size(self.panel_widths[1])
-            .size_range(RIGHT_PANEL_WIDTHS.0..=widest(ui))
+            .size_range(RIGHT_PANEL_WIDTHS.0..=self.widest_now(ui.available_width()))
             .show_separator_line(false)
             .frame(card_frame())
+    }
+
+    /// The widest the panel may be in `room`. Beside the left sidebar on its
+    /// way it gives way evenly, in step with it, not all at once when the page
+    /// has no more to give.
+    fn widest_now(&self, room: f32) -> f32 {
+        match self.left_motion.rooms() {
+            Some((folded, full, share)) => {
+                egui::lerp(self.placed_width(folded)..=self.placed_width(full), share)
+                    .max(super::RIGHT_PANEL_WIDTHS.0)
+            }
+            None => widest(room),
+        }
+    }
+
+    /// The width of the panel in its place, in a window with this much `room`
+    /// beside the left sidebar.
+    fn placed_width(&self, room: f32) -> f32 {
+        self.panel_widths[1]
+            .clamp(super::RIGHT_PANEL_WIDTHS.0, widest(room))
+            .min(room)
+    }
+
+    /// The same with as much of the panel as is there now, none if closed.
+    pub(super) fn right_panel_width(&self, room: f32) -> f32 {
+        self.right_motion.slide.at * self.placed_width(room)
     }
 
     /// The panel with `visible` of its width in the window: the page gets
@@ -180,7 +207,7 @@ impl MusicApp {
     ) -> (bool, Option<crate::ui::lyrics_ui::Action>) {
         let room = ui.available_rect_before_wrap();
         let width = self.panel_widths[1]
-            .clamp(super::RIGHT_PANEL_WIDTHS.0, widest(ui))
+            .clamp(super::RIGHT_PANEL_WIDTHS.0, self.widest_now(room.width()))
             .min(room.width());
         // Rounded as egui rounds a panel in its place.
         let place = room.with_min_x(room.right() - width).round_ui();

@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::unfold::Unfold;
 
 impl MusicApp {
     pub(super) fn playlist_ready(&self) -> bool {
@@ -261,9 +262,9 @@ impl MusicApp {
         icon: Icon,
         label: &str,
         selected: bool,
-        compact: bool,
+        unfold: Unfold,
     ) -> egui::Response {
-        Self::navigation_button(ui, icon, label, selected, 42.0, Some(SIDEBAR_PILL), compact)
+        Self::navigation_button(ui, icon, label, selected, 42.0, Some(SIDEBAR_PILL), unfold)
     }
 
     /// `pill`: the list whose moving pill marks the selected item
@@ -275,7 +276,7 @@ impl MusicApp {
         selected: bool,
         height: f32,
         pill: Option<&str>,
-        compact: bool,
+        unfold: Unfold,
     ) -> egui::Response {
         let (rect, response) =
             ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::click());
@@ -304,31 +305,33 @@ impl MusicApp {
             }
             _ => {}
         }
-        let icon_center = if compact {
-            rect.center()
-        } else {
-            egui::pos2(rect.left() + 22.0, rect.center().y)
-        };
+        let icon_center = egui::pos2(unfold.icon_x(rect, 22.0), rect.center().y);
         icons::paint(
             ui.painter(),
             egui::Rect::from_center_size(icon_center, egui::vec2(19.0, 19.0)),
             icon,
             crate::ui::nav_pill::blend(theme::muted(), theme::on_active(theme::accent()), covered),
         );
-        if !compact {
+        if !unfold.is_icons() {
             let text = ui.visuals().text_color();
-            ui.painter().text(
+            let clip = if unfold.is_open() {
+                ui.clip_rect()
+            } else {
+                crate::ui::unfold::cut(ui.clip_rect(), rect)
+            };
+            ui.painter().with_clip_rect(clip).text(
                 egui::pos2(rect.left() + 43.0, rect.center().y),
                 egui::Align2::LEFT_CENTER,
                 label,
                 egui::TextStyle::Button.resolve(ui.style()),
-                crate::ui::nav_pill::blend(text, theme::on_active(text), covered),
+                crate::ui::nav_pill::blend(text, theme::on_active(text), covered)
+                    .gamma_multiply(unfold.labels()),
             );
         }
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
         });
-        if compact {
+        if unfold.is_icons() {
             response.on_hover_text(label)
         } else {
             response
@@ -355,7 +358,7 @@ impl MusicApp {
     /// The page clicked, opened by the caller.
     fn sidebar_items(&mut self, ui: &mut egui::Ui) -> Option<MusicPage> {
         let language = self.language;
-        let compact = self.left_sidebar_collapsed;
+        let unfold = self.left_motion.unfold;
         let mut open = None;
         if Self::nav_item(
             ui,
@@ -370,7 +373,7 @@ impl MusicApp {
                     | MusicPage::Artist(_)
                     | MusicPage::LocalFiles
             ),
-            compact,
+            unfold,
         )
         .clicked()
         {
@@ -381,7 +384,7 @@ impl MusicApp {
             Icon::Search,
             language.text("Поиск", "Search"),
             matches!(self.page, MusicPage::Search(_)),
-            compact,
+            unfold,
         )
         .clicked()
         {
@@ -392,7 +395,7 @@ impl MusicApp {
             Icon::Heart,
             language.text("Моя музыка", "My music"),
             self.page == MusicPage::Library,
-            compact,
+            unfold,
         )
         .clicked()
         {
@@ -413,7 +416,7 @@ impl MusicApp {
                     Icon::Folder,
                     language.text("Локальные треки", "Local tracks"),
                     self.page == MusicPage::LocalFiles,
-                    compact,
+                    unfold,
                 )
                 .clicked()
             {
@@ -469,7 +472,7 @@ impl MusicApp {
                 loading: library_loading,
                 error: error.as_deref(),
                 playback,
-                compact,
+                unfold,
             },
         ) {
             self.playlist_sidebar_action(ui.ctx(), action);

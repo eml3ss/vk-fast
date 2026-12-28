@@ -38,6 +38,7 @@ mod discography_app;
 mod discord_rpc_app;
 mod download_app;
 mod home_app;
+mod left_panel_app;
 mod library_app;
 mod library_check;
 #[cfg(test)]
@@ -1480,6 +1481,7 @@ pub struct MusicApp {
     queued_tracks: HashMap<(i64, i64), Track>,
     queue_ui: queue_app::PanelState,
     right_motion: right_panel_app::State,
+    left_motion: left_panel_app::State,
     lyrics: lyrics_app::State,
     queue_origin: Option<String>,
     /// What the queue came from, by name: shown above the current track.
@@ -2220,6 +2222,7 @@ impl MusicApp {
             queued_tracks: HashMap::new(),
             queue_ui: queue_app::PanelState::default(),
             right_motion: right_panel_app::State::default(),
+            left_motion: left_panel_app::State::default(),
             lyrics: lyrics_app::State::default(),
             queue_origin: None,
             queue_place: None,
@@ -2855,62 +2858,9 @@ impl MusicApp {
         self.left_sidebar_collapsed = collapsed;
     }
 
-    /// Flip the left sidebar between its full layout and the icon-only rail
-    /// when the user drags its edge past the minimum width (or double-clicks
-    /// the edge). Hysteresis avoids flickering mid-drag, and collapsing keeps
-    /// the pre-drag expanded width so re-expanding restores it.
-    fn update_left_sidebar_collapse(&mut self, ui: &egui::Ui) {
-        let resize_id = egui::Id::new(LEFT_PANEL_ID).with("__resize");
-        let Some(response) = ui.ctx().read_response(resize_id) else {
-            self.left_sidebar_drag = None;
-            return;
-        };
-        if response.double_clicked() {
-            self.left_sidebar_collapsed = !self.left_sidebar_collapsed;
-            self.left_sidebar_drag = None;
-            return;
-        }
-        if response.dragged() || response.drag_stopped() {
-            let (started_collapsed, pre_drag_width) = *self
-                .left_sidebar_drag
-                .get_or_insert((self.left_sidebar_collapsed, self.panel_widths[0]));
-            if let Some(pointer) = response.interact_pointer_pos() {
-                let raw_width = pointer.x - ui.available_rect_before_wrap().left();
-                if self.left_sidebar_collapsed {
-                    let threshold = if started_collapsed {
-                        LEFT_PANEL_EXPAND_THRESHOLD
-                    } else {
-                        LEFT_PANEL_REEXPAND_THRESHOLD
-                    };
-                    if raw_width > threshold {
-                        self.left_sidebar_collapsed = false;
-                    }
-                } else {
-                    let threshold = if started_collapsed {
-                        LEFT_PANEL_RECOLLAPSE_THRESHOLD
-                    } else {
-                        LEFT_PANEL_COLLAPSE_THRESHOLD
-                    };
-                    if raw_width < threshold {
-                        self.left_sidebar_collapsed = true;
-                        self.panel_widths[0] = pre_drag_width;
-                    }
-                }
-            }
-        }
-        if !response.dragged() {
-            self.left_sidebar_drag = None;
-        }
-    }
-
     /// Start each frame from the chosen width, unless the user is dragging
     /// the edge right now: egui then owns the size until the drag ends.
-    pub(super) fn seed_panel_width(&self, ctx: &egui::Context, index: usize, id: &str) {
-        let width = if index == 0 && self.left_sidebar_collapsed {
-            LEFT_PANEL_COLLAPSED_WIDTH
-        } else {
-            self.panel_widths[index]
-        };
+    pub(super) fn seed_panel_width(ctx: &egui::Context, id: &str, width: f32) {
         let id = egui::Id::new(id);
         if ctx
             .read_response(id.with("__resize"))
@@ -3100,61 +3050,7 @@ impl MusicApp {
             return;
         }
         self.lyrics.reset_player_reveal();
-        let left_max = (ui.available_width() * 0.4).clamp(LEFT_PANEL_WIDTHS.0, LEFT_PANEL_WIDTHS.1);
-        self.update_left_sidebar_collapse(ui);
-        let left_collapsed = self.left_sidebar_collapsed;
-        self.seed_panel_width(ui.ctx(), 0, LEFT_PANEL_ID);
-        let left_margin_x = if left_collapsed { 12 } else { 18 };
-        let left_size_range = if left_collapsed {
-            LEFT_PANEL_COLLAPSED_WIDTH..=LEFT_PANEL_COLLAPSED_WIDTH
-        } else {
-            LEFT_PANEL_WIDTHS.0..=left_max
-        };
-        let left = egui::Panel::left(LEFT_PANEL_ID)
-            .resizable(true)
-            .default_size(if left_collapsed {
-                LEFT_PANEL_COLLAPSED_WIDTH
-            } else {
-                self.panel_widths[0]
-            })
-            .size_range(left_size_range)
-            // Panels as dark as the page are set apart by a line.
-            .show_separator_line(theme::panel_line().is_some())
-            .frame(
-                Frame::new()
-                    .fill(theme::panel())
-                    .inner_margin(egui::Margin {
-                        left: left_margin_x,
-                        right: left_margin_x,
-                        top: 18
-                            + if self.system_titlebar {
-                                0
-                            } else {
-                                titlebar::native_buttons_inset(ui.ctx()) as i8
-                            },
-                        bottom: if self.settings_open { 18 } else { 9 },
-                    }),
-            )
-            .show(ui, |ui| {
-                if self.settings_open {
-                    self.settings_sidebar(ui);
-                } else {
-                    self.sidebar(ui);
-                }
-            });
-        if !left_collapsed {
-            self.remember_panel_width(ui.ctx(), 0, LEFT_PANEL_ID, left.response.rect.width());
-            // At the expanded minimum, the panel can still be dragged further
-            // left into its icon-only mode, so keep the bidirectional cursor.
-            if left.response.rect.width() <= LEFT_PANEL_WIDTHS.0 + 0.5
-                && ui
-                    .ctx()
-                    .read_response(egui::Id::new(LEFT_PANEL_ID).with("__resize"))
-                    .is_some_and(|response| response.hovered() || response.dragged())
-            {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-            }
-        }
+        self.left_panel(ui);
         egui::Panel::top("header")
             .resizable(false)
             .show_separator_line(false)
@@ -3165,6 +3061,7 @@ impl MusicApp {
             )
             .show(ui, |ui| self.toolbar(ui));
         self.right_panel(ui);
+        self.slide_page_beside_left_panel(ui);
         let page = egui::CentralPanel::default()
             .frame(
                 Frame::new()

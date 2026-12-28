@@ -168,8 +168,8 @@ fn opening_the_lyrics_moves_them_up_under_the_queue_and_closing_them_midway_turn
     assert!((rest - panel.center().y).abs() < 40.0);
 }
 
-/// The right edge of the page: where its background ends.
-fn page_right(output: &egui::FullOutput) -> f32 {
+/// The page: where its background is.
+pub(in crate::app) fn page_rect(output: &egui::FullOutput) -> egui::Rect {
     account_ui_shapes(output)
         .into_iter()
         .filter_map(|shape| match shape {
@@ -178,11 +178,16 @@ fn page_right(output: &egui::FullOutput) -> f32 {
                     && rect.rect.top() > 20.0
                     && rect.rect.height() > SIZE.y * 0.5 =>
             {
-                Some(rect.rect.right())
+                Some(rect.rect)
             }
             _ => None,
         })
-        .fold(f32::NEG_INFINITY, f32::max)
+        .fold(egui::Rect::NOTHING, egui::Rect::union)
+}
+
+/// The right edge of the page.
+fn page_right(output: &egui::FullOutput) -> f32 {
+    page_rect(output).right()
 }
 
 /// The panel slides in with the page making room for it all along, turns
@@ -349,10 +354,7 @@ fn page_texts(output: &egui::FullOutput) -> HashMap<String, Seen> {
         let rect = text.visual_bounding_rect();
         let seen = rect.intersect(clipped.clip_rect);
         // The page: right of the sidebar, under the header, above the player.
-        let page = egui::Rect::from_min_max(
-            egui::pos2(crate::app::DEFAULT_PANEL_WIDTHS[0], 60.0),
-            egui::pos2(page_right(output), TALL - 100.0),
-        );
+        let page = page_rect(output).with_min_y(60.0).with_max_y(TALL - 100.0);
         if !seen.is_positive() || !page.contains(seen.center()) {
             continue;
         }
@@ -377,17 +379,17 @@ fn page_texts(output: &egui::FullOutput) -> HashMap<String, Seen> {
         .collect()
 }
 
-/// Opens and closes the queue beside the page `app` is on and watches every
-/// text on the page: it goes straight from its place without the panel to the
-/// one beside it, never back and forth, arrives together with the panel, and
-/// neither appears nor vanishes at once in the middle of the page.
-fn watch(ctx: &egui::Context, app: &mut MusicApp) {
+/// Opens and closes a panel beside the page `app` is on, with `toggle`, and
+/// watches every text on the page: it goes straight from its place without the
+/// panel to the one beside it, never back and forth, arrives together with the
+/// panel, and neither appears nor vanishes at once in the middle of the page.
+fn watch(ctx: &egui::Context, app: &mut MusicApp, toggle: impl Fn(&mut MusicApp)) {
     const FRAME: f64 = 1.0 / 120.0;
     // The frames the panel takes.
     let slide = (f64::from(flow::SECONDS) / FRAME).ceil() as usize + 1;
     // Tall, so more of the page is in sight.
     let size = egui::vec2(SIZE.x, TALL);
-    let mut time = 1.0;
+    let mut time = ctx.input(|input| input.time).max(1.0);
     let mut frame = |app: &mut MusicApp| {
         time += FRAME;
         let mut output = ctx.run_ui(
@@ -401,13 +403,13 @@ fn watch(ctx: &egui::Context, app: &mut MusicApp) {
         output.textures_delta.clear();
         page_texts(&output)
     };
-    for _ in 0..4 {
+    for _ in 0..slide + 6 {
         frame(app);
     }
     let mut before = frame(app);
     assert!(before.len() > 5, "there is a page: {} texts", before.len());
     for _ in 0..2 {
-        app.toggle_queue(ctx);
+        toggle(app);
         let mut paths: HashMap<String, Vec<egui::Pos2>> = HashMap::new();
         for tick in 0..slide + 6 {
             let now = frame(app);
@@ -472,7 +474,16 @@ fn glides(page: MusicPage, prepare: impl FnOnce(&mut MusicApp)) {
     prepare(&mut app);
     // As in the app, where they take no room from the rows.
     theme::fade_bars_in_tests(true);
-    watch(&ctx, &mut app);
+    watch(&ctx, &mut app, |app| app.toggle_queue(&ctx));
+    // The sidebar, beside the page alone, beside the queue, and beside a
+    // queue so wide that it gives way too.
+    for queue in [None, Some(340.0), Some(560.0)] {
+        app.queue_ui.open = queue.is_some();
+        app.panel_widths[1] = queue.unwrap_or(340.0);
+        watch(&ctx, &mut app, |app| {
+            app.left_sidebar_collapsed = !app.left_sidebar_collapsed;
+        });
+    }
     theme::fade_bars_in_tests(false);
 }
 
@@ -513,7 +524,7 @@ fn singer(id: usize) -> ArtistRef {
 }
 
 #[test]
-fn a_community_glides_beside_the_sliding_panel() {
+fn a_community_glides_beside_the_sliding_panels() {
     let ids: Vec<i64> = (1..=14).collect();
     let page = MusicPage::Owner(crate::app::owner_page_tests::creator(-71));
     let data = crate::app::owner_page_tests::page(-71, 0, &ids);
@@ -522,14 +533,14 @@ fn a_community_glides_beside_the_sliding_panel() {
 }
 
 #[test]
-fn my_music_glides_beside_the_sliding_panel() {
+fn my_music_glides_beside_the_sliding_panels() {
     glides(MusicPage::Library, |app| {
         app.library.tracks = dated(1..=30);
     });
 }
 
 #[test]
-fn an_artist_glides_beside_the_sliding_panel() {
+fn an_artist_glides_beside_the_sliding_panels() {
     let release = |id: i64| crate::vk::artist_releases::Release {
         album: record(id, "Release"),
         kind: crate::vk::artist_releases::Kind::Album,
@@ -558,7 +569,7 @@ fn an_artist_glides_beside_the_sliding_panel() {
 }
 
 #[test]
-fn a_playlist_glides_beside_the_sliding_panel() {
+fn a_playlist_glides_beside_the_sliding_panels() {
     let page = MusicPage::Playlist(record(1, "Playlist"));
     let data = DetailPage::Playlist(crate::vk::api::AlbumPage {
         kind: Default::default(),
@@ -576,7 +587,7 @@ fn a_playlist_glides_beside_the_sliding_panel() {
 }
 
 #[test]
-fn found_cards_glide_beside_the_sliding_panel() {
+fn found_cards_glide_beside_the_sliding_panels() {
     glides(MusicPage::Search("words".into()), |app| {
         app.search.input = "words".into();
         app.search.results_query = "words".into();
@@ -595,7 +606,7 @@ fn found_cards_glide_beside_the_sliding_panel() {
 }
 
 #[test]
-fn home_glides_beside_the_sliding_panel() {
+fn home_glides_beside_the_sliding_panels() {
     glides(MusicPage::Home, |app| {
         let tile = |id: usize| crate::vk::api::MixTile {
             id: format!("tile-{id}"),

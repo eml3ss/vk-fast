@@ -43,7 +43,7 @@ impl MusicApp {
 
     pub(super) fn settings_sidebar(&mut self, ui: &mut egui::Ui) {
         let language = self.language;
-        let compact = self.left_sidebar_collapsed;
+        let unfold = self.left_motion.unfold;
         if Self::navigation_button(
             ui,
             Icon::ArrowLeft,
@@ -51,7 +51,7 @@ impl MusicApp {
             false,
             36.0,
             None,
-            compact,
+            unfold,
         )
         .clicked()
         {
@@ -82,7 +82,7 @@ impl MusicApp {
                     self.settings_query.trim().is_empty() && self.settings_section == section,
                     36.0,
                     Some(SETTINGS_PILL),
-                    compact,
+                    unfold,
                 )
                 .clicked()
                 {

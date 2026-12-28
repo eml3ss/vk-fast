@@ -10,6 +10,7 @@ use crate::{
     model::{AlbumRef, ArtistRef},
     ui::icons::{self, Icon},
     ui::theme,
+    ui::unfold::{self, Unfold},
     vk::api::{CollectionKind, FollowedArtist},
 };
 
@@ -170,8 +171,8 @@ pub struct SidebarView<'a> {
     pub error: Option<&'a str>,
     /// Which collection plays, for the covers' play buttons.
     pub playback: crate::ui::cover_play::Playback,
-    /// Icon-only rail mode when the left sidebar is collapsed past its minimum.
-    pub compact: bool,
+    /// Full, folded to its icons, or on its way between them.
+    pub unfold: Unfold,
 }
 
 pub fn show_sidebar(
@@ -189,24 +190,31 @@ pub fn show_sidebar(
         loading,
         error,
         playback,
-        compact,
+        unfold,
     } = view;
     let mut action = None;
     let mut focus_search = false;
     let drag_id = ui.id().with("sidebar-playlist-drag");
-    if compact {
+    if unfold.is_icons() {
         if compact_expand_button(ui, language.text("Развернуть библиотеку", "Expand library"))
             .clicked()
         {
             action = Some(Action::Expand);
         }
     } else {
+        // In a child of its own: folded, the list stands higher, and moves
+        // there as the header goes.
+        let list = &mut *ui;
+        let top = list.available_rect_before_wrap();
+        let mut part = unfold.part(list, "library-header");
+        let ui = &mut part;
         ui.scope(|ui| {
             ui.spacing_mut().interact_size.y = 24.0;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.add_space(4.0);
-                icons::show(ui, Icon::Library, theme::muted(), 16.0);
+                // The icon is drawn below: it does not fade.
+                ui.allocate_exact_size(egui::Vec2::splat(LIBRARY_ICON), Sense::hover());
                 ui.add_space(3.0);
                 ui.add(
                     egui::Label::new(
@@ -289,7 +297,34 @@ pub fn show_sidebar(
             ui.add_space(4.0);
         }
         filter_chips(ui, language, search, items, artists);
+        if let Some(error) = error {
+            ui.add(
+                egui::Label::new(RichText::new(error).small().color(theme::error()))
+                    .wrap()
+                    .selectable(false),
+            );
+            ui.add_space(4.0);
+        }
+        let below = part.available_rect_before_wrap().top();
+        let gap = list.spacing().item_spacing.y;
+        let icon = egui::pos2(
+            unfold.icon_x(top, 4.0 + LIBRARY_ICON * 0.5),
+            top.top() + unfold.at(EXPAND_HEIGHT * 0.5, 12.0),
+        );
+        icons::paint(
+            list.painter(),
+            egui::Rect::from_center_size(
+                icon,
+                egui::Vec2::splat(unfold.at(EXPAND_ICON, LIBRARY_ICON)),
+            ),
+            Icon::Library,
+            theme::muted(),
+        );
+        let header = top.with_max_y(unfold.at(top.top() + EXPAND_HEIGHT, below - gap));
+        list.expand_to_include_rect(header);
+        list.advance_cursor_after_rect(header);
     }
+    let compact = unfold.is_icons();
     let searching = !compact && search.open && !search.query.trim().is_empty();
     let filtering = !compact && (searching || search.filter.is_some());
     let query = if searching {
@@ -307,14 +342,6 @@ pub fn show_sidebar(
     } else {
         (items, artists)
     };
-    if !compact && let Some(error) = error {
-        ui.add(
-            egui::Label::new(RichText::new(error).small().color(theme::error()))
-                .wrap()
-                .selectable(false),
-        );
-        ui.add_space(4.0);
-    }
     if items.is_empty() && artists.is_empty() {
         ui.ctx().data_mut(|data| data.remove::<DragMemory>(drag_id));
         if compact {
@@ -344,6 +371,8 @@ pub fn show_sidebar(
             }
             return action;
         }
+        let mut part = unfold.part(ui, "library-empty");
+        let ui = &mut part;
         if filtering {
             ui.label(
                 RichText::new(language.text("Ничего не найдено", "No results"))
@@ -416,7 +445,7 @@ pub fn show_sidebar(
                         },
                         allow_reorder: !filtering,
                         playback,
-                        compact,
+                        unfold,
                     },
                     range.clone(),
                 ) {
@@ -429,7 +458,7 @@ pub fn show_sidebar(
                     artists,
                     items.len(),
                     selected_artist,
-                    compact,
+                    unfold,
                     range,
                 ) {
                     action = Some(intent);
@@ -474,7 +503,7 @@ struct RowView<'a> {
     drag_id: egui::Id,
     allow_reorder: bool,
     playback: crate::ui::cover_play::Playback,
-    compact: bool,
+    unfold: Unfold,
 }
 
 #[derive(Default)]
@@ -483,7 +512,7 @@ struct RowPaint {
     hovered: bool,
     focused: bool,
     ghost: bool,
-    compact: bool,
+    unfold: Unfold,
 }
 
 fn playlist_key(item: &PlaylistItem) -> PlaylistKey {
@@ -684,8 +713,8 @@ fn playlist_rows(
         let mut title_cut = false;
         // The cover plays the collection in full width; in compact mode the
         // cover is the whole tile, so clicking it opens the collection instead.
-        let art = art_rect(rect, view.compact);
-        let play = (!view.compact && !dragging && !was_dragging).then(|| {
+        let art = art_rect(rect, view.unfold);
+        let play = (view.unfold.is_open() && !dragging && !was_dragging).then(|| {
             ui.interact(
                 art.intersect(clip),
                 view.drag_id.with(("playlist-play", key)),
@@ -706,15 +735,12 @@ fn playlist_rows(
                     hovered: row_hovered || drop == crate::ui::track_drag::Target::Hovered,
                     focused: response.has_focus() && !dragging,
                     ghost: false,
-                    compact: view.compact,
+                    unfold: view.unfold,
                 },
             );
             let state = view.playback.state(key);
-            let show_overlay = if view.compact {
-                state == crate::ui::cover_play::PlayState::Pending
-            } else {
-                row_hovered || state == crate::ui::cover_play::PlayState::Pending
-            };
+            let show_overlay = state == crate::ui::cover_play::PlayState::Pending
+                || (view.unfold.is_open() && row_hovered);
             if show_overlay && ui.is_rect_visible(art) {
                 let painter = ui.painter().with_clip_rect(clip);
                 painter.rect_filled(art, 6.0, Color32::from_black_alpha(165));
@@ -771,7 +797,7 @@ fn playlist_rows(
         }
         if !dragging {
             let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-            if view.compact {
+            if view.unfold.is_icons() {
                 let (title, subtitle) = playlist_labels(item, view.language);
                 compact_tooltip(response, title, &subtitle);
             } else if title_cut {
@@ -813,7 +839,7 @@ fn playlist_rows(
             RowPaint {
                 selected: view.selected == Some(drag.key),
                 ghost: true,
-                compact: view.compact,
+                unfold: view.unfold,
                 ..Default::default()
             },
         );
@@ -1163,16 +1189,24 @@ fn reset_chip(ui: &mut egui::Ui, label: &str) -> egui::Response {
         .on_hover_text(label)
 }
 
+/// The library's icon in its header, and over the icons of the folded sidebar,
+/// where it is a button this tall.
+const LIBRARY_ICON: f32 = 16.0;
+const EXPAND_ICON: f32 = 19.0;
+const EXPAND_HEIGHT: f32 = 36.0;
+
 fn compact_expand_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 36.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), EXPAND_HEIGHT),
+        Sense::click(),
+    );
     let hovered = response.hovered() || response.has_focus();
     if hovered {
         ui.painter().rect_filled(rect, 8.0, theme::panel_hover());
     }
     icons::paint(
         ui.painter(),
-        egui::Rect::from_center_size(rect.center(), egui::vec2(19.0, 19.0)),
+        egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(EXPAND_ICON)),
         Icon::Library,
         if hovered {
             ui.visuals().text_color()
@@ -1281,13 +1315,11 @@ fn paint_playlist_row(
 }
 
 /// Where a row's cover sits.
-fn art_rect(rect: egui::Rect, compact: bool) -> egui::Rect {
-    if compact {
-        let size = 36.0_f32.min((rect.width() - 4.0).max(16.0));
-        egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(size))
-    } else {
-        egui::Rect::from_min_size(rect.min + egui::vec2(6.0, 8.0), egui::vec2(32.0, 32.0))
-    }
+fn art_rect(rect: egui::Rect, unfold: Unfold) -> egui::Rect {
+    egui::Rect::from_center_size(
+        egui::pos2(unfold.icon_x(rect, 22.0), rect.center().y),
+        egui::Vec2::splat(unfold.at(36.0, 32.0)),
+    )
 }
 
 fn paint_entry(
@@ -1323,7 +1355,7 @@ fn paint_entry(
     if !ui.is_rect_visible(rect) {
         return false;
     }
-    let art = art_rect(rect, state.compact);
+    let art = art_rect(rect, state.unfold);
     let art_size = art.width();
     if entry.folder && entry.image.is_none() {
         let radius = 6.0;
@@ -1362,12 +1394,18 @@ fn paint_entry(
             },
         );
     }
-    if state.compact {
+    if state.unfold.is_icons() {
         return true;
     }
+    let clip = ui.clip_rect();
+    if !state.unfold.is_open() {
+        ui.set_clip_rect(unfold::cut(clip, rect));
+    }
+    let labels = state.unfold.labels();
+    let row = state.unfold.whole(rect);
     let text = egui::Rect::from_min_max(
-        rect.min + egui::vec2(44.0, 6.0),
-        rect.max - egui::vec2(6.0, 6.0),
+        row.min + egui::vec2(44.0, 6.0),
+        row.max - egui::vec2(6.0, 6.0),
     );
     let title_cut = paint_line(
         ui,
@@ -1378,10 +1416,12 @@ fn paint_entry(
             ui.visuals().text_color(),
             theme::on_active(theme::accent()),
             covered,
-        ),
+        )
+        .gamma_multiply(labels),
     );
     let secondary =
-        crate::ui::nav_pill::blend(theme::muted(), theme::on_active(theme::muted()), covered);
+        crate::ui::nav_pill::blend(theme::muted(), theme::on_active(theme::muted()), covered)
+            .gamma_multiply(labels);
     let mut subtitle =
         egui::Rect::from_min_max(egui::pos2(text.left(), rect.center().y + 2.0), text.max);
     if entry.pinned {
@@ -1400,7 +1440,8 @@ fn paint_entry(
         egui::TextStyle::Small.resolve(ui.style()),
         secondary,
     );
-    title_cut
+    ui.set_clip_rect(clip);
+    title_cut && state.unfold.is_open()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1411,7 +1452,7 @@ fn artist_rows(
     artists: &[FollowedArtist],
     offset: usize,
     selected: Option<&str>,
-    compact: bool,
+    unfold: Unfold,
     range: std::ops::Range<usize>,
 ) -> Option<Action> {
     let origin_y = ui.max_rect().top() - range.start as f32 * ROW_STRIDE;
@@ -1444,7 +1485,7 @@ fn artist_rows(
                 hovered: response.hovered(),
                 focused: response.has_focus(),
                 ghost: false,
-                compact,
+                unfold,
             },
             Entry {
                 id: response.id,
@@ -1486,7 +1527,7 @@ fn artist_rows(
             action = Some(intent);
         }
         let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-        if compact {
+        if unfold.is_icons() {
             compact_tooltip(response, &item.artist.name, subtitle);
         } else if title_cut {
             response.on_hover_text(&item.artist.name);
@@ -1579,7 +1620,7 @@ mod tests {
                                 loading: false,
                                 error: None,
                                 playback: Default::default(),
-                                compact: false,
+                                unfold: Unfold::OPEN,
                             },
                         );
                     },
@@ -1726,7 +1767,7 @@ mod tests {
                             loading: false,
                             error: None,
                             playback: Default::default(),
-                            compact: false,
+                            unfold: Unfold::OPEN,
                         },
                     );
                 },
@@ -1899,7 +1940,7 @@ mod tests {
                         loading: view.loading,
                         error: view.error,
                         playback: Default::default(),
-                        compact: false,
+                        unfold: Unfold::OPEN,
                     },
                 );
             },
@@ -2115,7 +2156,7 @@ mod tests {
                         loading: false,
                         error: None,
                         playback: Default::default(),
-                        compact: false,
+                        unfold: Unfold::OPEN,
                     },
                 );
             },
@@ -2176,7 +2217,7 @@ mod tests {
                             loading: false,
                             error: None,
                             playback: Default::default(),
-                            compact: false,
+                            unfold: Unfold::OPEN,
                         },
                     );
                 },
@@ -2922,7 +2963,7 @@ mod tests {
                                     loading: false,
                                     error: None,
                                     playback: Default::default(),
-                                    compact: true,
+                                    unfold: Unfold::new(0.0, 0.0, 0.0),
                                 },
                             );
                         });

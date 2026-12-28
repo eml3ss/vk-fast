@@ -118,10 +118,20 @@ pub struct Slide {
 /// The panel takes `taken` points from the page in this pass, of the `whole`
 /// it takes when it stands. For the page, drawn after it.
 pub fn page_slides(ctx: &Context, taken: f32, whole: f32) {
+    page_between(ctx, whole, whole - taken, 0.0);
+}
+
+/// The page is `now` this wide in this pass, on its way between a `wide` and a
+/// `narrow` one. For the page, drawn after it. With both panels on their way
+/// it is between its widest without them and its narrowest beside them.
+pub fn page_between(ctx: &Context, wide: f32, now: f32, narrow: f32) {
+    let other = slide(ctx);
+    let wider = (wide - now).max(0.0) + other.map_or(0.0, |other| other.wider);
+    let narrower = (now - narrow).max(0.0) + other.map_or(0.0, |other| other.narrower);
     let slide = Slide {
-        wider: taken,
-        narrower: whole - taken,
-        share: (taken / whole.max(1.0)).clamp(0.0, 1.0),
+        wider,
+        narrower,
+        share: (wider / (wider + narrower).max(1.0)).clamp(0.0, 1.0),
     };
     let pass = ctx.cumulative_pass_nr();
     ctx.data_mut(|data| data.insert_temp(Id::new("page-slide"), (pass, slide)));
