@@ -151,6 +151,11 @@ pub fn background<R>(work: impl FnOnce() -> R) -> R {
     result
 }
 
+/// Whether this thread's requests are background fills.
+pub fn in_background() -> bool {
+    BACKGROUND.with(Cell::get)
+}
+
 /// Runs `work` with its requests to VK counted as urgent: they go before
 /// any other request waiting for its turn.
 pub fn urgent<R>(work: impl FnOnce() -> R) -> R {

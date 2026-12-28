@@ -2583,7 +2583,7 @@ impl MusicApp {
         }
         if has("--anti-bot") {
             self.page = MusicPage::Library;
-            self.audio_error = Some(UiError::Music(ApiError::Temporary));
+            self.audio_error = Some(UiError::Music(ApiError::Limited));
             crate::vk::api::hold_vk_for(Some(Duration::from_secs(4 * 60 + 52)));
         }
         if has("--toast") {
@@ -3204,6 +3204,18 @@ impl MusicApp {
                 } else {
                     error.localized(self.language)
                 };
+                // VK's own limits are told apart from what the app failed at.
+                let title = error.limit_title(self.language).unwrap_or(if menu_error {
+                    self.language.text(
+                        "Не удалось выполнить действие",
+                        "Could not complete the action",
+                    )
+                } else {
+                    self.language.text(
+                        "Не удалось обновить мою музыку",
+                        "Could not update My music",
+                    )
+                });
                 let mut dismiss = false;
                 // Errors hide by themselves too, given longer to read than
                 // the short notices.
@@ -3224,20 +3236,7 @@ impl MusicApp {
                             ui.set_max_width(340.0);
                             ui.spacing_mut().item_spacing.y = 2.0;
                             ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(if menu_error {
-                                        self.language.text(
-                                            "Не удалось выполнить действие",
-                                            "Could not complete the action",
-                                        )
-                                    } else {
-                                        self.language.text(
-                                            "Не удалось обновить мою музыку",
-                                            "Could not update My music",
-                                        )
-                                    })
-                                    .color(theme::strong()),
-                                );
+                                ui.label(RichText::new(title).color(theme::strong()));
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     let (rect, _) = ui.allocate_exact_size(
                                         egui::Vec2::splat(22.0),
@@ -3611,11 +3610,22 @@ impl MusicApp {
             ctx.request_repaint_after(left + Duration::from_millis(50));
         } else if self.vk_hold_seen && self.pending.is_none() {
             self.vk_hold_seen = false;
-            if matches!(self.audio_error, Some(UiError::Music(ApiError::Temporary)))
+            if matches!(&self.audio_error, Some(UiError::Music(error)) if error.passes())
                 && self.session.is_some()
             {
                 crate::diagnostics::event("session", "VK pause over; loading music again");
                 self.load_page(ctx, true);
+            }
+            // The open page, too, if the pause left it with an error.
+            let error = match &self.page {
+                MusicPage::Home | MusicPage::Collection(_) => &self.home_error,
+                MusicPage::Search(_) => &self.search.results_error,
+                MusicPage::ArtistPopular(_) => &self.artist_popular_error,
+                MusicPage::Library | MusicPage::ArtistLibrary(_) => &None,
+                _ => &self.detail_error,
+            };
+            if error.as_ref().is_some_and(ApiError::passes) && self.session.is_some() {
+                self.reload_page(ctx);
             }
         }
     }

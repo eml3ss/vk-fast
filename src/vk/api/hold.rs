@@ -1,5 +1,6 @@
 //! The anti-bot pause: after VK's challenge page every request waits
-//! (`vk_hold_left`), growing with each strike.
+//! (`vk_hold_left`), growing with each strike. A method VK refuses for being
+//! called too often rests alone (`rest_method`): VK answers the others.
 
 use super::*;
 
@@ -85,6 +86,52 @@ pub(super) fn clear_challenge() {
     if with_hold(|slot| slot.take_if(|hold| hold.until <= now).is_some()) == Some(true) {
         crate::diagnostics::event("session", "VK lets the app in again");
     }
+}
+
+/// How long background fills leave a method alone once VK refused it as
+/// called too often.
+const METHOD_REST: Duration = Duration::from_secs(60);
+
+#[cfg(not(test))]
+static RESTING: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
+
+#[cfg(not(test))]
+fn with_resting<T>(f: impl FnOnce(&mut Vec<(String, Instant)>) -> T) -> Option<T> {
+    RESTING.lock().ok().map(|mut resting| f(&mut resting))
+}
+
+#[cfg(test)]
+thread_local! {
+    static RESTING: std::cell::RefCell<Vec<(String, Instant)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn with_resting<T>(f: impl FnOnce(&mut Vec<(String, Instant)>) -> T) -> Option<T> {
+    RESTING.with_borrow_mut(|resting| Some(f(resting)))
+}
+
+/// VK refused `method` for being called too often (codes 9 and 29). That is
+/// about this method only, and only background fills leave it alone for a
+/// while: what the user presses is always asked of VK.
+pub(super) fn rest_method(method: &str) {
+    with_resting(|resting| {
+        resting.retain(|(name, _)| name != method);
+        resting.push((method.to_owned(), Instant::now() + METHOD_REST));
+    });
+}
+
+pub(super) fn method_rests(method: &str) -> bool {
+    let now = Instant::now();
+    with_resting(|resting| {
+        resting.retain(|(_, until)| *until > now);
+        resting.iter().any(|(name, _)| name == method)
+    })
+    .unwrap_or(false)
+}
+
+#[cfg(test)]
+pub(super) fn end_method_rests() {
+    with_resting(Vec::clear);
 }
 
 /// How long the app still leaves VK alone after its anti-bot check.

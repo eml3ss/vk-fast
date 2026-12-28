@@ -43,10 +43,12 @@ impl Retry {
     }
 
     pub(super) fn failed(&mut self, error: &ApiError, attempted: &mut HashSet<(i64, i64)>) {
-        if matches!(
-            error,
-            ApiError::Network | ApiError::Timeout | ApiError::Temporary | ApiError::Http(_)
-        ) {
+        if error.passes()
+            || matches!(
+                error,
+                ApiError::Network | ApiError::Timeout | ApiError::Http(_)
+            )
+        {
             for key in self.asked.drain(..) {
                 attempted.remove(&key);
             }

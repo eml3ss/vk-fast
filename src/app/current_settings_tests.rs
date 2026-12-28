@@ -1410,12 +1410,41 @@ fn changed_theme_files_are_read_once_they_settle_on_any_page() {
     assert!(!app.settings_open, "no need to open «Оформление»");
 }
 
+/// VK's limits have their own notice, and no notice speaks of the sign-in
+/// unless signing in again is what helps.
+#[test]
+fn a_refused_like_says_whose_limit_it_is() {
+    let ctx = egui::Context::default();
+    let mut app = account_ui_app(&ctx, Language::English);
+    app.page = MusicPage::Library;
+    let size = egui::vec2(1120.0, 850.0);
+    let mut tick = 0;
+    for (error, title) in [
+        (ApiError::TooOften, "VK asks to slow down"),
+        (ApiError::Limited, "VK is limiting requests for now"),
+        (ApiError::Temporary, "Could not update My music"),
+        (ApiError::Network, "Could not update My music"),
+    ] {
+        app.like_error = Some(error.clone());
+        let output = warm(&ctx, &mut app, size, &mut tick);
+        assert!(account_ui_text_rect(&output, title).is_some(), "{error:?}");
+        let message = error.localized(Language::English);
+        assert!(account_ui_text_rect(&output, &message).is_some());
+        assert!(!message.contains("sign") && !message.contains("account"));
+    }
+    app.like_error = None;
+    app.track_menu_error = Some(ApiError::TooOften);
+    let output = warm(&ctx, &mut app, size, &mut tick);
+    assert!(account_ui_text_rect(&output, "VK asks to slow down").is_some());
+    assert!(account_ui_text_rect(&output, "Could not complete the action").is_none());
+}
+
 #[test]
 fn an_anti_bot_check_shows_the_pause_and_when_the_app_tries_again() {
     let ctx = egui::Context::default();
     let mut app = account_ui_app(&ctx, Language::English);
     app.page = MusicPage::Library;
-    app.audio_error = Some(UiError::Music(ApiError::Temporary));
+    app.audio_error = Some(UiError::Music(ApiError::Limited));
     let size = egui::vec2(1120.0, 850.0);
     let mut tick = 0;
     crate::vk::api::hold_vk_for(None);
@@ -1438,6 +1467,29 @@ fn an_anti_bot_check_shows_the_pause_and_when_the_app_tries_again() {
     assert!(account_ui_text_rect(&output, "VK is limiting requests for now").is_none());
     crate::vk::api::hold_vk_for(None);
     app.vk_hold_seen = false;
+}
+
+#[test]
+fn the_open_page_loads_again_by_itself_once_vk_s_pause_is_over() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::search_test_app(&ctx);
+    app.demo = false;
+    app.session.as_mut().unwrap().music = Some(crate::vk::api::ApiClient::synthetic());
+    app.page = MusicPage::Home;
+    app.home_error = Some(ApiError::Limited);
+    crate::vk::api::hold_vk_for(Some(Duration::from_secs(60)));
+    app.follow_vk_hold(&ctx);
+    assert!(app.vk_hold_seen && app.home_request.is_none());
+    crate::vk::api::hold_vk_for(None);
+    app.follow_vk_hold(&ctx);
+    assert!(!app.vk_hold_seen);
+    assert!(app.home_request.is_some() && app.home_error.is_none());
+
+    // A page with nothing wrong is left as it is.
+    app.home_request = None;
+    app.vk_hold_seen = true;
+    app.follow_vk_hold(&ctx);
+    assert!(app.home_request.is_none());
 }
 
 #[test]

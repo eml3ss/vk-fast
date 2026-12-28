@@ -105,8 +105,12 @@ pub enum ApiError {
     NoSession,
     Expired,
     TokenExpired,
-    /// VK's anti-bot or rate-limit check, or a request that failed while the
-    /// website session was confirmed alive. The sign-in is kept.
+    /// VK refused this one method as called too often (codes 6, 9 and 29).
+    /// It answers everything else.
+    TooOften,
+    /// VK's anti-bot check: nothing is asked of it until the pause is over.
+    Limited,
+    /// Any other failure that may pass by itself. The sign-in is kept.
     Temporary,
     WrongAccount,
     Unverified,
@@ -123,6 +127,24 @@ pub enum ApiError {
 }
 
 impl ApiError {
+    /// Whether the same request may well succeed a little later.
+    pub fn passes(&self) -> bool {
+        matches!(self, Self::TooOften | Self::Limited | Self::Temporary)
+    }
+
+    /// The heading of a notice about VK's own limits, told apart from the
+    /// app's failures.
+    pub fn limit_title(&self, language: Language) -> Option<&'static str> {
+        match self {
+            Self::TooOften => Some(language.text("VK просит помедленнее", "VK asks to slow down")),
+            Self::Limited => Some(language.text(
+                "VK временно ограничил запросы",
+                "VK is limiting requests for now",
+            )),
+            _ => None,
+        }
+    }
+
     pub fn localized(&self, language: Language) -> String {
         let text = match self {
             Self::Canceled => language.text("Загрузка трека отменена.", "Track loading was canceled."),
@@ -138,9 +160,17 @@ impl ApiError {
                 "Не удалось обновить ключ музыки VK. Повторите попытку.",
                 "Could not refresh the VK music key. Try again.",
             ),
+            Self::TooOften => language.text(
+                "Слишком часто: VK временно ограничил это. Остальное работает, попробуйте чуть позже.",
+                "Too often: VK has limited this for a while. Everything else works; try again a bit later.",
+            ),
+            Self::Limited => language.text(
+                "С вашей сети было слишком много запросов. Обычно VK сам снимает ограничение через несколько минут.",
+                "Your network sent too many requests. VK usually lifts the limit by itself in a few minutes.",
+            ),
             Self::Temporary => language.text(
-                "VK временно не выполнил запрос. Вход сохранён — повторите чуть позже.",
-                "VK temporarily did not complete the request. You are still signed in; try again shortly.",
+                "VK не выполнил запрос. Попробуйте ещё раз чуть позже.",
+                "VK did not complete the request. Try again a bit later.",
             ),
             Self::WrongAccount => language.text(
                 "Сессия VK не соответствует подтверждённому аккаунту. Войдите заново.",
@@ -235,7 +265,7 @@ use crate::diagnostics::SendLogged;
 
 fn network(error: crate::vk::http::Error) -> ApiError {
     if error.is_held() {
-        ApiError::Temporary
+        ApiError::Limited
     } else if error.is_timeout() {
         ApiError::Timeout
     } else {
@@ -246,12 +276,12 @@ fn network(error: crate::vk::http::Error) -> ApiError {
 fn token_error_to_web(error: crate::vk::qr_auth::Error) -> ApiError {
     match error {
         crate::vk::qr_auth::Error::Api(5 | 1114 | 1116 | 1117 | 3610) => ApiError::Expired,
-        crate::vk::qr_auth::Error::Held | crate::vk::qr_auth::Error::Api(6 | 9 | 10 | 29) => {
-            ApiError::Temporary
-        }
+        crate::vk::qr_auth::Error::Held | crate::vk::qr_auth::Error::Http(429) => ApiError::Limited,
+        crate::vk::qr_auth::Error::Api(6 | 9 | 29) => ApiError::TooOften,
+        crate::vk::qr_auth::Error::Api(10) => ApiError::Temporary,
         crate::vk::qr_auth::Error::Timeout => ApiError::Timeout,
         crate::vk::qr_auth::Error::Network => ApiError::Network,
-        crate::vk::qr_auth::Error::Http(429 | 500..=599) => ApiError::Temporary,
+        crate::vk::qr_auth::Error::Http(500..=599) => ApiError::Temporary,
         crate::vk::qr_auth::Error::Http(401) => ApiError::Expired,
         crate::vk::qr_auth::Error::Http(code) => ApiError::Http(code),
         crate::vk::qr_auth::Error::Canceled => ApiError::Canceled,
@@ -310,6 +340,9 @@ impl ApiClient {
         method: &str,
         form: &[(&str, &str)],
     ) -> Result<Response, ApiError> {
+        if crate::vk::pace::in_background() && method_rests(method) {
+            return Err(ApiError::TooOften);
+        }
         let url = Self::api_method_url(session.api_host, method, tokens::api_lang());
         self.http
             .post(url)
@@ -319,7 +352,7 @@ impl ApiClient {
             .map_err(network)
             .and_then(|response| {
                 if sent_to_check(&response) {
-                    Err(ApiError::Temporary)
+                    Err(ApiError::Limited)
                 } else {
                     Ok(response)
                 }
@@ -347,7 +380,7 @@ impl ApiClient {
                     .collect();
                 form.push(("access_token", session.token.as_str()));
                 let response = self.post_api_method(session, method, &form)?;
-                let value = detail_response(&token_body(response)?)?;
+                let value = detail_response(method, &token_body(response)?)?;
                 clear_challenge();
                 Ok(value)
             },
@@ -412,9 +445,10 @@ impl ApiClient {
             // VK allows only a few API calls per second; artist pages and Home
             // can briefly exceed it. Read-only calls wait and try again.
             let mut pause = Duration::from_millis(350);
-            while result == Err(ApiError::Temporary)
+            while result.as_ref().is_err_and(ApiError::passes)
                 && detail_method_is_readonly(method)
                 && vk_hold_left().is_none()
+                && !method_rests(method)
                 && pause <= Duration::from_millis(1400)
             {
                 let until = Instant::now() + pause;
@@ -484,30 +518,38 @@ fn log_api_error(error: &Value) {
     crate::diagnostics::event("vk-http", &format!("api error code={code} ({meaning})"));
 }
 
-/// What the error in a method's answer means for the app.
-fn method_error(error: &Value) -> ApiError {
+/// What the error in `method`'s answer means for the app.
+fn method_error(method: &str, error: &Value) -> ApiError {
     log_api_error(error);
     match error.get("error_code").and_then(number) {
         Some(5 | 27 | 28 | 1114 | 1116 | 1117 | 3610) => ApiError::TokenExpired,
         // "Too many requests per second": slow down pacer and pause briefly.
         Some(6) => {
             crate::vk::pace::cool_down();
-            ApiError::Temporary
+            ApiError::TooOften
         }
-        // Flood control (9), captcha (14), rate limit reached (29): pause
-        // VK traffic before background loops escalate it to `/challenge.html`.
-        Some(9 | 14 | 29) => {
+        // The same thing asked too often (9) or the method's own limit (29):
+        // VK answers everything else, so only background calls of this
+        // method rest. It once
+        // stopped the whole app for minutes after a few likes in a row.
+        Some(9 | 29) => {
+            rest_method(method);
+            ApiError::TooOften
+        }
+        // A captcha is VK's anti-bot check: pause VK traffic before
+        // background loops escalate it to `/challenge.html`.
+        Some(14) => {
             note_challenge();
-            ApiError::Temporary
+            ApiError::Limited
         }
         _ => ApiError::Rejected,
     }
 }
 
-fn detail_response(text: &str) -> Result<Value, ApiError> {
+fn detail_response(method: &str, text: &str) -> Result<Value, ApiError> {
     let mut value: Value = serde_json::from_str(text).map_err(|_| ApiError::Format)?;
     if let Some(error) = value.get("error") {
-        return Err(method_error(error));
+        return Err(method_error(method, error));
     }
     value
         .get_mut("response")

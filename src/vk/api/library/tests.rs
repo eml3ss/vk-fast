@@ -211,8 +211,8 @@ mod actions {
     #[test]
     fn too_many_requests_waits_and_retries_reads_but_never_writes() {
         assert_eq!(
-            detail_response(r#"{"error":{"error_code":6}}"#),
-            Err(ApiError::Temporary)
+            detail_response("audio.add", r#"{"error":{"error_code":6}}"#),
+            Err(ApiError::TooOften)
         );
         let client = client();
         let generation = client.state.lock().unwrap().generation;
@@ -226,7 +226,7 @@ mod actions {
             |_| {
                 requested += 1;
                 if requested < 3 {
-                    Err(ApiError::Temporary)
+                    Err(ApiError::TooOften)
                 } else {
                     Ok(json!({"items":[]}))
                 }
@@ -244,10 +244,10 @@ mod actions {
             || panic!("the cached key stays valid"),
             |_| {
                 writes += 1;
-                Err(ApiError::Temporary)
+                Err(ApiError::TooOften)
             },
         );
-        assert_eq!(result, Err(ApiError::Temporary));
+        assert_eq!(result, Err(ApiError::TooOften));
         assert_eq!(writes, 1, "a write is never repeated");
     }
 
@@ -355,7 +355,10 @@ mod actions {
     fn api_key_errors_are_distinct_from_website_session_expiration() {
         for code in [5, 27, 28] {
             let response = json!({"error":{"error_code":code}}).to_string();
-            assert_eq!(detail_response(&response), Err(ApiError::TokenExpired));
+            assert_eq!(
+                detail_response("audio.add", &response),
+                Err(ApiError::TokenExpired)
+            );
             assert!(matches!(
                 parse_mix_page(&response),
                 Err(ApiError::TokenExpired)

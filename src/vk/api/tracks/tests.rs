@@ -426,7 +426,7 @@ fn a_new_quality_asks_vk_again_and_the_old_link_plays_only_without_an_answer() {
     assert_eq!(format(), Format::AacLow);
     let saved = |quality| client.resolve_to_save(key, quality, &canceled, false);
     assert_eq!(saved(Quality::Low).unwrap().format, Format::AacLow);
-    assert_eq!(saved(Quality::High).err(), Some(ApiError::Temporary));
+    assert_eq!(saved(Quality::High).err(), Some(ApiError::Limited));
 }
 
 /// A link kept since yesterday no longer plays: the retry takes the new one

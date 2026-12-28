@@ -68,7 +68,7 @@ impl MixSession {
 pub(super) fn parse_mix_settings(text: &str) -> Result<MixSettings, ApiError> {
     let value: Value = serde_json::from_str(text).map_err(|_| ApiError::Format)?;
     if let Some(error) = value.get("error") {
-        return Err(method_error(error));
+        return Err(method_error("audio.getStreamMixSettings", error));
     }
     let settings = value
         .get("response")
@@ -148,7 +148,7 @@ pub(super) fn parse_mix_settings(text: &str) -> Result<MixSettings, ApiError> {
 pub(super) fn parse_mix_page(text: &str) -> Result<HomeTracks, ApiError> {
     let value: Value = serde_json::from_str(text).map_err(|_| ApiError::Format)?;
     if let Some(error) = value.get("error") {
-        return Err(method_error(error));
+        return Err(method_error("audio.getStreamMixAudios", error));
     }
     let audios = value
         .get("response")

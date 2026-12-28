@@ -204,14 +204,14 @@ mod anti_bot_pause {
         client.state.lock().unwrap().token_needs_refresh = true;
         hold_vk_for(Some(Duration::from_secs(60)));
 
-        assert_eq!(client.refresh_profile(42).err(), Some(ApiError::Temporary));
+        assert_eq!(client.refresh_profile(42).err(), Some(ApiError::Limited));
         assert_eq!(
             client.fetch_mix_session(42, &canceled).err(),
-            Some(ApiError::Temporary)
+            Some(ApiError::Limited)
         );
         assert_eq!(
             client.confirm_expired(42, ApiError::Expired),
-            ApiError::Temporary,
+            ApiError::Limited,
             "a pause proves no sign-out"
         );
         assert!(sent.borrow().is_empty());
@@ -236,7 +236,7 @@ mod anti_bot_pause {
             hold_vk_for(Some(Duration::from_secs(60)));
             Err(Error::Api(5))
         });
-        assert_eq!(client.refresh_profile(42).err(), Some(ApiError::Temporary));
+        assert_eq!(client.refresh_profile(42).err(), Some(ApiError::Limited));
         hold_vk_for(None);
         assert_eq!(*sent.borrow(), ["users.get"]);
         assert_eq!(client.state.lock().unwrap().verified_owner, Some(42));
@@ -253,9 +253,9 @@ mod anti_bot_pause {
     fn a_check_or_a_limit_answered_to_these_calls_never_signs_out() {
         hold_vk_for(None);
         for (answer, expected) in [
-            (Error::Http(429), ApiError::Temporary),
-            (Error::Api(9), ApiError::Temporary),
-            (Error::Api(29), ApiError::Temporary),
+            (Error::Http(429), ApiError::Limited),
+            (Error::Api(9), ApiError::TooOften),
+            (Error::Api(29), ApiError::TooOften),
             // The check page: a redirect to it, or its text instead of JSON.
             (Error::Http(302), ApiError::Http(302)),
             (Error::InvalidResponse, ApiError::Format),

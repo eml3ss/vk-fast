@@ -706,7 +706,7 @@ impl MusicApp {
     }
 
     /// Ctrl+R: the same refresh as the open page's own Refresh button.
-    fn reload_page(&mut self, ctx: &egui::Context) {
+    pub(super) fn reload_page(&mut self, ctx: &egui::Context) {
         if self.settings_open {
             return;
         }

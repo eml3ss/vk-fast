@@ -328,35 +328,66 @@ mod track {
     }
 
     #[test]
-    fn a_mix_asked_to_slow_down_starts_the_pause_like_other_requests() {
-        for code in [9, 14, 29] {
+    fn a_mix_asked_to_slow_down_rests_alone_and_a_captcha_starts_the_pause() {
+        for (code, pause) in [(9, false), (14, true), (29, false)] {
             let text = format!(r#"{{"error":{{"error_code":{code}}}}}"#);
             hold_vk_for(None);
-            assert_eq!(parse_mix_page(&text).err(), Some(ApiError::Temporary));
-            assert!(vk_hold_left().is_some());
+            end_method_rests();
+            let refusal = if pause {
+                ApiError::Limited
+            } else {
+                ApiError::TooOften
+            };
+            assert_eq!(parse_mix_page(&text).err(), Some(refusal.clone()));
+            assert_eq!(vk_hold_left().is_some(), pause);
+            assert_eq!(method_rests("audio.getStreamMixAudios"), !pause);
+            assert!(!method_rests("audio.getStreamMixSettings"));
             hold_vk_for(None);
-            assert_eq!(parse_mix_settings(&text).err(), Some(ApiError::Temporary));
-            assert!(vk_hold_left().is_some());
+            assert_eq!(parse_mix_settings(&text).err(), Some(refusal));
+            assert_eq!(vk_hold_left().is_some(), pause);
+            assert_eq!(method_rests("audio.getStreamMixSettings"), !pause);
         }
         hold_vk_for(None);
+        end_method_rests();
     }
 
+    /// Likes taken back and given again a few times in a row: VK refuses
+    /// that one action and goes on answering everything else.
     #[test]
-    fn requests_held_back_during_a_pause_report_a_temporary_failure() {
-        assert_eq!(network(crate::vk::http::Error::held()), ApiError::Temporary);
-    }
-
-    #[test]
-    fn api_flood_and_captcha_codes_activate_vk_hold_and_stop_retries() {
-        for code in [9, 14, 29] {
-            hold_vk_for(None);
-            let payload = format!(r#"{{"error":{{"error_code":{code}}}}}"#);
-            assert_eq!(detail_response(&payload), Err(ApiError::Temporary));
-            assert!(
-                vk_hold_left().is_some(),
-                "error_code={code} must start vk hold"
-            );
+    fn a_refused_action_does_not_stop_the_app() {
+        hold_vk_for(None);
+        end_method_rests();
+        let client = client();
+        let session = client.state.lock().unwrap().mix.clone().unwrap();
+        for code in [9, 29] {
+            let refused = format!(r#"{{"error":{{"error_code":{code}}}}}"#);
+            for method in ["audio.restore", "audio.getPlaylistById"] {
+                assert_eq!(detail_response(method, &refused), Err(ApiError::TooOften));
+                assert_eq!(vk_hold_left(), None, "everything else still loads");
+                assert!(method_rests(method) && !method_rests("audio.get"));
+                // Background fills leave it alone; a press asks VK again.
+                let sent = || client.post_api_method(&session, method, &[]).err();
+                assert_eq!(crate::vk::pace::background(sent), Some(ApiError::TooOften));
+                assert!(!crate::vk::pace::in_background());
+                end_method_rests();
+            }
         }
+    }
+
+    #[test]
+    fn requests_held_back_during_a_pause_report_vk_s_limit() {
+        assert_eq!(network(crate::vk::http::Error::held()), ApiError::Limited);
+    }
+
+    #[test]
+    fn a_captcha_starts_the_pause_and_refusals_stop_retries() {
+        hold_vk_for(None);
+        end_method_rests();
+        assert_eq!(
+            detail_response("audio.getById", r#"{"error":{"error_code":14}}"#),
+            Err(ApiError::Limited)
+        );
+        assert!(vk_hold_left().is_some());
         // An active hold prevents detail_request_with from sleeping and retrying.
         let client = client();
         let generation = client.state.lock().unwrap().generation;
@@ -369,12 +400,27 @@ mod track {
             || panic!("cached key stays valid"),
             |_| {
                 calls += 1;
-                Err(ApiError::Temporary)
+                Err(ApiError::Limited)
             },
         );
-        assert_eq!(result, Err(ApiError::Temporary));
+        assert_eq!(result, Err(ApiError::Limited));
         assert_eq!(calls, 1, "active vk_hold must stop read retry loop");
         hold_vk_for(None);
+        // So does a method VK refused as called too often.
+        let mut calls = 0;
+        let result = client.detail_request_with(
+            42,
+            generation,
+            "audio.getById",
+            &AtomicBool::new(false),
+            || panic!("cached key stays valid"),
+            |_| {
+                calls += 1;
+                detail_response("audio.getById", r#"{"error":{"error_code":9}}"#)
+            },
+        );
+        assert_eq!((result, calls), (Err(ApiError::TooOften), 1));
+        end_method_rests();
     }
 
     #[test]

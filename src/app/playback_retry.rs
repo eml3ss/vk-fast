@@ -65,12 +65,14 @@ impl State {
 
 /// A resolve failure that may pass on its own: the network or VK's server.
 fn transient(error: &UiError) -> bool {
-    matches!(
-        error,
-        UiError::Music(
-            ApiError::Network | ApiError::Timeout | ApiError::Temporary | ApiError::Http(500..=599)
+    let UiError::Music(error) = error else {
+        return false;
+    };
+    error.passes()
+        || matches!(
+            error,
+            ApiError::Network | ApiError::Timeout | ApiError::Http(500..=599)
         )
-    )
 }
 
 impl MusicApp {

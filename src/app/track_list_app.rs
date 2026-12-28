@@ -483,7 +483,7 @@ impl MusicApp {
             .as_ref()
             .filter(|_| is_library)
             .map(|error| {
-                let limited = matches!(error, UiError::Music(ApiError::Temporary))
+                let limited = matches!(error, UiError::Music(error) if error.passes())
                     .then(|| {
                         crate::vk::api::vk_hold_left()
                             .or(self.vk_hold_seen.then_some(Duration::ZERO))
