@@ -32,7 +32,7 @@ pub(super) struct State {
     status: Option<Status>,
     settings_busy: bool,
     settings_error: Option<Error>,
-    view: lyrics_ui::State,
+    pub(super) view: lyrics_ui::State,
     /// Fullscreen lyrics' own: while the cover flies, they are drawn over
     /// the panel's in the same frame.
     full_view: lyrics_ui::State,
@@ -137,6 +137,14 @@ impl State {
 
     pub(super) fn reset_player_reveal(&mut self) {
         self.player_reveal = None;
+    }
+
+    /// The lyrics found for `track`, or none yet and still looking.
+    #[cfg(test)]
+    pub(super) fn found_for_tests(&mut self, track: &Track, lyrics: Option<lyrics::Lyrics>) {
+        self.query = Some(Query::from_track(track));
+        self.pending = lyrics.is_none().then_some(1);
+        self.data = lyrics.map(Arc::new);
     }
 }
 
@@ -350,7 +358,8 @@ impl MusicApp {
                 playing: matches!(snapshot.state, PlaybackState::Playing),
                 fullscreen: false,
                 retry_allowed: false,
-                show_track: false,
+                track_card: 0.0,
+                moving: false,
                 window_buttons: None,
                 hide_cover: false,
                 entrance: None,
@@ -373,9 +382,11 @@ impl MusicApp {
         self.lyrics.active = true;
         self.lyrics.open = next;
         if !next {
+            // They leave as they stand.
             self.lyrics.cancel_pending();
+        } else if !self.right_edge.shows_lyrics(ctx) {
+            self.lyrics.view.reset();
         }
-        self.lyrics.view.reset();
         self.poll_lyrics(ctx);
         ctx.request_repaint();
     }
@@ -462,136 +473,15 @@ impl MusicApp {
         ctx.request_repaint();
     }
 
-    pub(super) fn right_panel(&mut self, ui: &mut egui::Ui) {
-        let lyrics = self.lyrics.active && self.lyrics.open;
-        if lyrics && self.queue_ui.open {
-            self.queue_and_lyrics_panel(ui);
-            return;
-        }
-        if self.queue_ui.open || !self.lyrics.active {
-            self.queue_panel(ui);
-            return;
-        }
-        // The edge only resizes: a drag or double click must not close it.
-        let mut open = self.lyrics.open;
-        let mut action = None;
-        // A collapsed panel draws no card.
-        self.lyrics.view.artwork = None;
-        let shown = self
-            .right_side_panel(ui)
-            .show_collapsible(ui, &mut open, |ui| {
-                ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
-                action = self.lyrics_contents(ui, false, true, None);
-            });
-        if let Some(artwork) = self.lyrics.view.artwork {
-            self.cover_flight.saw_panel(ui.ctx(), artwork);
-        }
-        if let Some(shown) = shown {
-            self.remember_panel_width(
-                ui.ctx(),
-                1,
-                super::RIGHT_PANEL_ID,
-                shown.response.rect.width(),
-            );
-        }
-        if let Some(action) = action {
-            self.handle_lyrics_action(ui.ctx(), action);
-        }
-    }
-
-    /// Queue on top, lyrics below, split by a draggable divider.
-    fn queue_and_lyrics_panel(&mut self, ui: &mut egui::Ui) {
-        const MIN_PART: f32 = 140.0;
-        let mut open = true;
-        let mut close_queue = false;
-        let mut action = None;
-        let shown = self
-            .right_side_panel(ui)
-            .show_collapsible(ui, &mut open, |ui| {
-                ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
-                let full = ui.available_rect_before_wrap();
-                let split = if self.queue_ui.split > 0.0 {
-                    self.queue_ui.split
-                } else {
-                    0.5
-                };
-                let low = (MIN_PART / full.height().max(1.0)).min(0.5);
-                let divider = full.top() + full.height() * split.clamp(low, 1.0 - low);
-                let top =
-                    egui::Rect::from_min_max(full.min, egui::pos2(full.right(), divider - 8.0));
-                let bottom =
-                    egui::Rect::from_min_max(egui::pos2(full.left(), divider + 8.0), full.max);
-                let clip = ui.clip_rect();
-                close_queue = ui
-                    .scope_builder(
-                        egui::UiBuilder::new()
-                            .id_salt("queue-above-lyrics")
-                            .max_rect(top),
-                        |ui| {
-                            ui.set_clip_rect(clip.intersect(top));
-                            self.queue_contents(ui)
-                        },
-                    )
-                    .inner;
-                let handle = egui::Rect::from_min_max(
-                    egui::pos2(full.left(), divider - 6.0),
-                    egui::pos2(full.right(), divider + 6.0),
-                );
-                let response =
-                    ui.interact(handle, ui.id().with("queue-lyrics-divider"), Sense::drag());
-                if response.hovered() || response.dragged() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
-                }
-                if response.dragged()
-                    && let Some(pointer) = response.interact_pointer_pos()
-                {
-                    self.queue_ui.split =
-                        ((pointer.y - full.top()) / full.height().max(1.0)).clamp(low, 1.0 - low);
-                }
-                ui.painter().hline(
-                    full.x_range(),
-                    divider,
-                    egui::Stroke::new(
-                        1.0,
-                        if response.hovered() || response.dragged() {
-                            theme::accent()
-                        } else {
-                            ui.visuals().widgets.noninteractive.bg_stroke.color
-                        },
-                    ),
-                );
-                action = ui
-                    .scope_builder(
-                        egui::UiBuilder::new()
-                            .id_salt("lyrics-below-queue")
-                            .max_rect(bottom),
-                        |ui| {
-                            ui.set_clip_rect(clip.intersect(bottom));
-                            self.lyrics_contents(ui, false, false, None)
-                        },
-                    )
-                    .inner;
-                ui.allocate_rect(full, Sense::hover());
-            });
-        self.queue_ui.open &= !close_queue;
-        if let Some(shown) = shown {
-            self.remember_panel_width(
-                ui.ctx(),
-                1,
-                super::RIGHT_PANEL_ID,
-                shown.response.rect.width(),
-            );
-        }
-        if let Some(action) = action {
-            self.handle_lyrics_action(ui.ctx(), action);
-        }
-    }
-
-    fn lyrics_contents(
+    /// The lyrics in the panel or `fullscreen`. In the panel, `track_card` is
+    /// how much of the playing track's card stands above them, and `moving`
+    /// says that they are sliding in or changing height.
+    pub(super) fn lyrics_contents(
         &mut self,
         ui: &mut egui::Ui,
         fullscreen: bool,
-        show_track: bool,
+        track_card: f32,
+        moving: bool,
         window_buttons: Option<egui::Rect>,
     ) -> Option<lyrics_ui::Action> {
         let snapshot = self.playback_snapshot();
@@ -615,6 +505,11 @@ impl MusicApp {
         } else {
             None
         };
+        // Closed while still being looked for, they leave as they were.
+        let leaving = !self.lyrics.open
+            && self.playing.is_some()
+            && self.lyrics.data.is_none()
+            && self.lyrics.error.is_none();
         let action = lyrics_ui::show(
             ui,
             if fullscreen {
@@ -629,12 +524,13 @@ impl MusicApp {
                 track: self.playing.as_ref(),
                 lyrics: self.lyrics.data.as_deref(),
                 error: self.lyrics.error,
-                loading: self.lyrics.pending.is_some() || self.lyrics.settings_busy,
+                loading: self.lyrics.pending.is_some() || self.lyrics.settings_busy || leaving,
                 position: snapshot.position,
                 playing: matches!(snapshot.state, PlaybackState::Playing),
                 fullscreen,
                 retry_allowed,
-                show_track,
+                track_card,
+                moving,
                 window_buttons,
                 hide_cover: if fullscreen {
                     self.cover_flight.hides_fullscreen_cover()
@@ -838,7 +734,7 @@ impl MusicApp {
         );
         // The lyrics' own buttons join them in one row, on their left.
         let window_buttons = (buttons > 0.0).then_some(rect);
-        let action = self.lyrics_contents(ui, true, true, window_buttons);
+        let action = self.lyrics_contents(ui, true, 1.0, false, window_buttons);
         if let Some(artwork) = self.lyrics.full_view.artwork {
             self.cover_flight.saw_fullscreen(ui.ctx(), artwork);
         }
@@ -857,7 +753,7 @@ impl MusicApp {
         }
     }
 
-    fn handle_lyrics_action(&mut self, ctx: &egui::Context, action: lyrics_ui::Action) {
+    pub(super) fn handle_lyrics_action(&mut self, ctx: &egui::Context, action: lyrics_ui::Action) {
         match action {
             lyrics_ui::Action::Close => {
                 self.lyrics.open = false;

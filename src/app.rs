@@ -60,6 +60,7 @@ mod playlist_removal;
 mod quality_app;
 mod queue_app;
 mod recommendations_app;
+mod right_panel_app;
 mod row_drag;
 mod screen_cache_app;
 mod search_app;
@@ -1476,6 +1477,7 @@ pub struct MusicApp {
     playback_modes_writer: crate::audio::playback_modes::Writer,
     queued_tracks: HashMap<(i64, i64), Track>,
     queue_ui: queue_app::PanelState,
+    right_edge: right_panel_app::Edge,
     lyrics: lyrics_app::State,
     queue_origin: Option<String>,
     /// What the queue came from, by name: shown above the current track.
@@ -2212,6 +2214,7 @@ impl MusicApp {
             playback_modes_writer: crate::audio::playback_modes::Writer::default(),
             queued_tracks: HashMap::new(),
             queue_ui: queue_app::PanelState::default(),
+            right_edge: right_panel_app::Edge::default(),
             lyrics: lyrics_app::State::default(),
             queue_origin: None,
             queue_place: None,

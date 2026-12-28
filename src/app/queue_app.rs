@@ -589,27 +589,6 @@ impl MusicApp {
         }
     }
 
-    pub(super) fn queue_panel(&mut self, ui: &mut egui::Ui) {
-        let mut open = self.queue_ui.open;
-        let mut close = false;
-        let shown = self
-            .right_side_panel(ui)
-            .show_collapsible(ui, &mut open, |ui| {
-                ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
-                close = self.queue_contents(ui);
-            });
-        // The edge only resizes: a drag or double click must not close it.
-        self.queue_ui.open &= !close;
-        if let Some(shown) = shown {
-            self.remember_panel_width(
-                ui.ctx(),
-                1,
-                super::RIGHT_PANEL_ID,
-                shown.response.rect.width(),
-            );
-        }
-    }
-
     /// What the list of upcoming tracks depends on.
     fn queue_stamp(&self) -> (u64, Option<TrackKey>, bool) {
         let current = self.playing.as_ref().map(Track::key).or(self.selected);
@@ -767,20 +746,14 @@ impl MusicApp {
             }
         }
         let mut adoption = None;
-        if self.queue_ui.open {
-            self.refresh_upcoming();
-        }
+        self.refresh_upcoming();
         let stamp = self.queue_stamp();
         let current = stamp.1;
         let mut panel = std::mem::take(&mut self.queue_ui);
         // Captions and rows of the queue are not text to select.
         ui.style_mut().interaction.selectable_labels = false;
         // The mix that follows the queue, once it is ready: listed after it.
-        let extra: Vec<Track> = if panel.open {
-            self.prepared_mix_tracks().to_vec()
-        } else {
-            Vec::new()
-        };
+        let extra: Vec<Track> = self.prepared_mix_tracks().to_vec();
         let mut close = false;
         let mut action = None;
         let language = self.language;

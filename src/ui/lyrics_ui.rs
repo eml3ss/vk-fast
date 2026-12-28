@@ -33,9 +33,13 @@ pub struct View<'a> {
     pub playing: bool,
     pub fullscreen: bool,
     pub retry_allowed: bool,
-    /// The cover, title and artists above the lines. Hidden under the
-    /// queue, which already shows the playing track.
-    pub show_track: bool,
+    /// How much of the panel's cover, title and artists stands above the
+    /// lines: 1 for all of it, 0 under the queue, which already shows the
+    /// playing track, in between while the queue comes or goes.
+    pub track_card: f32,
+    /// The panel's lyrics are sliding in or changing height: the lines stand
+    /// at the current one instead of scrolling to it.
+    pub moving: bool,
     /// The window's own buttons at the top right of fullscreen lyrics: the
     /// lyrics' buttons stand in one row with them, on their left.
     pub window_buttons: Option<Rect>,
@@ -101,6 +105,8 @@ pub struct State {
     /// only grows taller (wide windows cap the lines' width) lays nothing
     /// out again, yet moves the middle the current line stands at.
     viewport: Option<egui::Vec2>,
+    /// The panel's lines are sliding in ([`View::moving`]).
+    moving: bool,
     /// The fullscreen cover on its way to the middle (no lines to show) or
     /// back. Kept by `reset`: a new track resets the view mid-way.
     centring: Option<Centring>,
@@ -319,6 +325,7 @@ impl Default for State {
             jump_line: None,
             standing: true,
             viewport: None,
+            moving: false,
             centring: None,
         }
     }
@@ -436,6 +443,7 @@ pub fn show(
     let mut action = None;
     state.artwork = None;
     state.entrance = view.entrance.filter(|_| view.fullscreen);
+    state.moving = view.moving;
     let rect = ui.available_rect_before_wrap();
     let inset = if view.fullscreen { 32.0 } else { 0.0 };
     let header = Rect::from_min_max(
@@ -676,8 +684,15 @@ pub fn show(
         ui.set_opacity(ui.opacity() * (1.0 - centred));
         // Up to a few points short of the cover.
         state.select_reach = (gap - 4.0).max(0.0);
-    } else if let Some(track) = view.track.filter(|_| view.show_track) {
+    } else if let Some(track) = view.track.filter(|_| view.track_card > 0.0) {
         let metadata = Rect::from_min_size(content.min, egui::vec2(content.width(), 52.0));
+        // Coming or going, it shows down to where the lines start.
+        let room = 62.0 * view.track_card;
+        let (clip, opacity) = (ui.clip_rect(), ui.opacity());
+        if view.track_card < 1.0 {
+            ui.set_clip_rect(clip.intersect(metadata.with_max_y(metadata.top() + room)));
+            ui.set_opacity(opacity * view.track_card);
+        }
         let cover = Rect::from_min_size(metadata.min, egui::vec2(40.0, 40.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(cover), |ui| {
             if view.hide_cover {
@@ -726,7 +741,9 @@ pub fn show(
         if let Some(artist) = artist_links(ui, artists_line, track, FontId::proportional(12.0)) {
             action = Some(Action::Artist(artist));
         }
-        content.min.y += 62.0;
+        ui.set_clip_rect(clip);
+        ui.set_opacity(opacity);
+        content.min.y += room;
     }
     if missing {
         // Said under the centred cover.
@@ -896,6 +913,7 @@ pub fn compact(ui: &mut egui::Ui, state: &mut State, rect: Rect, view: View<'_>)
         state.follow = true;
         state.followed = None;
     }
+    state.moving = false;
     fade_bar(ui, rect);
     lines(
         ui,
@@ -1142,11 +1160,11 @@ fn lines(
                 select_text(ui, state, data, rect, whole);
                 // While the lines rise in, the window may still be turning
                 // fullscreen: they keep standing at the line, frame by frame.
-                let resized = fullscreen
-                    && state
-                        .viewport
-                        .replace(rect.size())
-                        .is_some_and(|size| size != rect.size());
+                let resized = state
+                    .viewport
+                    .replace(rect.size())
+                    .is_some_and(|size| size != rect.size())
+                    && (fullscreen || state.moving);
                 if state.jump_line.is_some_and(|line| line != active) {
                     state.standing = false;
                 }
@@ -1160,8 +1178,9 @@ fn lines(
                 if jump {
                     state.jump_line = Some(active);
                 }
-                // The middle moved under the line: it stays there at once.
-                let resized = resized && state.follow;
+                // The middle moved under the line: it stays there at once,
+                // and so it does in a panel still sliding in.
+                let resized = (resized || (changed && state.moving)) && state.follow;
                 if should_follow || (changed && state.follow) || jump || resized {
                     let animation = if jump || resized {
                         egui::style::ScrollAnimation::none()
@@ -2055,7 +2074,8 @@ mod tests {
                             playing: false,
                             fullscreen: true,
                             retry_allowed: true,
-                            show_track: true,
+                            track_card: 1.0,
+                            moving: false,
                             window_buttons: None,
                             hide_cover: false,
                             entrance: None,
@@ -2115,7 +2135,8 @@ mod tests {
                             playing: false,
                             fullscreen: true,
                             retry_allowed: true,
-                            show_track: true,
+                            track_card: 1.0,
+                            moving: false,
                             window_buttons: None,
                             hide_cover: false,
                             entrance: None,
@@ -2171,7 +2192,8 @@ mod tests {
                             playing: false,
                             fullscreen: true,
                             retry_allowed: true,
-                            show_track: true,
+                            track_card: 1.0,
+                            moving: false,
                             window_buttons: None,
                             hide_cover: false,
                             entrance: None,
@@ -2297,7 +2319,8 @@ mod tests {
                                 playing: false,
                                 fullscreen: true,
                                 retry_allowed: true,
-                                show_track: true,
+                                track_card: 1.0,
+                                moving: false,
                                 window_buttons: None,
                                 hide_cover: false,
                                 entrance: None,
@@ -2668,7 +2691,8 @@ mod tests {
                                 playing: false,
                                 fullscreen,
                                 retry_allowed: true,
-                                show_track: true,
+                                track_card: 1.0,
+                                moving: false,
                                 window_buttons: None,
                                 hide_cover: false,
                                 entrance: None,
@@ -2784,7 +2808,8 @@ mod tests {
                             playing: false,
                             fullscreen: true,
                             retry_allowed: true,
-                            show_track: true,
+                            track_card: 1.0,
+                            moving: false,
                             window_buttons: None,
                             hide_cover: false,
                             entrance: None,
