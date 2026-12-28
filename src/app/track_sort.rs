@@ -91,8 +91,8 @@ impl PageOrder {
 /// Width of the date column in a track row: wide enough for its Russian
 /// header and sort arrow to stay clear of the row buttons.
 pub(super) const DATE_WIDTH: f32 = 138.0;
-/// The middle of a row's duration, from the row's inner right edge.
-const DURATION_CENTER: f32 = 36.0;
+/// The middle of a usual duration ("2:14"), from the row's inner right edge.
+const DURATION_CENTER: f32 = 37.0;
 /// Narrowest title before the list drops a column.
 const TITLE_MIN: f32 = 200.0;
 const ALBUM_MIN: f32 = 140.0;
@@ -309,33 +309,16 @@ pub(super) fn header(
     sort: Sort,
     extra: Extra,
     index_width: f32,
-    scrollbar: bool,
     // What the rows keep on the right for their buttons and duration.
     controls: f32,
 ) -> Option<Column> {
-    columns_header(
-        ui,
-        language,
-        Some(sort),
-        extra,
-        index_width,
-        scrollbar,
-        controls,
-    )
+    columns_header(ui, language, Some(sort), extra, index_width, controls)
 }
 
 /// The same header over a list that keeps its order (a release in an
 /// artist's discography): the columns are labels, not sort buttons.
 pub(super) fn plain_header(ui: &mut egui::Ui, language: Language, index_width: f32, controls: f32) {
-    columns_header(
-        ui,
-        language,
-        None,
-        Extra::default(),
-        index_width,
-        false,
-        controls,
-    );
+    columns_header(ui, language, None, Extra::default(), index_width, controls);
 }
 
 /// Height of the "Shuffle" row under a list's column header: thinner than a
@@ -428,17 +411,12 @@ fn columns_header(
     sort: Option<Sort>,
     extra: Extra,
     index_width: f32,
-    scrollbar: bool,
     controls: f32,
 ) -> Option<Column> {
     let sortable = sort.is_some();
     let sort = sort.unwrap_or_default();
-    let (full, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), Sense::hover());
-    // Rows inside their own scroll area leave room for its bar on the right.
-    let mut rect = full;
-    if scrollbar {
-        rect.max.x -= ui.spacing().scroll.allocated_width();
-    }
+    // As wide as the rows: a list's own scroll bar lies over them.
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), Sense::hover());
     // The same insets as a track row: 4 px, then index, cover and title.
     let inner = rect.shrink2(egui::vec2(4.0, 0.0));
     let title_left = inner.left() + index_width + 6.0;
@@ -493,8 +471,8 @@ fn columns_header(
                 text.right() + 4.0
             }
         } else {
-            // A row's duration follows its buttons and ends about 21 px
-            // before the row's edge; the clock sits over its middle.
+            // A row's duration follows its buttons; the clock sits over the
+            // middle of it.
             let icon = egui::Rect::from_center_size(
                 area.right_center() - egui::vec2(DURATION_CENTER, 0.0),
                 egui::vec2(14.0, 14.0),
@@ -608,7 +586,7 @@ fn columns_header(
         divider_gap,
     );
     ui.painter().hline(
-        full.x_range(),
+        rect.x_range(),
         rect.bottom() - 0.5,
         egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color),
     );
@@ -876,7 +854,6 @@ mod tests {
                         Sort::default(),
                         both,
                         INDEX,
-                        false,
                         CONTROLS,
                     );
                 },
@@ -1030,7 +1007,9 @@ mod layout_tests {
     fn album_column_lines_up_with_rows_and_narrow_windows_drop_date_then_album() {
         let ctx = egui::Context::default();
         let mut app = search_test_app(&ctx);
-        // Enough rows for the scrollbar the header leaves room for.
+        // Enough rows for the scroll bar, which lies over them as it does
+        // outside tests and must not move the columns.
+        theme::fade_bars_in_tests(true);
         let ids: Vec<i64> = (1..=40).collect();
         let mut tracks = page(ids.len(), &ids).items;
         for (index, track) in tracks.iter_mut().enumerate() {
@@ -1049,7 +1028,7 @@ mod layout_tests {
         app.page = MusicPage::Library;
         let mut frame = 0;
         let mut shown = Vec::new();
-        for width in [1400.0, 940.0, 700.0] {
+        for width in [1400.0, 926.0, 700.0] {
             let size = egui::vec2(width, 760.0);
             let mut output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
             for _ in 0..3 {
@@ -1072,5 +1051,6 @@ mod layout_tests {
             shown.push((album.is_some(), date.is_some()));
         }
         assert_eq!(shown, [(true, true), (true, false), (false, false)]);
+        theme::fade_bars_in_tests(false);
     }
 }

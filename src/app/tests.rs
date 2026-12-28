@@ -8897,6 +8897,85 @@ fn the_shuffle_row_has_as_much_room_below_as_above_on_every_list() {
     assert!((gaps[0] - gaps[1]).abs() < 0.5, "{gaps:?}");
 }
 
+/// The clock of the header stands over the middle of the times below it, with
+/// any number of buttons before them.
+#[test]
+fn the_clock_is_centred_over_the_times_on_every_list() {
+    use crate::ui::track_buttons::Button;
+    let ctx = egui::Context::default();
+    let mut app = search_test_app(&ctx);
+    // Enough to scroll, with the bar over the rows as outside tests.
+    theme::fade_bars_in_tests(true);
+    let ids: Vec<i64> = (1..=40).collect();
+    let mut tracks = page(ids.len(), &ids).items;
+    for track in &mut tracks {
+        track.duration = 134;
+    }
+    app.library.tracks = tracks.clone();
+    app.library.exhausted = true;
+    let reference = AlbumRef {
+        owner_id: -99,
+        id: 7,
+        title: "Road playlist".into(),
+        access_key: None,
+        cover_url: None,
+    };
+    app.details.insert(
+        MusicPage::Playlist(reference.clone()).detail_key().unwrap(),
+        Arc::new(DetailPage::Playlist(crate::vk::api::AlbumPage {
+            kind: Default::default(),
+            album: reference.clone(),
+            artists: Vec::new(),
+            year: None,
+            description: None,
+            creator: None,
+            tracks,
+            total_tracks: None,
+            stats: Default::default(),
+        })),
+    );
+    let mut frame = 0;
+    let mut off = Vec::new();
+    for page in [MusicPage::Library, MusicPage::Playlist(reference)] {
+        app.page = page;
+        for (dislike, width) in [(false, 1040.0), (true, 1040.0), (true, 1500.0)] {
+            app.track_buttons_lists = app.track_buttons_lists.with(Button::Dislike, dislike);
+            let size = egui::vec2(width, 900.0);
+            let mut output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+            for _ in 0..3 {
+                output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+            }
+            let shapes = account_ui_shapes(&output);
+            let time = shapes
+                .iter()
+                .find_map(|shape| match shape {
+                    egui::Shape::Text(text) if text.galley.text() == "2:14" => {
+                        Some(text.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+                .expect("a row's time");
+            let clock = shapes
+                .iter()
+                .filter_map(|shape| match shape {
+                    egui::Shape::Circle(circle)
+                        if (circle.radius - 5.25).abs() < 0.01
+                            && circle.center.y < time.top()
+                            && (circle.center.x - time.center().x).abs() < 40.0 =>
+                    {
+                        Some(circle.center)
+                    }
+                    _ => None,
+                })
+                .next()
+                .expect("the header's clock");
+            off.push(clock.x - time.center().x);
+        }
+    }
+    theme::fade_bars_in_tests(false);
+    assert!(off.iter().all(|off| off.abs() < 1.5), "{off:?}");
+}
+
 #[test]
 fn a_vk_mix_batch_vk_repeats_shows_no_error_and_asks_again_later() {
     let ctx = egui::Context::default();

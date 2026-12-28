@@ -678,14 +678,13 @@ impl MusicApp {
         let index_width = track_index_width(ui, self.view_tracks().len());
         if !visible.is_empty() {
             let sort = self.current_sort();
-            let width = ui.available_width() - ui.spacing().scroll.allocated_width();
+            let width = ui.available_width();
             if let Some(column) = track_sort::header(
                 ui,
                 self.language,
                 sort,
                 show_date,
                 index_width,
-                true,
                 download_app::controls_width(self.list_buttons(width)),
             ) {
                 self.set_sort(column);

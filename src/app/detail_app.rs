@@ -753,7 +753,6 @@ impl MusicApp {
                         sort,
                         show_date,
                         index_width,
-                        false,
                         download_app::controls_width(self.list_buttons(ui.available_width())),
                     ) {
                         self.set_sort(column);
@@ -1155,7 +1154,6 @@ impl MusicApp {
                 date: false,
             },
             index_width,
-            false,
             download_app::controls_width(self.list_buttons(ui.available_width())),
         ) {
             self.set_sort(column);
