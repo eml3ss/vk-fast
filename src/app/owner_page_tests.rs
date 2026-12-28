@@ -1,14 +1,14 @@
 use super::*;
 use crate::vk::api::{AlbumPage, AlbumStats, OwnerPage, PlaylistCreator, UserPlaylist};
 
-fn creator(id: i64) -> PlaylistCreator {
+pub(super) fn creator(id: i64) -> PlaylistCreator {
     PlaylistCreator {
         owner_id: id,
         name: "Publisher".into(),
     }
 }
 
-fn page(id: i64, offset: usize, items: &[i64]) -> OwnerPage {
+pub(super) fn page(id: i64, offset: usize, items: &[i64]) -> OwnerPage {
     OwnerPage {
         creator: creator(id),
         image_url: Some("https://images.example.test/owner.jpg".into()),

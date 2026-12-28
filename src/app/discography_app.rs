@@ -246,7 +246,7 @@ impl MusicApp {
         let output = theme::scroll_area(ui, area, |ui| {
             let top = ui.cursor().top();
             let width = ui.available_width();
-            let header_height = detail_ui::collection_header_height(width, true);
+            let header_height = detail_ui::collection_header_height(ui.ctx(), width, true);
             // The list's own spacing, for the header's lines: the release
             // block steps exactly, without any.
             let spacing = ui.spacing().item_spacing.y;

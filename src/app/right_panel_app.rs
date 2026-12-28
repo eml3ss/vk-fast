@@ -10,7 +10,7 @@
 //! grows or shrinks. Asked elsewhere mid-way, the panel and the edge head
 //! there from where they are.
 use super::*;
-use crate::ui::flow::Motion;
+use crate::ui::flow::{self, Motion};
 use eframe::egui::emath::GuiRounding as _;
 
 #[cfg(test)]
@@ -184,6 +184,7 @@ impl MusicApp {
             .min(room.width());
         // Rounded as egui rounds a panel in its place.
         let place = room.with_min_x(room.right() - width).round_ui();
+        let whole = place.width();
         let place = place
             .translate(egui::vec2((1.0 - visible) * width, 0.0))
             .round_ui();
@@ -198,6 +199,7 @@ impl MusicApp {
                     .show(&mut panel, |ui| self.queue_and_lyrics(ui, shown))
                     .inner
             });
+        flow::page_slides(ui.ctx(), panel.response.rect.width(), whole);
         panel.inner
     }
 

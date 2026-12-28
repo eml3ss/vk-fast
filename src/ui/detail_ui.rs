@@ -7,6 +7,7 @@ use crate::{
     i18n::Language,
     model::{AlbumRef, ArtistRef},
     ui::cover_play::{self, Playback},
+    ui::flow,
     ui::icons::{self, Icon},
     ui::theme,
     ui::track_menu,
@@ -250,7 +251,8 @@ pub fn artist_header(
     // them, the same picture blurred and dimmed fills the header (a pixel
     // inside it, so its antialiased rim never shows as a light outline). A
     // click on the picture opens it large.
-    let art_size = if width >= 420.0 { 180.0 } else { 104.0 };
+    let art_size_at = |width: f32| if width >= 420.0 { 180.0 } else { 104.0 };
+    let art_size = flow::by_width(ui.ctx(), ui.id().with("art"), width, art_size_at);
     let text_left = match view.image_url {
         Some(url) => {
             covers.paint_blurred(ui, url, rect.shrink(1.0), 15);
@@ -304,7 +306,11 @@ pub fn artist_header(
     // A large letter starts its ink further from the edge than small ones:
     // the name moves left by the difference, in a child of its own, so its
     // first letter lines up with the kicker's and the line below's.
-    let name_font = FontId::new(if width < 500.0 { 32.0 } else { 42.0 }, theme::semibold());
+    // In whole points: each size draws its letters anew.
+    let name_size = flow::by_width(ui.ctx(), ui.id().with("name"), width, |width| {
+        if width < 500.0 { 32.0 } else { 42.0 }
+    });
+    let name_font = FontId::new(name_size.round(), theme::semibold());
     let shift = (ink_left(&text, view.name, name_font.clone())
         - ink_left(
             &text,
@@ -349,6 +355,14 @@ pub fn artist_header(
     );
     controls(
         &mut buttons,
+        (width, &|width| {
+            let text_left = if view.image_url.is_some() {
+                44.0 + art_size_at(width)
+            } else {
+                22.0
+            };
+            width - 22.0 - text_left
+        }),
         view.language,
         view.track_count,
         view.loading,
@@ -397,14 +411,28 @@ pub fn release_header(
     collection_header(ui, covers, view, kind, false, true, false)
 }
 
-/// How tall an album or playlist header is at this width; `compact` is a
+/// Whether an album's or a playlist's header has its text beside the cover:
+/// 1 when it does, 0 when the text is under it, in between while a page that
+/// got wider or narrower moves from the one to the other. `compact` is a
 /// release in an artist's discography, with a smaller cover and title.
-pub fn collection_header_height(width: f32, compact: bool) -> f32 {
-    match (width >= 520.0, compact) {
-        (true, true) => 200.0,
-        (true, false) => 226.0,
-        (false, _) => 320.0,
-    }
+fn collection_header_wide(ctx: &egui::Context, width: f32, compact: bool) -> f32 {
+    // The whole page of them turns together.
+    let id = egui::Id::new(("collection-header", compact));
+    flow::by_width(ctx, id, width, |width| f32::from(u8::from(width >= 520.0)))
+}
+
+/// How tall that header is with its cover above the text.
+const HEADER_ABOVE: f32 = 320.0;
+
+/// And with the cover beside it.
+fn header_beside(compact: bool) -> f32 {
+    if compact { 200.0 } else { 226.0 }
+}
+
+/// How tall it is at this width.
+pub fn collection_header_height(ctx: &egui::Context, width: f32, compact: bool) -> f32 {
+    let wide = collection_header_wide(ctx, width, compact);
+    egui::lerp(HEADER_ABOVE..=header_beside(compact), wide)
 }
 
 /// How large that header's cover is.
@@ -446,19 +474,25 @@ pub fn playlist_description(ui: &mut egui::Ui, description: &str) {
     let mut rect = ui.available_rect_before_wrap();
     rect.min.x = (rect.left() + 8.0).min(rect.right());
     rect.max.x = (rect.right() - 8.0).max(rect.left());
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .id_salt("playlist-description")
-            .max_rect(rect)
-            .layout(Layout::top_down(Align::Min)),
-        |ui| {
-            ui.add(
-                egui::Label::new(RichText::new(description).size(14.0).color(theme::muted()))
-                    .wrap()
-                    .selectable(false),
-            );
-        },
+    // A page that got narrower may need another line for it: what stands
+    // below makes room for it gradually.
+    let id = ui.id().with("description");
+    rect.set_height(flow::by_width(ui.ctx(), id, rect.width(), |width| {
+        ui.fonts_mut(|fonts| {
+            let font = FontId::proportional(14.0);
+            fonts
+                .layout(description.to_owned(), font, theme::muted(), width)
+                .size()
+                .y
+        })
+    }));
+    let mut text = child(ui, "playlist-description", rect);
+    text.add(
+        egui::Label::new(RichText::new(description).size(14.0).color(theme::muted()))
+            .wrap()
+            .selectable(false),
     );
+    ui.allocate_rect(rect, Sense::hover());
 }
 
 fn playlist_creator(
@@ -523,28 +557,35 @@ fn collection_header(
     local: bool,
 ) -> Option<Action> {
     let width = ui.available_width();
-    let wide = width >= 520.0;
-    let height = collection_header_height(width, compact);
+    let wide = collection_header_wide(ui.ctx(), width, compact);
+    // Something between its values under and beside the cover.
+    let of = |narrow: f32, beside: f32| egui::lerp(narrow..=beside, wide);
+    let height = collection_header_height(ui.ctx(), width, compact);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
     let inner = rect.shrink(20.0);
-    let art_size = collection_cover_size(width, compact);
+    // Under the kicker and the title, the cover stands at the top. Beside them,
+    // it sits in the middle of the card's height, and the text and buttons
+    // span exactly its top to its bottom.
+    let art_at = |top: f32, size: f32| {
+        egui::Rect::from_min_size(egui::pos2(inner.left(), top), egui::Vec2::splat(size))
+    };
+    let art_above = art_at(
+        inner.top(),
+        collection_cover_size(width.min(519.0), compact),
+    );
+    let art_beside = {
+        let size = collection_cover_size(520.0, compact);
+        art_at(rect.top() + (header_beside(compact) - size) * 0.5, size)
+    };
+    let art = art_above.lerp_towards(&art_beside, wide);
+    let art_size = art.width();
     let color = if ui.is_rect_visible(rect) {
         covers.header_color(ui.ctx(), view.image_url, art_size)
     } else {
         None
     };
     background(ui.painter(), rect, color);
-    // Wide, the cover sits in the middle of the card's height, and the text
-    // and buttons beside it span exactly its top to its bottom.
-    let art = if wide {
-        egui::Rect::from_min_size(
-            egui::pos2(inner.left(), rect.center().y - art_size * 0.5),
-            egui::Vec2::splat(art_size),
-        )
-    } else {
-        egui::Rect::from_min_size(inner.min, egui::Vec2::splat(art_size))
-    };
-    let bottom = if wide { art.bottom() } else { inner.bottom() };
+    let bottom = rect.top() + of(HEADER_ABOVE - 20.0, art_beside.bottom() - rect.top());
     // Opened from a card, its cover is still flying here. Releases in an
     // artist's discography are not a page of their own.
     let arriving = !compact
@@ -595,11 +636,10 @@ fn collection_header(
     if let Some(url) = view.image_url.filter(|url| !url.is_empty()) {
         cover_viewer(ui, covers, art, url, view.title, view.language);
     }
-    let text_origin = if wide {
-        egui::pos2(art.right() + 24.0, art.top() + 2.0)
-    } else {
-        egui::pos2(inner.left(), art.bottom() + 14.0)
-    };
+    let text_origin = egui::pos2(
+        of(inner.left(), art_beside.right() + 24.0),
+        of(art_above.bottom() + 14.0, art_beside.top() + 2.0),
+    );
     let mut text = child(
         ui,
         "album-heading",
@@ -607,8 +647,8 @@ fn collection_header(
             text_origin,
             egui::pos2(
                 inner.right()
-                    - if playlist && view.can_edit_playlist && wide {
-                        38.0
+                    - if playlist && view.can_edit_playlist {
+                        of(0.0, 38.0)
                     } else {
                         0.0
                     },
@@ -619,20 +659,13 @@ fn collection_header(
     kicker(&mut text, kind);
     // Wide, the title's letters sit midway between the kicker and the
     // artist line (29 px above and 23 below before).
-    text.add_space(match (wide, compact) {
-        (true, false) => 9.0,
-        (true, true) => 4.0,
-        (false, _) => 2.0,
-    });
+    text.add_space(of(2.0, if compact { 4.0 } else { 9.0 }));
     // A large letter starts its ink further from the edge than small ones:
     // the title moves left by the difference, so its first letter lines up
     // with the kicker's and the artist's.
     let title_font = FontId::new(
-        match (wide, compact) {
-            (true, false) => 30.0,
-            (true, true) => 26.0,
-            (false, _) => 24.0,
-        },
+        // In whole points: each size draws its letters anew.
+        of(24.0, if compact { 26.0 } else { 30.0 }).round(),
         theme::semibold(),
     );
     let shift = (ink_left(&text, view.title, title_font.clone())
@@ -658,11 +691,7 @@ fn collection_header(
         .selectable(false),
     );
     text.allocate_exact_size(egui::vec2(0.0, title.min_rect().height()), Sense::hover());
-    text.add_space(match (wide, compact) {
-        (true, false) => 6.0,
-        (true, true) => 4.0,
-        (false, _) => 3.0,
-    });
+    text.add_space(of(3.0, if compact { 4.0 } else { 6.0 }));
     let mut action = if playlist {
         view.creator
             .and_then(|creator| playlist_creator(&mut text, view.language, creator))
@@ -686,6 +715,14 @@ fn collection_header(
     );
     action = controls(
         &mut buttons,
+        (width, &|width| {
+            let beside = if width >= 520.0 {
+                collection_cover_size(width, compact) + 24.0
+            } else {
+                0.0
+            };
+            width - 40.0 - beside
+        }),
         view.language,
         view.track_count,
         view.loading,
@@ -885,11 +922,6 @@ pub fn artist_releases(
         .ctx()
         .data(|data| data.get_temp::<bool>(expanded_id))
         .unwrap_or(false);
-    let shown = if expanded {
-        &filtered[..]
-    } else {
-        &filtered[..filtered.len().min(limit)]
-    };
     ui.push_id(("artist-discography", view.artist_id, tab as u8), |ui| {
         let caption = if tab == ReleaseTab::Featuring {
             Caption::Artists
@@ -900,7 +932,8 @@ pub fn artist_releases(
             ui,
             covers,
             view.language,
-            shown,
+            &filtered,
+            (!expanded).then_some(2),
             view.playback,
             caption,
             "discography-tab",
@@ -1128,11 +1161,10 @@ fn related_artists(
     });
     ui.add_space(10.0);
     // One sliding row with edge arrows on hover, like Home's sections.
-    let columns = ((ui.available_width() + 12.0) / 212.0)
-        .floor()
-        .clamp(1.0, 6.0) as usize;
-    let width = ((ui.available_width() - 12.0 * columns.saturating_sub(1) as f32) / columns as f32)
-        .max(1.0);
+    let width = flow::columns(ui, "related-artists", |room| {
+        ((room + 12.0) / 212.0).floor().clamp(1.0, 6.0) as usize
+    })
+    .value(|columns, room| ((room - 12.0 * (columns - 1) as f32) / columns as f32).max(1.0));
     let spans: Vec<(f32, f32)> = (0..related.len())
         .map(|index| (index as f32 * (width + 12.0), width))
         .collect();
@@ -1227,17 +1259,15 @@ pub fn releases(
         Some(language.text("Открыть список", "Open list")),
     );
     ui.add_space(8.0);
-    let visible: Vec<_> = releases
-        .iter()
-        .take(release_columns(ui.available_width()))
-        .collect();
+    let releases: Vec<_> = releases.iter().collect();
     let action = ui
         .push_id("latest-releases", |ui| {
             release_grid(
                 ui,
                 covers,
                 language,
-                &visible,
+                &releases,
+                Some(1),
                 playback,
                 Caption::Kind,
                 "latest-releases",
@@ -1264,11 +1294,14 @@ enum Caption {
     Artists,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn release_grid(
     ui: &mut egui::Ui,
     covers: &mut CoverCache,
     language: Language,
     releases: &[&Release],
+    // No more rows than this.
+    max_rows: Option<usize>,
     playback: Playback,
     caption: Caption,
     // Which of the page's grids: a release may have a card in more than one,
@@ -1278,24 +1311,23 @@ fn release_grid(
     if releases.is_empty() {
         return None;
     }
-    let columns = release_columns(ui.available_width());
-    let width = ((ui.available_width() - 14.0 * columns.saturating_sub(1) as f32) / columns as f32)
-        .max(1.0);
-    let card_height = (width - 24.0).clamp(1.0, 200.0) + 65.0;
-    let row_height = card_height + 10.0;
-    let rows = releases.len().div_ceil(columns);
+    let columns = flow::columns(ui, section, release_columns);
+    let cell = |columns: usize, room: f32| {
+        let width = ((room - 14.0 * (columns - 1) as f32) / columns as f32).max(1.0);
+        egui::vec2(width, (width - 24.0).clamp(1.0, 200.0) + 65.0)
+    };
     let (area, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), rows as f32 * row_height - 10.0),
+        egui::vec2(
+            ui.available_width(),
+            columns.height(
+                releases.len(),
+                max_rows,
+                |columns, room| cell(columns, room).y + 10.0,
+                10.0,
+            ),
+        ),
         Sense::hover(),
     );
-    let start = (((ui.clip_rect().top() - area.top()) / row_height)
-        .floor()
-        .max(0.0) as usize)
-        .min(rows);
-    let end = (((ui.clip_rect().bottom() - area.top()) / row_height)
-        .ceil()
-        .max(0.0) as usize)
-        .min(rows);
     let mut action = None;
     // Cards paint into a child bounded by the grid, so their inner widgets
     // can never stretch the page below the allocated rows.
@@ -1306,20 +1338,23 @@ fn release_grid(
     );
     cards.set_clip_rect(ui.clip_rect());
     let ui = &mut cards;
-    for row in start..end {
-        for column in 0..columns {
-            let Some(release) = releases.get(row * columns + column) else {
-                break;
-            };
-            let rect = egui::Rect::from_min_size(
-                area.min + egui::vec2(column as f32 * (width + 14.0), row as f32 * row_height),
-                egui::vec2(width, card_height),
-            );
-            if let Some(intent) = release_card(
-                ui, covers, language, release, rect, playback, caption, section,
-            ) {
-                action = Some(intent);
-            }
+    let opacity = ui.opacity();
+    for (index, release) in releases.iter().enumerate() {
+        let rect = columns.rect(|columns, room| {
+            let size = cell(columns, room);
+            let (row, column) = flow::Columns::spot(index, columns, max_rows);
+            let step = size + egui::vec2(14.0, 10.0);
+            egui::Rect::from_min_size(area.min + egui::vec2(column, row) * step, size)
+        });
+        let shown = columns.shown(index, max_rows);
+        if shown <= 0.0 || !ui.clip_rect().intersects(rect) {
+            continue;
+        }
+        ui.set_opacity(opacity * shown);
+        if let Some(intent) = release_card(
+            ui, covers, language, release, rect, playback, caption, section,
+        ) {
+            action = Some(intent);
         }
     }
     action
@@ -1580,6 +1615,8 @@ pub(crate) fn fade_color(color: Option<Color32>) -> Color32 {
 #[allow(clippy::too_many_arguments)]
 fn controls(
     ui: &mut egui::Ui,
+    // How wide the header is, and the buttons' row in one of some width.
+    room: (f32, &dyn Fn(f32) -> f32),
     language: Language,
     track_count: usize,
     loading: bool,
@@ -1622,12 +1659,18 @@ fn controls(
         let full_width = galley.size().x + 50.0;
         // The heart and the three dots each take 36px plus spacing.
         let follow_room = if follow.is_some() { 92.0 } else { 46.0 };
-        let width = if ui.available_width() >= full_width + follow_room {
-            full_width
-        } else {
-            36.0
-        };
-        if ui.available_width() >= width + follow_room {
+        let used = ui.cursor().left() - ui.max_rect().left();
+        let (page, row) = room;
+        let width = flow::by_width(ui.ctx(), ui.id().with("shuffle"), page, |page| {
+            if row(page) - used >= full_width + follow_room {
+                full_width
+            } else {
+                36.0
+            }
+        });
+        // How much of the word there is beside the icon.
+        let labelled = ((width - 36.0) / (full_width - 36.0).max(1.0)).clamp(0.0, 1.0);
+        if ui.available_width() >= 36.0 + follow_room {
             let shuffle = ui
                 .add_enabled_ui(track_count > 1, |ui| {
                     let (rect, response) =
@@ -1643,17 +1686,20 @@ fn controls(
                     shuffle_icon(
                         ui.painter(),
                         egui::Rect::from_min_size(
-                            rect.min + egui::vec2(if width == 36.0 { 9.0 } else { 12.0 }, 9.0),
+                            rect.min + egui::vec2(egui::lerp(9.0..=12.0, labelled), 9.0),
                             egui::vec2(18.0, 18.0),
                         ),
                         visual.fg_stroke.color,
                     );
-                    if width == full_width {
-                        ui.painter().galley_with_override_text_color(
-                            rect.min + egui::vec2(36.0, (36.0 - galley.size().y) * 0.5),
-                            galley,
-                            visual.fg_stroke.color,
-                        );
+                    if labelled > 0.0 {
+                        let clip = ui.clip_rect().intersect(rect);
+                        ui.painter()
+                            .with_clip_rect(clip)
+                            .galley_with_override_text_color(
+                                rect.min + egui::vec2(36.0, (36.0 - galley.size().y) * 0.5),
+                                galley,
+                                visual.fg_stroke.color.gamma_multiply(labelled),
+                            );
                     }
                     response.widget_info(|| {
                         egui::WidgetInfo::labeled(
@@ -1846,8 +1892,10 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
+                    let room = ui.available_width();
                     action = controls(
                         ui,
+                        (room, &|width| width),
                         Language::English,
                         3,
                         false,
@@ -2006,8 +2054,10 @@ mod tests {
                             ..Default::default()
                         },
                         |ui| {
+                            let room = ui.available_width();
                             action = controls(
                                 ui,
+                                (room, &|width| width),
                                 language,
                                 3,
                                 false,
@@ -3029,15 +3079,16 @@ mod tests {
 
     #[test]
     fn detail_headers_keep_long_titles_and_controls_within_their_surfaces() {
-        let context = egui::Context::default();
-        theme::install(&context);
         let artists = [ArtistRef {
             id: "id".into(),
             name: "Artist".into(),
         }];
-        let mut covers = CoverCache::new();
         for language in [Language::Russian, Language::English] {
             for width in [320.0, 520.0, 940.0] {
+                // Each width at rest, not on the way from the one before.
+                let context = egui::Context::default();
+                theme::install(&context);
+                let mut covers = CoverCache::new();
                 let mut output = context.run_ui(
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(

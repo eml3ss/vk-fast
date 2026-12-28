@@ -5,7 +5,7 @@
 
 use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Stroke};
 
-use crate::{i18n::Language, ui::icons::Icon, ui::palette::Palette, ui::theme};
+use crate::{i18n::Language, ui::flow, ui::icons::Icon, ui::palette::Palette, ui::theme};
 
 /// One colour row: the plate, its name and room for the reset button.
 const ITEM: egui::Vec2 = egui::vec2(260.0, 30.0);
@@ -429,22 +429,23 @@ fn color_grid(
 ) -> bool {
     let mut changed = false;
     let per_row = (((ui.available_width() + GAP) / (ITEM.x + GAP)).floor() as usize).max(1);
-    ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 6.0;
-        for row in fields.chunks(per_row) {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = GAP;
-                for &field in row {
-                    ui.allocate_ui_with_layout(ITEM, Layout::left_to_right(Align::Center), |ui| {
-                        ui.set_min_size(ITEM);
-                        ui.push_id(("theme-colour", field as u8), |ui| {
-                            changed |= color_row(ui, palette, field, language);
-                        });
-                    });
-                }
+    let columns = flow::wrap(ui, "theme-colours", per_row);
+    let gap = egui::vec2(GAP, 6.0);
+    flow::grid(
+        ui,
+        columns,
+        fields.len(),
+        |_, _| ITEM,
+        gap,
+        |ui, index| {
+            ui.allocate_ui_with_layout(ITEM, Layout::left_to_right(Align::Center), |ui| {
+                ui.set_min_size(ITEM);
+                ui.push_id(("theme-colour", fields[index] as u8), |ui| {
+                    changed |= color_row(ui, palette, fields[index], language);
+                });
             });
-        }
-    });
+        },
+    );
     changed
 }
 

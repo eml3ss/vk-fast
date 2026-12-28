@@ -139,6 +139,7 @@ impl MusicApp {
     /// The same rows in a sorted page's `order` (display row to index in
     /// `tracks`), so only the rows on screen touch their tracks. The number
     /// and the widget IDs of a row come from its display row either way.
+    /// `columns` stand side by side where there is room for them.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn ordered_track_rows(
         &mut self,
@@ -160,7 +161,11 @@ impl MusicApp {
             None => tracks.get(row),
         };
         let stride = 58.0;
-        let rows = count.div_ceil(columns);
+        let flow = crate::ui::flow::columns(ui, id, |room| if room >= 560.0 { columns } else { 1 });
+        if !flow.is_list() {
+            return self.track_cells(ui, tracks, order, flow, active, id);
+        }
+        let rows = count;
         let (rect, _) = ui.allocate_exact_size(
             egui::vec2(ui.available_width(), rows as f32 * stride - 4.0),
             Sense::hover(),
@@ -177,7 +182,7 @@ impl MusicApp {
             return None;
         }
         let mut action = None;
-        if reorder && columns == 1 {
+        if reorder {
             // Rows of the open list itself, so drags find them again.
             ui.scope_builder(
                 egui::UiBuilder::new()
@@ -214,36 +219,50 @@ impl MusicApp {
                 for row in first..last {
                     let row_id = ui.make_persistent_id(("clipped-track-row", row));
                     ui.scope_builder(egui::UiBuilder::new().id(row_id), |ui| {
-                        if columns == 1 {
-                            if let Some(track) = track_at(row)
-                                && let Some(intent) =
-                                    self.track_row(ui, track, row, active, show_date)
-                            {
-                                action = Some(intent);
-                            }
-                        } else {
-                            ui.columns(columns, |uis| {
-                                for (column, column_ui) in uis.iter_mut().enumerate() {
-                                    let index = row * columns + column;
-                                    if let Some(track) = track_at(index)
-                                        && let Some(intent) = self.track_row(
-                                            column_ui,
-                                            track,
-                                            index,
-                                            active,
-                                            track_sort::Extra::default(),
-                                        )
-                                    {
-                                        action = Some(intent);
-                                    }
-                                }
-                            });
+                        if let Some(track) = track_at(row)
+                            && let Some(intent) = self.track_row(ui, track, row, active, show_date)
+                        {
+                            action = Some(intent);
                         }
                     });
                 }
             },
         );
         ui.advance_cursor_after_rect(rect);
+        action
+    }
+
+    /// Rows side by side in `columns`, or on their way between those and a
+    /// plain list. Too narrow for Album and Date added.
+    fn track_cells(
+        &mut self,
+        ui: &mut egui::Ui,
+        tracks: &[Track],
+        order: Option<&[usize]>,
+        columns: crate::ui::flow::Columns,
+        active: bool,
+        id: &'static str,
+    ) -> Option<TrackAction> {
+        let mut action = None;
+        let gap = egui::vec2(ui.spacing().item_spacing.x, 4.0);
+        let cell = |columns: usize, room: f32| {
+            let width = (room - gap.x * (columns - 1) as f32) / columns as f32;
+            egui::vec2(width.max(1.0), 54.0)
+        };
+        let count = order.map_or(tracks.len(), <[usize]>::len);
+        // As many ids as the plain list takes: what is below keeps its own.
+        ui.skip_ahead_auto_ids(1);
+        ui.push_id(id, |ui| {
+            crate::ui::flow::grid(ui, columns, count, cell, gap, |ui, row| {
+                let index = order.map_or(Some(row), |order| order.get(row).copied());
+                if let Some(track) = index.and_then(|index| tracks.get(index))
+                    && let Some(intent) =
+                        self.track_row(ui, track, row, active, track_sort::Extra::default())
+                {
+                    action = Some(intent);
+                }
+            });
+        });
         action
     }
 
@@ -1231,8 +1250,10 @@ impl MusicApp {
                     cover.rect,
                     cover_url.as_deref(),
                 );
-                let columns =
-                    show_date.fit(ui.available_width() - download_app::controls_width(buttons));
+                let columns = show_date.flow(
+                    ui.ctx(),
+                    ui.available_width() - download_app::controls_width(buttons),
+                );
                 let width = columns.title;
                 ui.allocate_ui_with_layout(
                     egui::vec2(width, 40.0),
@@ -1293,6 +1314,7 @@ impl MusicApp {
                         Layout::left_to_right(Align::Center),
                         |ui| {
                             ui.set_min_width(album_width);
+                            track_sort::fade_column(ui, columns.album_shown);
                             if let Some(label) = self.album_titles.label(track)
                                 && let Some(album) = self.album_titles.named(track)
                             {
@@ -1341,6 +1363,7 @@ impl MusicApp {
                         Layout::left_to_right(Align::Center),
                         |ui| {
                             ui.set_min_width(date_width);
+                            track_sort::fade_column(ui, columns.date_shown);
                             ui.add(
                                 egui::Label::new(RichText::new(label).color(theme::muted()))
                                     .truncate()

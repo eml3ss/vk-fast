@@ -5,11 +5,14 @@ use eframe::egui::{self, Color32, Sense, Stroke};
 
 use crate::{
     i18n::Language,
+    ui::flow,
     ui::palette::{Accent, Theme},
     ui::theme,
 };
 
 const CARD: egui::Vec2 = egui::vec2(132.0, 84.0);
+/// The room for its name under it.
+const CARD_LABEL: f32 = 22.0;
 const SWATCH: f32 = 28.0;
 /// The custom accent's colour picker popup.
 pub const PICKER: &str = "vk-fast-accent-picker";
@@ -39,82 +42,84 @@ pub fn theme_cards(
     let gap = 12.0;
     // Rows of whole cards: as many as fit in the width, the rest below.
     let per_row = (((ui.available_width() + gap) / (CARD.x + gap)).floor() as usize).max(1);
-    let mut choices = Theme::all().map(Some).chain([None]).peekable();
-    ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = gap;
-        while choices.peek().is_some() {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                for choice in choices.by_ref().take(per_row) {
-                    let Some(choice) = choice else {
-                        if create_card(ui, language).clicked() {
-                            action = Some(CardAction::Create);
-                        }
-                        continue;
-                    };
-                    let title = choice.title(language);
-                    let response = ui
-                        .push_id(("theme-card", choice.code()), |ui| {
-                            let selected = *current == choice;
-                            let accent = if selected {
-                                accent
-                            } else {
-                                crate::ui::palette::THEME_ACCENT
-                            };
-                            theme_card(ui, choice, accent, title, selected)
-                        })
-                        .inner;
-                    if response.clicked() && *current != choice {
-                        *current = choice;
-                        action = Some(CardAction::Picked);
-                    }
-                    if !choice.builtin() {
-                        egui::Popup::context_menu(&response)
-                            .id(response.id.with("menu"))
-                            .show(|ui| {
-                                ui.set_width(220.0);
-                                ui.style_mut().interaction.selectable_labels = false;
-                                let edit = language.text("Изменить тему", "Edit theme");
-                                if crate::ui::track_menu::row(
-                                    ui,
-                                    crate::ui::icons::Icon::Edit,
-                                    edit,
-                                    true,
-                                    false,
-                                    false,
-                                )
-                                .clicked()
-                                {
-                                    action = Some(CardAction::Edit(choice));
-                                    ui.close();
-                                }
-                                let delete = language.text("Удалить тему", "Delete theme");
-                                if crate::ui::track_menu::row(
-                                    ui,
-                                    crate::ui::icons::Icon::Trash,
-                                    delete,
-                                    true,
-                                    false,
-                                    false,
-                                )
-                                .clicked()
-                                {
-                                    action = Some(CardAction::Delete(choice));
-                                    ui.close();
-                                }
-                            });
-                    }
+    let choices: Vec<_> = Theme::all().map(Some).chain([None]).collect();
+    let columns = flow::wrap(ui, "theme-cards", per_row);
+    let size = CARD + egui::vec2(0.0, CARD_LABEL);
+    let gap = egui::Vec2::splat(gap);
+    flow::grid(
+        ui,
+        columns,
+        choices.len(),
+        |_, _| size,
+        gap,
+        |ui, index| {
+            let Some(choice) = choices[index] else {
+                if create_card(ui, language).clicked() {
+                    action = Some(CardAction::Create);
                 }
-            });
-        }
-    });
+                return;
+            };
+            let title = choice.title(language);
+            let response = ui
+                .push_id(("theme-card", choice.code()), |ui| {
+                    let selected = *current == choice;
+                    let accent = if selected {
+                        accent
+                    } else {
+                        crate::ui::palette::THEME_ACCENT
+                    };
+                    theme_card(ui, choice, accent, title, selected)
+                })
+                .inner;
+            if response.clicked() && *current != choice {
+                *current = choice;
+                action = Some(CardAction::Picked);
+            }
+            if !choice.builtin() {
+                egui::Popup::context_menu(&response)
+                    .id(response.id.with("menu"))
+                    .show(|ui| {
+                        ui.set_width(220.0);
+                        ui.style_mut().interaction.selectable_labels = false;
+                        let edit = language.text("Изменить тему", "Edit theme");
+                        if crate::ui::track_menu::row(
+                            ui,
+                            crate::ui::icons::Icon::Edit,
+                            edit,
+                            true,
+                            false,
+                            false,
+                        )
+                        .clicked()
+                        {
+                            action = Some(CardAction::Edit(choice));
+                            ui.close();
+                        }
+                        let delete = language.text("Удалить тему", "Delete theme");
+                        if crate::ui::track_menu::row(
+                            ui,
+                            crate::ui::icons::Icon::Trash,
+                            delete,
+                            true,
+                            false,
+                            false,
+                        )
+                        .clicked()
+                        {
+                            action = Some(CardAction::Delete(choice));
+                            ui.close();
+                        }
+                    });
+            }
+        },
+    );
     action
 }
 
 /// The last card: a plus where the picture of a theme would be.
 fn create_card(ui: &mut egui::Ui, language: Language) -> egui::Response {
     let title = language.text("Создать тему", "Create theme");
-    let label_height = 22.0;
+    let label_height = CARD_LABEL;
     let (rect, response) =
         ui.allocate_exact_size(CARD + egui::vec2(0.0, label_height), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title));
@@ -172,7 +177,7 @@ fn theme_card(
     selected: bool,
 ) -> egui::Response {
     let label = egui::FontId::proportional(13.0);
-    let label_height = 22.0;
+    let label_height = CARD_LABEL;
     let (rect, response) =
         ui.allocate_exact_size(CARD + egui::vec2(0.0, label_height), Sense::click());
     response.widget_info(|| {

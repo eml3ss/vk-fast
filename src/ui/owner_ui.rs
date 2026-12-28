@@ -5,6 +5,7 @@ use crate::{
     model::AlbumRef,
     ui::cover_play::{self, Playback},
     ui::detail_ui,
+    ui::flow,
     ui::search_ui,
     ui::theme,
     vk::api::{ApiError, OwnerClosed, OwnerPage, PlaylistCreator, UserPlaylist},
@@ -223,7 +224,9 @@ fn header(
         .then(|| covers.header_color(ui.ctx(), image, 128.0))
         .flatten();
     detail_ui::background(ui.painter(), rect, color);
-    let art_size = if width >= 420.0 { 128.0 } else { 80.0 };
+    let art_size = flow::by_width(ui.ctx(), ui.id().with("art"), width, |width| {
+        if width >= 420.0 { 128.0 } else { 80.0 }
+    });
     let art = egui::Rect::from_center_size(
         egui::pos2(rect.left() + 20.0 + art_size * 0.5, rect.center().y),
         egui::Vec2::splat(art_size),
@@ -263,7 +266,11 @@ fn header(
     };
     let total = page.and_then(|page| counter(language, page));
     let small = egui::TextStyle::Small.resolve(ui.style());
-    let title_font = FontId::new(if width >= 520.0 { 30.0 } else { 24.0 }, theme::semibold());
+    // In whole points: each size draws its letters anew.
+    let title_size = flow::by_width(ui.ctx(), ui.id().with("title"), width, |width| {
+        if width >= 520.0 { 30.0 } else { 24.0 }
+    });
+    let title_font = FontId::new(title_size.round(), theme::semibold());
     // The title's letters sit midway between the kicker and the line below.
     let (above, below) = (9.0, 9.0);
     // The letters, not the line boxes, are centred on the avatar: from the
@@ -446,113 +453,115 @@ fn grid(
     if playlists.is_empty() {
         return (None, false);
     }
-    let columns = ((ui.available_width() + 14.0) / 174.0)
-        .floor()
-        .clamp(1.0, 16.0) as usize;
-    let shown = max_rows.map_or(playlists.len(), |rows| playlists.len().min(rows * columns));
-    let cut = shown < playlists.len();
-    let playlists = &playlists[..shown];
-    let width = ((ui.available_width() - 14.0 * columns.saturating_sub(1) as f32) / columns as f32)
-        .max(1.0);
-    let art_size = (width - 24.0).clamp(1.0, 200.0);
-    let height = art_size + 76.0;
-    let rows = playlists.len().div_ceil(columns);
-    let stride = height + 10.0;
+    let fitting = |room: f32| ((room + 14.0) / 174.0).floor().clamp(1.0, 16.0) as usize;
+    let cut = max_rows.is_some_and(|rows| playlists.len() > rows * fitting(ui.available_width()));
+    let columns = flow::columns(ui, "owner-playlists", fitting);
+    let cell = |columns: usize, room: f32| {
+        let width = ((room - 14.0 * (columns - 1) as f32) / columns as f32).max(1.0);
+        egui::vec2(width, (width - 24.0).clamp(1.0, 200.0) + 76.0)
+    };
     let (area, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), rows as f32 * stride - 10.0),
+        egui::vec2(
+            ui.available_width(),
+            columns.height(
+                playlists.len(),
+                max_rows,
+                |columns, room| cell(columns, room).y + 10.0,
+                10.0,
+            ),
+        ),
         Sense::hover(),
     );
-    let start = (((ui.clip_rect().top() - area.top()) / stride)
-        .floor()
-        .max(0.0) as usize)
-        .min(rows);
-    let end = (((ui.clip_rect().bottom() - area.top()) / stride)
-        .ceil()
-        .max(0.0) as usize)
-        .min(rows);
     let captions = Captions::new(ui);
     let mut selected = None;
-    for row in start..end {
-        for col in 0..columns {
-            let Some(playlist) = playlists.get(row * columns + col) else {
-                break;
-            };
-            let rect = egui::Rect::from_min_size(
-                area.min + egui::vec2(col as f32 * (width + 14.0), row as f32 * stride),
-                egui::vec2(width, height),
-            );
-            let response = ui.interact(
-                rect,
-                ui.id()
-                    .with(("owner-playlist", playlist.album.owner_id, playlist.album.id)),
-                Sense::click(),
-            );
-            ui.painter().rect_filled(
-                rect,
-                12,
-                if response.hovered() || response.has_focus() {
-                    theme::selected()
-                } else {
-                    theme::surface()
-                },
-            );
-            let art = egui::Rect::from_min_size(
-                rect.min + egui::vec2((width - art_size) * 0.5, 12.0),
-                egui::Vec2::splat(art_size),
-            );
-            let mut image = ui.new_child(
-                egui::UiBuilder::new()
-                    .id_salt(("owner-playlist-art", row, col))
-                    .max_rect(art),
-            );
-            image.set_clip_rect(ui.clip_rect().intersect(art));
-            covers.show(&mut image, playlist.album.cover_url.as_deref(), art_size);
-            let key = (playlist.album.owner_id, playlist.album.id);
-            let state = playback.state(key);
-            // Like VK: only while the pointer is over the card, even when
-            // this playlist is the one playing.
-            let play = ui
-                .rect_contains_pointer(rect)
-                .then(|| {
-                    cover_play::button(
-                        ui,
-                        cover_play::corner(art),
-                        cover_play::radius(art),
-                        ui.id().with(("owner-playlist-play", key)),
-                        state,
-                        language.text("Слушать", "Play"),
-                    )
-                })
-                .is_some_and(|play| play.clicked());
-            if play {
-                selected = Some(Action::PlayPlaylist(playlist.album.clone()));
-            }
-            let below = egui::Rect::from_min_max(
-                egui::pos2(rect.left() + 12.0, art.bottom()),
-                egui::pos2(rect.right() - 12.0, rect.bottom()),
-            );
-            captions.paint(
-                ui,
-                below,
-                &playlist.album.title,
-                search_ui::playlist_details(language, playlist).as_deref(),
-            );
-            response.widget_info(|| {
-                egui::WidgetInfo::labeled(
-                    egui::WidgetType::Button,
-                    ui.is_enabled(),
-                    &playlist.album.title,
+    let opacity = ui.opacity();
+    let sight = ui.clip_rect().y_range();
+    for (index, playlist) in playlists.iter().enumerate() {
+        let rect = columns.rect(|columns, room| {
+            let size = cell(columns, room);
+            let (row, column) = flow::Columns::spot(index, columns, max_rows);
+            let step = size + egui::vec2(14.0, 10.0);
+            egui::Rect::from_min_size(area.min + egui::vec2(column, row) * step, size)
+        });
+        let shown = columns.shown(index, max_rows);
+        if shown <= 0.0 || rect.bottom() < sight.min || rect.top() > sight.max {
+            continue;
+        }
+        ui.set_opacity(opacity * shown);
+        let width = rect.width();
+        let art_size = (width - 24.0).clamp(1.0, 200.0);
+        let response = ui.interact(
+            rect,
+            ui.id()
+                .with(("owner-playlist", playlist.album.owner_id, playlist.album.id)),
+            Sense::click(),
+        );
+        ui.painter().rect_filled(
+            rect,
+            12,
+            if response.hovered() || response.has_focus() {
+                theme::selected()
+            } else {
+                theme::surface()
+            },
+        );
+        let art = egui::Rect::from_min_size(
+            rect.min + egui::vec2((width - art_size) * 0.5, 12.0),
+            egui::Vec2::splat(art_size),
+        );
+        let mut image = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(("owner-playlist-art", index))
+                .max_rect(art),
+        );
+        image.set_clip_rect(ui.clip_rect().intersect(art));
+        covers.show(&mut image, playlist.album.cover_url.as_deref(), art_size);
+        let key = (playlist.album.owner_id, playlist.album.id);
+        let state = playback.state(key);
+        // Like VK: only while the pointer is over the card, even when
+        // this playlist is the one playing.
+        let play = ui
+            .rect_contains_pointer(rect)
+            .then(|| {
+                cover_play::button(
+                    ui,
+                    cover_play::corner(art),
+                    cover_play::radius(art),
+                    ui.id().with(("owner-playlist-play", key)),
+                    state,
+                    language.text("Слушать", "Play"),
                 )
-            });
-            if response
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked()
-                && !play
-            {
-                selected = Some(Action::OpenPlaylist(playlist.album.clone()));
-            }
+            })
+            .is_some_and(|play| play.clicked());
+        if play {
+            selected = Some(Action::PlayPlaylist(playlist.album.clone()));
+        }
+        let below = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + 12.0, art.bottom()),
+            egui::pos2(rect.right() - 12.0, rect.bottom()),
+        );
+        captions.paint(
+            ui,
+            below,
+            &playlist.album.title,
+            search_ui::playlist_details(language, playlist).as_deref(),
+        );
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Button,
+                ui.is_enabled(),
+                &playlist.album.title,
+            )
+        });
+        if response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+            && !play
+        {
+            selected = Some(Action::OpenPlaylist(playlist.album.clone()));
         }
     }
+    ui.set_opacity(opacity);
     (selected, cut)
 }
 

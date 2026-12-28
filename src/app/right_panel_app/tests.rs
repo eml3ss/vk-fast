@@ -325,3 +325,296 @@ fn lyrics_closed_while_loading_leave_as_they_were() {
     assert!(output_text("Loading lyrics…"));
     assert!(!output_text("Play a track to see its lyrics."));
 }
+
+const TALL: f32 = 1700.0;
+
+/// What of a page is told apart by its text: where it is, how strongly it
+/// shows, and whether it is far from the edges of what can be seen.
+struct Seen {
+    at: egui::Pos2,
+    strength: f32,
+    inside: bool,
+}
+
+/// Every text that is on the page once.
+fn page_texts(output: &egui::FullOutput) -> HashMap<String, Seen> {
+    let mut texts: HashMap<String, Option<Seen>> = HashMap::new();
+    for clipped in &output.shapes {
+        let egui::Shape::Text(text) = &clipped.shape else {
+            continue;
+        };
+        if text.galley.text().is_empty() {
+            continue;
+        }
+        let rect = text.visual_bounding_rect();
+        let seen = rect.intersect(clipped.clip_rect);
+        // The page: right of the sidebar, under the header, above the player.
+        let page = egui::Rect::from_min_max(
+            egui::pos2(crate::app::DEFAULT_PANEL_WIDTHS[0], 60.0),
+            egui::pos2(page_right(output), TALL - 100.0),
+        );
+        if !seen.is_positive() || !page.contains(seen.center()) {
+            continue;
+        }
+        let color = text
+            .override_text_color
+            .unwrap_or(text.galley.job.sections[0].format.color);
+        let seen = Seen {
+            // Not of the letters: a shortened text has others.
+            at: text.pos + text.galley.rect.min.to_vec2(),
+            strength: text.opacity_factor * f32::from(color.a()) / 255.0,
+            inside: clipped.clip_rect.shrink(120.0).contains(rect.center())
+                && page.shrink(120.0).contains(rect.center()),
+        };
+        texts
+            .entry(text.galley.text().to_owned())
+            .and_modify(|seen| *seen = None)
+            .or_insert(Some(seen));
+    }
+    texts
+        .into_iter()
+        .filter_map(|(text, seen)| Some((text, seen?)))
+        .collect()
+}
+
+/// Opens and closes the queue beside the page `app` is on and watches every
+/// text on the page: it goes straight from its place without the panel to the
+/// one beside it, never back and forth, arrives together with the panel, and
+/// neither appears nor vanishes at once in the middle of the page.
+fn watch(ctx: &egui::Context, app: &mut MusicApp) {
+    const FRAME: f64 = 1.0 / 120.0;
+    // The frames the panel takes.
+    let slide = (f64::from(flow::SECONDS) / FRAME).ceil() as usize + 1;
+    // Tall, so more of the page is in sight.
+    let size = egui::vec2(SIZE.x, TALL);
+    let mut time = 1.0;
+    let mut frame = |app: &mut MusicApp| {
+        time += FRAME;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                time: Some(time),
+                ..Default::default()
+            },
+            |ui| app.render(ui),
+        );
+        output.textures_delta.clear();
+        page_texts(&output)
+    };
+    for _ in 0..4 {
+        frame(app);
+    }
+    let mut before = frame(app);
+    assert!(before.len() > 5, "there is a page: {} texts", before.len());
+    for _ in 0..2 {
+        app.toggle_queue(ctx);
+        let mut paths: HashMap<String, Vec<egui::Pos2>> = HashMap::new();
+        for tick in 0..slide + 6 {
+            let now = frame(app);
+            for (text, seen) in &now {
+                paths.entry(text.clone()).or_default().push(seen.at);
+                match before.get(text) {
+                    Some(old) => {
+                        let step = (seen.at - old.at).length();
+                        assert!(
+                            tick <= slide || step < 0.1,
+                            "{text:?} still moves after the panel: {step} on frame {tick}"
+                        );
+                    }
+                    None => assert!(
+                        seen.strength < 0.35 || !seen.inside,
+                        "{text:?} appeared at once at {:?} on frame {tick}",
+                        seen.at
+                    ),
+                }
+            }
+            for (text, old) in &before {
+                assert!(
+                    now.contains_key(text) || old.strength < 0.35 || !old.inside,
+                    "{text:?} vanished at once from {:?} on frame {tick}",
+                    old.at
+                );
+            }
+            before = now;
+        }
+        let mut moved = false;
+        for (text, path) in &paths {
+            let way = *path.last().unwrap() - path[0];
+            moved |= way.length() > 1.0;
+            for (from, to) in path.iter().zip(&path[1..]) {
+                let step = *to - *from;
+                // Letters stand on whole pixels.
+                assert!(
+                    step.x * way.x.signum() > -1.6 && step.y * way.y.signum() > -1.6,
+                    "{text:?} turned back at {from:?} on its way of {way:?}"
+                );
+                // The panel is fastest at first: 3 of its lengths in its time.
+                // What only came into sight on the way has a longer one.
+                let most = if path.len() == slide + 6 {
+                    way.length() * 3.0 * (FRAME / f64::from(flow::SECONDS)) as f32
+                } else {
+                    60.0
+                };
+                assert!(
+                    step.length() < most + 4.0,
+                    "{text:?} jumped {step:?} at {from:?} on its way of {way:?}"
+                );
+            }
+        }
+        assert!(moved, "something moves");
+    }
+}
+
+fn glides(page: MusicPage, prepare: impl FnOnce(&mut MusicApp)) {
+    let ctx = egui::Context::default();
+    let mut app = prepared(&ctx);
+    app.page = page;
+    prepare(&mut app);
+    // As in the app, where they take no room from the rows.
+    theme::fade_bars_in_tests(true);
+    watch(&ctx, &mut app);
+    theme::fade_bars_in_tests(false);
+}
+
+fn details(page: &MusicPage, data: DetailPage) -> impl FnOnce(&mut MusicApp) + use<> {
+    let key = page.detail_key().unwrap();
+    move |app| {
+        app.details.insert(key, Arc::new(data));
+    }
+}
+
+fn record(id: i64, name: &str) -> AlbumRef {
+    AlbumRef {
+        owner_id: -5,
+        id,
+        title: format!("{name} {id}"),
+        access_key: None,
+        cover_url: None,
+    }
+}
+
+/// Tracks with an album and a date of their own.
+fn dated(ids: std::ops::RangeInclusive<i64>) -> Vec<Track> {
+    let ids: Vec<i64> = ids.collect();
+    let mut tracks = page(1, &ids).items;
+    for (track, id) in tracks.iter_mut().zip(ids) {
+        track.title = format!("Title {id}");
+        track.added = Some(1_700_000_000 + id * 86_400);
+        track.album = Some(record(id, "Record"));
+    }
+    tracks
+}
+
+fn singer(id: usize) -> ArtistRef {
+    ArtistRef {
+        id: format!("90{id}"),
+        name: format!("Singer {id}"),
+    }
+}
+
+#[test]
+fn a_community_glides_beside_the_sliding_panel() {
+    let ids: Vec<i64> = (1..=14).collect();
+    let page = MusicPage::Owner(crate::app::owner_page_tests::creator(-71));
+    let data = crate::app::owner_page_tests::page(-71, 0, &ids);
+    let prepare = details(&page, DetailPage::Owner(data));
+    glides(page, prepare);
+}
+
+#[test]
+fn my_music_glides_beside_the_sliding_panel() {
+    glides(MusicPage::Library, |app| {
+        app.library.tracks = dated(1..=30);
+    });
+}
+
+#[test]
+fn an_artist_glides_beside_the_sliding_panel() {
+    let release = |id: i64| crate::vk::artist_releases::Release {
+        album: record(id, "Release"),
+        kind: crate::vk::artist_releases::Kind::Album,
+        year: Some(1990 + id as u32),
+        artists: None,
+    };
+    let related = |id: usize| crate::vk::api::RelatedArtist {
+        artist: singer(id),
+        image_url: None,
+    };
+    let page = MusicPage::Artist(singer(0));
+    let data = DetailPage::Artist(crate::vk::api::ArtistPage {
+        artist: singer(0),
+        image_url: None,
+        tracks: dated(901..=906),
+        popular_source: Default::default(),
+        latest_releases: (1..=8).map(release).collect(),
+        discography: (11..=30).map(release).collect(),
+        releases_error: None,
+        releases_pending: false,
+        related: (1..=8).map(related).collect(),
+        featuring: Vec::new(),
+    });
+    let prepare = details(&page, data);
+    glides(page, prepare);
+}
+
+#[test]
+fn a_playlist_glides_beside_the_sliding_panel() {
+    let page = MusicPage::Playlist(record(1, "Playlist"));
+    let data = DetailPage::Playlist(crate::vk::api::AlbumPage {
+        kind: Default::default(),
+        album: record(1, "Playlist"),
+        artists: Vec::new(),
+        year: None,
+        description: Some("Words that need another line in a narrow page. ".repeat(4)),
+        creator: None,
+        tracks: dated(1..=20),
+        total_tracks: Some(20),
+        stats: Default::default(),
+    });
+    let prepare = details(&page, data);
+    glides(page, prepare);
+}
+
+#[test]
+fn found_cards_glide_beside_the_sliding_panel() {
+    glides(MusicPage::Search("words".into()), |app| {
+        app.search.input = "words".into();
+        app.search.results_query = "words".into();
+        app.search.results = Some(Arc::new(crate::vk::api::SearchResults {
+            tracks: dated(1..=8),
+            artists: (1..=6).map(singer).collect(),
+            artist_images: Default::default(),
+            albums: (1..=6).map(|id| record(id, "Found")).collect(),
+            playlists: Vec::new(),
+            has_more: false,
+            next_offset: 0,
+            more: Default::default(),
+            album_kinds: Default::default(),
+        }));
+    });
+}
+
+#[test]
+fn home_glides_beside_the_sliding_panel() {
+    glides(MusicPage::Home, |app| {
+        let tile = |id: usize| crate::vk::api::MixTile {
+            id: format!("tile-{id}"),
+            title: format!("Genre {id}"),
+            image_url: None,
+            mix: crate::vk::api::CatalogMix::Common {
+                options: vec![("additionals".into(), id.to_string())],
+            },
+        };
+        let friend = |id: i64| crate::vk::api::FriendPlaylist {
+            playlist: record(id, "Shared"),
+            owner_name: format!("Friend {id}"),
+            owner_photo: None,
+            match_percent: Some(90),
+            color: None,
+            tracks: Vec::new(),
+        };
+        app.home_catalog.genres = (0..8).map(tile).collect();
+        app.home_catalog.friends = (1..=5).map(friend).collect();
+        app.home_catalog.recent = Some(record(3, "Release"));
+    });
+}

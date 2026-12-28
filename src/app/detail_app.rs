@@ -731,11 +731,7 @@ impl MusicApp {
                 } else {
                     tracks.len()
                 };
-                let columns = if artist.is_some() && ui.available_width() >= 560.0 {
-                    2
-                } else {
-                    1
-                };
+                let columns = if artist.is_some() { 2 } else { 1 };
                 // Albums and playlists sort from their column header; an
                 // artist's top tracks keep VK's order.
                 let show_date = track_sort::Extra {

@@ -8,6 +8,7 @@ use crate::{
     covers::cover_art::CoverCache,
     i18n::Language,
     model::{AlbumRef, ArtistRef},
+    ui::flow,
     ui::icons::{self, Icon},
     ui::theme,
     vk::api::UserPlaylist,
@@ -430,69 +431,59 @@ pub fn results_metadata_sections(
     let mut action = None;
     // The overview previews six of each; a tab shows all it has.
     let shown = if show_headings { 6 } else { usize::MAX };
-    let columns = ((ui.available_width() + 12.0) / 230.0)
-        .floor()
-        .clamp(1.0, 3.0) as usize;
-    let width = ((ui.available_width() - 12.0 * columns.saturating_sub(1) as f32) / columns as f32)
-        .max(1.0);
     if !artists.is_empty() {
         if show_headings {
             heading(ui, language.text("Исполнители", "Artists"));
         }
-        for row in artists[..artists.len().min(shown)].chunks(columns) {
-            if offscreen_row(ui) {
-                ui.add_space(4.0);
-                continue;
-            }
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
-                for artist in row {
-                    ui.push_id(("search-artist", &artist.id), |ui| {
-                        let (rect, response) = card(ui, width, &artist.name);
-                        let art = egui::Rect::from_center_size(
-                            rect.left_center() + egui::vec2(34.0, 0.0),
-                            egui::vec2(44.0, 44.0),
+        cards(
+            ui,
+            "search-artists",
+            &artists[..artists.len().min(shown)],
+            |ui, width, artist| {
+                ui.push_id(("search-artist", &artist.id), |ui| {
+                    let (rect, response) = card(ui, width, &artist.name);
+                    let art = egui::Rect::from_center_size(
+                        rect.left_center() + egui::vec2(34.0, 0.0),
+                        egui::vec2(44.0, 44.0),
+                    );
+                    ui.painter()
+                        .circle_filled(art.center(), 22.0, theme::selected());
+                    if let Some(url) = artist_images.get(&artist.id) {
+                        let mut image = ui.new_child(
+                            egui::UiBuilder::new()
+                                .id_salt("search-artist-art")
+                                .max_rect(art)
+                                .layout(Layout::top_down(Align::Min)),
                         );
-                        ui.painter()
-                            .circle_filled(art.center(), 22.0, theme::selected());
-                        if let Some(url) = artist_images.get(&artist.id) {
-                            let mut image = ui.new_child(
-                                egui::UiBuilder::new()
-                                    .id_salt("search-artist-art")
-                                    .max_rect(art)
-                                    .layout(Layout::top_down(Align::Min)),
-                            );
-                            covers.show_rounded(&mut image, Some(url), 44.0, 22);
-                        } else {
-                            let initials: String = artist
-                                .name
-                                .split_whitespace()
-                                .filter_map(|word| word.chars().next())
-                                .take(2)
-                                .flat_map(char::to_uppercase)
-                                .collect();
-                            ui.painter().text(
-                                art.center(),
-                                egui::Align2::CENTER_CENTER,
-                                initials,
-                                egui::FontId::new(16.0, theme::semibold()),
-                                theme::muted(),
-                            );
-                        }
-                        caption(
-                            ui,
-                            rect,
-                            &artist.name,
-                            language.text("Исполнитель", "Artist"),
+                        covers.show_rounded(&mut image, Some(url), 44.0, 22);
+                    } else {
+                        let initials: String = artist
+                            .name
+                            .split_whitespace()
+                            .filter_map(|word| word.chars().next())
+                            .take(2)
+                            .flat_map(char::to_uppercase)
+                            .collect();
+                        ui.painter().text(
+                            art.center(),
+                            egui::Align2::CENTER_CENTER,
+                            initials,
+                            egui::FontId::new(16.0, theme::semibold()),
+                            theme::muted(),
                         );
-                        if response.clicked() {
-                            action = Some(Action::OpenArtist(artist.clone()));
-                        }
-                    });
-                }
-            });
-            ui.add_space(4.0);
-        }
+                    }
+                    caption(
+                        ui,
+                        rect,
+                        &artist.name,
+                        language.text("Исполнитель", "Artist"),
+                    );
+                    if response.clicked() {
+                        action = Some(Action::OpenArtist(artist.clone()));
+                    }
+                });
+            },
+        );
         if show_headings {
             ui.add_space(14.0);
         }
@@ -501,45 +492,40 @@ pub fn results_metadata_sections(
         if show_headings {
             heading(ui, language.text("Альбомы", "Albums"));
         }
-        for row in albums[..albums.len().min(shown)].chunks(columns) {
-            if offscreen_row(ui) {
-                ui.add_space(4.0);
-                continue;
-            }
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
-                for album in row {
-                    ui.push_id(("search-album", album.owner_id, album.id), |ui| {
-                        let title = if album.title.is_empty() {
-                            language.text("Альбом", "Album")
-                        } else {
-                            &album.title
-                        };
-                        let (rect, response) = card(ui, width, title);
-                        let mut image = ui.new_child(
-                            egui::UiBuilder::new()
-                                .id_salt("search-album-art")
-                                .max_rect(egui::Rect::from_min_size(
-                                    rect.min + egui::vec2(12.0, 10.0),
-                                    egui::vec2(44.0, 44.0),
-                                ))
-                                .layout(Layout::top_down(Align::Min)),
-                        );
-                        covers.show(&mut image, album.cover_url.as_deref(), 44.0);
-                        caption(
-                            ui,
-                            rect,
-                            title,
-                            album_kind_label(language, album, album_kinds),
-                        );
-                        if response.clicked() {
-                            action = Some(Action::OpenAlbum(album.clone()));
-                        }
-                    });
-                }
-            });
-            ui.add_space(4.0);
-        }
+        cards(
+            ui,
+            "search-albums",
+            &albums[..albums.len().min(shown)],
+            |ui, width, album| {
+                ui.push_id(("search-album", album.owner_id, album.id), |ui| {
+                    let title = if album.title.is_empty() {
+                        language.text("Альбом", "Album")
+                    } else {
+                        &album.title
+                    };
+                    let (rect, response) = card(ui, width, title);
+                    let mut image = ui.new_child(
+                        egui::UiBuilder::new()
+                            .id_salt("search-album-art")
+                            .max_rect(egui::Rect::from_min_size(
+                                rect.min + egui::vec2(12.0, 10.0),
+                                egui::vec2(44.0, 44.0),
+                            ))
+                            .layout(Layout::top_down(Align::Min)),
+                    );
+                    covers.show(&mut image, album.cover_url.as_deref(), 44.0);
+                    caption(
+                        ui,
+                        rect,
+                        title,
+                        album_kind_label(language, album, album_kinds),
+                    );
+                    if response.clicked() {
+                        action = Some(Action::OpenAlbum(album.clone()));
+                    }
+                });
+            },
+        );
         if show_headings {
             ui.add_space(14.0);
         }
@@ -564,50 +550,35 @@ pub fn playlist_results(
     if show_heading {
         heading(ui, language.text("Плейлисты", "Playlists"));
     }
-    let columns = ((ui.available_width() + 12.0) / 230.0)
-        .floor()
-        .clamp(1.0, 3.0) as usize;
-    let width = ((ui.available_width() - 12.0 * columns.saturating_sub(1) as f32) / columns as f32)
-        .max(1.0);
     let mut action = None;
-    for row in playlists.chunks(columns) {
-        if offscreen_row(ui) {
-            ui.add_space(4.0);
-            continue;
-        }
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 12.0;
-            for playlist in row {
-                let reference = &playlist.album;
-                ui.push_id(
-                    ("search-playlist", reference.owner_id, reference.id),
-                    |ui| {
-                        let title = if reference.title.is_empty() {
-                            language.text("Плейлист", "Playlist")
-                        } else {
-                            &reference.title
-                        };
-                        let (rect, response) = card(ui, width, title);
-                        let mut image = ui.new_child(
-                            egui::UiBuilder::new()
-                                .id_salt("search-playlist-art")
-                                .max_rect(egui::Rect::from_min_size(
-                                    rect.min + egui::vec2(12.0, 10.0),
-                                    egui::vec2(44.0, 44.0),
-                                ))
-                                .layout(Layout::top_down(Align::Min)),
-                        );
-                        covers.show(&mut image, reference.cover_url.as_deref(), 44.0);
-                        caption(ui, rect, title, &playlist_caption(language, playlist));
-                        if response.clicked() {
-                            action = Some(Action::OpenPlaylist(reference.clone()));
-                        }
-                    },
+    cards(ui, "search-playlists", playlists, |ui, width, playlist| {
+        let reference = &playlist.album;
+        ui.push_id(
+            ("search-playlist", reference.owner_id, reference.id),
+            |ui| {
+                let title = if reference.title.is_empty() {
+                    language.text("Плейлист", "Playlist")
+                } else {
+                    &reference.title
+                };
+                let (rect, response) = card(ui, width, title);
+                let mut image = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("search-playlist-art")
+                        .max_rect(egui::Rect::from_min_size(
+                            rect.min + egui::vec2(12.0, 10.0),
+                            egui::vec2(44.0, 44.0),
+                        ))
+                        .layout(Layout::top_down(Align::Min)),
                 );
-            }
-        });
-        ui.add_space(4.0);
-    }
+                covers.show(&mut image, reference.cover_url.as_deref(), 44.0);
+                caption(ui, rect, title, &playlist_caption(language, playlist));
+                if response.clicked() {
+                    action = Some(Action::OpenPlaylist(reference.clone()));
+                }
+            },
+        );
+    });
     if show_heading {
         ui.add_space(14.0);
     }
@@ -658,17 +629,28 @@ fn heading(ui: &mut egui::Ui, title: &str) {
 
 const CARD_HEIGHT: f32 = 64.0;
 
-/// A row of cards outside the view only keeps its place: a tab can hold
-/// hundreds of them, and their pictures load only when they come near.
-fn offscreen_row(ui: &mut egui::Ui) -> bool {
-    let top = ui.cursor().top();
-    let clip = ui.clip_rect();
-    let offscreen =
-        top + CARD_HEIGHT < clip.top() - CARD_HEIGHT || top > clip.bottom() + CARD_HEIGHT;
-    if offscreen {
-        ui.allocate_space(egui::vec2(ui.available_width(), CARD_HEIGHT));
-    }
-    offscreen
+/// Up to three cards in a row, sharing the width of the page. Those outside
+/// the view only keep their places: a tab can hold hundreds of them, and their
+/// pictures load only when they come near.
+fn cards<T>(
+    ui: &mut egui::Ui,
+    key: &'static str,
+    items: &[T],
+    mut item: impl FnMut(&mut egui::Ui, f32, &T),
+) {
+    const GAP: f32 = 12.0;
+    let columns = flow::columns(ui, key, |room| {
+        ((room + GAP) / 230.0).floor().clamp(1.0, 3.0) as usize
+    });
+    let gap = egui::vec2(GAP, ui.spacing().item_spacing.y + 4.0);
+    let cell = |columns: usize, room: f32| {
+        let width = (room - GAP * (columns - 1) as f32) / columns as f32;
+        egui::vec2(width.max(1.0), CARD_HEIGHT)
+    };
+    flow::grid(ui, columns, items.len(), cell, gap, |ui, index| {
+        item(ui, ui.available_width(), &items[index]);
+    });
+    ui.add_space(4.0);
 }
 
 fn card(ui: &mut egui::Ui, width: f32, label: &str) -> (egui::Rect, Response) {

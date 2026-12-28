@@ -8,6 +8,7 @@ use crate::{
     model::{AlbumRef, Track},
     ui::carousel::carousel,
     ui::cover_play::{self, PlayState, Playback, state_icon},
+    ui::flow,
     ui::icons::{self, Icon},
     ui::theme,
     vk::{
@@ -243,7 +244,8 @@ fn catalog_sections(
         // Two rows filled column by column, like VK: the first tile on top,
         // the second under it, the third on top of the next column.
         let column_count = tiles.len().div_ceil(2);
-        let tile_width = mix_tile_width(ui.available_width(), column_count);
+        let tile_width = flow::columns(ui, key, |room| mix_tile_columns(room, column_count))
+            .value(|columns, room| mix_tile_width(room, columns));
         let spans: Vec<(f32, f32)> = (0..column_count)
             .map(|column| (column as f32 * (tile_width + TILE_GAP.x), tile_width))
             .collect();
@@ -271,10 +273,10 @@ fn catalog_sections(
         );
         ui.add_space(SECTION_GAP);
         let friends = &view.catalog.friends;
-        let width = cell_width(
-            ui.available_width(),
-            friend_columns(ui.available_width(), friends.len()),
-        );
+        let width = flow::columns(ui, "home-friends", |room| {
+            friend_columns(room, friends.len())
+        })
+        .value(|columns, room| cell_width(room, columns));
         let label = match_label_size(ui, width, friends, language);
         let height = friends.iter().map(friend_card_height).fold(0.0, f32::max);
         carousel(
@@ -343,12 +345,15 @@ const TILE_DISC: f32 = 12.0;
 /// Responsive width for a genre/mood tile: fits all columns evenly across the
 /// window when they fit at `TILE_SIZE.x`, and only overflows into horizontal
 /// scroll when the window is too narrow — snapping visible columns edge to
-/// edge like "Listen with friends".
-fn mix_tile_width(available: f32, total_columns: usize) -> f32 {
+/// edge like "Listen with friends". This is how many of them are visible.
+fn mix_tile_columns(available: f32, total_columns: usize) -> usize {
     let max_fit = ((available + TILE_GAP.x) / (TILE_SIZE.x + TILE_GAP.x))
         .floor()
         .max(1.0) as usize;
-    let visible = total_columns.max(1).min(max_fit);
+    total_columns.max(1).min(max_fit)
+}
+
+fn mix_tile_width(available: f32, visible: usize) -> f32 {
     ((available - TILE_GAP.x * visible.saturating_sub(1) as f32) / visible as f32).max(TILE_SIZE.x)
 }
 
@@ -1485,48 +1490,61 @@ fn shortcuts(ui: &mut egui::Ui, covers: &mut CoverCache, view: &HomeView<'_>) ->
             play: Some(Action::PlayPlaylist(playlist.clone())),
         });
     }
-    let columns = shortcut_columns(ui.available_width(), entries.len());
+    let height = SHORTCUT_COVERS + 2.0 * SHORTCUT_PADDING;
+    let count = entries.len();
+    let columns = flow::columns(ui, "home-shortcuts", |room| shortcut_columns(room, count));
+    let stride = height + ui.spacing().item_spacing.y + 8.0;
+    let (area, _) = ui.allocate_exact_size(
+        egui::vec2(
+            ui.available_width(),
+            columns.height(count, None, |_, _| stride, stride - height),
+        ),
+        Sense::hover(),
+    );
     let mut action = None;
-    for (row, entries) in entries.chunks(columns).enumerate() {
-        if row > 0 {
-            ui.add_space(8.0);
-        }
-        // A last row with fewer cards is filled by them.
-        let width = cell_width(ui.available_width(), entries.len());
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 16.0;
-            for (column, entry) in entries.iter().enumerate() {
-                ui.push_id(("home-shortcut", row * columns + column), |ui| {
-                    let height = SHORTCUT_COVERS + 2.0 * SHORTCUT_PADDING;
-                    let (rect, response) = card(ui, egui::vec2(width, height), entry.title, true);
-                    let art = egui::Rect::from_min_size(
-                        rect.min + egui::Vec2::splat(SHORTCUT_PADDING),
-                        egui::Vec2::splat(SHORTCUT_COVERS),
-                    );
-                    match entry.art {
-                        ShortcutArt::Tracks(tracks, icon) => collage(ui, covers, art, tracks, icon),
-                        ShortcutArt::Cover(url) => image(ui, covers, art, url, 0),
-                    }
-                    centred_lines(
-                        ui,
-                        egui::Rect::from_min_max(
-                            egui::pos2(art.right() + 14.0, rect.top()),
-                            egui::pos2(rect.right() - SHORTCUT_PADDING, rect.bottom()),
-                        ),
-                        entry.title,
-                        &entry.subtitle,
-                    );
-                    if let Some(play) = &entry.play
-                        && covers_play(ui, language, art, entry.state)
-                    {
-                        action = Some(play.clone());
-                    }
-                    if response.clicked() {
-                        action = Some(entry.open.clone());
-                    }
-                });
-            }
+    for (index, entry) in entries.iter().enumerate() {
+        let rect = columns.rect(|columns, room| {
+            let (row, column) = flow::Columns::spot(index, columns, None);
+            // A last row with fewer cards is filled by them.
+            let width = cell_width(room, columns.min(count - row as usize * columns));
+            egui::Rect::from_min_size(
+                area.min + egui::vec2(column * (width + 16.0), row * stride),
+                egui::vec2(width, height),
+            )
         });
+        let mut cell = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(("home-shortcut", index))
+                .max_rect(rect)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        let ui = &mut cell;
+        let (rect, response) = card(ui, rect.size(), entry.title, true);
+        let art = egui::Rect::from_min_size(
+            rect.min + egui::Vec2::splat(SHORTCUT_PADDING),
+            egui::Vec2::splat(SHORTCUT_COVERS),
+        );
+        match entry.art {
+            ShortcutArt::Tracks(tracks, icon) => collage(ui, covers, art, tracks, icon),
+            ShortcutArt::Cover(url) => image(ui, covers, art, url, 0),
+        }
+        centred_lines(
+            ui,
+            egui::Rect::from_min_max(
+                egui::pos2(art.right() + 14.0, rect.top()),
+                egui::pos2(rect.right() - SHORTCUT_PADDING, rect.bottom()),
+            ),
+            entry.title,
+            &entry.subtitle,
+        );
+        if let Some(play) = &entry.play
+            && covers_play(ui, language, art, entry.state)
+        {
+            action = Some(play.clone());
+        }
+        if response.clicked() {
+            action = Some(entry.open.clone());
+        }
     }
     action
 }
@@ -2610,9 +2628,10 @@ mod tests {
         // On a wide window with 6 columns (12 tiles), all 6 fit edge to edge
         // without a right gap; on a narrower window they snap to fewer visible
         // columns and the rest overflow into scroll.
-        let wide_tile = mix_tile_width(1340.0, 6);
+        let tile = |room, columns| mix_tile_width(room, mix_tile_columns(room, columns));
+        let wide_tile = tile(1340.0, 6);
         assert!((6.0 * wide_tile + 5.0 * TILE_GAP.x - 1340.0).abs() < 0.5);
-        let narrow_tile = mix_tile_width(1000.0, 6);
+        let narrow_tile = tile(1000.0, 6);
         assert!((4.0 * narrow_tile + 3.0 * TILE_GAP.x - 1000.0).abs() < 0.5);
     }
 
