@@ -3,6 +3,7 @@ use eframe::egui::{self, Response, Sense};
 
 use crate::{
     i18n::Language,
+    ui::field_plate,
     ui::icons::{self, Icon},
     ui::theme,
 };
@@ -217,58 +218,54 @@ impl Query {
 }
 
 pub fn input(ui: &mut egui::Ui, query: &mut String, language: Language) -> Response {
-    egui::Frame::new()
-        .fill(theme::surface())
-        .corner_radius(8)
-        .inner_margin(egui::Margin::symmetric(12, 7))
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.spacing_mut().interact_size.y = 24.0;
-            ui.spacing_mut().item_spacing.x = 8.0;
-            ui.horizontal(|ui| {
-                icons::show(ui, Icon::Search, theme::muted(), 18.0);
-                let show_clear = !query.is_empty();
-                let width = (ui.available_width() - if show_clear { 32.0 } else { 0.0 }).max(0.0);
-                let mut edit = ui.add(
-                    egui::TextEdit::singleline(query)
-                        .id_salt("settings-search-input")
-                        .char_limit(256)
-                        .frame(egui::Frame::NONE)
-                        .desired_width(width)
-                        .hint_text(language.text("Поиск по настройкам", "Search settings")),
+    field_plate::show(ui, theme::surface(), |ui, plate| {
+        ui.set_min_width(ui.available_width());
+        ui.spacing_mut().interact_size.y = 24.0;
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.horizontal(|ui| {
+            icons::show(ui, Icon::Search, theme::muted(), 18.0);
+            let show_clear = !query.is_empty();
+            let width = (ui.available_width() - if show_clear { 32.0 } else { 0.0 }).max(0.0);
+            let mut edit = ui.add(
+                egui::TextEdit::singleline(query)
+                    .id_salt("settings-search-input")
+                    .char_limit(256)
+                    .frame(egui::Frame::NONE)
+                    .desired_width(width)
+                    .hint_text(language.text("Поиск по настройкам", "Search settings")),
+            );
+            plate.hand_over(&edit, query);
+            if show_clear {
+                let (rect, clear) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), Sense::click());
+                icons::paint(
+                    ui.painter(),
+                    rect.shrink(2.0),
+                    Icon::Close,
+                    if clear.hovered() {
+                        ui.visuals().text_color()
+                    } else {
+                        theme::muted()
+                    },
                 );
-                if show_clear {
-                    let (rect, clear) =
-                        ui.allocate_exact_size(egui::vec2(24.0, 24.0), Sense::click());
-                    icons::paint(
-                        ui.painter(),
-                        rect.shrink(2.0),
-                        Icon::Close,
-                        if clear.hovered() {
-                            ui.visuals().text_color()
-                        } else {
-                            theme::muted()
-                        },
-                    );
-                    let label = language.text("Очистить поиск настроек", "Clear settings search");
-                    clear.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
-                    });
-                    if clear
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(label)
-                        .clicked()
-                    {
-                        query.clear();
-                        edit.mark_changed();
-                        edit.request_focus();
-                    }
+                let label = language.text("Очистить поиск настроек", "Clear settings search");
+                clear.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+                });
+                if clear
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(label)
+                    .clicked()
+                {
+                    query.clear();
+                    edit.mark_changed();
+                    edit.request_focus();
                 }
-                edit
-            })
-            .inner
+            }
+            edit
         })
         .inner
+    })
+    .inner
 }
 
 #[cfg(test)]

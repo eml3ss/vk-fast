@@ -115,6 +115,38 @@ fn the_headers_buttons_go_back_and_forward_through_the_pages() {
 }
 
 #[test]
+fn the_whole_plate_of_the_search_field_is_the_field() {
+    let ctx = egui::Context::default();
+    let mut app = search_test_app(&ctx);
+    app.library.exhausted = true;
+    app.page = MusicPage::Library;
+    let mut frame = 0;
+    let output = settled(&ctx, &mut app, &mut frame);
+    let hint = account_ui_text_rect(&output, "Search all music").unwrap();
+    let field = app.search.popup_anchor.unwrap();
+    assert!(field.left() < hint.left() - 30.0 && field.right() > hint.right() + 30.0);
+    for at in [
+        field.left_center() + egui::vec2(2.0, 0.0),
+        field.right_center() - egui::vec2(2.0, 0.0),
+        field.center_top() + egui::vec2(0.0, 1.0),
+        field.center_bottom() - egui::vec2(0.0, 1.0),
+        // The magnifier over an empty field.
+        field.left_center() + egui::vec2(20.0, 0.0),
+    ] {
+        account_ui_click(&ctx, &mut app, SIZE, &mut frame, at);
+        settled(&ctx, &mut app, &mut frame);
+        assert!(
+            ctx.text_edit_focused() && app.search_popup_shown(),
+            "{at:?}"
+        );
+        // Away from it, on the page.
+        account_ui_click(&ctx, &mut app, SIZE, &mut frame, egui::pos2(1150.0, 600.0));
+        settled(&ctx, &mut app, &mut frame);
+        assert!(!ctx.text_edit_focused(), "{at:?}");
+    }
+}
+
+#[test]
 fn pages_start_at_their_top_with_no_row_of_buttons() {
     let ctx = egui::Context::default();
     let mut app = search_test_app(&ctx);

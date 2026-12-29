@@ -420,31 +420,25 @@ impl MusicApp {
                 // The field's own item spacing would widen the gap under it,
                 // which the list's headings measure.
                 ui.spacing_mut().item_spacing.y = 0.0;
-                egui::Frame::new()
-                    .fill(theme::background())
-                    .corner_radius(8)
-                    .inner_margin(egui::Margin::symmetric(12, 7))
-                    .show(ui, |ui| {
-                        ui.spacing_mut().interact_size.y = 22.0;
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        ui.horizontal(|ui| {
-                            icons::show(ui, Icon::Search, theme::muted(), 16.0);
-                            let edit = ui.add(
-                                egui::TextEdit::singleline(&mut dialog.query)
-                                    .id_salt("add-tracks-search")
-                                    .char_limit(512)
-                                    .frame(egui::Frame::NONE)
-                                    .desired_width(ui.available_width())
-                                    .hint_text(t(
-                                        "Поиск в моей музыке и VK",
-                                        "Search My music and VK",
-                                    )),
-                            );
-                            if ui.memory(|memory| memory.focused().is_none()) {
-                                edit.request_focus();
-                            }
-                        });
+                crate::ui::field_plate::show(ui, theme::background(), |ui, plate| {
+                    ui.spacing_mut().interact_size.y = 22.0;
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.horizontal(|ui| {
+                        icons::show(ui, Icon::Search, theme::muted(), 16.0);
+                        let edit = ui.add(
+                            egui::TextEdit::singleline(&mut dialog.query)
+                                .id_salt("add-tracks-search")
+                                .char_limit(512)
+                                .frame(egui::Frame::NONE)
+                                .desired_width(ui.available_width())
+                                .hint_text(t("Поиск в моей музыке и VK", "Search My music and VK")),
+                        );
+                        plate.hand_over(&edit, &dialog.query);
+                        if ui.memory(|memory| memory.focused().is_none()) {
+                            edit.request_focus();
+                        }
                     });
+                });
                 // The list, and its scrollbar, start a heading's gap under the
                 // field.
                 ui.add_space(HEADING_GAP);

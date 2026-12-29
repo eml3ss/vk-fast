@@ -14,6 +14,7 @@ pub(crate) mod dialog;
 pub(crate) mod discography_ui;
 pub(crate) mod equalizer_ui;
 pub(crate) mod explore_ui;
+pub(crate) mod field_plate;
 pub(crate) mod fitted;
 pub(crate) mod flow;
 pub(crate) mod history_buttons;

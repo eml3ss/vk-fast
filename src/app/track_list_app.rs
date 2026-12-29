@@ -609,26 +609,23 @@ impl MusicApp {
         }
         ui.add_space(8.0);
         if self.session.is_some() || !self.view_tracks().is_empty() {
-            Frame::new()
-                .fill(theme::surface())
-                .corner_radius(8)
-                .inner_margin(egui::Margin::symmetric(12, 7))
-                .show(ui, |ui| {
-                    ui.spacing_mut().interact_size.y = 22.0;
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    ui.horizontal(|ui| {
-                        icons::show(ui, Icon::Search, theme::muted(), 16.0);
-                        let input = ui.add(
-                            egui::TextEdit::singleline(&mut self.filter)
-                                .frame(Frame::NONE)
-                                .desired_width(ui.available_width())
-                                .hint_text(t("Поиск по трекам", "Search tracks")),
-                        );
-                        if self.list_search.take_asked(&ctx) {
-                            input.request_focus();
-                        }
-                    });
+            crate::ui::field_plate::show(ui, theme::surface(), |ui, plate| {
+                ui.spacing_mut().interact_size.y = 22.0;
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.horizontal(|ui| {
+                    icons::show(ui, Icon::Search, theme::muted(), 16.0);
+                    let input = ui.add(
+                        egui::TextEdit::singleline(&mut self.filter)
+                            .frame(Frame::NONE)
+                            .desired_width(ui.available_width())
+                            .hint_text(t("Поиск по трекам", "Search tracks")),
+                    );
+                    plate.hand_over(&input, &self.filter);
+                    if self.list_search.take_asked(&ctx) {
+                        input.request_focus();
+                    }
                 });
+            });
             ui.add_space(8.0);
         }
         let library_error = self

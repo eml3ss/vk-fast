@@ -9,6 +9,7 @@ use crate::{
     covers::cover_art::CoverCache,
     i18n::Language,
     model::{AlbumRef, ArtistRef},
+    ui::field_plate,
     ui::flow,
     ui::icons::{self, Icon},
     ui::theme,
@@ -16,7 +17,6 @@ use crate::{
 };
 
 pub const MAX_HINTS: usize = 10;
-const INPUT_PADDING_X: i8 = 12;
 const INPUT_ICON_SIZE: f32 = 18.0;
 const INPUT_ICON_GAP: f32 = 8.0;
 
@@ -37,7 +37,7 @@ pub fn input_rest_width(ui: &egui::Ui, language: Language) -> f32 {
             .size()
             .x
     });
-    let side = f32::from(INPUT_PADDING_X) + INPUT_ICON_SIZE + INPUT_ICON_GAP;
+    let side = f32::from(field_plate::PADDING_X) + INPUT_ICON_SIZE + INPUT_ICON_GAP;
     2.0 * side + hint.ceil()
 }
 
@@ -72,99 +72,95 @@ pub struct SearchInput {
 
 pub fn input(ui: &mut egui::Ui, query: &mut String, language: Language) -> SearchInput {
     let mut state = SearchInput::default();
-    let frame = egui::Frame::new()
-        .fill(theme::surface())
-        .corner_radius(8)
-        .inner_margin(egui::Margin::symmetric(INPUT_PADDING_X, 7))
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.spacing_mut().interact_size.y = 24.0;
-            ui.spacing_mut().item_spacing.x = INPUT_ICON_GAP;
-            ui.horizontal(|ui| {
-                // The magnifier searches what is typed, like Enter; over an
-                // empty field it stays a plain icon.
-                let typed = !query.trim().is_empty();
-                let (icon_rect, icon) = ui.allocate_exact_size(
-                    egui::vec2(INPUT_ICON_SIZE, INPUT_ICON_SIZE),
-                    if typed {
-                        Sense::click()
-                    } else {
-                        Sense::hover()
-                    },
-                );
-                let search_label = language.text("Искать", "Search");
-                icons::paint(
-                    ui.painter(),
-                    icon_rect,
-                    Icon::Search,
-                    if typed && icon.hovered() {
-                        ui.visuals().text_color()
-                    } else {
-                        theme::muted()
-                    },
-                );
-                let icon_clicked = typed && {
-                    icon.widget_info(|| {
-                        egui::WidgetInfo::labeled(
-                            egui::WidgetType::Button,
-                            ui.is_enabled(),
-                            search_label,
-                        )
-                    });
-                    icon.on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(search_label)
-                        .clicked()
+    let frame = field_plate::show(ui, theme::surface(), |ui, plate| {
+        ui.set_min_width(ui.available_width());
+        ui.spacing_mut().interact_size.y = 24.0;
+        ui.spacing_mut().item_spacing.x = INPUT_ICON_GAP;
+        ui.horizontal(|ui| {
+            // The magnifier searches what is typed, like Enter; over an
+            // empty field it stays a plain icon.
+            let typed = !query.trim().is_empty();
+            let (icon_rect, icon) = ui.allocate_exact_size(
+                egui::vec2(INPUT_ICON_SIZE, INPUT_ICON_SIZE),
+                if typed {
+                    Sense::click()
+                } else {
+                    Sense::hover()
+                },
+            );
+            let search_label = language.text("Искать", "Search");
+            icons::paint(
+                ui.painter(),
+                icon_rect,
+                Icon::Search,
+                if typed && icon.hovered() {
+                    ui.visuals().text_color()
+                } else {
+                    theme::muted()
+                },
+            );
+            let icon_clicked = typed && {
+                icon.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::WidgetType::Button,
+                        ui.is_enabled(),
+                        search_label,
+                    )
+                });
+                icon.on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(search_label)
+                    .clicked()
+            };
+            let show_clear = !query.is_empty();
+            let width = (ui.available_width() - if show_clear { 32.0 } else { 0.0 }).max(0.0);
+            let edit = ui.add(
+                egui::TextEdit::singleline(query)
+                    .id_salt("global-search-input")
+                    .char_limit(512)
+                    .frame(egui::Frame::NONE)
+                    .desired_width(width)
+                    .hint_text(input_hint(language)),
+            );
+            state.changed = edit.changed();
+            let handed = plate.hand_over(&edit, query);
+            state.focused = edit.has_focus();
+            state.opened = handed || edit.clicked() || edit.gained_focus();
+            state.lost_focus = edit.lost_focus();
+            state.submitted = (edit.has_focus() || edit.lost_focus())
+                && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            if icon_clicked {
+                state.submitted = true;
+            }
+            if show_clear {
+                let (rect, clear) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), Sense::click());
+                let color = if clear.hovered() {
+                    ui.visuals().text_color()
+                } else {
+                    theme::muted()
                 };
-                let show_clear = !query.is_empty();
-                let width = (ui.available_width() - if show_clear { 32.0 } else { 0.0 }).max(0.0);
-                let edit = ui.add(
-                    egui::TextEdit::singleline(query)
-                        .id_salt("global-search-input")
-                        .char_limit(512)
-                        .frame(egui::Frame::NONE)
-                        .desired_width(width)
-                        .hint_text(input_hint(language)),
-                );
-                state.changed = edit.changed();
-                state.focused = edit.has_focus();
-                state.opened = edit.clicked() || edit.gained_focus();
-                state.lost_focus = edit.lost_focus();
-                state.submitted = (edit.has_focus() || edit.lost_focus())
-                    && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                if icon_clicked {
-                    state.submitted = true;
+                icons::paint(ui.painter(), rect.shrink(2.0), Icon::Close, color);
+                clear.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::WidgetType::Button,
+                        ui.is_enabled(),
+                        language.text("Очистить поиск", "Clear search"),
+                    )
+                });
+                if clear
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(language.text("Очистить поиск", "Clear search"))
+                    .clicked()
+                {
+                    query.clear();
+                    state.changed = true;
+                    state.submitted = false;
+                    state.focused = true;
+                    state.lost_focus = false;
+                    edit.request_focus();
                 }
-                if show_clear {
-                    let (rect, clear) =
-                        ui.allocate_exact_size(egui::vec2(24.0, 24.0), Sense::click());
-                    let color = if clear.hovered() {
-                        ui.visuals().text_color()
-                    } else {
-                        theme::muted()
-                    };
-                    icons::paint(ui.painter(), rect.shrink(2.0), Icon::Close, color);
-                    clear.widget_info(|| {
-                        egui::WidgetInfo::labeled(
-                            egui::WidgetType::Button,
-                            ui.is_enabled(),
-                            language.text("Очистить поиск", "Clear search"),
-                        )
-                    });
-                    if clear
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(language.text("Очистить поиск", "Clear search"))
-                        .clicked()
-                    {
-                        query.clear();
-                        state.changed = true;
-                        state.submitted = false;
-                        state.focused = true;
-                        state.lost_focus = false;
-                        edit.request_focus();
-                    }
-                }
-            });
+            }
         });
+    });
     state.rect = Some(frame.response.rect);
     state
 }
