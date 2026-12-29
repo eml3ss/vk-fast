@@ -5602,7 +5602,7 @@ fn custom_header_drag_does_not_capture_search_or_home_clicks() {
             _ => None,
         })
         .expect("Global search frame");
-    let hint = account_ui_text_rect(&output, "Tracks, artists, albums, playlists").unwrap();
+    let hint = account_ui_text_rect(&output, "Search all music").unwrap();
     assert!(search_rect.right() - hint.right() > 18.0);
     let caption_gap = egui::pos2(search_rect.right() + 16.0, search_rect.center().y);
     let pressed = account_ui_frame(
@@ -5812,10 +5812,7 @@ fn settings_search_filters_all_sections_and_leaves_the_volume_keys_switch_editab
             language.text("Язык интерфейса", "Interface language"),
             language.text("Системный заголовок окна", "System title bar"),
             language.text("Лимит аудиокэша", "Audio cache limit"),
-            language.text(
-                "Треки, исполнители, альбомы, плейлисты",
-                "Tracks, artists, albums, playlists",
-            ),
+            language.text("Поиск по всей музыке", "Search all music"),
             "music query stays here",
         ] {
             assert!(
@@ -5955,7 +5952,7 @@ fn shell_has_full_height_navigation_compact_toolbar_and_only_player_separator() 
         for caption in ["VK", "FAST", "prototype 0.1", "MUSIC"] {
             assert!(account_ui_text_rect(&output, caption).is_none());
         }
-        let fields = shapes.iter().filter(|shape| matches!(shape,egui::Shape::Text(text) if text.galley.text()=="Tracks, artists, albums, playlists")).count();
+        let fields = shapes.iter().filter(|shape| matches!(shape,egui::Shape::Text(text) if text.galley.text()=="Search all music")).count();
         assert_eq!(fields, 1);
         let field = shapes
             .iter()
@@ -6035,7 +6032,7 @@ fn toolbar_search_works_from_library_and_keeps_focus_queue_and_return_location()
     for _ in 0..3 {
         output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
     }
-    let input = account_ui_text_rect(&output, "Tracks, artists, albums, playlists").unwrap();
+    let input = account_ui_text_rect(&output, "Search all music").unwrap();
     assert!(input.center().y < 50.0);
     account_ui_click(&ctx, &mut app, size, &mut frame, input.center());
     account_ui_frame(
@@ -6557,7 +6554,7 @@ fn popular_searches_sit_as_far_below_recent_ones_as_recent_ones_below_search() {
             .min_by(|a, b| a.area().total_cmp(&b.area()))
             .unwrap()
     };
-    let field = around(text("Tracks, artists, albums, playlists"));
+    let field = around(text("Search all music"));
     let last = around(text("Oldest search"));
     let above_recent = text("Recent searches").top() - field.bottom();
     let above_popular = text("Popular searches").top() - last.bottom();
@@ -6632,7 +6629,7 @@ fn search_keyboard_selects_the_hint_before_enter_and_cancels_old_requests_on_edi
     for _ in 0..3 {
         output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
     }
-    let input = account_ui_text_rect(&output, "Tracks, artists, albums, playlists")
+    let input = account_ui_text_rect(&output, "Search all music")
         .unwrap()
         .center();
     account_ui_click(&ctx, &mut app, size, &mut frame, input);

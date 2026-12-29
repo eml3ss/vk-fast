@@ -8,7 +8,7 @@ use crate::app::tests::{
 };
 
 const SIZE: egui::Vec2 = egui::vec2(1040.0, 720.0);
-const FIELD_HINT: &str = "Tracks, artists, albums, playlists";
+const FIELD_HINT: &str = "Search all music";
 
 fn key(key: egui::Key) -> egui::Event {
     egui::Event::Key {

@@ -2803,7 +2803,7 @@ impl MusicApp {
                 available
             } else {
                 let drag_width = if self.system_titlebar { 0.0 } else { 32.0 };
-                search_ui::preferred_input_width(ui).min((available - drag_width).max(80.0))
+                search_ui::INPUT_WIDTH.min((available - drag_width).max(80.0))
             };
             let input = ui
                 .allocate_ui_with_layout(

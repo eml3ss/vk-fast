@@ -21,20 +21,11 @@ const INPUT_ICON_SIZE: f32 = 18.0;
 const INPUT_ICON_GAP: f32 = 8.0;
 
 fn input_hint(language: Language) -> &'static str {
-    language.text(
-        "Треки, исполнители, альбомы, плейлисты",
-        "Tracks, artists, albums, playlists",
-    )
+    language.text("Поиск по всей музыке", "Search all music")
 }
 
-pub fn preferred_input_width(ui: &egui::Ui) -> f32 {
-    let hint = ui.painter().layout_no_wrap(
-        input_hint(Language::Russian).into(),
-        egui::FontSelection::Default.resolve(ui.style()),
-        theme::muted(),
-    );
-    (hint.size().x + f32::from(INPUT_PADDING_X) * 2.0 + INPUT_ICON_SIZE + INPUT_ICON_GAP) * 1.5
-}
+/// How wide the field is where there is room for it.
+pub const INPUT_WIDTH: f32 = 508.0;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
