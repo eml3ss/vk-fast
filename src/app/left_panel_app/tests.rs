@@ -321,8 +321,12 @@ fn the_pages_are_slim_rows_close_together_above_the_library() {
             })
             .unwrap_or_else(|| panic!("no {name}"))
     };
-    let (home, search, music) = (middle("Home"), middle("Search"), middle("My music"));
-    assert!((search - home - 36.0).abs() < 0.6 && (music - search - 36.0).abs() < 0.6);
+    let rows = ["Home", "Explore", "Search", "My music"].map(middle);
+    assert!(
+        rows.windows(2)
+            .all(|pair| (pair[1] - pair[0] - 36.0).abs() < 0.6)
+    );
+    let music = rows[3];
     let pill = window.see(Vec::new()).pill;
     assert!((pill.center().y - music).abs() < 0.6);
     let divider = account_ui_shapes(&output)

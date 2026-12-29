@@ -12,6 +12,7 @@ pub(crate) mod detail_ui;
 pub(crate) mod dialog;
 pub(crate) mod discography_ui;
 pub(crate) mod equalizer_ui;
+pub(crate) mod explore_ui;
 pub(crate) mod fitted;
 pub(crate) mod flow;
 pub(crate) mod home_ui;

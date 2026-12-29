@@ -31,6 +31,7 @@ use crate::{
 mod artist_follow;
 mod audio_upload;
 mod catalog;
+mod explore;
 mod hold;
 mod home_catalog;
 mod library;
@@ -48,6 +49,10 @@ mod tracks;
 mod types;
 use self::{catalog::*, mix::*, parse::*, search::*, streams::*};
 pub use artist_follow::{ArtistPicks, FollowedArtist};
+pub use explore::{
+    ExploreBlock, ExploreCard, ExploreItems, ExploreLink, ExploreLook, ExplorePage, ExploreSource,
+    ExploreTabs, ExploreTarget,
+};
 pub use hold::*;
 pub use home_catalog::MixTile;
 pub use home_catalog::{ArtistMix, CatalogMix, FriendPlaylist, HomeCatalog, order_collections};
@@ -494,7 +499,9 @@ fn detail_method_is_readonly(method: &str) -> bool {
             | "audio.searchPlaylists"
             | "catalog.getAudio"
             | "catalog.getAudioArtist"
+            | "catalog.getAudioCurator"
             | "catalog.getAudioSearch"
+            | "catalog.getBlockItems"
             | "catalog.getSection"
             | "users.get"
             | "groups.getById"

@@ -21,6 +21,8 @@ impl MusicApp {
             }
             // Each release plays as its own queue; the page has no one list.
             MusicPage::ArtistDiscography(_) => &[],
+            // So does each block of the catalog.
+            MusicPage::Explore(_) => &[],
             MusicPage::LocalFiles => &self.local.tracks,
             MusicPage::Recent => &self.recent,
             MusicPage::Search(query) => self

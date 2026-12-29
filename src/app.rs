@@ -37,6 +37,7 @@ mod detail_app;
 mod discography_app;
 mod discord_rpc_app;
 mod download_app;
+mod explore_app;
 mod home_app;
 mod left_panel_app;
 mod library_app;
@@ -364,6 +365,8 @@ enum MusicPage {
     #[default]
     Library,
     Recent,
+    /// VK's music catalog: its tabs, or a page opened from them.
+    Explore(Option<crate::vk::api::ExploreLink>),
     Collection(String),
     Artist(ArtistRef),
     Album(AlbumRef),
@@ -1506,6 +1509,7 @@ pub struct MusicApp {
     mix_settings: MixSettingsDialog,
     mix_icons: crate::covers::mix_icons::MixIconCache,
     recommendations: recommendations_app::State,
+    explore: explore_app::State,
     home_request: Option<HomeRequest>,
     home_requested: bool,
     home_error: Option<ApiError>,
@@ -2244,6 +2248,7 @@ impl MusicApp {
             mix_settings: MixSettingsDialog::default(),
             mix_icons: crate::covers::mix_icons::MixIconCache::new(),
             recommendations: recommendations_app::State::default(),
+            explore: explore_app::State::default(),
             home_request: None,
             home_requested: false,
             home_error: None,
@@ -3096,6 +3101,8 @@ impl MusicApp {
                     self.settings_content(ui);
                 } else if self.page == MusicPage::Home {
                     self.home_content(ui);
+                } else if matches!(self.page, MusicPage::Explore(_)) {
+                    self.explore_content(ui);
                 } else if matches!(self.page, MusicPage::Search(_)) {
                     self.search_content(ui);
                 } else if matches!(self.page, MusicPage::ArtistDiscography(_)) {
@@ -3386,6 +3393,8 @@ impl MusicApp {
         self.poll_library_tail();
         self.poll_home(ctx);
         self.poll_home_catalog();
+        self.poll_explore(ctx);
+        self.drive_explore(ctx);
         self.poll_playlists(ctx);
         self.poll_library_artists(ctx);
         if !self.playlists_requested && self.playlist_ready() {
@@ -3590,10 +3599,16 @@ impl MusicApp {
                 MusicPage::Home | MusicPage::Collection(_) => &self.home_error,
                 MusicPage::Search(_) => &self.search.results_error,
                 MusicPage::ArtistPopular(_) => &self.artist_popular_error,
+                MusicPage::Explore(_) => self.explore_error(),
                 MusicPage::Library | MusicPage::ArtistLibrary(_) => &None,
                 _ => &self.detail_error,
             };
             if error.as_ref().is_some_and(ApiError::passes) && self.session.is_some() {
+                if matches!(self.page, MusicPage::Explore(_)) {
+                    // Only its continuation, if that is what failed.
+                    self.retry_explore(ctx);
+                    return;
+                }
                 self.reload_page(ctx);
             }
         }
@@ -3632,6 +3647,7 @@ fn read_only_worker(name: Option<&str>) -> bool {
             "vk-api"
                 | "vk-home"
                 | "vk-home-playlist"
+                | "vk-explore"
                 | "vk-search"
                 | "vk-artist-album"
                 | "vk-track-metadata"
@@ -3676,6 +3692,7 @@ impl Drop for MusicApp {
         self.cancel_password_login();
         self.pending = None;
         self.home_request = None;
+        self.explore = explore_app::State::default();
         self.detail_request = None;
         self.playlist_request = None;
         self.metadata_request = None;

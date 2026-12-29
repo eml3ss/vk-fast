@@ -6,6 +6,8 @@ use eframe::egui::{self, Color32, Rect, Response, Sense, Stroke, Vec2};
 #[derive(Clone, Copy, Debug)]
 pub enum Icon {
     Home,
+    /// A compass: VK's music catalog.
+    Compass,
     Clock,
     ArrowLeft,
     ArrowRight,
@@ -416,6 +418,17 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             let door = middle - (2.5 * scale * pixels).round() / pixels;
             let lintel = snap(point(0.0, 12.7).y);
             bracket(door, floor - 1.1 * scale, lintel, 1.2);
+        }
+        Icon::Compass => {
+            painter.circle_stroke(point(12.0, 12.0), 9.0 * scale, stroke);
+            // The needle, to the north-east.
+            line(&[
+                (15.9, 8.1),
+                (13.7, 13.7),
+                (8.1, 15.9),
+                (10.3, 10.3),
+                (15.9, 8.1),
+            ]);
         }
         Icon::Clock => {
             painter.circle_stroke(point(12.0, 12.0), 9.0 * scale, stroke);
@@ -2678,6 +2691,7 @@ mod tests {
     fn every_icon_tessellates_within_its_padded_bounds_at_small_and_large_sizes() {
         let icons = [
             Icon::Home,
+            Icon::Compass,
             Icon::Clock,
             Icon::ArrowLeft,
             Icon::ArrowRight,

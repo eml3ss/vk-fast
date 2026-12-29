@@ -378,6 +378,25 @@ impl MusicApp {
         self.track_cells(ui, tracks, None, columns, opening, active, id)
     }
 
+    /// A block of tracks on Explore: a plain list on a page of its own, side
+    /// by side among other blocks.
+    pub(super) fn explore_rows(
+        &mut self,
+        ui: &mut egui::Ui,
+        tracks: &[Track],
+        single: bool,
+    ) -> Option<TrackAction> {
+        let id = "explore-track-rows";
+        let active = self.shows_pause();
+        let columns = crate::ui::flow::columns(ui, id, |room| match room {
+            _ if single => 1,
+            1180.0.. => 3,
+            620.0.. => 2,
+            _ => 1,
+        });
+        self.track_cells(ui, tracks, None, columns, None, active, id)
+    }
+
     /// Rows side by side in `columns`, or on their way between those and a
     /// plain list. Too narrow for Album and Date added.
     #[allow(clippy::too_many_arguments)]

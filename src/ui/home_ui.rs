@@ -181,7 +181,7 @@ pub fn show(
 
 const CARD_GAP: f32 = 16.0;
 /// VK's own size for its playlist cards on Home.
-const COLLECTION_SIZE: egui::Vec2 = egui::vec2(198.0, 240.0);
+pub(crate) const COLLECTION_SIZE: egui::Vec2 = egui::vec2(198.0, 240.0);
 
 fn fixed_spans(count: usize, width: f32) -> Vec<(f32, f32)> {
     (0..count)
@@ -338,8 +338,8 @@ fn catalog_sections(
 }
 
 /// Minimum genre or mood card size, and its fixed height.
-const TILE_SIZE: egui::Vec2 = egui::vec2(198.0, 48.0);
-const TILE_GAP: egui::Vec2 = egui::vec2(12.0, 8.0);
+pub(crate) const TILE_SIZE: egui::Vec2 = egui::vec2(198.0, 48.0);
+pub(crate) const TILE_GAP: egui::Vec2 = egui::vec2(12.0, 8.0);
 const TILE_DISC: f32 = 12.0;
 
 /// Responsive width for a genre/mood tile: fits all columns evenly across the
@@ -362,7 +362,7 @@ fn mix_tile_width(available: f32, visible: usize) -> f32 {
 /// slightly tinted header shade, fading out along the same S-curve, so the
 /// name on the left reads on any picture. Always the dark one, also in a
 /// light theme, since the name on the picture is white.
-fn tile_shade(color: Option<Color32>) -> Vec<Color32> {
+pub(crate) fn tile_shade(color: Option<Color32>) -> Vec<Color32> {
     shade_stops(color, |x| 1.0 - smoothstep(x))
 }
 
@@ -397,7 +397,7 @@ fn shade_stops(color: Option<Color32>, keep: impl Fn(f32) -> f32) -> Vec<Color32
 /// artwork on the right), with the play disc and the name on its left. Until
 /// the picture is ready the card is the app's surface. While its mix is the
 /// current one the card has an accent outline.
-fn mix_tile(
+pub(crate) fn mix_tile(
     ui: &mut egui::Ui,
     covers: &mut CoverCache,
     tile: &crate::vk::api::MixTile,
@@ -707,7 +707,7 @@ fn friend_card(
 /// artist's round photo centred at the bottom, cut off by the card's lower
 /// edge. The play button is the one the other cards have, in the corner and
 /// only while the pointer is over the card. The whole card plays the mix.
-fn artist_mix_card(
+pub(crate) fn artist_mix_card(
     ui: &mut egui::Ui,
     covers: &mut CoverCache,
     mix: &ArtistMix,
@@ -1627,7 +1627,7 @@ pub(crate) fn track_cover_state(
 /// shade, and, as on an artist's releases, the play button in the corner
 /// only while the pointer is over the card. While it is the current queue
 /// the card has an accent outline.
-fn collection_card(
+pub(crate) fn collection_card(
     ui: &mut egui::Ui,
     covers: &mut CoverCache,
     collection: &Collection,

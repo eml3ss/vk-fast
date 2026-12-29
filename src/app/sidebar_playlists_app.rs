@@ -396,6 +396,7 @@ impl MusicApp {
             !matches!(
                 self.page,
                 MusicPage::Library
+                    | MusicPage::Explore(_)
                     | MusicPage::Search(_)
                     | MusicPage::Playlist(_)
                     | MusicPage::Album(_)
@@ -407,6 +408,17 @@ impl MusicApp {
         .clicked()
         {
             open = Some(MusicPage::Home);
+        }
+        if Self::nav_item(
+            ui,
+            Icon::Compass,
+            language.text("Обзор", "Explore"),
+            matches!(self.page, MusicPage::Explore(_)),
+            unfold,
+        )
+        .clicked()
+        {
+            open = Some(MusicPage::Explore(None));
         }
         if Self::nav_item(
             ui,

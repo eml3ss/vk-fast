@@ -135,7 +135,7 @@ fn mix_actions(block: &Value) -> impl Iterator<Item = &Value> {
         })
 }
 
-fn mix_tiles(block: &Value) -> Vec<MixTile> {
+pub(super) fn mix_tiles(block: &Value) -> Vec<MixTile> {
     let mut seen = HashSet::new();
     mix_actions(block)
         .filter(|action| action.get("mix_id").and_then(Value::as_str) == Some("common"))
@@ -155,7 +155,7 @@ fn mix_tiles(block: &Value) -> Vec<MixTile> {
 }
 
 /// Prefer a square image near the card's on-screen size.
-fn image_near(images: Option<&Value>, edge: i64) -> Option<String> {
+pub(super) fn image_near(images: Option<&Value>, edge: i64) -> Option<String> {
     let mut best: Option<(i64, String)> = None;
     for image in images.and_then(Value::as_array).into_iter().flatten() {
         let Some(url) = image
@@ -181,7 +181,7 @@ fn image_near(images: Option<&Value>, edge: i64) -> Option<String> {
 /// An artist mix card's background: VK sends one, 320×392.
 const BACKGROUND_WIDTH: i64 = 320;
 
-fn artist_mixes(block: &Value) -> Vec<ArtistMix> {
+pub(super) fn artist_mixes(block: &Value) -> Vec<ArtistMix> {
     let mut seen = HashSet::new();
     mix_actions(block)
         .filter(|action| action.get("mix_id").and_then(Value::as_str) == Some("artist_mix"))
@@ -371,7 +371,7 @@ fn photo_cover(object: &Value) -> Option<String> {
     })
 }
 
-fn playlist_cover(playlist: &Value) -> Option<String> {
+pub(super) fn playlist_cover(playlist: &Value) -> Option<String> {
     playlist
         .get("photo")
         .and_then(photo_cover)

@@ -357,6 +357,7 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         mix_settings: MixSettingsDialog::default(),
         mix_icons: crate::covers::mix_icons::MixIconCache::new(),
         recommendations: recommendations_app::State::default(),
+        explore: Default::default(),
         home_request: None,
         home_requested: false,
         home_error: None,

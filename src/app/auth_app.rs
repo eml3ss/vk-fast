@@ -98,6 +98,7 @@ impl MusicApp {
         self.forward_history.clear();
         self.leave_mix();
         self.home_request = None;
+        self.explore = explore_app::State::default();
         self.home_requested = false;
         self.home_collections.clear();
         self.home_sources.clear();

@@ -89,7 +89,7 @@ impl MusicApp {
     }
 
     /// A track link plays the track itself, as its own one-track queue.
-    fn play_linked_track(
+    pub(super) fn play_linked_track(
         &mut self,
         ctx: &egui::Context,
         link: crate::platform::link_router::TrackLink,

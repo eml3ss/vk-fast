@@ -521,6 +521,7 @@ impl MusicApp {
                 format!("artist-discography:{}", artist.id)
             }
             MusicPage::LocalFiles => "local".into(),
+            MusicPage::Explore(_) => "explore".into(),
         }
     }
 
@@ -735,6 +736,7 @@ impl MusicApp {
                     }
                 }
             }
+            MusicPage::Explore(_) => self.reload_explore(ctx),
             MusicPage::Library | MusicPage::ArtistLibrary(_) => {
                 if self.pending.is_none() && self.home_request.is_none() {
                     self.load_page(ctx, true);

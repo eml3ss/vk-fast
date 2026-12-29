@@ -157,6 +157,7 @@ pub(super) fn origin_page(kind: &str, about: &str) -> Option<MusicPage> {
         })),
         // Home's genres, moods and artists.
         "catalog-mix" => Some(MusicPage::Home),
+        "explore" => Some(MusicPage::Explore(None)),
         _ => None,
     }
 }
@@ -405,6 +406,7 @@ impl MusicApp {
             "album" | "track-album" => or(t("Альбом", "Album")),
             "playlist" | "friend-playlist" => or(t("Плейлист", "Playlist")),
             "collection" => or(t("Подборка", "Playlist")),
+            "explore" => or(t("Обзор", "Explore")),
             "artist" | "artist-name" | "artist-discography" => or(t("Исполнитель", "Artist")),
             "artist-popular" => headed(t("Популярное", "Popular")),
             "artist-library" => headed(t("Вам понравилось", "You liked")),

@@ -570,6 +570,7 @@ impl MusicApp {
         self.home_requested = false;
         self.home_request = None;
         self.catalog_request = None;
+        self.explore = explore_app::State::default();
         self.mix_settings.close();
         self.search.popular_requested = false;
         self.search.popular_request = None;
