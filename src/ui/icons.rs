@@ -1,6 +1,6 @@
 //! Small icons drawn directly with egui. No icon font or SVG runtime.
-use crate::ui::speaker;
 use crate::ui::spinner::Spinner;
+use crate::ui::{modes, speaker};
 use eframe::egui::{self, Color32, Rect, Response, Sense, Stroke, Vec2};
 
 #[derive(Clone, Copy, Debug)]
@@ -134,7 +134,7 @@ fn heart_path(rect: Rect) -> Vec<egui::Pos2> {
 }
 
 /// True circular fillets soften the entire contour, including acute corners.
-fn rounded_path(points: &[egui::Pos2], radius: f32, closed: bool) -> Vec<egui::Pos2> {
+pub(super) fn rounded_path(points: &[egui::Pos2], radius: f32, closed: bool) -> Vec<egui::Pos2> {
     if points.len() < 3 || radius <= f32::EPSILON {
         return points.to_vec();
     }
@@ -251,7 +251,7 @@ pub(super) fn capped_stroke_mesh(
     mesh
 }
 
-fn rounded_stroke(
+pub(super) fn rounded_stroke(
     painter: &egui::Painter,
     mut points: Vec<egui::Pos2>,
     stroke: Stroke,
@@ -704,45 +704,9 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
         }
         // Both lie beside previous, play and next: a heavier pen than the
         // other icons' and solid arrowheads, as those are solid.
-        Icon::Shuffle => {
-            let pen = Stroke::new((2.1 * scale).max(stroke.width), color);
-            // Each a straight start and then the curves' two handles and end.
-            let strand = |start: &[(f32, f32)], curves: &[[(f32, f32); 3]]| {
-                let mut path: Vec<_> = start.iter().map(|(x, y)| point(*x, *y)).collect();
-                for curve in curves {
-                    let from = path[path.len() - 1].to_vec2();
-                    let [a, b, to] = curve.map(|(x, y)| point(x, y).to_vec2());
-                    path.extend((1..=12).map(|index| {
-                        let t = index as f32 / 12.0;
-                        let rest = 1.0 - t;
-                        (from * rest.powi(3)
-                            + a * (3.0 * rest * rest * t)
-                            + b * (3.0 * rest * t * t)
-                            + to * t.powi(3))
-                        .to_pos2()
-                    }));
-                }
-                rounded_stroke(painter, path, pen, 0.0);
-            };
-            strand(
-                &[(2.5, 6.0), (4.8, 6.0)],
-                &[
-                    [(8.8, 6.0), (10.0, 8.8), (11.5, 12.0)],
-                    [(13.0, 15.2), (14.4, 18.0), (18.0, 18.0)],
-                ],
-            );
-            // The other strand passes under it.
-            strand(
-                &[(2.5, 18.0), (4.8, 18.0)],
-                &[[(6.7, 18.0), (8.0, 17.3), (9.0, 16.0)]],
-            );
-            strand(&[(14.0, 8.0)], &[[(15.0, 6.7), (16.2, 6.0), (18.0, 6.0)]]);
-            for y in [6.0, 18.0] {
-                polygon(&[(17.3, y - 4.0), (22.7, y), (17.3, y + 4.0)], 1.2);
-            }
-        }
+        Icon::Shuffle => modes::shuffle(painter, rect, color, 0.0),
         Icon::Loop | Icon::LoopOne => {
-            let pen = Stroke::new((2.1 * scale).max(stroke.width), color);
+            let pen = Stroke::new(modes::pen(scale), color);
             // The lower half is the upper one turned half round.
             for turned in [false, true] {
                 let at = |x: f32, y: f32| {
@@ -760,8 +724,7 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
                 polygon(&[at(17.25, 2.0), at(22.65, 6.0), at(17.25, 10.0)], 1.2);
             }
             if matches!(icon, Icon::LoopOne) {
-                let one = [(11.2, 10.7), (12.6, 9.8), (12.6, 14.3)];
-                let one = one.map(|(x, y)| point(x, y)).to_vec();
+                let one = modes::ONE.map(|at| point(at.x, at.y)).to_vec();
                 rounded_stroke(painter, one, pen, 0.5 * scale);
             }
         }
@@ -1290,6 +1253,15 @@ pub fn compact_button(
                 matches!(icon, Icon::Pause),
                 color,
             );
+        } else if matches!(icon, Icon::Previous | Icon::Next) {
+            crate::ui::skip::paint(
+                ui.painter(),
+                response.id,
+                rect.shrink(inset),
+                matches!(icon, Icon::Next),
+                response.clicked(),
+                color,
+            );
         } else {
             paint(ui.painter(), rect.shrink(inset), icon, color);
         }
@@ -1672,19 +1644,17 @@ pub fn toggle_button_sized(
         } else {
             visuals.fg_stroke.color
         };
-        paint(
-            ui.painter(),
-            Rect::from_center_size(
-                rect.center(),
-                Vec2::splat(if matches!(icon, Icon::Lyrics) {
-                    22.0
-                } else {
-                    20.0
-                }),
-            ),
-            icon,
-            color,
-        );
+        let place = Vec2::splat(if matches!(icon, Icon::Lyrics) {
+            22.0
+        } else {
+            20.0
+        });
+        let place = Rect::from_center_size(rect.center(), place);
+        if matches!(icon, Icon::Shuffle | Icon::Loop | Icon::LoopOne) {
+            modes::paint(ui.painter(), response.id, place, icon, selected, color);
+        } else {
+            paint(ui.painter(), place, icon, color);
+        }
         if selected {
             ui.painter().circle_filled(
                 egui::pos2(rect.center().x, rect.bottom() - 4.0),

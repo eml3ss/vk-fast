@@ -1636,6 +1636,47 @@ fn the_shuffle_row_scrolls_away_with_the_tracks() {
 }
 
 #[test]
+fn a_press_on_the_shuffle_row_moves_its_icon_once() {
+    let ctx = egui::Context::default();
+    let mut app = search_test_app(&ctx);
+    app.library.tracks = page(40, &(1..=40).collect::<Vec<_>>()).items;
+    app.library.exhausted = true;
+    let size = egui::vec2(1040.0, 720.0);
+    let mut frame = 0;
+    let mut output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    for _ in 0..2 {
+        output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    }
+    let label = account_ui_text_rect(&output, "Shuffle").expect("Shuffle over the tracks");
+    // The tops of the two arrowheads beside the label.
+    let heads = |output: &egui::FullOutput| -> Vec<f32> {
+        account_ui_shapes(output)
+            .into_iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Path(path) => Some(egui::Rect::from_points(&path.points)),
+                _ => None,
+            })
+            .filter(|rect| {
+                rect.right() < label.left()
+                    && rect.left() > label.left() - 50.0
+                    && (rect.center().y - label.center().y).abs() < 12.0
+            })
+            .map(|rect| rect.top())
+            .collect()
+    };
+    let rest = heads(&output);
+    assert_eq!(rest.len(), 2);
+    account_ui_click(&ctx, &mut app, size, &mut frame, label.center());
+    let mut moved = 0;
+    for _ in 0..12 {
+        output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        moved += u32::from(heads(&output) != rest);
+    }
+    assert!((1..6).contains(&moved), "{moved}");
+    assert_eq!(heads(&output), rest);
+}
+
+#[test]
 fn the_shuffle_row_over_my_music_plays_it_shuffled_and_is_thinner_than_a_track() {
     let ctx = egui::Context::default();
     let mut app = search_test_app(&ctx);

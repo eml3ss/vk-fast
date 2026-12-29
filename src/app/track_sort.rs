@@ -540,13 +540,14 @@ pub(super) fn shuffle_row_at(
     let inner = rect.shrink2(egui::vec2(4.0, 0.0));
     let cover_left = inner.left() + index_width + 6.0;
     // The icon over the middle of the rows' covers.
-    icons::paint(
+    crate::ui::modes::paint_list_shuffle(
         ui.painter(),
+        response.id,
         egui::Rect::from_center_size(
             egui::pos2(cover_left + 20.0, rect.center().y),
             egui::vec2(20.0, 20.0),
         ),
-        Icon::Shuffle,
+        response.clicked(),
         theme::accent(),
     );
     let label = language.text("Перемешать", "Shuffle");

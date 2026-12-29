@@ -1755,12 +1755,14 @@ fn controls(
                         visual.bg_stroke,
                         egui::StrokeKind::Inside,
                     );
-                    shuffle_icon(
+                    crate::ui::modes::paint_list_shuffle(
                         ui.painter(),
+                        response.id,
                         egui::Rect::from_min_size(
                             rect.min + egui::vec2(egui::lerp(9.0..=12.0, labelled), 9.0),
                             egui::vec2(18.0, 18.0),
                         ),
+                        response.clicked(),
                         visual.fg_stroke.color,
                     );
                     if labelled > 0.0 {
@@ -1944,10 +1946,6 @@ fn square_button(ui: &mut egui::Ui, icon: Icon, label: &str, enabled: bool) -> e
     })
     .inner
     .on_hover_text(label)
-}
-
-fn shuffle_icon(painter: &egui::Painter, rect: egui::Rect, color: Color32) {
-    icons::paint(painter, rect, Icon::Shuffle, color);
 }
 
 #[cfg(test)]
