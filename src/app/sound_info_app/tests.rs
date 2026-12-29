@@ -79,7 +79,9 @@ fn resting_on_the_pill_shows_the_details_and_only_then_asks_for_the_device() {
             rate: Some(96_000),
         })
     };
-    let mut track = page(1, &[7]).items.remove(0);
+    // A track of its own: what was heard is kept for the whole run, and
+    // another test at the same moment has track 7 in another format.
+    let mut track = page(1, &[7001]).items.remove(0);
     track.duration = 200;
     app.library.tracks = vec![track.clone()];
     app.library.exhausted = true;
