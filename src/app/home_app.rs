@@ -287,42 +287,24 @@ impl MusicApp {
     }
 
     pub(super) fn home_content(&mut self, ui: &mut egui::Ui) {
-        // The same title row as My music: refresh sits at the top right.
-        let refresh_enabled = (self.session.is_some() || self.demo)
-            && self.home_request.is_none()
-            && self.catalog_request.is_none()
-            && !(self.pending.is_some() && !self.home_requested);
-        let mut refresh = false;
-        ui.horizontal(|ui| {
-            theme::inset_heading(ui, |ui| {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(self.language.text("Главная", "Home"))
-                            .text_style(egui::TextStyle::Heading)
-                            .size(26.0),
+        // As tall as My music's title row, so the two names stand alike.
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), 38.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.set_min_height(38.0);
+                theme::inset_heading(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(self.language.text("Главная", "Home"))
+                                .text_style(egui::TextStyle::Heading)
+                                .size(26.0),
+                        )
+                        .selectable(false),
                     )
-                    .selectable(false),
-                )
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                refresh = icons::compact_button(
-                    ui,
-                    Icon::Refresh,
-                    self.language.text("Обновить", "Refresh"),
-                    refresh_enabled,
-                    false,
-                )
-                .clicked();
-            });
-        });
-        if refresh {
-            let ctx = ui.ctx().clone();
-            self.load_home(&ctx);
-            // Home shows the My music track count: refresh it too.
-            if self.pending.is_none() {
-                self.load_page(&ctx, true);
-            }
-        }
+                });
+            },
+        );
         ui.add_space(8.0);
         #[cfg(feature = "screenshot")]
         ui.ctx().data_mut(|data| {
@@ -494,6 +476,7 @@ impl MusicApp {
                 }
             }
             Some(home_ui::Action::SignIn) => self.open_password_login(),
+            Some(home_ui::Action::Retry) => self.reload_page(&ctx),
             None => {}
         }
     }

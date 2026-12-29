@@ -914,44 +914,6 @@ impl MusicApp {
     pub(super) fn local_files_content(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let language = self.language;
-        let page = self.page.clone();
-        // The same top row as a playlist's page.
-        ui.horizontal(|ui| {
-            if icons::compact_button(
-                ui,
-                Icon::ArrowLeft,
-                language.text("Назад", "Back"),
-                !self.back_history.is_empty(),
-                false,
-            )
-            .clicked()
-            {
-                self.go_back(&ctx);
-            }
-            ui.label(
-                RichText::new(language.text("Вернуться назад", "Go back"))
-                    .small()
-                    .color(theme::muted()),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if icons::compact_button(
-                    ui,
-                    Icon::Refresh,
-                    language.text("Обновить", "Refresh"),
-                    self.local.enabled && self.local.scan != Scan::Scanning,
-                    false,
-                )
-                .clicked()
-                {
-                    crate::diagnostics::event("local music", "rescan requested");
-                    self.restart_local_scan();
-                }
-            });
-        });
-        if self.page != page {
-            return;
-        }
-        ui.add_space(12.0);
         let tracks = self.local.tracks.clone();
         let active = self.shows_pause();
         let current = self

@@ -330,6 +330,7 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         back_history: Vec::new(),
         forward_history: Vec::new(),
         last_history_frame: None,
+        page_age: Default::default(),
         recent: Vec::new(),
         recent_save_pending: None,
         recent_save_current: None,
@@ -386,6 +387,7 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         playlist_error: None,
         detail_request: None,
         detail_behind: None,
+        detail_quiet: false,
         detail_error: None,
         metadata_request: None,
         metadata_attempted: HashSet::new(),
@@ -1232,7 +1234,7 @@ fn manual_playback_toggle_cancels_a_delayed_collection_start() {
 }
 
 #[test]
-fn only_child_page_headers_have_a_back_arrow() {
+fn page_titles_start_alike_with_no_back_arrow_before_them() {
     let ctx = egui::Context::default();
     let mut app = account_ui_app(&ctx, Language::Russian);
     app.demo = true;
@@ -1241,10 +1243,10 @@ fn only_child_page_headers_have_a_back_arrow() {
     app.recent = page(1, &[9]).items;
     let size = egui::vec2(1040.0, 720.0);
     let mut frame = 0;
-    for (route, title, child) in [
-        (MusicPage::Home, "Главная", false),
-        (MusicPage::Library, "Моя музыка", false),
-        (MusicPage::Recent, "Недавнее", true),
+    for (route, title) in [
+        (MusicPage::Home, "Главная"),
+        (MusicPage::Library, "Моя музыка"),
+        (MusicPage::Recent, "Недавнее"),
     ] {
         app.navigate_music(&ctx, route);
         let mut output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
@@ -1260,11 +1262,7 @@ fn only_child_page_headers_have_a_back_arrow() {
                 _ => None,
             })
             .unwrap();
-        assert_eq!(
-            heading.left() > 300.0,
-            child,
-            "Unexpected Back affordance at {title}: {heading:?}"
-        );
+        assert!(heading.left() < 300.0, "{title}: {heading:?}");
     }
 }
 
@@ -1496,9 +1494,9 @@ fn player_shortcuts_seek_and_adjust_volume_once_and_leave_search_editing_alone()
         &mut app,
         &mut frame,
         vec![
-            egui::Event::PointerMoved(egui::pos2(350.0, 25.0)),
+            egui::Event::PointerMoved(egui::pos2(430.0, 25.0)),
             egui::Event::PointerButton {
-                pos: egui::pos2(350.0, 25.0),
+                pos: egui::pos2(430.0, 25.0),
                 button: egui::PointerButton::Primary,
                 pressed: true,
                 modifiers: egui::Modifiers::NONE,
@@ -1510,7 +1508,7 @@ fn player_shortcuts_seek_and_adjust_volume_once_and_leave_search_editing_alone()
         &mut app,
         &mut frame,
         vec![egui::Event::PointerButton {
-            pos: egui::pos2(350.0, 25.0),
+            pos: egui::pos2(430.0, 25.0),
             button: egui::PointerButton::Primary,
             pressed: false,
             modifiers: egui::Modifiers::NONE,

@@ -55,6 +55,7 @@ mod mix_prepare;
 mod notice_fade;
 #[cfg(test)]
 mod owner_page_tests;
+mod page_age;
 mod playback_app;
 mod playback_retry;
 mod player_bar_app;
@@ -102,6 +103,7 @@ use crate::{
     storage::preferences,
     storage::recent_cache,
     ui::detail_ui,
+    ui::history_buttons,
     ui::home_ui,
     ui::icons::{self, Icon},
     ui::keybinds,
@@ -1483,6 +1485,7 @@ pub struct MusicApp {
     back_history: Vec<NavigationLocation>,
     forward_history: Vec<NavigationLocation>,
     last_history_frame: Option<u64>,
+    page_age: page_age::PageAge,
     recent: Vec<Track>,
     recent_save_pending: Option<Receiver<bool>>,
     recent_save_current: Option<(i64, Arc<Vec<Track>>)>,
@@ -1555,6 +1558,8 @@ pub struct MusicApp {
     /// The rest of a list left before it came, which still plays.
     detail_behind: Option<DetailRequest>,
     detail_error: Option<ApiError>,
+    /// The open page is only being read anew behind what it shows.
+    detail_quiet: bool,
     metadata_request: Option<MetadataRequest>,
     metadata_attempted: HashSet<(i64, i64)>,
     metadata_retry: album_titles::Retry,
@@ -2001,6 +2006,7 @@ impl MusicApp {
         }
         self.forward_history.clear();
         self.apply_location(ctx, location);
+        self.freshen_page(ctx);
     }
 
     fn navigate_music(&mut self, ctx: &egui::Context, page: MusicPage) {
@@ -2048,6 +2054,20 @@ impl MusicApp {
             self.forward_history.push(self.location());
             self.settings_open = false;
             self.scrolling.stop();
+        }
+    }
+
+    /// Back as its button and the mouse's take it.
+    fn step_back_page(&mut self, ctx: &egui::Context) {
+        if self.settings_open
+            && self.theme_editor.is_some()
+            && SettingsQuery::new(&self.settings_query).matches(Setting::Theme)
+        {
+            // Back from the theme editor is back to the theme cards, after
+            // asking if something was changed.
+            self.leave_theme_editor(ctx);
+        } else {
+            self.go_back(ctx);
         }
     }
 
@@ -2209,6 +2229,7 @@ impl MusicApp {
             back_history: Vec::new(),
             forward_history: Vec::new(),
             last_history_frame: None,
+            page_age: page_age::PageAge::default(),
             recent: Vec::new(),
             recent_save_pending: None,
             recent_save_current: None,
@@ -2265,6 +2286,7 @@ impl MusicApp {
             details: HashMap::new(),
             detail_request: None,
             detail_behind: None,
+            detail_quiet: false,
             detail_error: None,
             metadata_request: None,
             metadata_attempted: HashSet::new(),
@@ -2791,6 +2813,13 @@ impl MusicApp {
             let update_width = self.updater.notification_width();
             #[cfg(not(any(windows, target_os = "macos", test)))]
             let update_width = 0.0;
+            let back = self.settings_open || !self.back_history.is_empty();
+            let forward = !self.forward_history.is_empty();
+            match history_buttons::show(ui, language, back, forward) {
+                Some(history_buttons::Step::Back) => self.step_back_page(ui.ctx()),
+                Some(history_buttons::Step::Forward) => self.go_forward(ui.ctx()),
+                None => {}
+            }
             let available = (ui.available_width() - 96.0 - caption_room - update_width).max(80.0);
             let search_width = if self.settings_open {
                 available
@@ -2992,15 +3021,8 @@ impl MusicApp {
             if ui.input(|input| input.pointer.button_pressed(egui::PointerButton::Extra1)) {
                 if self.lyrics.fullscreen {
                     self.set_lyrics_fullscreen(ui.ctx(), false);
-                } else if self.settings_open
-                    && self.theme_editor.is_some()
-                    && SettingsQuery::new(&self.settings_query).matches(Setting::Theme)
-                {
-                    // Back from the theme editor is back to the theme cards,
-                    // after asking if something was changed.
-                    self.leave_theme_editor(ui.ctx());
                 } else {
-                    self.go_back(ui.ctx());
+                    self.step_back_page(ui.ctx());
                 }
             } else if !self.lyrics.fullscreen
                 && ui.input(|input| input.pointer.button_pressed(egui::PointerButton::Extra2))

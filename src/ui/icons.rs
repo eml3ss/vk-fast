@@ -11,6 +11,8 @@ pub enum Icon {
     Clock,
     ArrowLeft,
     ArrowRight,
+    ChevronLeft,
+    ChevronRight,
     Library,
     Search,
     Refresh,
@@ -441,6 +443,19 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::ArrowRight => {
             line(&[(4.0, 12.0), (20.0, 12.0)]);
             line(&[(14.0, 6.0), (20.0, 12.0), (14.0, 18.0)]);
+        }
+        // Their tips stay sharp: rounded as other lines are, at this size
+        // the two looked like brackets.
+        Icon::ChevronLeft | Icon::ChevronRight => {
+            let side = if matches!(icon, Icon::ChevronLeft) {
+                1.0
+            } else {
+                -1.0
+            };
+            let path = [(3.0, -6.0), (-3.0, 0.0), (3.0, 6.0)];
+            let path = path.map(|(x, y)| point(12.0 + x * side, 12.0 + y));
+            let pen = Stroke::new((2.0 * scale).max(stroke.width), color);
+            rounded_stroke(painter, path.to_vec(), pen, 0.3 * scale);
         }
         Icon::Settings => {
             let gear_stroke = Stroke::new(1.8, color);
@@ -2677,6 +2692,8 @@ mod tests {
             Icon::Clock,
             Icon::ArrowLeft,
             Icon::ArrowRight,
+            Icon::ChevronLeft,
+            Icon::ChevronRight,
             Icon::Library,
             Icon::Search,
             Icon::Refresh,

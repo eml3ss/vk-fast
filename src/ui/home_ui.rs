@@ -63,6 +63,8 @@ pub enum Action {
     /// Everything of VK's own picks.
     OpenEditorial,
     SignIn,
+    /// Read Home again after the error it shows.
+    Retry,
     /// Open VK Mix settings: mood, familiarity and language.
     ConfigureMix,
     /// Take back everything chosen in VK Mix's settings.
@@ -118,6 +120,15 @@ pub fn show(
                             .wrap()
                             .selectable(false),
                     );
+                    ui.add_space(6.0);
+                    if view.connected
+                        && ui
+                            .button(view.language.text("Повторить", "Retry"))
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                    {
+                        action = Some(Action::Retry);
+                    }
                 });
         }
 

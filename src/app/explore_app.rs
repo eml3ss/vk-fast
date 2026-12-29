@@ -645,24 +645,12 @@ impl MusicApp {
             .map(|link| link.title.clone())
             .filter(|title| !title.is_empty())
             .unwrap_or_else(|| t("Обзор", "Explore").to_owned());
-        ui.horizontal(|ui| {
-            if child.is_some()
-                && !self.back_history.is_empty()
-                && icons::compact_button(ui, Icon::ArrowLeft, t("Назад", "Back"), true, false)
-                    .clicked()
-            {
-                self.go_back(&ctx);
-            }
-            let width = (ui.available_width() - 44.0).max(80.0);
+        if curator.is_none() {
             ui.allocate_ui_with_layout(
-                egui::vec2(width, 36.0),
+                egui::vec2(ui.available_width(), 38.0),
                 Layout::left_to_right(Align::Center),
                 |ui| {
-                    if curator.is_some() {
-                        let back = RichText::new(t("Вернуться назад", "Go back"));
-                        ui.label(back.small().color(theme::muted()));
-                        return;
-                    }
+                    ui.set_min_height(38.0);
                     theme::inset_heading(ui, |ui| {
                         ui.add(
                             egui::Label::new(
@@ -674,15 +662,8 @@ impl MusicApp {
                     });
                 },
             );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let enabled = self.search_ready() && !self.demo && !self.explore_loading();
-                let label = t("Обновить", "Refresh");
-                if icons::compact_button(ui, Icon::Refresh, label, enabled, false).clicked() {
-                    self.reload_explore(&ctx);
-                }
-            });
-        });
-        ui.add_space(8.0);
+            ui.add_space(8.0);
+        }
         if !self.vk_connected() && !self.restoring {
             theme::inset_heading(ui, |ui| {
                 ui.label(

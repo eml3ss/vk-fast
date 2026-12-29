@@ -161,6 +161,7 @@ impl MusicApp {
         }
         self.detail_request = None;
         self.detail_error = None;
+        self.detail_quiet = false;
         let Some(session) = &self.session else { return };
         let Some(client) = session.music.clone() else {
             return;
@@ -386,6 +387,9 @@ impl MusicApp {
                 self.auth_error = Some(UiError::Music(error));
             }
             Err(ApiError::Canceled) => {}
+            // Nobody asked for it, and the page still shows what it had.
+            Err(ApiError::Network | ApiError::Timeout) if self.detail_quiet => {}
+            Err(error) if self.detail_quiet && error.passes() => {}
             // The first tracks stay, with the error over them.
             Err(error)
                 if self
@@ -640,46 +644,10 @@ impl MusicApp {
         let ctx = ui.ctx().clone();
         let page = self.page.clone();
         let language = self.language;
-        ui.horizontal(|ui| {
-            if icons::compact_button(
-                ui,
-                Icon::ArrowLeft,
-                language.text("Назад", "Back"),
-                !self.back_history.is_empty(),
-                false,
-            )
-            .clicked()
-            {
-                self.go_back(&ctx);
-            }
-            ui.label(
-                RichText::new(language.text("Вернуться назад", "Go back"))
-                    .small()
-                    .color(theme::muted()),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if icons::compact_button(
-                    ui,
-                    Icon::Refresh,
-                    language.text("Обновить", "Refresh"),
-                    self.detail_request.is_none(),
-                    false,
-                )
-                .clicked()
-                {
-                    self.ensure_detail(&ctx, true);
-                }
-            });
-        });
-        if self.page != page {
-            return;
-        }
-        ui.add_space(12.0);
         let loading = self.detail_request.is_some() || self.asking_about_collection();
         if let Some(error) = &self.detail_error {
-            theme::inset_heading(ui, |ui| {
-                ui.colored_label(theme::error(), error.localized(language))
-            });
+            let text = error.localized(language);
+            self.page_error(ui, text);
         }
         if let MusicPage::Owner(creator) = &page {
             self.owner_content(ui, creator);

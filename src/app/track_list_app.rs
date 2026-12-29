@@ -455,17 +455,8 @@ impl MusicApp {
             _ => t("Моя музыка", "My music").to_owned(),
         };
         ui.horizontal(|ui| {
-            if matches!(
-                self.page,
-                MusicPage::Recent | MusicPage::ArtistLibrary(_) | MusicPage::ArtistPopular(_)
-            ) && !self.back_history.is_empty()
-                && icons::compact_button(ui, Icon::ArrowLeft, t("Назад", "Back"), true, false)
-                    .clicked()
-            {
-                self.go_back(&ctx);
-            }
             let title_width =
-                (ui.available_width() - if is_library { 92.0 } else { 44.0 }).max(80.0);
+                (ui.available_width() - if is_library { 46.0 } else { 0.0 }).max(80.0);
             ui.allocate_ui_with_layout(
                 egui::vec2(title_width, 36.0),
                 Layout::left_to_right(Align::Center),
@@ -528,27 +519,6 @@ impl MusicApp {
                 },
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if icons::compact_button(
-                    ui,
-                    Icon::Refresh,
-                    t("Обновить", "Refresh"),
-                    self.session.is_some()
-                        && self.pending.is_none()
-                        && self.home_request.is_none()
-                        && self.artist_popular_request.is_none()
-                        && self.page != MusicPage::Recent,
-                    false,
-                )
-                .clicked()
-                {
-                    ctx.data_mut(|data| data.remove::<(i64, usize, usize)>(pagination_id));
-                    if matches!(self.page, MusicPage::ArtistPopular(_)) {
-                        self.ensure_artist_popular(&ctx, true);
-                    } else {
-                        self.refresh_library_tiles();
-                        self.load_page(&ctx, true);
-                    }
-                }
                 if is_library
                     && icons::compact_button(
                         ui,
@@ -675,6 +645,9 @@ impl MusicApp {
                 (error.message(language), limited)
             });
         if let Some((message, limited)) = library_error {
+            // Read again, the list goes on from any place.
+            ctx.data_mut(|data| data.remove::<(i64, usize, usize)>(pagination_id));
+            let mut retry = false;
             Frame::new()
                 .fill(Color32::from_rgb(58, 40, 41))
                 .inner_margin(egui::Margin {
@@ -731,15 +704,22 @@ impl MusicApp {
                         .small()
                         .color(theme::muted()),
                     );
+                    ui.add_space(6.0);
+                    retry = ui
+                        .button(t("Повторить", "Retry"))
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked();
                 });
+            if retry {
+                self.reload_page(&ctx);
+            }
             ui.add_space(6.0);
         }
         let artist_library = matches!(self.page, MusicPage::ArtistLibrary(_));
         let artist_popular = matches!(self.page, MusicPage::ArtistPopular(_));
         if artist_popular && let Some(error) = &self.artist_popular_error {
-            theme::inset_heading(ui, |ui| {
-                ui.colored_label(theme::error(), error.localized(language))
-            });
+            let text = error.localized(language);
+            self.page_error(ui, text);
         }
         let ready = !self.view_tracks().is_empty();
         let shown = crate::ui::appear::share(ui, ("tracks", self.view_queue_origin()), ready);

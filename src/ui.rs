@@ -16,6 +16,7 @@ pub(crate) mod equalizer_ui;
 pub(crate) mod explore_ui;
 pub(crate) mod fitted;
 pub(crate) mod flow;
+pub(crate) mod history_buttons;
 pub(crate) mod home_ui;
 pub(crate) mod icons;
 pub(crate) mod keybinds;

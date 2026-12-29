@@ -145,18 +145,6 @@ impl MusicApp {
         let heading = format!("{} · {name}", language.text("Дискография", "Discography"));
         // The heading of the artist's other lists ("Popular · …").
         ui.horizontal(|ui| {
-            if !self.back_history.is_empty()
-                && icons::compact_button(
-                    ui,
-                    Icon::ArrowLeft,
-                    language.text("Назад", "Back"),
-                    true,
-                    false,
-                )
-                .clicked()
-            {
-                self.go_back(&ctx);
-            }
             ui.allocate_ui_with_layout(
                 egui::vec2(ui.available_width(), 36.0),
                 Layout::left_to_right(Align::Center),
@@ -190,9 +178,8 @@ impl MusicApp {
         }
         ui.add_space(8.0);
         if let Some(error) = &self.detail_error {
-            theme::inset_heading(ui, |ui| {
-                ui.colored_label(theme::error(), error.localized(language))
-            });
+            let text = error.localized(language);
+            self.page_error(ui, text);
         }
         let known = artist_page.as_ref();
         let ready =

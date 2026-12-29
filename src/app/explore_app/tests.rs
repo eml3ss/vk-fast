@@ -502,7 +502,7 @@ fn a_curators_page_has_an_artists_header_with_their_words_under_it() {
     let output = settled(&ctx, &mut app, SIZE, &mut frame);
     let at = |label| account_ui_text_rect(&output, label).unwrap_or_else(|| panic!("{label}"));
     let name = at("Synthetic Curator");
-    assert!(at("Go back").bottom() < at("CURATOR").top());
+    assert!(account_ui_text_rect(&output, "Go back").is_none());
     assert!(at("CURATOR").bottom() <= name.top() + 1.0);
     assert!(name.bottom() < at("Listen").top());
     assert!(at("Listen").bottom() < at("What they are about").top());
