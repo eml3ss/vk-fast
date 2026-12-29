@@ -1,10 +1,10 @@
 //! The suggestions popup under the search field at the top of the window.
 //! It floats over the page without moving it: recent and popular searches
 //! while the field is empty, VK's suggestions while typing and under them
-//! the same search the search page makes: two tracks, two artists, two
+//! the same search its results page makes: two tracks, two artists, two
 //! albums and two playlists (each but the tracks labelled with what it
 //! is), then twenty more tracks and the rest of five artists, in a list
-//! that scrolls. Enter opens the search page.
+//! that scrolls. Enter opens them all in place of the page.
 //! Queries never reach logs.
 use super::*;
 
@@ -62,7 +62,7 @@ impl MusicApp {
             .map(String::from)
             .to_vec();
         self.search.hints_for = query.into();
-        self.search.results = Some(Arc::new(crate::vk::api::SearchResults {
+        self.search.typed.results = Some(Arc::new(crate::vk::api::SearchResults {
             album_kinds: Default::default(),
             tracks: self
                 .library
@@ -88,15 +88,12 @@ impl MusicApp {
             next_offset: 0,
             more: Default::default(),
         }));
-        self.search.results_query = query.into();
+        self.search.typed.query = query.into();
     }
 
     /// Open, and the page under it is one it belongs over.
     pub(super) fn search_popup_shown(&self) -> bool {
-        self.search.popup
-            && !self.settings_open
-            && !self.lyrics.fullscreen
-            && !matches!(self.page, MusicPage::Search(_))
+        self.search.popup && !self.settings_open && !self.lyrics.fullscreen
     }
 
     pub(super) fn pointer_over_search_popup(&self, ctx: &egui::Context) -> bool {
@@ -113,16 +110,15 @@ impl MusicApp {
         &self,
         query: &str,
     ) -> Option<(Arc<crate::vk::api::SearchResults>, bool)> {
-        if self.search.results_query == query
-            && let Some(results) = &self.search.results
+        let typed = Some(&self.search.typed).filter(|typed| typed.query == query);
+        if let Some(results) = typed
+            .and_then(|typed| typed.results.as_ref())
+            .or_else(|| self.search.cache.get(query))
         {
             return Some((results.clone(), true));
         }
-        self.search
-            .preview
-            .as_ref()
-            .filter(|(previewed, _)| previewed == query)
-            .map(|(_, results)| (results.clone(), false))
+        let preview = typed.and_then(|typed| typed.preview.as_ref());
+        preview.map(|results| (results.clone(), false))
     }
 
     pub(super) fn search_popup(&mut self, ctx: &egui::Context) {
@@ -205,9 +201,7 @@ impl MusicApp {
         let query = self.search.input.trim().to_owned();
         match click {
             Click::Query(search_ui::Action::Search(chosen)) => {
-                self.search.popup = false;
-                self.navigate_music(ctx, MusicPage::Search(String::new()));
-                self.submit_search(ctx, chosen);
+                self.submit_search(ctx, &chosen);
             }
             Click::Query(search_ui::Action::Forget(forgotten)) => {
                 self.forget_search(Some(&forgotten))
@@ -349,7 +343,7 @@ impl MusicApp {
         let results = self.search_popup_results(&query);
         if let Some((results, complete)) = results {
             click = click.or(self.search_popup_results_list(ui, &results, complete));
-        } else if let Some(error) = &self.search.results_error {
+        } else if let Some(error) = &self.search.typed.error {
             muted_note(ui, &error.localized(language));
         } else {
             // Still loading: the rows' places, quiet and without motion.
@@ -371,7 +365,7 @@ impl MusicApp {
         complete: bool,
     ) -> Option<Click> {
         let language = self.language;
-        let waiting = !complete && self.search.results_error.is_none();
+        let waiting = !complete && self.search.typed.error.is_none();
         if complete
             && results.tracks.is_empty()
             && results.artists.is_empty()

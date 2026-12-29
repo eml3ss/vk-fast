@@ -314,21 +314,6 @@ impl MusicApp {
         self.explore.tabs.as_ref()?.explore.clone()
     }
 
-    /// The page of the sidebar an open page of the catalog belongs to: Home
-    /// and My music lead to such pages too.
-    pub(super) fn sidebar_page(&self) -> &MusicPage {
-        if !matches!(self.page, MusicPage::Explore(Some(_))) {
-            return &self.page;
-        }
-        self.back_history
-            .iter()
-            .rev()
-            .map(|location| &location.page)
-            .find(|page| !matches!(page, MusicPage::Explore(Some(_))))
-            .filter(|page| matches!(page, MusicPage::Home | MusicPage::Library))
-            .unwrap_or(&self.page)
-    }
-
     /// Asks for the shortcuts once, and for where they are first.
     fn drive_library_tiles(&mut self, ctx: &egui::Context) {
         if cfg!(test) || self.explore.tiles.asked {

@@ -1,3 +1,4 @@
+use super::nav_tabs::Tab;
 use super::*;
 use crate::ui::unfold::Unfold;
 
@@ -375,11 +376,11 @@ impl MusicApp {
         // drawn: opening it in the middle left no item selected in that
         // frame (the one clicked drawn before, the old one after), and the
         // pill appeared on an item above without moving up to it.
-        match open {
-            Some(MusicPage::Home) => self.open_home(ui.ctx()),
-            Some(MusicPage::Search(_)) => self.open_search(ui.ctx(), None),
-            Some(page) => self.navigate_music(ui.ctx(), page),
-            None => {}
+        if let Some(page) = open {
+            match Tab::of(&page) {
+                Some(tab) => self.show_tab(ui.ctx(), tab),
+                None => self.navigate_music(ui.ctx(), page),
+            }
         }
     }
 
@@ -387,22 +388,14 @@ impl MusicApp {
     fn sidebar_items(&mut self, ui: &mut egui::Ui) -> Option<MusicPage> {
         let language = self.language;
         let unfold = self.left_motion.unfold;
+        let tab = self.open_tab();
         let mut open = None;
         let spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, NAV_GAP);
         if Self::nav_item(
             ui,
             Icon::Home,
             language.text("Главная", "Home"),
-            !matches!(
-                self.sidebar_page(),
-                MusicPage::Library
-                    | MusicPage::Explore(_)
-                    | MusicPage::Search(_)
-                    | MusicPage::Playlist(_)
-                    | MusicPage::Album(_)
-                    | MusicPage::Artist(_)
-                    | MusicPage::LocalFiles
-            ),
+            tab == Some(Tab::Home),
             unfold,
         )
         .clicked()
@@ -413,7 +406,7 @@ impl MusicApp {
             ui,
             Icon::Compass,
             language.text("Обзор", "Explore"),
-            matches!(self.sidebar_page(), MusicPage::Explore(_)),
+            tab == Some(Tab::Explore),
             unfold,
         )
         .clicked()
@@ -422,20 +415,9 @@ impl MusicApp {
         }
         if Self::nav_item(
             ui,
-            Icon::Search,
-            language.text("Поиск", "Search"),
-            matches!(self.page, MusicPage::Search(_)),
-            unfold,
-        )
-        .clicked()
-        {
-            open = Some(MusicPage::Search(String::new()));
-        }
-        if Self::nav_item(
-            ui,
             Icon::Heart,
             language.text("Моя музыка", "My music"),
-            *self.sidebar_page() == MusicPage::Library,
+            tab == Some(Tab::Library),
             unfold,
         )
         .clicked()

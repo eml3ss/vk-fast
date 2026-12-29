@@ -36,7 +36,6 @@ const DEFAULT_MINIMIZE_TO_TRAY: bool = false;
 const DEFAULT_LOGGING_ENABLED: bool = false;
 const DEFAULT_DISCORD_RPC_ENABLED: bool = true;
 const DEFAULT_AUTO_UPDATES: bool = true;
-const DEFAULT_SEARCH_ON_ENTER: bool = true;
 const DEFAULT_MIX_AFTER_QUEUE: bool = true;
 pub const DEFAULT_CROSSFADE_SECONDS: u8 = 6;
 /// The interface scale in percent: 100 is egui's own size.
@@ -115,8 +114,6 @@ struct Preferences {
     vk_mix: Option<SavedMix>,
     #[serde(deserialize_with = "deserialize_update_check_hours")]
     update_check_hours: u16,
-    #[serde(deserialize_with = "deserialize_on")]
-    search_on_enter: bool,
     #[serde(deserialize_with = "deserialize_off")]
     middle_autoscroll: bool,
     #[serde(deserialize_with = "deserialize_on")]
@@ -247,7 +244,6 @@ impl Default for Preferences {
             quality: Quality::default(),
             vk_mix: None,
             update_check_hours: DEFAULT_UPDATE_CHECK_HOURS,
-            search_on_enter: DEFAULT_SEARCH_ON_ENTER,
             middle_autoscroll: false,
             mix_after_queue: DEFAULT_MIX_AFTER_QUEUE,
             crossfade: false,
@@ -437,12 +433,11 @@ pub enum UpdateChannel {
 pub enum StartPage {
     #[default]
     Home,
-    Search,
     Library,
 }
 
 impl StartPage {
-    pub const ALL: [Self; 3] = [Self::Home, Self::Search, Self::Library];
+    pub const ALL: [Self; 2] = [Self::Home, Self::Library];
 }
 
 fn deserialize_start_page<'de, D: serde::Deserializer<'de>>(
@@ -1274,10 +1269,6 @@ impl Snapshot {
         self.prefs.middle_autoscroll
     }
 
-    pub fn search_on_enter(&self) -> bool {
-        self.prefs.search_on_enter
-    }
-
     #[cfg(any(windows, target_os = "macos", test))]
     pub fn auto_updates(&self) -> bool {
         self.prefs.auto_updates
@@ -1551,12 +1542,6 @@ pub fn save_middle_autoscroll(enabled: bool) -> io::Result<()> {
     })
 }
 
-pub fn save_search_on_enter(enabled: bool) -> io::Result<()> {
-    update_at(&preferences_path()?, |preferences| {
-        preferences.search_on_enter = enabled
-    })
-}
-
 #[cfg(any(windows, target_os = "macos", test))]
 pub fn save_auto_updates(enabled: bool) -> io::Result<()> {
     update_at(&preferences_path()?, |preferences| {
@@ -1700,7 +1685,13 @@ mod tests {
 
     #[test]
     fn the_start_page_is_home_unless_another_was_chosen() {
-        for json in [r#"{}"#, r#"{"start_page":"queue"}"#, r#"{"start_page":3}"#] {
+        // "search" was one before the search page went.
+        for json in [
+            r#"{}"#,
+            r#"{"start_page":"queue"}"#,
+            r#"{"start_page":"search"}"#,
+            r#"{"start_page":3}"#,
+        ] {
             let preferences: Preferences = serde_json::from_str(json).unwrap();
             assert_eq!(preferences.start_page, StartPage::Home);
         }
@@ -1711,13 +1702,13 @@ mod tests {
             assert_eq!(Snapshot::from_path(&path).start_page(), page);
         }
         update_at(&path, |preferences| {
-            preferences.start_page = StartPage::Search
+            preferences.start_page = StartPage::Library
         })
         .unwrap();
         assert!(
             fs::read_to_string(&path)
                 .unwrap()
-                .contains(r#""start_page":"search""#)
+                .contains(r#""start_page":"library""#)
         );
     }
 
@@ -3178,7 +3169,6 @@ mod tests {
         assert_eq!(missing.explicit_badge(), DEFAULT_EXPLICIT_BADGE);
         assert!(missing.deezer_covers());
         assert_eq!(missing.animated_backdrop(), DEFAULT_ANIMATED_BACKDROP);
-        assert_eq!(missing.search_on_enter(), DEFAULT_SEARCH_ON_ENTER);
         assert_eq!(missing.auto_updates(), DEFAULT_AUTO_UPDATES);
 
         fs::write(

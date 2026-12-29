@@ -18,7 +18,6 @@ pub enum Setting {
     SystemTitlebar,
     CompactSeek,
     DoubleClickPlay,
-    SearchOnEnter,
     SearchLists,
     MiddleAutoscroll,
     ExplicitBadge,
@@ -117,9 +116,6 @@ impl Query {
             }
             Setting::DoubleClickPlay => {
                 "интерфейс воспроизведение запускать трек треки один одним щелчок щелчком клик кликом двойной двойным одинарный одинарным нажатие два раза мышь interface playback play track tracks single double click clicks mouse"
-            }
-            Setting::SearchOnEnter => {
-                "интерфейс поиск искать запрос энтер enter ввод нажатие клавиша сразу при вводе текста interface search query enter key press instant typing as you type"
             }
             Setting::SearchLists => {
                 "интерфейс поиск история поиска недавние запросы популярные запросы подсказки список показывать скрыть очистить interface search history recent searches popular searches suggestions list show hide clear"

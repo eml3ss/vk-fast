@@ -459,15 +459,12 @@ impl MusicApp {
                         _ => None,
                     }
                 }
-                .filter(|query| {
-                    !query.trim().is_empty()
-                        || matches!(self.page, MusicPage::Album(_) | MusicPage::TrackAlbum(_, _))
-                });
+                .filter(|query| !query.trim().is_empty());
                 if let Some(query) = query {
                     self.detail_error = None;
                     // Replace the missing detail page so Back returns to its
                     // source rather than reopening the failed artist/release.
-                    self.submit_search(ctx, query);
+                    self.show_search(ctx, &query, true);
                 } else {
                     self.detail_error = Some(error);
                 }

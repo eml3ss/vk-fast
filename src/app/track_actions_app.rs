@@ -29,11 +29,7 @@ impl MusicApp {
                 .search
                 .results
                 .as_ref()
-                .filter(|_| {
-                    !query.is_empty()
-                        && query == self.search.input.trim()
-                        && query == &self.search.results_query
-                })
+                .filter(|_| query == &self.search.results_query)
                 .map_or(&[], |results| results.tracks.as_slice()),
             MusicPage::Artist(_)
             | MusicPage::Album(_)
@@ -856,6 +852,7 @@ impl MusicApp {
             .search
             .results
             .iter_mut()
+            .chain(&mut self.search.typed.results)
             .chain(self.search.cache.values_mut())
         {
             for track in &mut Arc::make_mut(result).tracks {
@@ -1421,6 +1418,7 @@ impl MusicApp {
             .search
             .results
             .iter_mut()
+            .chain(&mut self.search.typed.results)
             .chain(self.search.cache.values_mut())
         {
             for track in &mut Arc::make_mut(result).tracks {

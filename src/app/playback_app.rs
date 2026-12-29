@@ -749,7 +749,7 @@ impl MusicApp {
                     self.ensure_detail(ctx, true);
                 }
             }
-            MusicPage::Search(query) if !query.is_empty() => {
+            MusicPage::Search(query) => {
                 if self.search.results_request.is_none() {
                     self.search.cache.remove(&query);
                     self.search.results = None;
@@ -771,7 +771,7 @@ impl MusicApp {
                     self.restart_local_scan();
                 }
             }
-            MusicPage::Search(_) | MusicPage::Recent => {}
+            MusicPage::Recent => {}
         }
     }
 

@@ -139,7 +139,7 @@ fn every_kind() -> Vec<ExploreBlock> {
 }
 
 #[test]
-fn explore_stands_between_home_and_search_with_its_own_pill() {
+fn explore_stands_between_home_and_my_music_with_its_own_pill() {
     for (language, name) in [(Language::Russian, "Обзор"), (Language::English, "Explore")] {
         let ctx = egui::Context::default();
         let mut app = app(&ctx);
@@ -151,7 +151,7 @@ fn explore_stands_between_home_and_search_with_its_own_pill() {
         let home = at(language.text("Главная", "Home"));
         let explore = at(name);
         assert!(home.bottom() < explore.top());
-        assert!(explore.bottom() < at(language.text("Поиск", "Search")).top());
+        assert!(explore.bottom() < at(language.text("Моя музыка", "My music")).top());
         account_ui_click(&ctx, &mut app, SIZE, &mut frame, explore.center());
         assert!(app.page == MusicPage::Explore(None));
         app.go_back(&ctx);
@@ -326,12 +326,12 @@ fn my_music_makes_room_for_vks_shortcuts_and_they_open_their_pages() {
     account_ui_click(&ctx, &mut app, SIZE, &mut frame, at("Lists").center());
     assert!(matches!(&app.page, MusicPage::Explore(Some(link)) if link.title == "Lists"));
     // It belongs to My music in the sidebar, as it opened from there.
-    assert!(*app.sidebar_page() == MusicPage::Library);
+    assert!(app.open_tab() == Some(nav_tabs::Tab::Library));
     app.go_back(&ctx);
     assert!(app.page == MusicPage::Library);
     app.navigate_music(&ctx, MusicPage::Explore(None));
     app.navigate_music(&ctx, MusicPage::Explore(Some(tab("Deeper"))));
-    assert!(matches!(app.sidebar_page(), MusicPage::Explore(_)));
+    assert!(app.open_tab() == Some(nav_tabs::Tab::Explore));
 }
 
 #[test]
@@ -678,7 +678,7 @@ fn home_shows_vks_own_picks_last_and_opens_them() {
     app.go_back(&ctx);
     account_ui_click(&ctx, &mut app, size, &mut frame, at("Show all").center());
     assert!(app.page == MusicPage::Explore(Some(all)));
-    assert!(*app.sidebar_page() == MusicPage::Home);
+    assert!(app.open_tab() == Some(nav_tabs::Tab::Home));
 }
 
 #[test]

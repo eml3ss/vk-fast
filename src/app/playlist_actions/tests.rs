@@ -644,6 +644,7 @@ fn deletion_removes_only_the_target_sidebar_cache_and_history_and_keeps_current_
     for route in target_routes.iter().chain(std::iter::once(&other)) {
         let location = NavigationLocation {
             page: route.clone(),
+            tab: None,
             settings: false,
             section: SettingsSection::default(),
             filter: String::new(),

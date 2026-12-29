@@ -142,10 +142,9 @@ impl MusicApp {
         self.library_refresh_due = false;
         self.library_check = Default::default();
         self.search = SearchState::default();
+        self.search_tabs = nav_tabs::SearchTabs::default();
         self.home_error = None;
-        if matches!(self.page, MusicPage::Search(_)) {
-            self.page = MusicPage::Search(String::new());
-        } else if !matches!(self.page, MusicPage::Home | MusicPage::Library) {
+        if !matches!(self.page, MusicPage::Home | MusicPage::Library) {
             self.page = MusicPage::Home;
         }
         self.filter.clear();

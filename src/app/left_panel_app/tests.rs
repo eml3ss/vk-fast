@@ -321,12 +321,12 @@ fn the_pages_are_slim_rows_close_together_above_the_library() {
             })
             .unwrap_or_else(|| panic!("no {name}"))
     };
-    let rows = ["Home", "Explore", "Search", "My music"].map(middle);
+    let rows = ["Home", "Explore", "My music"].map(middle);
     assert!(
         rows.windows(2)
             .all(|pair| (pair[1] - pair[0] - 36.0).abs() < 0.6)
     );
-    let music = rows[3];
+    let music = rows[2];
     let pill = window.see(Vec::new()).pill;
     assert!((pill.center().y - music).abs() < 0.6);
     let divider = account_ui_shapes(&output)
@@ -350,7 +350,7 @@ fn only_the_open_page_has_a_semibold_name_and_it_turns_so_with_the_pill() {
     let weight = |output: &egui::FullOutput, name: &str| page_name(output, name).2;
     assert_eq!(weight(&output, "My music"), 600.0);
     assert_eq!(weight(&output, "Home"), 400.0);
-    assert_eq!(weight(&output, "Search"), 400.0);
+    assert_eq!(weight(&output, "Explore"), 400.0);
     let home = page_name(&output, "Home").0;
     window.app.page = MusicPage::Home;
     let frames: Vec<_> = (0..SLIDE).map(|_| window.frame(Vec::new())).collect();
@@ -364,7 +364,7 @@ fn only_the_open_page_has_a_semibold_name_and_it_turns_so_with_the_pill() {
         assert!(after.1 >= before.1 - 0.01 && after.1 - before.1 < 1.0);
         assert!(weight(&pair[1], "My music") <= weight(&pair[0], "My music"));
         // The pill passes over it: that is not a choice.
-        assert_eq!(weight(&pair[1], "Search"), 400.0);
+        assert_eq!(weight(&pair[1], "Explore"), 400.0);
     }
     let last = frames.last().unwrap();
     assert_eq!(weight(last, "Home"), 600.0);

@@ -18,7 +18,6 @@ impl MusicApp {
         let language = self.language;
         let name = |page| match page {
             preferences::StartPage::Home => language.text("Главная", "Home"),
-            preferences::StartPage::Search => language.text("Поиск", "Search"),
             preferences::StartPage::Library => language.text("Моя музыка", "My music"),
         };
         ui.label(language.text("Страница при запуске", "Page at start"));
@@ -527,7 +526,6 @@ impl MusicApp {
                 Setting::SystemTitlebar,
                 Setting::CompactSeek,
                 Setting::DoubleClickPlay,
-                Setting::SearchOnEnter,
                 Setting::SearchLists,
                 Setting::MiddleAutoscroll,
                 Setting::ExplicitBadge,
@@ -950,7 +948,6 @@ impl MusicApp {
                     if query.matches(Setting::SystemTitlebar)
                         || query.matches(Setting::CompactSeek)
                         || query.matches(Setting::DoubleClickPlay)
-                        || query.matches(Setting::SearchOnEnter)
                         || query.matches(Setting::SearchLists)
                         || query.matches(Setting::MiddleAutoscroll)
                         || query.matches(Setting::ExplicitBadge)
@@ -990,7 +987,6 @@ impl MusicApp {
                     }
                     if query.matches(Setting::CompactSeek)
                         || query.matches(Setting::DoubleClickPlay)
-                        || query.matches(Setting::SearchOnEnter)
                         || query.matches(Setting::SearchLists)
                         || query.matches(Setting::MiddleAutoscroll)
                         || query.matches(Setting::ExplicitBadge)
@@ -1032,7 +1028,6 @@ impl MusicApp {
                         );
                     }
                     if query.matches(Setting::DoubleClickPlay)
-                        || query.matches(Setting::SearchOnEnter)
                         || query.matches(Setting::SearchLists)
                         || query.matches(Setting::MiddleAutoscroll)
                         || query.matches(Setting::ExplicitBadge)
@@ -1071,44 +1066,7 @@ impl MusicApp {
                             ),
                         );
                     }
-                    if query.matches(Setting::SearchOnEnter) || query.matches(Setting::SearchLists)
-                    {
-                        ui.add_space(16.0);
-                    }
-                }
-                if query.matches(Setting::SearchOnEnter) {
-                    let label = t("Поиск при нажатии Enter", "Search on Enter");
-                    if theme::switch(ui, &mut self.search_on_enter, label).changed() {
-                        self.search_on_enter_save_failed = !cfg!(test)
-                            && preferences::save_search_on_enter(self.search_on_enter).is_err();
-                    }
-                    ui.label(
-                        RichText::new(t(
-                            "На странице «Поиск» запрос отправляется только после нажатия Enter.",
-                            "On the Search page, queries are sent only after pressing Enter.",
-                        ))
-                        .small()
-                        .color(theme::muted()),
-                    );
-                    if self.search_on_enter_save_failed {
-                        ui.colored_label(
-                            theme::error(),
-                            t(
-                                "Не удалось сохранить настройку поиска.",
-                                "Could not save the search preference.",
-                            ),
-                        );
-                    }
-                    if query.matches(Setting::SearchLists)
-                        || query.matches(Setting::MiddleAutoscroll)
-                        || query.matches(Setting::ExplicitBadge)
-                        || query.matches(Setting::Bitrate)
-                        || query.matches(Setting::DeezerCovers)
-                        || query.matches(Setting::CoverFullscreen)
-                        || query.matches(Setting::FullscreenInWindow)
-                        || query.matches(Setting::HidePlayerInFullscreen)
-                        || query.matches(Setting::TrackButtons)
-                    {
+                    if query.matches(Setting::SearchLists) {
                         ui.add_space(16.0);
                     }
                 }

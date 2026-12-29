@@ -324,7 +324,7 @@ impl MusicApp {
                 "settings values",
                 format!(
                     "language={:?} theme={} accent={} tray={} discord={} broadcast={} \
-                     titlebar={} compact_seek={} double_click={} search_on_enter={} \
+                     titlebar={} compact_seek={} double_click={} \
                      search_history={} popular_searches={} autoscroll={} explicit={} bitrate={} found_covers={} backdrop={} volume_keys={} mix_after_queue={} \
                      equalizer={}:{} crossfade={}",
                     self.language,
@@ -342,7 +342,6 @@ impl MusicApp {
                     self.system_titlebar,
                     self.compact_seek_bar,
                     self.double_click_to_play,
-                    self.search_on_enter,
                     self.search_history,
                     self.popular_searches,
                     self.middle_autoscroll,
@@ -389,7 +388,6 @@ impl OrNone for String {
 fn page_kind(page: &MusicPage) -> &'static str {
     match page {
         MusicPage::Home => "Home",
-        MusicPage::Search(query) if query.is_empty() => "Search",
         MusicPage::Search(_) => "Search results",
         MusicPage::Library => "My music",
         MusicPage::Recent => "Recent",

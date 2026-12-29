@@ -140,7 +140,7 @@ fn main() -> eframe::Result {
     }
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!(
-            "VK Fast / Rust + egui\n\nUsage: vk-fast [--home] [--search [query]] [--demo] [--login] [--lang ru|en]\n\n  --home  Open Home\n  --search [query]  Open Search, optionally run a query\n  --demo  Show sample tracks without connecting to VK\n  --login  Show the QR sign-in code immediately\n  --lang  Interface language: ru or en (overrides the saved setting)\n\nSign in by scanning the QR code with the VK app on your phone. Startup only restores an existing session."
+            "VK Fast / Rust + egui\n\nUsage: vk-fast [--home] [--search <query>] [--demo] [--login] [--lang ru|en]\n\n  --home  Open Home\n  --search <query>  Search for something\n  --demo  Show sample tracks without connecting to VK\n  --login  Show the QR sign-in code immediately\n  --lang  Interface language: ru or en (overrides the saved setting)\n\nSign in by scanning the QR code with the VK app on your phone. Startup only restores an existing session."
         );
         return Ok(());
     }

@@ -330,6 +330,7 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         back_history: Vec::new(),
         forward_history: Vec::new(),
         last_history_frame: None,
+        search_tabs: Default::default(),
         page_age: Default::default(),
         recent: Vec::new(),
         recent_save_pending: None,
@@ -487,7 +488,6 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         titlebar_save_failed: false,
         double_click_to_play: false,
         click_behavior_save_failed: false,
-        search_on_enter: true,
         search_history: true,
         popular_searches: true,
         search_lists_save_failed: false,
@@ -502,7 +502,6 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         downloads: Vec::new(),
         download_lists: Vec::new(),
         add_tracks: None,
-        search_on_enter_save_failed: false,
         start_page: preferences::StartPage::default(),
         start_page_save_failed: false,
         middle_autoscroll: false,
@@ -5219,6 +5218,7 @@ fn playlist_dialog_blocks_player_shortcuts_and_background_history() {
     app.playlists_requested = true;
     app.back_history.push(NavigationLocation {
         page: MusicPage::Home,
+        tab: None,
         settings: false,
         section: SettingsSection::default(),
         filter: String::new(),
@@ -5306,7 +5306,6 @@ fn search_test_results(ids: &[i64], next_offset: usize) -> crate::vk::api::Searc
 fn search_test_reply<T>(
     query: &str,
     offset: usize,
-    generation: u64,
     result: Result<T, ApiError>,
 ) -> SearchRequest<T> {
     let (sender, receiver) = mpsc::sync_channel(1);
@@ -5315,7 +5314,6 @@ fn search_test_reply<T>(
         owner: 42,
         query: query.into(),
         offset,
-        generation,
         canceled: Arc::new(AtomicBool::new(false)),
         receiver,
     }
@@ -6110,7 +6108,7 @@ fn search_defaults_to_all_and_category_content_starts_next_to_the_pills() {
                 "Category gaps differ: search-to-pill={before}, pill-to-content={after}"
             );
         }
-        app.submit_search(&ctx, "another query".into());
+        app.submit_search(&ctx, "another query");
         assert!(app.search.category == SearchCategory::All);
     }
 }
@@ -6177,12 +6175,7 @@ fn search_tabs_show_every_result_and_page_on_like_vks_show_all() {
     assert!(account_ui_text_rect(&output, "Could not load more.").is_none());
     // A page that fails waits for Retry instead of asking again.
     app.search.more_kind = Some(crate::vk::api::SearchKind::Albums);
-    app.search.more_request = Some(search_test_reply(
-        "query",
-        0,
-        app.search.generation,
-        Err(ApiError::Network),
-    ));
+    app.search.more_request = Some(search_test_reply("query", 0, Err(ApiError::Network)));
     app.poll_search(&ctx);
     assert_eq!(
         app.search.more_failed,
@@ -6197,7 +6190,6 @@ fn search_tabs_show_every_result_and_page_on_like_vks_show_all() {
     app.search.more_request = Some(search_test_reply(
         "query",
         0,
-        app.search.generation,
         Ok((
             crate::vk::api::SearchKind::Albums,
             crate::vk::api::SearchMore {
@@ -6315,7 +6307,6 @@ fn a_short_search_page_says_it_is_searching_and_a_full_one_does_not() {
             owner: 42,
             query: "query".into(),
             offset: 0,
-            generation: app.search.generation,
             canceled: Arc::new(AtomicBool::new(false)),
             receiver,
         });
@@ -6384,10 +6375,10 @@ fn search_swipe_is_clipped_to_results_and_does_not_expand_the_page_sideways() {
 }
 
 #[test]
-fn search_is_the_second_tab_and_popular_queries_form_a_vertical_list() {
+fn search_has_no_tab_and_popular_queries_form_a_vertical_list() {
     let ctx = egui::Context::default();
     let mut app = search_test_app(&ctx);
-    app.open_search(&ctx, None);
+    app.search.popup = true;
     app.search.popular = vec![
         "First popular query".into(),
         "Second popular query".into(),
@@ -6401,9 +6392,9 @@ fn search_is_the_second_tab_and_popular_queries_form_a_vertical_list() {
         output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
     }
     let home = account_ui_text_rect(&output, "Home").unwrap();
-    let search = account_ui_text_rect(&output, "Search").unwrap();
+    assert!(account_ui_text_rect(&output, "Search").is_none());
     let library = account_ui_text_rect(&output, "My music").unwrap();
-    assert!(home.top() < search.top() && search.top() < library.top());
+    assert!(home.top() < library.top());
     let mut previous: Option<egui::Rect> = None;
     for query in &app.search.popular {
         let rect = account_ui_shapes(&output)
@@ -6430,65 +6421,15 @@ fn search_is_the_second_tab_and_popular_queries_form_a_vertical_list() {
 }
 
 #[test]
-fn popular_searches_sit_as_far_below_recent_ones_as_recent_ones_below_search() {
-    let ctx = egui::Context::default();
-    let mut app = search_test_app(&ctx);
-    app.demo = false;
-    app.open_search(&ctx, None);
-    app.search.popular = vec!["Popular query".into()];
-    app.search.popular_requested = true;
-    app.search.history_owner = Some(42);
-    app.search.history = vec!["Older search".into(), "Oldest search".into()];
-    let size = egui::vec2(1040.0, 720.0);
-    let mut frame = 0;
-    let mut output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
-    for _ in 0..3 {
-        output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
-    }
-    let shapes = account_ui_shapes(&output);
-    let text = |label: &str| {
-        shapes
-            .iter()
-            .find_map(|shape| match shape {
-                egui::Shape::Text(text) if text.galley.text() == label => {
-                    Some(text.visual_bounding_rect())
-                }
-                _ => None,
-            })
-            .unwrap()
-    };
-    // The search field and the last recent search: rounded boxes
-    // around their texts.
-    let around = |inner: egui::Rect| {
-        shapes
-            .iter()
-            .filter_map(|shape| match shape {
-                egui::Shape::Rect(rect)
-                    if rect.rect.contains_rect(inner) && rect.rect.height() >= 30.0 =>
-                {
-                    Some(rect.rect)
-                }
-                _ => None,
-            })
-            .min_by(|a, b| a.area().total_cmp(&b.area()))
-            .unwrap()
-    };
-    let field = around(text("Search all music"));
-    let last = around(text("Oldest search"));
-    let above_recent = text("Recent searches").top() - field.bottom();
-    let above_popular = text("Popular searches").top() - last.bottom();
-    assert!(
-        (above_recent - above_popular).abs() < 0.5,
-        "{above_recent} above recent, {above_popular} above popular"
-    );
-}
-
-#[test]
 fn recent_searches_sit_above_popular_ones_and_either_list_can_be_turned_off() {
     let ctx = egui::Context::default();
     let mut app = search_test_app(&ctx);
     app.demo = false;
-    app.open_search(&ctx, None);
+    let empty = |app: &mut MusicApp| {
+        app.search.input.clear();
+        app.search.edit();
+        app.search.popup = true;
+    };
     app.search.popular = vec!["Popular query".into()];
     app.search.popular_requested = true;
     let size = egui::vec2(1040.0, 720.0);
@@ -6500,12 +6441,12 @@ fn recent_searches_sit_above_popular_ones_and_either_list_can_be_turned_off() {
         "the account's history is read"
     );
     app.search.history = vec!["Older search".into(), "Oldest search".into()];
-    app.submit_search(&ctx, "  New search ".into());
+    app.submit_search(&ctx, "  New search ");
     assert_eq!(
         app.search.history,
         ["New search", "Older search", "Oldest search"]
     );
-    app.submit_search(&ctx, String::new());
+    empty(&mut app);
     account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
     let output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
     let recent = account_ui_text_rect(&output, "Recent searches").unwrap();
@@ -6524,13 +6465,13 @@ fn recent_searches_sit_above_popular_ones_and_either_list_can_be_turned_off() {
     // History off: nothing kept or shown, and searches are not recorded.
     app.set_search_lists(false, true);
     assert!(app.search.history.is_empty());
-    app.submit_search(&ctx, "Private search".into());
+    app.submit_search(&ctx, "Private search");
     assert!(app.search.history.is_empty());
 
-    // Both off: the empty page asks VK for nothing and says what to do.
+    // Both off: the empty field asks VK for nothing and says what to do.
     app.set_search_lists(false, false);
     app.search.popular_requested = false;
-    app.submit_search(&ctx, String::new());
+    empty(&mut app);
     let output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
     assert!(!app.search.popular_requested);
     assert!(account_ui_text_rect(&output, "Popular searches").is_none());
@@ -6541,7 +6482,6 @@ fn recent_searches_sit_above_popular_ones_and_either_list_can_be_turned_off() {
 fn search_keyboard_selects_the_hint_before_enter_and_cancels_old_requests_on_edit() {
     let ctx = egui::Context::default();
     let mut app = search_test_app(&ctx);
-    app.open_search(&ctx, None);
     let size = egui::vec2(1040.0, 720.0);
     let mut frame = 0;
     let mut output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
@@ -6552,7 +6492,7 @@ fn search_keyboard_selects_the_hint_before_enter_and_cancels_old_requests_on_edi
         .unwrap()
         .center();
     account_ui_click(&ctx, &mut app, size, &mut frame, input);
-    let old = search_test_reply("old", 0, app.search.generation, Ok(vec!["stale".into()]));
+    let old = search_test_reply("old", 0, Ok(vec!["stale".into()]));
     let canceled = old.canceled.clone();
     app.search.hints_request = Some(old);
     account_ui_frame(
@@ -6611,7 +6551,6 @@ fn search_pagination_keeps_the_library_and_playing_queue_and_rejects_stale_repli
     app.search.results_request = Some(search_test_reply(
         "test",
         100,
-        0,
         Ok(search_test_results(&[2, 3], 200)),
     ));
     app.poll_search(&ctx);
@@ -6628,21 +6567,18 @@ fn search_pagination_keeps_the_library_and_playing_queue_and_rejects_stale_repli
     app.search.results_request = Some(search_test_reply(
         "test",
         200,
-        0,
         Ok(search_test_results(&[1, 2, 3], 300)),
     ));
     app.poll_search(&ctx);
     assert!(!app.search.results.as_ref().unwrap().has_more);
-    app.search.results_request = Some(search_test_reply("test", 0, 0, Err(ApiError::Network)));
+    app.search.results_request = Some(search_test_reply("test", 0, Err(ApiError::Network)));
     app.poll_search(&ctx);
     assert_eq!(app.search.failed_offset, 0);
-    app.search.results_request = Some(search_test_reply("test", 100, 0, Err(ApiError::Timeout)));
+    app.search.results_request = Some(search_test_reply("test", 100, Err(ApiError::Timeout)));
     app.poll_search(&ctx);
     assert_eq!(app.search.failed_offset, 100);
-    app.search.generation = 1;
     app.search.results_request = Some(search_test_reply(
-        "test",
-        0,
+        "stale",
         0,
         Ok(search_test_results(&[8], 100)),
     ));
@@ -6650,9 +6586,10 @@ fn search_pagination_keeps_the_library_and_playing_queue_and_rejects_stale_repli
     assert_eq!(app.search.results.as_ref().unwrap().tracks.len(), 3);
     app.search.input = "new draft".into();
     app.search.edit();
-    assert!(
-        app.view_tracks().is_empty(),
-        "Hidden old results must not start via the player"
+    assert_eq!(
+        app.view_tracks().len(),
+        3,
+        "typing on leaves the page as it was"
     );
 }
 
@@ -6684,7 +6621,7 @@ fn search_history_restores_the_query_and_cached_results_without_changing_playbac
 fn search_waits_for_verified_bootstrap_and_debounces_typing_without_a_poll_loop() {
     let ctx = egui::Context::default();
     let mut app = search_test_app(&ctx);
-    app.page = MusicPage::Search(String::new());
+    app.search.popup = true;
     app.search.input = "nor".into();
     app.drive_search(&ctx);
     assert!(app.search.hints_due.is_none());
@@ -7828,7 +7765,7 @@ fn missing_releases_and_tracks_without_albums_search_the_title_and_skip_failed_h
 }
 
 #[test]
-fn missing_unnamed_release_uses_its_source_track_or_opens_empty_search() {
+fn missing_unnamed_release_uses_its_source_track_or_keeps_its_page_with_the_error() {
     for has_source in [false, true] {
         let ctx = egui::Context::default();
         let mut app = search_test_app(&ctx);
@@ -7844,10 +7781,15 @@ fn missing_unnamed_release_uses_its_source_track_or_opens_empty_search() {
         let key = app.page.detail_key().unwrap();
         detail_test_error(&mut app, 42, key, ApiError::NoAlbum);
         app.poll_detail(&ctx);
-        let expected = if has_source { "Single - Slowed" } else { "" };
-        assert!(matches!(&app.page, MusicPage::Search(query) if query == expected));
-        assert_eq!(app.search.input, expected);
-        assert!(app.detail_error.is_none() && app.workers.is_empty());
+        assert!(app.workers.is_empty());
+        if has_source {
+            assert!(matches!(&app.page, MusicPage::Search(query) if query == "Single - Slowed"));
+            assert_eq!(app.search.input, "Single - Slowed");
+            assert!(app.detail_error.is_none());
+        } else {
+            assert!(matches!(&app.page, MusicPage::Album(_)));
+            assert!(app.detail_error.is_some());
+        }
         app.go_back(&ctx);
         assert!(app.page == MusicPage::Library);
     }

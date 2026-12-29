@@ -52,6 +52,7 @@ mod lyrics_app;
 mod mini_player_app;
 mod mix_app;
 mod mix_prepare;
+mod nav_tabs;
 mod notice_fade;
 #[cfg(test)]
 mod owner_page_tests;
@@ -391,7 +392,6 @@ impl MusicPage {
     fn start(page: preferences::StartPage) -> Self {
         match page {
             preferences::StartPage::Home => Self::Home,
-            preferences::StartPage::Search => Self::Search(String::new()),
             preferences::StartPage::Library => Self::Library,
         }
     }
@@ -507,7 +507,6 @@ struct SearchRequest<T> {
     owner: i64,
     query: String,
     offset: usize,
-    generation: u64,
     canceled: Arc<AtomicBool>,
     receiver: Receiver<Result<T, ApiError>>,
 }
@@ -547,7 +546,10 @@ struct SearchState {
     /// How wide it is on the way there and back, from 0 to 1.
     field_motion: crate::ui::flow::Motion<bool>,
     popup_rect: Option<egui::Rect>,
-    generation: u64,
+    /// What the popup found for the text in the field.
+    typed: TypedSearch,
+    /// The results page: what was searched for and what came. Typing on
+    /// does not touch it.
     results: Option<Arc<crate::vk::api::SearchResults>>,
     results_query: String,
     results_error: Option<ApiError>,
@@ -560,16 +562,27 @@ struct SearchState {
     more_request: Option<SearchRequest<(crate::vk::api::SearchKind, crate::vk::api::SearchMore)>>,
     more_failed: Option<crate::vk::api::SearchKind>,
     more_kind: Option<crate::vk::api::SearchKind>,
-    /// The tracks and artists of the search on its way, which arrive before
-    /// its albums and playlists: the popup shows them at once.
-    preview: Option<(String, Arc<crate::vk::api::SearchResults>)>,
-    preview_receiver: Option<mpsc::Receiver<crate::vk::api::SearchResults>>,
     /// The last complete first page and when it came: Enter on the same
     /// query soon after shows it without asking VK again.
     fetched: Option<(String, Instant)>,
     cache: HashMap<String, Arc<crate::vk::api::SearchResults>>,
 }
 
+/// The search the popup makes by itself for the text in the field.
+#[derive(Default)]
+struct TypedSearch {
+    query: String,
+    results: Option<Arc<crate::vk::api::SearchResults>>,
+    error: Option<ApiError>,
+    request: Option<SearchRequest<crate::vk::api::SearchResults>>,
+    /// Its tracks and artists, which arrive before its albums and playlists:
+    /// the popup shows them at once.
+    preview: Option<Arc<crate::vk::api::SearchResults>>,
+    preview_receiver: Option<mpsc::Receiver<crate::vk::api::SearchResults>>,
+}
+
+/// How long typing pauses before the popup asks VK.
+const TYPING_PAUSE: Duration = Duration::from_millis(250);
 /// How long a search's first page counts as fresh for Enter.
 const SEARCH_FRESH: Duration = Duration::from_secs(60);
 
@@ -596,14 +609,10 @@ impl SearchCategory {
 }
 
 impl SearchState {
+    /// The text in the field is another one.
     fn edit(&mut self) {
-        self.swipe.clear();
-        self.generation = self.generation.wrapping_add(1);
         self.hints_request = None;
-        self.results_request = None;
-        self.more_request = None;
-        self.more_failed = None;
-        self.preview_receiver = None;
+        self.typed = TypedSearch::default();
         if !self.hints.is_empty() {
             self.stale_hints = std::mem::take(&mut self.hints);
         }
@@ -611,19 +620,35 @@ impl SearchState {
         self.hints_error = None;
         self.hints_due = None;
         self.selected_hint = None;
+    }
+
+    /// The results page is of another search from here on.
+    fn put(
+        &mut self,
+        query: String,
+        results: Option<Arc<crate::vk::api::SearchResults>>,
+        request: Option<SearchRequest<crate::vk::api::SearchResults>>,
+    ) {
+        self.swipe.clear();
+        self.category = SearchCategory::All;
+        self.results_query = query;
+        self.results = results;
+        self.results_request = request;
         self.results_error = None;
         self.failed_offset = 0;
+        self.more_request = None;
+        self.more_failed = None;
     }
 
     fn cancel_requests(&mut self) {
         self.swipe.clear();
-        self.generation = self.generation.wrapping_add(1);
         self.popular_request = None;
         self.hints_request = None;
+        self.typed.request = None;
+        self.typed.preview_receiver = None;
         self.results_request = None;
         self.more_request = None;
         self.more_failed = None;
-        self.preview_receiver = None;
         self.hints_due = None;
         if self.popular.is_empty() && self.popular_error.is_none() {
             self.popular_requested = false;
@@ -800,6 +825,8 @@ struct PlaylistRequest {
 #[derive(Clone, PartialEq, Eq)]
 struct NavigationLocation {
     page: MusicPage,
+    /// The tab a search is in.
+    tab: Option<nav_tabs::Tab>,
     settings: bool,
     section: SettingsSection,
     filter: String,
@@ -1485,6 +1512,7 @@ pub struct MusicApp {
     back_history: Vec<NavigationLocation>,
     forward_history: Vec<NavigationLocation>,
     last_history_frame: Option<u64>,
+    search_tabs: nav_tabs::SearchTabs,
     page_age: page_age::PageAge,
     recent: Vec<Track>,
     recent_save_pending: Option<Receiver<bool>>,
@@ -1687,8 +1715,6 @@ pub struct MusicApp {
     titlebar_save_failed: bool,
     double_click_to_play: bool,
     click_behavior_save_failed: bool,
-    search_on_enter: bool,
-    search_on_enter_save_failed: bool,
     /// The page the window opens on ("Page at start" in General).
     start_page: preferences::StartPage,
     start_page_save_failed: bool,
@@ -1925,6 +1951,7 @@ impl MusicApp {
     fn location(&self) -> NavigationLocation {
         NavigationLocation {
             page: self.page.clone(),
+            tab: matches!(self.page, MusicPage::Search(_)).then_some(self.search_tabs.open),
             settings: self.settings_open,
             section: self.settings_section,
             filter: self.filter.clone(),
@@ -1969,6 +1996,7 @@ impl MusicApp {
         self.settings_open = location.settings;
         self.settings_section = location.section;
         self.filter = location.filter;
+        self.remember_tab(location.tab);
         if opening_settings {
             self.start_cache_job(ctx, CacheAction::Info);
             self.start_storage_job(ctx, StorageAction::Info);
@@ -2027,10 +2055,16 @@ impl MusicApp {
         if !self.settings_open && self.page == page {
             return;
         }
+        if let MusicPage::Search(query) = page {
+            let tab = self.tab_to_search_in();
+            self.open_search_in(ctx, tab, query);
+            return;
+        }
         self.navigate(
             ctx,
             NavigationLocation {
                 page,
+                tab: None,
                 settings: false,
                 section: self.settings_section,
                 filter: String::new(),
@@ -2088,10 +2122,8 @@ impl MusicApp {
             self.navigate(
                 ctx,
                 NavigationLocation {
-                    page: self.page.clone(),
                     settings: true,
-                    section: self.settings_section,
-                    filter: self.filter.clone(),
+                    ..self.location()
                 },
             );
         }
@@ -2229,6 +2261,7 @@ impl MusicApp {
             back_history: Vec::new(),
             forward_history: Vec::new(),
             last_history_frame: None,
+            search_tabs: nav_tabs::SearchTabs::default(),
             page_age: page_age::PageAge::default(),
             recent: Vec::new(),
             recent_save_pending: None,
@@ -2396,7 +2429,6 @@ impl MusicApp {
             titlebar_save_failed: false,
             double_click_to_play: prefs.double_click_to_play(),
             click_behavior_save_failed: false,
-            search_on_enter: prefs.search_on_enter(),
             start_page,
             start_page_save_failed: false,
             search_history: search_lists.0,
@@ -2413,7 +2445,6 @@ impl MusicApp {
             downloads: Vec::new(),
             download_lists: Vec::new(),
             add_tracks: None,
-            search_on_enter_save_failed: false,
             middle_autoscroll: prefs.middle_autoscroll(),
             middle_autoscroll_save_failed: false,
             explicit_badge: prefs.explicit_badge(),
@@ -2727,6 +2758,7 @@ impl MusicApp {
                 || self.search.popular_request.is_some()
                 || self.search.hints_request.is_some()
                 || self.search.results_request.is_some()
+                || self.search.typed.request.is_some()
                 || self.search.hints_due.is_some()
             {
                 self.screenshot_ready_at = None;

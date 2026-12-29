@@ -1727,7 +1727,6 @@ fn the_page_at_start_sits_under_the_interface_language_and_opens_that_page() {
     // Found by its own words in the settings search.
     assert!(crate::ui::settings_search::Query::new("стартовая").matches(Setting::StartPage));
     assert!(MusicPage::start(preferences::StartPage::Home) == MusicPage::Home);
-    assert!(MusicPage::start(preferences::StartPage::Search) == MusicPage::Search(String::new()));
     assert!(MusicPage::start(preferences::StartPage::Library) == MusicPage::Library);
 }
 

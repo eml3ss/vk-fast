@@ -1,5 +1,5 @@
 //! The suggestions popup under the search field: opening it, what it lists
-//! in both search modes, its clicks, Enter and Escape. Synthetic data only;
+//! its clicks, Enter and Escape. Synthetic data only;
 //! nothing reaches VK.
 use super::*;
 use crate::app::tests::{
@@ -192,16 +192,9 @@ fn a_click_opens_the_popup_over_the_page_without_moving_it() {
 }
 
 #[test]
-fn the_popup_lists_tracks_artists_albums_and_playlists_in_both_modes_and_the_page_stays() {
-    for search_on_enter in [false, true] {
-        popup_results(search_on_enter);
-    }
-}
-
-fn popup_results(search_on_enter: bool) {
+fn the_popup_lists_tracks_artists_albums_and_playlists_and_the_page_stays() {
     let ctx = egui::Context::default();
     let mut app = library_app(&ctx);
-    app.search_on_enter = search_on_enter;
     let mut tick = 0;
     let field = open(&ctx, &mut app, &mut tick);
     typed(&ctx, &mut app, &mut tick, "res");
@@ -217,8 +210,8 @@ fn popup_results(search_on_enter: bool) {
     assert!(account_ui_text_rect(&output, "No results found.").is_none());
     // Placeholders only: no scrollbar yet.
     let narrow = app.search.popup_rect.unwrap();
-    app.search.results = Some(results());
-    app.search.results_query = "res".into();
+    app.search.typed.results = Some(results());
+    app.search.typed.query = "res".into();
     // The scrollbar shows from the frame after the list outgrew the popup.
     account_ui_frame(&ctx, &mut app, SIZE, &mut tick, Vec::new());
     let output = account_ui_frame(&ctx, &mut app, SIZE, &mut tick, Vec::new());
@@ -311,8 +304,8 @@ fn albums_and_playlists_open_from_the_popup() {
         let mut tick = 0;
         open(&ctx, &mut app, &mut tick);
         typed(&ctx, &mut app, &mut tick, "res");
-        app.search.results = Some(results());
-        app.search.results_query = "res".into();
+        app.search.typed.results = Some(results());
+        app.search.typed.query = "res".into();
         let output = account_ui_frame(&ctx, &mut app, SIZE, &mut tick, Vec::new());
         let row = account_ui_text_rect(&output, label).unwrap();
         account_ui_click(&ctx, &mut app, SIZE, &mut tick, row.center());
@@ -332,8 +325,8 @@ fn twenty_more_tracks_and_five_artists_in_all_follow_the_top_block() {
     let mut tick = 0;
     open(&ctx, &mut app, &mut tick);
     typed(&ctx, &mut app, &mut tick, "res");
-    app.search.results = Some(results());
-    app.search.results_query = "res".into();
+    app.search.typed.results = Some(results());
+    app.search.typed.query = "res".into();
     account_ui_frame(&ctx, &mut app, SIZE, &mut tick, Vec::new());
     let popup = app.search.popup_rect.unwrap();
     let output = scroll_to_end(&ctx, &mut app, &mut tick, popup.center());
@@ -355,15 +348,14 @@ fn twenty_more_tracks_and_five_artists_in_all_follow_the_top_block() {
 fn suggestions_stand_above_the_results_and_a_click_searches_it() {
     let ctx = egui::Context::default();
     let mut app = library_app(&ctx);
-    app.search_on_enter = true;
     let mut tick = 0;
     open(&ctx, &mut app, &mut tick);
     typed(&ctx, &mut app, &mut tick, "res");
     app.search.hints = vec!["result hint".into(), "resting hint".into()];
     app.search.hints_for = "res".into();
     app.search.hints_due = None;
-    app.search.results = Some(results());
-    app.search.results_query = "res".into();
+    app.search.typed.results = Some(results());
+    app.search.typed.query = "res".into();
     let output = account_ui_frame(&ctx, &mut app, SIZE, &mut tick, Vec::new());
     let hint = account_ui_text_rect(&output, "result hint").unwrap();
     let popup = app.search.popup_rect.unwrap();
@@ -379,24 +371,21 @@ fn suggestions_stand_above_the_results_and_a_click_searches_it() {
 }
 
 #[test]
-fn enter_opens_the_search_page_in_both_modes_and_closes_the_popup() {
-    for search_on_enter in [true, false] {
-        let ctx = egui::Context::default();
-        let mut app = library_app(&ctx);
-        app.search_on_enter = search_on_enter;
-        let mut tick = 0;
-        open(&ctx, &mut app, &mut tick);
-        typed(&ctx, &mut app, &mut tick, "query");
-        assert!(app.search_popup_shown());
-        account_ui_frame(&ctx, &mut app, SIZE, &mut tick, vec![key(egui::Key::Enter)]);
-        assert!(matches!(&app.page, MusicPage::Search(query) if query == "query"));
-        assert!(!app.search.popup);
-        let output = account_ui_frame(&ctx, &mut app, SIZE, &mut tick, Vec::new());
-        assert!(app.search.popup_rect.is_none());
-        assert!(account_ui_text_rect(&output, "Older search").is_none());
-        app.go_back(&ctx);
-        assert!(app.page == MusicPage::Library);
-    }
+fn enter_opens_the_search_page_and_closes_the_popup() {
+    let ctx = egui::Context::default();
+    let mut app = library_app(&ctx);
+    let mut tick = 0;
+    open(&ctx, &mut app, &mut tick);
+    typed(&ctx, &mut app, &mut tick, "query");
+    assert!(app.search_popup_shown());
+    account_ui_frame(&ctx, &mut app, SIZE, &mut tick, vec![key(egui::Key::Enter)]);
+    assert!(matches!(&app.page, MusicPage::Search(query) if query == "query"));
+    assert!(!app.search.popup);
+    let output = account_ui_frame(&ctx, &mut app, SIZE, &mut tick, Vec::new());
+    assert!(app.search.popup_rect.is_none());
+    assert!(account_ui_text_rect(&output, "Older search").is_none());
+    app.go_back(&ctx);
+    assert!(app.page == MusicPage::Library);
 }
 
 #[test]
@@ -433,7 +422,6 @@ fn escape_and_a_click_elsewhere_close_the_popup() {
 /// A search request that never answers, as if still on its way to VK, and
 /// the end that would answer it.
 fn pending(
-    app: &MusicApp,
     query: &str,
 ) -> (
     SearchRequest<crate::vk::api::SearchResults>,
@@ -444,7 +432,6 @@ fn pending(
         owner: 42,
         query: query.into(),
         offset: 0,
-        generation: app.search.generation,
         canceled: Arc::new(AtomicBool::new(false)),
         receiver,
     };
@@ -458,10 +445,11 @@ fn the_popup_shows_tracks_and_artists_before_albums_and_playlists_arrive() {
     let mut tick = 0;
     open(&ctx, &mut app, &mut tick);
     typed(&ctx, &mut app, &mut tick, "res");
-    let (request, _answer) = pending(&app, "res");
-    app.search.results_request = Some(request);
+    let (request, _answer) = pending("res");
+    app.search.typed.query = "res".into();
+    app.search.typed.request = Some(request);
     let (sender, receiver) = mpsc::sync_channel(1);
-    app.search.preview_receiver = Some(receiver);
+    app.search.typed.preview_receiver = Some(receiver);
     let mut preview = results().as_ref().clone();
     preview.albums.clear();
     preview.playlists.clear();
@@ -469,8 +457,8 @@ fn the_popup_shows_tracks_and_artists_before_albums_and_playlists_arrive() {
     app.poll_search(&ctx);
     // The first page is still on its way; its tracks and artists show,
     // and the albums' and playlists' places wait.
-    assert!(app.search.results_request.is_some());
-    assert!(app.search.results.is_none());
+    assert!(app.search.typed.request.is_some());
+    assert!(app.search.typed.results.is_none());
     let output = account_ui_frame(&ctx, &mut app, SIZE, &mut tick, Vec::new());
     let popup = app.search.popup_rect.unwrap();
     let track = account_ui_text_rect(&output, "Result one").unwrap();
@@ -485,7 +473,7 @@ fn the_popup_shows_tracks_and_artists_before_albums_and_playlists_arrive() {
         "{second:?} {more:?}"
     );
     // A preview for other text is not shown.
-    app.search.preview.as_mut().unwrap().0 = "other".into();
+    app.search.typed.query = "other".into();
     let output = account_ui_frame(&ctx, &mut app, SIZE, &mut tick, Vec::new());
     assert!(account_ui_text_rect(&output, "Result one").is_none());
 }
@@ -495,10 +483,11 @@ fn enter_keeps_the_popups_search_on_its_way_instead_of_starting_again() {
     let ctx = egui::Context::default();
     let mut app = library_app(&ctx);
     app.search.input = "query".into();
-    let (request, _answer) = pending(&app, "query");
+    let (request, _answer) = pending("query");
     let canceled = request.canceled.clone();
-    app.search.results_request = Some(request);
-    app.submit_search(&ctx, "query".into());
+    app.search.typed.query = request.query.clone();
+    app.search.typed.request = Some(request);
+    app.submit_search(&ctx, "query");
     let kept = app
         .search
         .results_request
@@ -506,17 +495,16 @@ fn enter_keeps_the_popups_search_on_its_way_instead_of_starting_again() {
         .expect("still on its way");
     assert!(Arc::ptr_eq(&kept.canceled, &canceled));
     assert!(!canceled.load(Ordering::Acquire));
-    // Its answer still counts after Enter.
-    assert_eq!(kept.generation, app.search.generation);
     assert!(matches!(&app.page, MusicPage::Search(query) if query == "query"));
 
     // A search for other text is dropped.
     app.search.input = "next".into();
     app.search.edit();
-    let (request, _next_answer) = pending(&app, "next");
+    let (request, _next_answer) = pending("next");
     let canceled = request.canceled.clone();
-    app.search.results_request = Some(request);
-    app.submit_search(&ctx, "different".into());
+    app.search.typed.query = request.query.clone();
+    app.search.typed.request = Some(request);
+    app.submit_search(&ctx, "different");
     assert!(canceled.load(Ordering::Acquire));
 }
 
@@ -532,14 +520,14 @@ fn enter_shows_a_fresh_first_page_without_asking_vk_again() {
     let found = results();
     app.search.cache.insert("query".into(), found.clone());
     app.search.fetched = Some(("query".into(), Instant::now()));
-    app.submit_search(&ctx, "query".into());
+    app.submit_search(&ctx, "query");
     assert!(app.search.results_request.is_none(), "fresh: no new search");
     assert!(Arc::ptr_eq(app.search.results.as_ref().unwrap(), &found));
     // Older than a minute, it is searched again.
     app.page = MusicPage::Library;
     app.search.results_query.clear();
     app.search.fetched = Some(("query".into(), Instant::now() - SEARCH_FRESH * 2));
-    app.submit_search(&ctx, "query".into());
+    app.submit_search(&ctx, "query");
     assert!(app.search.results_request.is_some());
     app.search.cancel_requests();
 }
@@ -580,8 +568,8 @@ fn a_hovered_track_dims_its_cover_under_a_play_sign_as_in_the_queue() {
     let mut tick = 0;
     open(&ctx, &mut app, &mut tick);
     typed(&ctx, &mut app, &mut tick, "res");
-    app.search.results = Some(results());
-    app.search.results_query = "res".into();
+    app.search.typed.results = Some(results());
+    app.search.typed.query = "res".into();
     let output = account_ui_frame(&ctx, &mut app, SIZE, &mut tick, Vec::new());
     let popup = app.search.popup_rect.unwrap();
     let dimmed = |output: &egui::FullOutput| -> Vec<egui::Rect> {
@@ -628,12 +616,11 @@ fn the_popup_searches_again_for_a_search_left_before_its_results_came() {
     app.library.offset = 100;
     app.page = MusicPage::Home;
     app.search.input = "query".into();
-    app.search.results_query = "query".into();
-    app.search.results = None;
+    app.search.typed.query = "query".into();
     app.search.popup = true;
     app.search.hints_due = Some(Instant::now());
     app.drive_search(&ctx);
-    assert!(app.search.results_request.is_some());
+    assert!(app.search.typed.request.is_some());
 }
 
 #[test]
@@ -693,4 +680,46 @@ fn the_field_is_as_long_as_its_hint_and_widens_while_it_is_typed_in() {
         assert!(widths.iter().any(|at| *at > rest + 5.0 && *at < 500.0));
         assert!((widths.last().unwrap() - rest).abs() < 1.0);
     }
+}
+
+/// The page of results is a page like any other: typing on over it leaves it
+/// alone, each search is a step of its own, and Back goes through them.
+#[test]
+fn typing_over_the_results_leaves_them_and_each_search_is_a_step_back() {
+    let ctx = egui::Context::default();
+    let mut app = library_app(&ctx);
+    let mut tick = 0;
+    app.search.cache.insert("first".into(), results());
+    let field = open(&ctx, &mut app, &mut tick);
+    typed(&ctx, &mut app, &mut tick, "first");
+    account_ui_frame(&ctx, &mut app, SIZE, &mut tick, vec![key(egui::Key::Enter)]);
+    assert!(app.page == MusicPage::Search("first".into()));
+    let mut output = account_ui_frame(&ctx, &mut app, SIZE, &mut tick, Vec::new());
+    for _ in 0..8 {
+        output = account_ui_frame(&ctx, &mut app, SIZE, &mut tick, Vec::new());
+    }
+    assert!(account_ui_text_rect(&output, "Playlist one").is_some());
+    let shown = app.search.results.clone().unwrap();
+
+    // Another word is typed after it: the popup opens over the results.
+    account_ui_click(&ctx, &mut app, SIZE, &mut tick, field.center());
+    account_ui_frame(&ctx, &mut app, SIZE, &mut tick, vec![key(egui::Key::End)]);
+    typed(&ctx, &mut app, &mut tick, " more");
+    assert_eq!(app.search.input, "first more");
+    assert!(app.search_popup_shown());
+    assert!(app.page == MusicPage::Search("first".into()));
+    assert!(Arc::ptr_eq(app.search.results.as_ref().unwrap(), &shown));
+    assert_eq!(app.view_tracks().len(), shown.tracks.len());
+
+    account_ui_frame(&ctx, &mut app, SIZE, &mut tick, vec![key(egui::Key::Enter)]);
+    assert!(app.page == MusicPage::Search("first more".into()));
+    assert!(app.search.results.is_none() && !app.search_popup_shown());
+    account_ui_frame(&ctx, &mut app, SIZE, &mut tick, Vec::new());
+    app.go_back(&ctx);
+    assert!(app.page == MusicPage::Search("first".into()));
+    assert_eq!(app.search.input, "first");
+    assert!(app.search.results.is_some());
+    account_ui_frame(&ctx, &mut app, SIZE, &mut tick, Vec::new());
+    app.go_back(&ctx);
+    assert!(app.page == MusicPage::Library);
 }

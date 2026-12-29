@@ -12,7 +12,6 @@ impl MusicApp {
         let session = self.session.as_ref().ok_or(ApiError::NoSession)?;
         let client = session.music.clone().ok_or(ApiError::NoSession)?;
         let owner = session.profile.id;
-        let generation = self.search.generation;
         let canceled = Arc::new(AtomicBool::new(false));
         let worker_cancel = canceled.clone();
         let (sender, receiver) = mpsc::sync_channel(1);
@@ -31,23 +30,22 @@ impl MusicApp {
             owner,
             query,
             offset,
-            generation,
             canceled,
             receiver,
         })
     }
 
+    /// The results page of `query` was opened, perhaps by going back to it.
     pub(super) fn restore_search(&mut self, ctx: &egui::Context, query: &str) {
-        if !query.is_empty() && self.search.input != query {
+        if self.search.input != query {
             self.search.input = query.to_owned();
             self.search.edit();
         }
-        if query.is_empty() {
-            return;
-        }
-        if self.search.results_query != query || self.search.results.is_none() {
+        if self.search.results_query != query {
+            let results = self.search.cache.get(query).cloned();
+            self.search.put(query.to_owned(), results, None);
+        } else if self.search.results.is_none() {
             self.search.results = self.search.cache.get(query).cloned();
-            self.search.results_query = query.to_owned();
         }
         if self.search.results.is_none()
             && self.search.results_request.is_none()
@@ -143,28 +141,44 @@ impl MusicApp {
             !cfg!(test) && preferences::save_search_lists(history, popular).is_err();
     }
 
-    pub(super) fn submit_search(&mut self, ctx: &egui::Context, query: String) {
+    /// Opens the results of `query` in place of the page, one step on from it.
+    pub(super) fn submit_search(&mut self, ctx: &egui::Context, query: &str) {
+        self.show_search(ctx, query, false);
+    }
+
+    /// `instead`: the page there is gone, so Back must not lead to it.
+    pub(super) fn show_search(&mut self, ctx: &egui::Context, query: &str, instead: bool) {
         let query = query.trim().chars().take(512).collect::<String>();
+        if query.is_empty() {
+            return;
+        }
         self.remember_search(&query);
-        // The popup's search for this very query, still on its way, carries
-        // on instead of starting again.
-        let in_flight = self
-            .search
-            .results_request
-            .take()
-            .filter(|request| request.query == query && request.offset == 0);
-        let preview = self.search.preview_receiver.take();
+        self.search.popup = false;
+        // The popup's search for this very query carries on, answered or
+        // still on its way, instead of starting again.
+        let typed = std::mem::take(&mut self.search.typed);
+        let (found, request) = if typed.query == query {
+            (typed.results, typed.request)
+        } else {
+            (None, None)
+        };
+        let known = (self.search.results_query == query)
+            .then(|| self.search.results.take())
+            .flatten();
+        let results = known
+            .or_else(|| self.search.cache.get(&query).cloned())
+            .or(found);
+        self.search.put(query.clone(), results, request);
         self.search.input = query.clone();
         self.search.edit();
-        if let Some(mut request) = in_flight {
-            request.generation = self.search.generation;
-            self.search.results_request = Some(request);
-            self.search.preview_receiver = preview;
-        }
-        self.page = MusicPage::Search(query.clone());
         self.scrolling.stop();
-        if self.search.results_query != query {
-            self.search.results = self.search.cache.get(&query).cloned();
+        let page = MusicPage::Search(query.clone());
+        if instead {
+            let tab = self.tab_to_search_in();
+            self.page = page;
+            self.remember_tab(Some(tab));
+        } else {
+            self.navigate_music(ctx, page);
         }
         let fresh = self.search.results.is_some()
             && self
@@ -172,42 +186,42 @@ impl MusicApp {
                 .fetched
                 .as_ref()
                 .is_some_and(|(fetched, at)| fetched == &query && at.elapsed() < SEARCH_FRESH);
-        self.search.results_query = query;
-        self.search.category = SearchCategory::All;
-        if !self.search.input.is_empty()
-            && self.search_ready()
-            && self.search.results_request.is_none()
-            && !fresh
-        {
+        if !fresh {
             self.start_search_results(ctx, 0);
         }
         ctx.request_repaint();
     }
 
-    pub(super) fn start_search_results(&mut self, ctx: &egui::Context, offset: usize) {
-        if self.search.results_request.is_some() || !self.search_ready() {
-            return;
-        }
-        let query = self.search.input.trim().to_owned();
-        if query.is_empty() {
-            return;
-        }
-        self.search.results_error = None;
+    /// The first tracks and artists go to `preview` ahead of the rest.
+    fn ask_search(
+        &mut self,
+        ctx: &egui::Context,
+        query: String,
+        offset: usize,
+        preview: Option<mpsc::SyncSender<crate::vk::api::SearchResults>>,
+    ) -> Result<SearchRequest<crate::vk::api::SearchResults>, ApiError> {
         let worker_query = query.clone();
-        // The first page's tracks and artists arrive ahead of the rest.
-        let (preview_sender, preview_receiver) = mpsc::sync_channel(1);
         let repaint = self.repaint_target.with_context(ctx);
-        match self.spawn_search(ctx, query, offset, move |client, owner, cancel| {
+        self.spawn_search(ctx, query, offset, move |client, owner, cancel| {
             client.search_with_preview(owner, &worker_query, offset, cancel, &|page| {
-                if preview_sender.try_send(page).is_ok() {
+                if let Some(preview) = &preview
+                    && preview.try_send(page).is_ok()
+                {
                     repaint.request_repaint();
                 }
             })
-        }) {
-            Ok(request) => {
-                self.search.results_request = Some(request);
-                self.search.preview_receiver = (offset == 0).then_some(preview_receiver);
-            }
+        })
+    }
+
+    /// The open results page's tracks from `offset` on.
+    pub(super) fn start_search_results(&mut self, ctx: &egui::Context, offset: usize) {
+        let query = self.search.results_query.clone();
+        if self.search.results_request.is_some() || !self.search_ready() || query.is_empty() {
+            return;
+        }
+        self.search.results_error = None;
+        match self.ask_search(ctx, query, offset, None) {
+            Ok(request) => self.search.results_request = Some(request),
             Err(error) => {
                 self.search.failed_offset = offset;
                 self.search.results_error = Some(error);
@@ -215,9 +229,39 @@ impl MusicApp {
         }
     }
 
+    /// The popup's results for the text in the field.
+    fn start_typed_results(&mut self, ctx: &egui::Context, query: String) {
+        let results = self.search.cache.get(&query).cloned();
+        self.search.typed = TypedSearch {
+            query: query.clone(),
+            results,
+            ..Default::default()
+        };
+        if self.search.typed.results.is_some() {
+            return;
+        }
+        let (sender, receiver) = mpsc::sync_channel(1);
+        match self.ask_search(ctx, query, 0, Some(sender)) {
+            Ok(request) => {
+                self.search.typed.request = Some(request);
+                self.search.typed.preview_receiver = Some(receiver);
+            }
+            Err(error) => self.search.typed.error = Some(error),
+        }
+    }
+
     pub(super) fn drive_search(&mut self, ctx: &egui::Context) {
-        let on_search = !self.settings_open && matches!(self.page, MusicPage::Search(_));
-        if !(on_search || self.search_popup_shown()) || !self.search_ready() {
+        if !self.search_ready() {
+            return;
+        }
+        if !self.settings_open
+            && matches!(self.page, MusicPage::Search(_))
+            && self.search.results.is_none()
+            && self.search.results_error.is_none()
+        {
+            self.start_search_results(ctx, 0);
+        }
+        if !self.search_popup_shown() {
             return;
         }
         let query = self.search.input.trim().to_owned();
@@ -233,25 +277,11 @@ impl MusicApp {
             }
             return;
         }
-        let submitted =
-            on_search && matches!(&self.page, MusicPage::Search(submitted) if submitted == &query);
-        if submitted {
-            if self.search.results.is_none()
-                && self.search.results_request.is_none()
-                && self.search.results_error.is_none()
-            {
-                self.start_search_results(ctx, 0);
-            }
-            return;
-        }
         if self.search.hints_request.is_none()
             && self.search.hints_for != query
             && self.search.hints_due.is_none()
         {
-            self.search.hints_due = Some(
-                Instant::now()
-                    + Duration::from_millis(if self.search_on_enter { 250 } else { 400 }),
-            );
+            self.search.hints_due = Some(Instant::now() + TYPING_PAUSE);
         }
         if let Some(deadline) = self.search.hints_due {
             if Instant::now() < deadline {
@@ -259,17 +289,6 @@ impl MusicApp {
                 return;
             }
             self.search.hints_due = None;
-            if on_search && !self.search_on_enter {
-                // On the search page itself, a pause in typing searches there.
-                self.page = MusicPage::Search(query.clone());
-                if self.search.results_query != query {
-                    self.search.results = self.search.cache.get(&query).cloned();
-                }
-                self.search.results_query = query;
-                self.search.category = SearchCategory::All;
-                self.start_search_results(ctx, 0);
-                return;
-            }
             // Suggestions go out first: with VK's three requests a second
             // (`pace`) they share the first second with the search's
             // tracks and artists, ahead of its albums and playlists, and
@@ -285,19 +304,31 @@ impl MusicApp {
                 Ok(request) => self.search.hints_request = Some(request),
                 Err(error) => self.search.hints_error = Some(error),
             }
-            let left = self.search.results.is_none() && self.search.results_error.is_none();
-            if !on_search && (left || self.search.results_query != query) {
-                // The popup shows the first results under the suggestions,
-                // Enter or not: the search the page would make, after the
-                // same pause in typing.
-                if let Some(cached) = self.search.cache.get(&query).cloned() {
-                    self.search.results = Some(cached);
-                    self.search.results_query = query;
-                } else {
-                    self.start_search_results(ctx, 0);
-                }
+            // Under the suggestions, what Enter would show, after the same
+            // pause in typing.
+            let typed = &self.search.typed;
+            if typed.query != query || (typed.results.is_none() && typed.request.is_none()) {
+                self.start_typed_results(ctx, query);
             }
         }
+    }
+
+    fn search_owner(&self, owner: i64) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|session| session.profile.id == owner)
+    }
+
+    /// Keeps the last few searches' results.
+    fn keep_search(&mut self, query: &str, page: Arc<crate::vk::api::SearchResults>) {
+        let cache = &mut self.search.cache;
+        if cache.len() >= 8
+            && !cache.contains_key(query)
+            && let Some(key) = cache.keys().next().cloned()
+        {
+            cache.remove(&key);
+        }
+        cache.insert(query.to_owned(), page);
     }
 
     pub(super) fn poll_search(&mut self, ctx: &egui::Context) {
@@ -327,7 +358,6 @@ impl MusicApp {
                 .session
                 .as_ref()
                 .is_some_and(|session| session.profile.id == request.owner)
-            && request.generation == self.search.generation
             && request.query == self.search.input.trim()
         {
             match result {
@@ -344,24 +374,35 @@ impl MusicApp {
                 Err(error) => self.search.hints_error = Some(error),
             }
         }
-        if let Some(receiver) = &self.search.preview_receiver
+        if let Some(receiver) = &self.search.typed.preview_receiver
             && let Ok(page) = receiver.try_recv()
         {
-            self.search.preview_receiver = None;
-            if let Some(request) = &self.search.results_request
-                && request.generation == self.search.generation
-                && request.query == self.search.input.trim()
-            {
-                self.search.preview = Some((request.query.clone(), Arc::new(page)));
+            self.search.typed.preview_receiver = None;
+            self.search.typed.preview = Some(Arc::new(page));
+        }
+        if let Some((request, result)) = search_reply(&mut self.search.typed.request)
+            && self.search_owner(request.owner)
+        {
+            self.search.typed.preview_receiver = None;
+            match result {
+                Ok(page) => {
+                    let page = Arc::new(page);
+                    self.keep_search(&request.query, page.clone());
+                    self.search.typed.results = Some(page);
+                    self.search.fetched = Some((request.query.clone(), Instant::now()));
+                }
+                Err(error @ ApiError::WrongAccount) => {
+                    self.reset();
+                    self.auth_error = Some(UiError::Music(error));
+                    return;
+                }
+                Err(ApiError::Canceled) => {}
+                Err(error) => self.search.typed.error = Some(error),
             }
         }
         if let Some((request, result)) = search_reply(&mut self.search.results_request)
-            && self
-                .session
-                .as_ref()
-                .is_some_and(|session| session.profile.id == request.owner)
-            && request.generation == self.search.generation
-            && request.query == self.search.input.trim()
+            && self.search_owner(request.owner)
+            && request.query == self.search.results_query
         {
             match result {
                 Ok(mut next) => {
@@ -396,25 +437,10 @@ impl MusicApp {
                         current.next_offset = next.next_offset;
                         page
                     };
-                    if self.search.cache.len() >= 8
-                        && !self.search.cache.contains_key(&request.query)
-                        && let Some(key) = self
-                            .search
-                            .cache
-                            .keys()
-                            .find(|key| *key != &request.query)
-                            .cloned()
-                    {
-                        self.search.cache.remove(&key);
-                    }
-                    self.search
-                        .cache
-                        .insert(request.query.clone(), page.clone());
+                    self.keep_search(&request.query, page.clone());
                     self.search.results = Some(page);
-                    self.search.results_query = request.query.clone();
                     self.search.results_error = None;
                     self.search.failed_offset = 0;
-                    self.search.preview_receiver = None;
                     if request.offset == 0 {
                         self.search.fetched = Some((request.query.clone(), Instant::now()));
                     }
@@ -431,18 +457,12 @@ impl MusicApp {
             }
         }
         if let Some((request, result)) = search_reply(&mut self.search.more_request)
-            && self
-                .session
-                .as_ref()
-                .is_some_and(|session| session.profile.id == request.owner)
-            && request.generation == self.search.generation
-            && request.query == self.search.input.trim()
+            && self.search_owner(request.owner)
+            && request.query == self.search.results_query
         {
             match result {
                 Ok((kind, more)) => {
-                    if let Some(results) = &mut self.search.results
-                        && self.search.results_query == request.query
-                    {
+                    if let Some(results) = &mut self.search.results {
                         let added = Arc::make_mut(results).extend_with(kind, more);
                         crate::diagnostics::event(
                             "search",
@@ -555,7 +575,6 @@ impl MusicApp {
         input: search_ui::SearchInput,
     ) {
         let ctx = ui.ctx().clone();
-        let on_search = !self.settings_open && matches!(self.page, MusicPage::Search(_));
         if input.changed {
             // A pasted VK Music link opens the track or page, not a search.
             if let Some(target) = crate::platform::link_router::parse(&self.search.input) {
@@ -565,24 +584,17 @@ impl MusicApp {
                 ctx.request_repaint();
                 return;
             }
-            // Typing stays on the page: the popup under the field shows
-            // suggestions, and Enter opens the search page.
-            if !on_search {
-                self.search.popup = true;
-            }
+            // The page stays as it is while someone types, a search's too:
+            // the popup under the field shows suggestions and the first
+            // results, and Enter opens them all in place of the page.
+            self.search.popup = true;
             self.search.edit();
             if self.search.input.trim().is_empty() {
                 self.search.stale_hints.clear();
-                self.search.results_query.clear();
-                self.search.results = None;
-                if matches!(self.page, MusicPage::Search(_)) {
-                    self.page = MusicPage::Search(String::new());
-                }
             }
-            self.scrolling.stop();
             ctx.request_repaint();
         }
-        if input.opened && !on_search {
+        if input.opened {
             self.search.popup = true;
         }
         self.search.popup_anchor = input.rect;
@@ -593,26 +605,16 @@ impl MusicApp {
         {
             self.search.popup = false;
         }
+        let open = self.search_popup_shown();
         if popup && input.lost_focus && !self.pointer_over_search_popup(&ctx) {
             // Focus left the field for somewhere other than the popup.
             self.search.popup = false;
         }
         let popup = self.search_popup_shown();
         let query = self.search.input.trim().to_owned();
-        let on_search = !self.settings_open && matches!(self.page, MusicPage::Search(_));
-        let submitted = !query.is_empty()
-            && matches!(&self.page, MusicPage::Search(submitted) if submitted == &query);
-        if input.focused
-            && (on_search || popup)
-            && !submitted
-            && !self.search.hints.is_empty()
-            && self.search.hints_for == query
+        if input.focused && popup && !self.search.hints.is_empty() && self.search.hints_for == query
         {
-            let count = self.search.hints.len().min(if popup {
-                search_popup_app::HINTS
-            } else {
-                search_ui::MAX_HINTS
-            });
+            let count = self.search.hints.len().min(search_popup_app::HINTS);
             if ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown))
             {
                 self.search.selected_hint = Some(
@@ -630,8 +632,9 @@ impl MusicApp {
             }
         }
         if input.submitted {
-            self.search.popup = false;
-            let selected = (on_search || popup)
+            // Enter takes the focus and with it closes the popup: what was
+            // chosen there still counts.
+            let selected = open
                 .then(|| {
                     self.search
                         .selected_hint
@@ -639,21 +642,17 @@ impl MusicApp {
                         .cloned()
                 })
                 .flatten();
-            if !on_search {
-                let value = self.search.input.clone();
-                self.navigate_music(&ctx, MusicPage::Search(String::new()));
-                self.search.input = value;
-            }
-            self.submit_search(&ctx, selected.unwrap_or(query));
+            self.submit_search(&ctx, &selected.unwrap_or(query));
         }
     }
 
     pub(super) fn search_content(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let language = self.language;
-        let query = self.search.input.trim().to_owned();
-        let submitted = !query.is_empty()
-            && matches!(&self.page, MusicPage::Search(submitted) if submitted == &query);
+        // The page's own search, whatever the field has by now.
+        let MusicPage::Search(query) = self.page.clone() else {
+            return;
+        };
         if self.session.is_none() {
             ui.label(language.text(
                 "Войдите в VK для поиска музыки.",
@@ -674,7 +673,7 @@ impl MusicApp {
             .search
             .results
             .clone()
-            .filter(|_| submitted && self.search.results_query == query);
+            .filter(|_| self.search.results_query == query);
         // Whether the results fill the view: a short page says it is
         // searching under its content, a full one keeps the corner spinner.
         let mut page_short = true;
@@ -685,161 +684,82 @@ impl MusicApp {
                 .id_salt(("search-content", &query))
                 .auto_shrink([false, false]),
             |ui| {
-                if query.is_empty() {
-                    let history = self.search_history && !self.search.history.is_empty();
-                    if history {
-                        action = search_ui::history(ui, language, &self.search.history);
-                    }
-                    if self.popular_searches {
-                        if history {
-                            // As far below the recent searches as they are below the search field.
-                            ui.add_space(10.0);
-                        }
-                        let error = self
-                            .search
-                            .popular_error
-                            .as_ref()
-                            .map(|error| error.localized(language));
-                        let popular = search_ui::queries(
-                            ui,
-                            language,
-                            search_ui::QueryKind::Popular,
-                            &self.search.popular,
-                            self.search.popular_request.is_some() || !self.search.popular_requested,
-                            error.as_deref(),
-                            None,
-                        );
-                        if action.is_none() {
-                            action = popular;
-                        }
-                    } else if !history {
-                        theme::inset_heading(ui, |ui| {
-                            ui.label(
-                                RichText::new(language.text(
-                                    "Введите запрос, чтобы найти музыку.",
-                                    "Type a search to find music.",
-                                ))
-                                .color(theme::muted()),
-                            )
-                        });
-                    }
-                } else if !submitted {
-                    let error = self
-                        .search
-                        .hints_error
-                        .as_ref()
-                        .map(|error| error.localized(language));
-                    action = search_ui::queries(
-                        ui,
-                        language,
-                        search_ui::QueryKind::Suggestions,
-                        &self.search.hints,
-                        self.search.hints_request.is_some()
-                            || self.search.hints_due.is_some()
-                            || self.search.hints_for != query,
-                        error.as_deref(),
-                        self.search.selected_hint,
-                    );
-                } else {
-                    if let Some(error) = &self.search.results_error {
-                        theme::inset_heading(ui, |ui| {
-                            ui.colored_label(theme::error(), error.localized(language))
-                        });
-                    }
-                    let opacity = ui.opacity();
-                    crate::ui::appear::contents(ui, "search-results", results.is_some());
-                    if let Some(results) = &results {
-                        ui.spacing_mut().item_spacing.y = 4.0;
-                        let previous = self.search.category;
-                        let tabs = [
-                            (SearchCategory::All, language.text("Всё", "All")),
-                            (SearchCategory::Tracks, language.text("Треки", "Tracks")),
-                            (
-                                SearchCategory::Artists,
-                                language.text("Исполнители", "Artists"),
-                            ),
-                            (SearchCategory::Albums, language.text("Альбомы", "Albums")),
-                            (
-                                SearchCategory::Playlists,
-                                language.text("Плейлисты", "Playlists"),
-                            ),
-                        ];
-                        let open = &mut self.search.category;
-                        if crate::ui::tabs::row(ui, "search", open, &tabs) {
-                            self.search.swipe.start(
-                                previous as usize,
-                                self.search.category as usize,
-                                ui.input(|input| input.time),
-                            );
-                            self.scrolling.stop();
-                        }
-                        ui.add_space(10.0);
-                        (action, track_action) = self.render_search_categories(ui, results);
-                    }
-                    ui.set_opacity(opacity);
-                    page_short = ui.min_rect().height() + 40.0 < ui.clip_rect().height();
-                    if page_short
-                        && (self.search.results_request.is_some()
-                            || self.search.more_request.is_some())
-                    {
-                        theme::inset_heading(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(language.text("Ищем музыку…", "Searching music…"));
-                                ui.add(Spinner::new());
-                            })
-                        });
-                    }
-                    // A tab's next page that failed waits for the user.
-                    if self.search.more_failed.is_some()
-                        && self.search.more_failed == self.search.category.kind()
-                        && theme::inset_heading(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.colored_label(
-                                    theme::error(),
-                                    language
-                                        .text("Не удалось загрузить ещё.", "Could not load more."),
-                                );
-                                ui.button(language.text("Повторить", "Retry"))
-                            })
-                            .inner
-                        })
-                        .clicked()
-                        && let Some(kind) = self.search.category.kind()
-                    {
-                        self.start_search_more(&ctx, kind);
+                if let Some(error) = &self.search.results_error {
+                    let failed = theme::inset_heading(ui, |ui| {
+                        ui.colored_label(theme::error(), error.localized(language));
+                        ui.button(language.text("Повторить", "Retry"))
+                    });
+                    if failed.clicked() {
+                        self.start_search_results(&ctx, self.search.failed_offset);
                     }
                 }
-                let error = if query.is_empty() {
-                    self.popular_searches && self.search.popular_error.is_some()
-                } else if submitted {
-                    self.search.results_error.is_some()
-                } else {
-                    self.search.hints_error.is_some()
-                };
-                if error
-                    && theme::inset_heading(ui, |ui| ui.button(language.text("Повторить", "Retry")))
-                        .clicked()
-                {
-                    if query.is_empty() {
-                        self.search.popular_error = None;
-                        self.search.popular_requested = false;
-                    } else if submitted {
-                        self.start_search_results(&ctx, self.search.failed_offset);
-                    } else {
-                        self.search.hints_for.clear();
-                        self.search.hints_error = None;
+                let opacity = ui.opacity();
+                crate::ui::appear::contents(ui, "search-results", results.is_some());
+                if let Some(results) = &results {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    let previous = self.search.category;
+                    let tabs = [
+                        (SearchCategory::All, language.text("Всё", "All")),
+                        (SearchCategory::Tracks, language.text("Треки", "Tracks")),
+                        (
+                            SearchCategory::Artists,
+                            language.text("Исполнители", "Artists"),
+                        ),
+                        (SearchCategory::Albums, language.text("Альбомы", "Albums")),
+                        (
+                            SearchCategory::Playlists,
+                            language.text("Плейлисты", "Playlists"),
+                        ),
+                    ];
+                    let open = &mut self.search.category;
+                    if crate::ui::tabs::row(ui, "search", open, &tabs) {
+                        self.search.swipe.start(
+                            previous as usize,
+                            self.search.category as usize,
+                            ui.input(|input| input.time),
+                        );
+                        self.scrolling.stop();
                     }
+                    ui.add_space(10.0);
+                    (action, track_action) = self.render_search_categories(ui, results);
+                }
+                ui.set_opacity(opacity);
+                page_short = ui.min_rect().height() + 40.0 < ui.clip_rect().height();
+                if page_short
+                    && (self.search.results_request.is_some() || self.search.more_request.is_some())
+                {
+                    theme::inset_heading(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(language.text("Ищем музыку…", "Searching music…"));
+                            ui.add(Spinner::new());
+                        })
+                    });
+                }
+                // A tab's next page that failed waits for the user.
+                if self.search.more_failed.is_some()
+                    && self.search.more_failed == self.search.category.kind()
+                    && theme::inset_heading(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.colored_label(
+                                theme::error(),
+                                language.text("Не удалось загрузить ещё.", "Could not load more."),
+                            );
+                            ui.button(language.text("Повторить", "Retry"))
+                        })
+                        .inner
+                    })
+                    .clicked()
+                    && let Some(kind) = self.search.category.kind()
+                {
+                    self.start_search_more(&ctx, kind);
                 }
             },
         );
-        if submitted && (track_action.is_some() || action.is_some()) {
+        if track_action.is_some() || action.is_some() {
             // Opening or playing a result keeps the search, Enter or not.
             self.remember_search(&query);
         }
         match action {
-            Some(search_ui::Action::Search(query)) => self.submit_search(&ctx, query),
-            Some(search_ui::Action::Forget(query)) => self.forget_search(Some(&query)),
-            Some(search_ui::Action::ClearHistory) => self.forget_search(None),
             Some(search_ui::Action::OpenArtist(artist)) => {
                 self.navigate_music(&ctx, MusicPage::Artist(artist))
             }
@@ -849,7 +769,7 @@ impl MusicApp {
             Some(search_ui::Action::OpenPlaylist(playlist)) => {
                 self.navigate_music(&ctx, MusicPage::Playlist(playlist))
             }
-            None => {}
+            _ => {}
         }
         if let Some(action) = track_action {
             self.handle_track_action(&ctx, action);
@@ -858,7 +778,6 @@ impl MusicApp {
         // page is asked for half a screen before the end of the tab.
         if let Some(kind) = self.search.category.kind()
             && let Some(results) = results.as_ref()
-            && submitted
             && self.search.results_request.is_none()
             && self.search.more_request.is_none()
             && self.search.more_failed != Some(kind)
@@ -872,8 +791,7 @@ impl MusicApp {
         }
         // Like My music: a small spinner in the corner while more loads
         // under a full page.
-        if submitted
-            && !page_short
+        if !page_short
             && (self.search.results_request.is_some() || self.search.more_request.is_some())
         {
             ui.put(
@@ -885,7 +803,6 @@ impl MusicApp {
             );
         }
         if let Some(results) = results
-            && submitted
             && matches!(
                 self.search.category,
                 SearchCategory::All | SearchCategory::Tracks
@@ -1051,8 +968,11 @@ impl MusicApp {
         )
     }
 
+    /// `--search` with a query.
     pub fn open_search(&mut self, ctx: &egui::Context, query: Option<String>) {
-        let query = query.unwrap_or_else(|| self.search.results_query.clone());
-        self.navigate_music(ctx, MusicPage::Search(query));
+        let query = query.unwrap_or_default().trim().to_owned();
+        if !query.is_empty() {
+            self.navigate_music(ctx, MusicPage::Search(query));
+        }
     }
 }
