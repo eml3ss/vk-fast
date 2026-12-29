@@ -118,6 +118,8 @@ const BANNER: Shape = Shape {
     fill: true,
     ..shape(400.0, |width| (width * 0.42).clamp(150.0, 230.0))
 };
+/// Two banners stay side by side down to this width of each.
+const BANNER_PAIR: f32 = 300.0;
 const CHIP: Shape = Shape {
     rows: 2,
     gap: Vec2::new(12.0, 8.0),
@@ -151,7 +153,9 @@ fn arrange(
     let gap = shape.gap;
     let fit = |room: f32| {
         let most = if shape.fill { count.clamp(1, 3) } else { 16 };
-        (((room + gap.x) / (shape.width + gap.x)).floor() as usize).clamp(1, most)
+        let pair = shape.fill && room >= BANNER_PAIR * 2.0 + gap.x;
+        let least = if pair { most.min(2) } else { 1 };
+        (((room + gap.x) / (shape.width + gap.x)).floor() as usize).clamp(least, most)
     };
     let cell = |columns: usize, room: f32| {
         let width = if shape.stretch {
@@ -456,34 +460,60 @@ fn banner_card(
     } else {
         (ui.visuals().text_color(), theme::muted())
     };
-    // The name is one line, cut where the shade under it ends.
-    let lay = |text: &str, font: FontId, color: Color32, part: f32, rows: usize| {
-        let width = (rect.width() * part).max(120.0).min(rect.width() - 36.0);
+    // The name and the line under it end as far from the play button as they
+    // start from the card's left. Its place is kept while it is hidden.
+    let margin = 18.0;
+    let end = if view.state(&card.target).is_some() {
+        cover_play::corner(rect).x - cover_play::radius(rect)
+    } else {
+        rect.right()
+    };
+    let width = (end - rect.left() - margin * 2.0).max(1.0);
+    let lay = |text: &str, font: FontId, color: Color32| {
         let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, color, width);
-        job.wrap.max_rows = rows;
-        job.wrap.break_anywhere = rows == 1;
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
         ui.painter().layout_job(job)
     };
     let name_font = FontId::new(24.0, theme::semibold());
-    let name = lay(&card.title, name_font, title, 0.72, 1);
-    let cut = name.elided;
-    let about = (!card.subtitle.is_empty())
-        .then(|| lay(&card.subtitle, FontId::proportional(14.0), muted, 0.62, 2));
+    let name = lay(&card.title, name_font, title);
+    let about =
+        (!card.subtitle.is_empty()).then(|| lay(&card.subtitle, FontId::proportional(14.0), muted));
+    // What is cut is read in full under the pointer.
+    let mut cut = Vec::new();
+    if name.elided {
+        cut.push(card.title.as_str());
+    }
+    if about.as_ref().is_some_and(|about| about.elided) {
+        cut.push(card.subtitle.as_str());
+    }
     let clip = ui.painter().with_clip_rect(ui.clip_rect().intersect(rect));
+    let write = |at: egui::Pos2, galley: std::sync::Arc<egui::Galley>, color: Color32| {
+        // The shade fades out before the text may end: a shadow keeps white
+        // letters readable on a light picture there.
+        if painted.is_some() {
+            clip.galley_with_override_text_color(
+                at + egui::vec2(0.0, 1.0),
+                galley.clone(),
+                Color32::from_black_alpha(130),
+            );
+        }
+        clip.galley(at, galley, color);
+    };
     let mut bottom = rect.bottom() - 16.0;
     if let Some(about) = about {
         bottom -= about.size().y;
-        clip.galley(egui::pos2(rect.left() + 18.0, bottom), about, muted);
+        write(egui::pos2(rect.left() + margin, bottom), about, muted);
         bottom -= 4.0;
     }
-    let at = egui::pos2(rect.left() + 18.0, bottom - name.size().y);
-    clip.galley(at, name, title);
+    let at = egui::pos2(rect.left() + margin, bottom - name.size().y);
+    write(at, name, title);
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &card.title)
     });
     let mut response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    if cut {
-        response = response.on_hover_text(&card.title);
+    if !cut.is_empty() {
+        response = response.on_hover_text(cut.join("\n"));
     }
     let play = play_button(ui, view, card, rect, rect);
     result(card, &response, play)

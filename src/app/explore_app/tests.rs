@@ -385,11 +385,15 @@ fn sections_stand_as_far_apart_as_on_home() {
 }
 
 #[test]
-fn a_banners_long_name_stays_on_one_line() {
+fn a_banners_long_name_and_description_stay_on_one_line_each() {
     let ctx = egui::Context::default();
     let mut app = app(&ctx);
     let name = "A very long synthetic name of a banner ".repeat(4);
-    let banner = |name: &str| card(name, ExploreTarget::Playlist(album(5)));
+    let about = "A very long synthetic description of a banner ".repeat(4);
+    let banner = |name: &str| ExploreCard {
+        subtitle: about.clone(),
+        ..card(name, ExploreTarget::Playlist(album(5)))
+    };
     let cards = vec![banner("Short"), banner(&name)];
     let cards = ExploreItems::Cards(ExploreLook::Banner, cards);
     put(
@@ -399,12 +403,58 @@ fn a_banners_long_name_stays_on_one_line() {
     );
     let mut frame = 0;
     let output = settled(&ctx, &mut app, SIZE, &mut frame);
-    assert!(output.shapes.iter().any(|shape| matches!(
-        &shape.shape,
-        egui::Shape::Text(text) if text.galley.text() == name
-            && text.galley.elided
-            && text.galley.rows.len() == 1
-    )));
+    for long in [&name, &about] {
+        assert!(output.shapes.iter().any(|shape| matches!(
+            &shape.shape,
+            egui::Shape::Text(text) if text.galley.text() == long
+                && text.galley.elided
+                && text.galley.rows.len() == 1
+        )));
+    }
+    // They end as far from the play button, which starts 50 points before
+    // the card's end, as they start from the card's left.
+    let short = account_ui_text_rect(&output, "Short").unwrap().left();
+    let long = account_ui_text_rect(&output, &name).unwrap();
+    let end = long.left() + (long.left() - short - 14.0) - 18.0 - 50.0 - 18.0;
+    let end = end.round();
+    assert!(
+        long.right() <= end + 1.0 && long.right() > end - 30.0,
+        "{long:?} {end}"
+    );
+}
+
+#[test]
+fn two_banners_stay_side_by_side_until_the_page_is_narrow() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    let banner = |name: &str| card(name, ExploreTarget::Playlist(album(5)));
+    let cards = ["One", "Two", "Three"].map(|name| banner(&format!("Banner {name}")));
+    let cards = ExploreItems::Cards(ExploreLook::Banner, cards.to_vec());
+    put(
+        &mut app,
+        tab("One").source,
+        answer(vec![block("b", cards)], None),
+    );
+    let mut frame = 0;
+    let mut shown = |page: f32| {
+        // The window that leaves the page this much room.
+        let mut width = page + 300.0;
+        for _ in 0..3 {
+            settled(&ctx, &mut app, egui::vec2(width, 900.0), &mut frame);
+            width += page - (app.page_rect.width() - 16.0);
+        }
+        let output = settled(&ctx, &mut app, egui::vec2(width, 900.0), &mut frame);
+        let left = |name| account_ui_text_rect(&output, name).map(|rect| rect.left());
+        let first = left("Banner One").expect("the first banner");
+        let step = left("Banner Two").map_or(f32::INFINITY, |second| second - first);
+        // How many of these steps the page has room for.
+        ((page / step).round() as usize).max(1)
+    };
+    assert_eq!(shown(1300.0), 3);
+    assert_eq!(shown(1100.0), 2);
+    assert_eq!(shown(795.0), 2);
+    assert_eq!(shown(660.0), 2);
+    assert_eq!(shown(560.0), 1);
 }
 
 #[test]
