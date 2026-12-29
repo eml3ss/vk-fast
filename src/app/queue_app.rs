@@ -815,9 +815,15 @@ impl MusicApp {
                             other => other,
                         });
                     }
-                    ui.add_space(16.0);
+                    ui.add_space(12.0);
                 }
-                ui.horizontal(|ui| {
+                // The heading is as far from the cover above it as from the
+                // one below, with or without the button beside it.
+                let line = egui::vec2(ui.available_width(), 20.0);
+                ui.allocate_ui_with_layout(line, Layout::left_to_right(Align::Center), |ui| {
+                    ui.set_min_height(line.y);
+                    ui.spacing_mut().interact_size.y = line.y;
+                    ui.spacing_mut().button_padding.y = 0.0;
                     let note = (!extra.is_empty()).then(|| t("микс по треку", "track mix"));
                     up_next(ui, t("Далее", "Up next"), note);
                     if self.play_order.has_added() {
@@ -842,7 +848,7 @@ impl MusicApp {
                         });
                     }
                 });
-                ui.add_space(8.0);
+                ui.add_space(5.0);
                 // A track added meanwhile flies into the list, where it
                 // shows: the lyrics below may cover it all, and then it
                 // flies to the queue button instead.
@@ -1228,18 +1234,23 @@ impl MusicApp {
         }
         let mut action = None;
         let mut menu_target = None;
-        let remove = egui::Rect::from_center_size(
-            rect.right_center() - egui::vec2(15.0, 0.0),
-            egui::vec2(26.0, 28.0),
+        // In one column with the playing track's; the cross of an added track
+        // takes its place under the pointer.
+        let duration = egui::Rect::from_min_max(
+            egui::pos2(rect.right() - 40.0, rect.top()),
+            egui::pos2(rect.right() - 5.0, rect.bottom()),
         );
+        let remove = egui::Rect::from_center_size(duration.center(), egui::vec2(26.0, 28.0));
         let mut remove_hovered = false;
+        let mut remove_shown = false;
         if let Some(id) = queued_id {
             let response = ui.interact(remove, ui.id().with("queue-row-remove"), Sense::click());
             remove_hovered = response.contains_pointer();
-            if hovered || response.hovered() || response.has_focus() {
+            remove_shown = hovered || response.hovered() || response.has_focus();
+            if remove_shown {
                 icons::paint(
                     ui.painter(),
-                    remove.shrink(7.0),
+                    egui::Rect::from_center_size(remove.center(), egui::Vec2::splat(13.0)),
                     Icon::Close,
                     theme::muted(),
                 );
@@ -1251,23 +1262,18 @@ impl MusicApp {
                 action = Some(Action::Remove(id));
             }
         }
-        let right = if !current {
-            // 3 px from the overlay scrollbar; the cross icon starts 7 px
-            // inside its area, so the text ends where the icon begins.
-            remove.left() + 7.0
+        // Unseen, not left out: the widgets after it keep their ids.
+        let time_color = if remove_shown {
+            Color32::TRANSPARENT
         } else {
-            rect.right() - 5.0
+            theme::muted()
         };
-        let duration = egui::Rect::from_min_max(
-            egui::pos2(right - 35.0, rect.top()),
-            egui::pos2(right, rect.bottom()),
-        );
         ui.put(
             duration,
             egui::Label::new(
                 RichText::new(track.duration_label())
                     .small()
-                    .color(theme::muted()),
+                    .color(time_color),
             )
             .truncate()
             .selectable(false),

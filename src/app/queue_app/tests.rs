@@ -1562,3 +1562,118 @@ fn a_queue_saved_from_a_home_collection_opens_it_as_the_playlist_it_is() {
     assert_eq!(name, "For you");
     assert!(matches!(page, Some(MusicPage::Playlist(open)) if open.id == -21));
 }
+
+/// "Up next" stands in the middle between the covers above and below it, and
+/// near them, also with the button beside it.
+#[test]
+fn the_next_heading_is_as_far_from_the_cover_above_as_from_the_one_below() {
+    for added in [false, true] {
+        let ctx = egui::Context::default();
+        let mut app = prepared(&ctx);
+        app.language = Language::English;
+        app.page = MusicPage::Library;
+        if added {
+            let mut track = external();
+            track.id = 20;
+            app.play_order.enqueue(track.key());
+            app.queued_tracks.insert(track.key(), track);
+        }
+        app.queue_ui.open = true;
+        let size = egui::vec2(1280.0, 800.0);
+        let mut frame = 0;
+        let mut output = egui::FullOutput::default();
+        for _ in 0..4 {
+            output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        }
+        assert_eq!(
+            account_ui_text_rect(&output, "Clear added").is_some(),
+            added
+        );
+        let heading = account_ui_text_rect(&output, "Up next").unwrap();
+        let covers: Vec<egui::Rect> = account_ui_shapes(&output)
+            .into_iter()
+            .map(egui::Shape::visual_bounding_rect)
+            .filter(|rect| {
+                (rect.width() - 36.0).abs() < 1.5
+                    && (rect.height() - 36.0).abs() < 1.5
+                    && (rect.left() - heading.left()).abs() < 12.0
+            })
+            .collect();
+        let middle = heading.center().y;
+        let above = covers.iter().map(|rect| middle - rect.bottom());
+        let above = above.filter(|gap| *gap > 0.0).fold(f32::MAX, f32::min);
+        let below = covers.iter().map(|rect| rect.top() - middle);
+        let below = below.filter(|gap| *gap > 0.0).fold(f32::MAX, f32::min);
+        assert!((above - below).abs() < 2.5, "{above} {below}");
+        assert!((26.0..34.0).contains(&above), "{above} {below}");
+    }
+}
+
+/// Every time in the panel stands in one column, and the cross of an added
+/// track takes its place under the pointer.
+#[test]
+fn the_times_stand_under_the_playing_tracks_and_give_way_to_the_cross() {
+    let ctx = egui::Context::default();
+    let mut app = prepared(&ctx);
+    app.language = Language::English;
+    app.page = MusicPage::Library;
+    app.double_click_to_play = true;
+    let mut track = external();
+    track.id = 20;
+    track.duration = 125;
+    app.play_order.enqueue(track.key());
+    app.queued_tracks.insert(track.key(), track);
+    for track in &mut app.library.tracks {
+        track.duration = 245;
+    }
+    app.play_queue = Some(app.library.tracks.clone());
+    if let Some(playing) = &mut app.playing {
+        playing.duration = 185;
+    }
+    app.queue_ui.open = true;
+    let size = egui::vec2(1280.0, 800.0);
+    let mut frame = 0;
+    // The times of the panel: what they say, where and whether they are seen.
+    let mut times = |app: &mut MusicApp, events: Vec<egui::Event>| {
+        account_ui_frame(&ctx, app, size, &mut frame, events);
+        let output = account_ui_frame(&ctx, app, size, &mut frame, Vec::new());
+        let panel = account_ui_text_rect(&output, "Queue").unwrap().left();
+        let player = output.shapes.iter().map(|shape| shape.clip_rect.bottom());
+        let bottom = player.fold(0.0, f32::max) - 110.0;
+        account_ui_shapes(&output)
+            .into_iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Text(text) if text.pos.x > panel && text.pos.y < bottom => {
+                    let color = text.galley.job.sections.first()?.format.color;
+                    let says = text.galley.text().to_owned();
+                    let place = shape.visual_bounding_rect();
+                    ["3:05", "2:05", "4:05"]
+                        .contains(&says.as_str())
+                        .then_some((says, place, color != Color32::TRANSPARENT))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    times(&mut app, Vec::new());
+    let shown = times(&mut app, Vec::new());
+    for says in ["3:05", "2:05", "4:05"] {
+        assert!(shown.iter().any(|(time, ..)| time == says), "{says}");
+    }
+    let column = shown[0].1.center().x;
+    for (says, place, seen) in &shown {
+        assert!((place.center().x - column).abs() < 1.0, "{says} {place:?}");
+        assert!(seen);
+    }
+    let added = shown.iter().find(|(time, ..)| time == "2:05").unwrap().1;
+    let over = |x: f32, y: f32| vec![egui::Event::PointerMoved(egui::pos2(x, y))];
+    for (says, _, seen) in times(&mut app, over(added.left() - 60.0, added.center().y)) {
+        assert_eq!(seen, says != "2:05", "{says}");
+    }
+    // A source track has no cross: its time stays.
+    let source = shown.iter().find(|(time, ..)| time == "4:05").unwrap().1;
+    let on_source = times(&mut app, over(source.left() - 60.0, source.center().y));
+    assert!(on_source.iter().all(|(.., seen)| *seen));
+    account_ui_click(&ctx, &mut app, size, &mut 100, added.center());
+    assert!(!app.play_order.has_added(), "the cross removes it");
+}
