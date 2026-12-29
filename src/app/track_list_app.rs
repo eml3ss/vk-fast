@@ -19,6 +19,7 @@ impl MusicApp {
         source: &dyn Fn(usize) -> usize,
         active: bool,
         show_date: track_sort::Extra,
+        moves: &mut row_moves::RowMoves,
         visit: &mut dyn FnMut(&Track),
     ) -> Option<TrackAction> {
         let lane_id = egui::Id::new(("track-row-drag", id));
@@ -37,7 +38,14 @@ impl MusicApp {
         let lifted = lane.dragging() || lane.suppressing();
         let mut action = None;
         // One extra row at each edge covers rows sliding into view.
-        for row in range.start.saturating_sub(1)..(range.end + 1).min(count) {
+        let rows = range.start.saturating_sub(1)..(range.end + 1).min(count);
+        let places = moves.places(rows.clone(), |row| {
+            let track = self.view_tracks().get(source(row))?;
+            Some((source(row), track.key()))
+        });
+        let leaving = moves.leaving(self.view_tracks());
+        self.leaving_rows(ui, leaving, moves, active, show_date);
+        for (row, place) in rows.zip(places) {
             let index = source(row);
             let Some(track) = self.view_tracks().get(index).cloned() else {
                 continue;
@@ -51,14 +59,9 @@ impl MusicApp {
             }
             let rect = lane.rect(ui.ctx(), row, key);
             self.row_drag_enabled = !lane.dragging();
-            let intent = ui
-                .scope_builder(
-                    egui::UiBuilder::new()
-                        .max_rect(rect)
-                        .id_salt(("lane-row", track.key())),
-                    |ui| self.track_row(ui, &track, index, active, show_date),
-                )
-                .inner;
+            let id = ui.make_persistent_id(("lane-row", track.key()));
+            let drawn = (&track, index, index);
+            let intent = self.placed_row(ui, id, rect, place, drawn, moves, active, show_date);
             self.row_drag_enabled = false;
             if let Some(started) = self.row_drag_started.take() {
                 lane.start(ui, row, key, started, slots.clone());
@@ -123,6 +126,76 @@ impl MusicApp {
         action
     }
 
+    /// The row of a track, its place in the list and its number, on its way to
+    /// `stands`. The list has taken the height of all its rows already: one
+    /// that is past its end for a moment does not make the page longer.
+    #[allow(clippy::too_many_arguments)]
+    fn placed_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        id: egui::Id,
+        stands: egui::Rect,
+        place: row_moves::Place,
+        (track, source, number): (&Track, usize, usize),
+        moves: &mut row_moves::RowMoves,
+        active: bool,
+        show_date: track_sort::Extra,
+    ) -> Option<TrackAction> {
+        if place.shown <= 0.0 {
+            return None;
+        }
+        let rect = stands.translate(egui::vec2(0.0, place.by));
+        let mut ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id(id)
+                .max_rect(rect)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        ui.multiply_opacity(place.shown);
+        self.row_passing = place != row_moves::Place::STANDS;
+        let action = self.track_row(&mut ui, track, number, active, show_date);
+        self.row_passing = false;
+        moves.drawn(row_moves::Row {
+            key: track.key(),
+            source,
+            number,
+            y: rect.top(),
+            shown: place.shown,
+        });
+        action
+    }
+
+    /// Rows that fade out where they were. They are only seen.
+    fn leaving_rows(
+        &mut self,
+        ui: &mut egui::Ui,
+        leaving: Vec<(row_moves::Row, Track)>,
+        moves: &mut row_moves::RowMoves,
+        active: bool,
+        show_date: track_sort::Extra,
+    ) {
+        if leaving.is_empty() {
+            return;
+        }
+        let mut under = ui.new_child(egui::UiBuilder::new().id_salt("leaving-rows"));
+        // They fade by themselves.
+        under.visuals_mut().disabled_alpha = 1.0;
+        under.disable();
+        for (row, track) in leaving {
+            let rect = egui::Rect::from_min_size(
+                egui::pos2(under.max_rect().left(), row.y),
+                egui::vec2(under.max_rect().width(), 54.0),
+            );
+            let id = under.make_persistent_id((row.source, row.key));
+            let place = row_moves::Place {
+                by: 0.0,
+                shown: row.shown,
+            };
+            let row = (&track, row.source, row.number);
+            self.placed_row(&mut under, id, rect, place, row, moves, active, show_date);
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn clipped_track_rows(
         &mut self,
@@ -154,23 +227,29 @@ impl MusicApp {
         reorder: bool,
     ) -> Option<TrackAction> {
         let count = order.map_or(tracks.len(), |order| order.indices.len());
-        if count == 0 {
-            return None;
-        }
-        let track_at = |row: usize| match order {
-            Some(order) => tracks.get(*order.indices.get(row)?),
-            None => tracks.get(row),
-        };
-        let stride = 58.0;
+        let source = |row: usize| order.map_or(Some(row), |order| order.indices.get(row).copied());
+        let stride = row_moves::STRIDE;
         let flow = crate::ui::flow::columns(ui, id, |room| if room >= 560.0 { columns } else { 1 });
         if !flow.is_list() {
             return self.track_cells(ui, tracks, order, flow, active, id);
         }
-        let rows = count;
-        let (rect, _) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), rows as f32 * stride - 4.0),
-            Sense::hover(),
+        let room = ui.available_rect_before_wrap();
+        let mut moves = std::mem::take(&mut self.row_moves);
+        moves.begin(
+            ui.ctx(),
+            &format!("{id}:{}", self.view_queue_origin()),
+            self.current_sort(),
+            self.filter.trim(),
+            order.map(|order| &order.indices),
+            room.top(),
         );
+        // A search that found nothing takes no room, but its rows still leave.
+        let rect = if count == 0 {
+            room.with_max_y(room.top())
+        } else {
+            let size = egui::vec2(ui.available_width(), count as f32 * stride - 4.0);
+            ui.allocate_exact_size(size, Sense::hover()).0
+        };
         let first = ((ui.clip_rect().top() - rect.top()) / stride)
             .floor()
             .max(0.0) as usize;
@@ -178,60 +257,59 @@ impl MusicApp {
             .ceil()
             .max(0.0) as usize
             + 1)
-        .min(rows);
-        if first >= last {
-            return None;
-        }
-        let mut action = None;
-        if reorder {
-            // Rows of the open list itself, so drags find them again.
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .id_salt(id)
-                    .max_rect(rect)
-                    .layout(Layout::top_down(Align::Min)),
-                |ui| {
-                    action = self.lane_track_rows(
-                        ui,
-                        id,
-                        rect.top(),
-                        first..last,
-                        rows,
-                        &|row| row,
-                        active,
-                        show_date,
-                        &mut |_| {},
-                    );
-                },
-            );
-            ui.advance_cursor_after_rect(rect);
-            return action;
-        }
-        ui.scope_builder(
+        .min(count);
+        // Rows are drawn in a place of their own: those on their way past the
+        // end of the list do not make the page longer.
+        let mut list = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt(id)
-                .max_rect(egui::Rect::from_min_max(
-                    egui::pos2(rect.left(), rect.top() + first as f32 * stride),
-                    rect.max,
-                ))
+                .max_rect(rect)
                 .layout(Layout::top_down(Align::Min)),
-            |ui| {
-                ui.spacing_mut().item_spacing.y = 4.0;
-                for row in first..last {
-                    let row_id = ui.make_persistent_id(("clipped-track-row", row));
-                    let number = order.map_or(row, |order| order.number(row));
-                    ui.scope_builder(egui::UiBuilder::new().id(row_id), |ui| {
-                        if let Some(track) = track_at(row)
-                            && let Some(intent) =
-                                self.track_row(ui, track, number, active, show_date)
-                        {
-                            action = Some(intent);
-                        }
-                    });
-                }
-            },
         );
-        ui.advance_cursor_after_rect(rect);
+        let mut action = None;
+        if reorder && first < last {
+            // Rows of the open list itself, so drags find them again.
+            action = self.lane_track_rows(
+                &mut list,
+                id,
+                rect.top(),
+                first..last,
+                count,
+                &|row| row,
+                active,
+                show_date,
+                &mut moves,
+                &mut |_| {},
+            );
+        } else {
+            let rows = first.min(last)..last;
+            let places = moves.places(rows.clone(), |row| {
+                let source = source(row)?;
+                Some((source, tracks.get(source)?.key()))
+            });
+            let leaving = moves.leaving(tracks);
+            self.leaving_rows(&mut list, leaving, &mut moves, active, show_date);
+            for (row, place) in rows.zip(places) {
+                let Some((source, track)) =
+                    source(row).and_then(|source| Some((source, tracks.get(source)?)))
+                else {
+                    continue;
+                };
+                let number = order.map_or(row, |order| order.number(row));
+                let stands = egui::Rect::from_min_size(
+                    egui::pos2(rect.left(), rect.top() + row as f32 * stride),
+                    egui::vec2(rect.width(), 54.0),
+                );
+                let id = list.make_persistent_id(("clipped-track-row", row));
+                let track = (track, source, number);
+                if let Some(intent) = self.placed_row(
+                    &mut list, id, stands, place, track, &mut moves, active, show_date,
+                ) {
+                    action = Some(intent);
+                }
+            }
+        }
+        self.row_moves = moves;
         action
     }
 
@@ -809,6 +887,7 @@ impl MusicApp {
         let mut track_action = None;
         let mut metadata_keys = Vec::new();
         let reorder = is_library && self.library_reorderable();
+        let mut moves = std::mem::take(&mut self.row_moves);
         let scroll = ui
             .scope(|ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
@@ -838,6 +917,27 @@ impl MusicApp {
                     row_height,
                     visible.len(),
                     |ui, range, lead_rect| {
+                        let stride = row_height + ui.spacing().item_spacing.y;
+                        let origin_y = ui.max_rect().top() - range.start as f32 * stride;
+                        moves.begin(
+                            ui.ctx(),
+                            &format!("tracks:{}", self.view_queue_origin()),
+                            self.current_sort(),
+                            self.filter.trim(),
+                            visible.order(),
+                            origin_y,
+                        );
+                        if let Some((row, shown)) = moves.leaving_line() {
+                            // A search takes the line away: the rows go over it.
+                            let mut line = ui.new_child(
+                                egui::UiBuilder::new()
+                                    .id_salt("leaving-shuffle")
+                                    .max_rect(row),
+                            );
+                            line.visuals_mut().disabled_alpha = shown;
+                            line.disable();
+                            track_sort::shuffle_row_at(&mut line, row, language, index_width);
+                        }
                         if let Some(place) = lead_rect {
                             let bottom = place.bottom() - track_sort::SHUFFLE_GAP_BELOW;
                             let row = egui::Rect::from_x_y_ranges(
@@ -845,6 +945,7 @@ impl MusicApp {
                                 bottom - track_sort::SHUFFLE_ROW_HEIGHT..=bottom,
                             );
                             shuffle = track_sort::shuffle_row_at(ui, row, language, index_width);
+                            moves.line_drawn(row);
                         }
                         let mut visit = |track: &Track| {
                             if track.artists.is_empty()
@@ -855,8 +956,6 @@ impl MusicApp {
                             }
                         };
                         if reorder {
-                            let stride = row_height + ui.spacing().item_spacing.y;
-                            let origin_y = ui.max_rect().top() - range.start as f32 * stride;
                             track_action = self.lane_track_rows(
                                 ui,
                                 "library",
@@ -866,17 +965,38 @@ impl MusicApp {
                                 &|row| visible.source_index(row),
                                 active,
                                 show_date,
+                                &mut moves,
                                 &mut visit,
                             );
                             return;
                         }
-                        for row in range {
+                        let places = moves.places(range.clone(), |row| {
+                            let i = visible.source_index(row);
+                            Some((i, self.view_tracks().get(i)?.key()))
+                        });
+                        let leaving = moves.leaving(self.view_tracks());
+                        self.leaving_rows(ui, leaving, &mut moves, active, show_date);
+                        for (row, place) in range.zip(places) {
                             let i = visible.source_index(row);
                             let Some(track) = self.view_tracks().get(i).cloned() else {
                                 continue;
                             };
                             visit(&track);
-                            if let Some(action) = self.track_row(ui, &track, i, active, show_date) {
+                            let stands = egui::Rect::from_min_size(
+                                egui::pos2(ui.max_rect().left(), origin_y + row as f32 * stride),
+                                egui::vec2(ui.max_rect().width(), row_height),
+                            );
+                            let id = ui.make_persistent_id(("listed-track-row", track.key(), i));
+                            if let Some(action) = self.placed_row(
+                                ui,
+                                id,
+                                stands,
+                                place,
+                                (&track, i, i),
+                                &mut moves,
+                                active,
+                                show_date,
+                            ) {
                                 track_action = Some(action);
                             }
                         }
@@ -884,6 +1004,7 @@ impl MusicApp {
                 )
             })
             .inner;
+        self.row_moves = moves;
         self.hydrate_metadata(&ctx, metadata_keys, true);
         if shuffle {
             track_action = Some(TrackAction::Shuffle);
@@ -1220,6 +1341,7 @@ impl MusicApp {
             }
         }
         let row_hovered = ui.is_enabled()
+            && !self.row_passing
             && response.contains_pointer()
             && ui.input(|input| {
                 input

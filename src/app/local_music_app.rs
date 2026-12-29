@@ -1050,22 +1050,21 @@ impl MusicApp {
                 let nothing = rows.as_ref().is_some_and(|rows| rows.indices.is_empty());
                 if nothing {
                     self.nothing_found(ui);
-                    self.hold_searched_page(ui, page_bottom);
-                    return;
-                }
-                let sort = self.current_sort();
-                let index_width = track_index_width(ui, tracks.len());
-                if let Some(column) = track_sort::header(
-                    ui,
-                    language,
-                    sort,
-                    show_date,
-                    index_width,
-                    download_app::controls_width(self.list_buttons(ui.available_width())),
-                ) {
-                    self.set_sort(column);
-                    rows = self.page_rows(list);
-                    ui.ctx().request_repaint();
+                } else {
+                    let sort = self.current_sort();
+                    let index_width = track_index_width(ui, tracks.len());
+                    if let Some(column) = track_sort::header(
+                        ui,
+                        language,
+                        sort,
+                        show_date,
+                        index_width,
+                        download_app::controls_width(self.list_buttons(ui.available_width())),
+                    ) {
+                        self.set_sort(column);
+                        rows = self.page_rows(list);
+                        ui.ctx().request_repaint();
+                    }
                 }
                 // No "Shuffle" line over the tracks: the header has the button.
                 track_action = self.ordered_track_rows(

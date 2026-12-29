@@ -61,6 +61,14 @@ impl VisibleRows {
         self.len() == 0
     }
 
+    /// Their places in the list, unless they stand like in it.
+    pub(super) fn order(&self) -> Option<&Arc<[usize]>> {
+        match self {
+            Self::All(_) => None,
+            Self::Matching(indices) => Some(indices),
+        }
+    }
+
     pub(super) fn source_index(&self, row: usize) -> usize {
         match self {
             Self::All(_) => row,

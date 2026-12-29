@@ -65,6 +65,7 @@ mod queue_app;
 mod recommendations_app;
 mod right_panel_app;
 mod row_drag;
+mod row_moves;
 mod screen_cache_app;
 mod search_app;
 mod search_popup_app;
@@ -1828,6 +1829,9 @@ pub struct MusicApp {
     /// The search over the open album, playlist or local files; what is
     /// typed there is `filter`, as in My music.
     list_search: crate::ui::search_field::SearchField,
+    row_moves: row_moves::RowMoves,
+    /// The row being drawn passes under the pointer: it does not light up.
+    row_passing: bool,
     /// My music read from its end for a reversed list: tracks in VK's order
     /// starting at `library_tail_start`.
     library_tail: Vec<Track>,
@@ -2476,6 +2480,8 @@ impl MusicApp {
             sort_cache: None,
             page_order: None,
             list_search: Default::default(),
+            row_moves: Default::default(),
+            row_passing: false,
             library_tail: Vec::new(),
             library_tail_start: None,
             library_tail_request: None,

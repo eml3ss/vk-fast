@@ -357,8 +357,13 @@ fn a_click_in_a_sorted_playlist_plays_the_row_under_it_and_its_order() {
             _ => None,
         })
         .unwrap();
-    let output = click(&ctx, &mut app, &mut tick, header);
-    assert!(app.current_sort().active());
+    click(&ctx, &mut app, &mut tick, header);
+    assert!(app.current_sort().active() && app.page_order.is_some());
+    // Its rows slide to their places first.
+    for _ in 0..5 {
+        frame(&ctx, &mut app, &mut tick, Vec::new());
+    }
+    let output = frame(&ctx, &mut app, &mut tick, Vec::new());
     assert_shown_in_order(&app, &output, "after the header's click");
     // The names change under the kept order: the click takes the new one.
     app.update_known_tracks(|track| {

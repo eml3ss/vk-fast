@@ -766,6 +766,10 @@ fn the_sorted_local_files_follow_every_scan_and_play_the_row_clicked() {
         for descending in [false, true] {
             app.track_sorts
                 .insert("local".into(), Sort { column, descending });
+            // The rows slide to their places first.
+            for _ in 0..5 {
+                frame(&mut app, Vec::new());
+            }
             let rows = frame(&mut app, Vec::new());
             check(&app, &rows, "sorted");
             let kept = app.page_order.as_ref().unwrap().rows().indices;
@@ -795,6 +799,9 @@ fn the_sorted_local_files_follow_every_scan_and_play_the_row_clicked() {
     assert!(app.page_order.is_none());
     app.reorder_local_files(&ctx, row_drag::Move { from: 0, to: 9 });
     app.track_sorts.insert("local".into(), sort);
+    for _ in 0..5 {
+        frame(&mut app, Vec::new());
+    }
     let rows = frame(&mut app, Vec::new());
     check(&app, &rows, "after a dragged row");
 
