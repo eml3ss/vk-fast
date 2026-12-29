@@ -10,6 +10,7 @@ use crate::{
     ui::cover_play::{self, Playback},
     ui::flow,
     ui::icons::{self, Icon},
+    ui::reveal::Opening,
     ui::theme,
     ui::track_menu,
     vk::artist_releases::{Kind as ReleaseKind, Release},
@@ -938,7 +939,13 @@ pub fn artist_releases(
             covers,
             view.language,
             &filtered,
-            (!expanded).then_some(2),
+            Rows::First(
+                2,
+                Opening {
+                    id: expanded_id,
+                    open: expanded,
+                },
+            ),
             view.playback,
             caption,
             "discography-tab",
@@ -951,9 +958,7 @@ pub fn artist_releases(
         if expand_button(ui, view.language, expanded) {
             ui.ctx()
                 .data_mut(|data| data.insert_temp(expanded_id, !expanded));
-            // Re-lay out this frame: the page height changes at once, and the
-            // half-drawn frame (old grid, new scroll range) would flicker.
-            ui.ctx().request_discard("discography expanded or hidden");
+            ui.ctx().request_repaint();
         }
     }
     if let Some(intent) = related_artists(
@@ -1274,7 +1279,7 @@ pub fn releases(
                 covers,
                 language,
                 &releases,
-                Some(1),
+                Rows::Only(1),
                 playback,
                 Caption::Kind,
                 "latest-releases",
@@ -1301,14 +1306,21 @@ enum Caption {
     Artists,
 }
 
+/// How many rows a grid of releases has.
+#[derive(Clone, Copy)]
+enum Rows {
+    Only(usize),
+    /// So many at first, and all of them once opened.
+    First(usize, Opening),
+}
+
 #[allow(clippy::too_many_arguments)]
 fn release_grid(
     ui: &mut egui::Ui,
     covers: &mut CoverCache,
     language: Language,
     releases: &[&Release],
-    // No more rows than this.
-    max_rows: Option<usize>,
+    rows: Rows,
     playback: Playback,
     caption: Caption,
     // Which of the page's grids: a release may have a card in more than one,
@@ -1323,18 +1335,21 @@ fn release_grid(
         let width = ((room - 14.0 * (columns - 1) as f32) / columns as f32).max(1.0);
         egui::vec2(width, (width - 24.0).clamp(1.0, 200.0) + 65.0)
     };
-    let (area, _) = ui.allocate_exact_size(
-        egui::vec2(
-            ui.available_width(),
-            columns.height(
-                releases.len(),
-                max_rows,
-                |columns, room| cell(columns, room).y + 10.0,
-                10.0,
-            ),
-        ),
-        Sense::hover(),
-    );
+    let tall = |rows| {
+        let stride = |columns, room| cell(columns, room).y + 10.0;
+        columns.height(releases.len(), rows, stride, 10.0)
+    };
+    let (max_rows, edge) = match rows {
+        Rows::Only(rows) => (Some(rows), None),
+        Rows::First(first, opening) => {
+            let edge = opening.edge(ui, tall(Some(first)), tall(None));
+            let closed = edge.is_none() && !opening.open;
+            (closed.then_some(first), edge)
+        }
+    };
+    let height = edge.map_or_else(|| tall(max_rows), |edge| edge.height);
+    let (area, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::hover());
     let mut action = None;
     // Cards paint into a child bounded by the grid, so their inner widgets
     // can never stretch the page below the allocated rows.
@@ -1343,7 +1358,7 @@ fn release_grid(
             .id_salt("release-cards")
             .max_rect(area),
     );
-    cards.set_clip_rect(ui.clip_rect());
+    cards.set_clip_rect(edge.map_or(ui.clip_rect(), |edge| edge.clip(ui.clip_rect())));
     let ui = &mut cards;
     let opacity = ui.opacity();
     for (index, release) in releases.iter().enumerate() {
@@ -1353,7 +1368,7 @@ fn release_grid(
             let step = size + egui::vec2(14.0, 10.0);
             egui::Rect::from_min_size(area.min + egui::vec2(column, row) * step, size)
         });
-        let shown = columns.shown(index, max_rows);
+        let shown = columns.shown(index, max_rows) * edge.map_or(1.0, |edge| edge.shown(rect));
         if shown <= 0.0 || !ui.clip_rect().intersects(rect) {
             continue;
         }
@@ -3419,13 +3434,16 @@ mod tests {
         let show_all = text(&output, "Показать все").unwrap();
         frame(6, pointer(show_all, true));
         frame(7, pointer(show_all, false));
-        let (output, _) = frame(8, Vec::new());
+        for tick in 8..14 {
+            frame(tick, Vec::new());
+        }
+        let (output, _) = frame(14, Vec::new());
         assert!(text(&output, "Album 12").is_some(), "show all expands");
         assert!(text(&output, "Скрыть").is_some());
 
         let artist = text(&output, "Related One").unwrap();
-        frame(9, pointer(artist, true));
-        let (_, action) = frame(10, pointer(artist, false));
+        frame(15, pointer(artist, true));
+        let (_, action) = frame(16, pointer(artist, false));
         assert_eq!(action, Some(Action::OpenArtist(related[0].artist.clone())));
     }
 

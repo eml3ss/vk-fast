@@ -1,5 +1,6 @@
 use super::*;
 use crate::ui::owner_ui::{self, Tab};
+use crate::ui::reveal;
 use crate::ui::spinner::Spinner;
 
 #[cfg(test)]
@@ -576,259 +577,256 @@ impl MusicApp {
         let more = self.more_view(tracks, loading);
         let page_bottom = ui.available_rect_before_wrap().bottom();
         theme::fade_next_scroll_bar();
-        theme::scroll_area(
-            ui,
-            egui::ScrollArea::vertical()
-                .id_salt(("music-detail", page.detail_key()))
-                .auto_shrink([false, false]),
-            |ui| {
-                if let Some(artist) = &artist {
-                    action = detail_ui::artist_header(
-                        ui,
-                        &mut self.covers,
-                        detail_ui::ArtistView {
-                            language,
-                            name: &artist.name,
-                            image_url: artist_image.as_deref(),
-                            track_count: tracks.len(),
-                            loading,
-                            playing,
-                            follow: artist_follow,
-                            mix: connected && crate::model::valid_artist_id(&artist.id),
-                            more,
-                        },
-                    );
-                } else if let Some(album) = &album {
-                    let subtitle = year.map_or_else(String::new, |year| year.to_string());
-                    let kind = match data {
-                        Some(DetailPage::Album(page))
-                            if page.kind != crate::vk::artist_releases::Kind::Unknown =>
-                        {
-                            page.kind
-                        }
-                        _ => self.known_release_kind(album),
-                    };
-                    let opened_with = match &page {
-                        MusicPage::Album(album) | MusicPage::Playlist(album) => {
-                            album.cover_url.as_deref()
-                        }
-                        _ => None,
-                    };
-                    let cover = self.covers.header_url(
-                        ui.ctx(),
-                        (album.owner_id, album.id),
-                        album.cover_url.as_deref(),
-                        opened_with,
-                        detail_ui::collection_cover_size(ui.available_width(), false),
-                    );
-                    let view = detail_ui::AlbumView {
-                        cover_key: (!matches!(page, MusicPage::Playlist(_)))
-                            .then_some((album.owner_id, album.id)),
+        let scroll_id = ui.make_persistent_id(("music-detail-end", page.detail_key()));
+        let mut area = egui::ScrollArea::vertical()
+            .id_salt(("music-detail", page.detail_key()))
+            .auto_shrink([false, false]);
+        if let Some(offset) = reveal::page_offset(&ctx, scroll_id) {
+            area = area.vertical_scroll_offset(offset);
+        }
+        let scrolled = theme::scroll_area(ui, area, |ui| {
+            if let Some(artist) = &artist {
+                action = detail_ui::artist_header(
+                    ui,
+                    &mut self.covers,
+                    detail_ui::ArtistView {
                         language,
-                        title: if album.title.is_empty() {
-                            if matches!(page, MusicPage::Playlist(_)) {
-                                language.text("Плейлист", "Playlist")
-                            } else {
-                                language.text("Альбом", "Album")
-                            }
-                        } else {
-                            &album.title
-                        },
-                        artists: &album_artists,
-                        creator: match data {
-                            Some(DetailPage::Playlist(playlist)) => playlist.creator.as_ref(),
-                            _ => None,
-                        },
-                        image_url: cover.as_deref(),
-                        subtitle: &subtitle,
+                        name: &artist.name,
+                        image_url: artist_image.as_deref(),
                         track_count: tracks.len(),
                         loading,
                         playing,
-                        can_edit_playlist,
-                        follow,
-                        mix: connected && album.owner_id != 0 && album.id > 0,
+                        follow: artist_follow,
+                        mix: connected && crate::model::valid_artist_id(&artist.id),
                         more,
-                    };
-                    action = if matches!(page, MusicPage::Playlist(_)) {
-                        detail_ui::playlist_header(ui, &mut self.covers, view)
+                    },
+                );
+            } else if let Some(album) = &album {
+                let subtitle = year.map_or_else(String::new, |year| year.to_string());
+                let kind = match data {
+                    Some(DetailPage::Album(page))
+                        if page.kind != crate::vk::artist_releases::Kind::Unknown =>
+                    {
+                        page.kind
+                    }
+                    _ => self.known_release_kind(album),
+                };
+                let opened_with = match &page {
+                    MusicPage::Album(album) | MusicPage::Playlist(album) => {
+                        album.cover_url.as_deref()
+                    }
+                    _ => None,
+                };
+                let cover = self.covers.header_url(
+                    ui.ctx(),
+                    (album.owner_id, album.id),
+                    album.cover_url.as_deref(),
+                    opened_with,
+                    detail_ui::collection_cover_size(ui.available_width(), false),
+                );
+                let view = detail_ui::AlbumView {
+                    cover_key: (!matches!(page, MusicPage::Playlist(_)))
+                        .then_some((album.owner_id, album.id)),
+                    language,
+                    title: if album.title.is_empty() {
+                        if matches!(page, MusicPage::Playlist(_)) {
+                            language.text("Плейлист", "Playlist")
+                        } else {
+                            language.text("Альбом", "Album")
+                        }
                     } else {
-                        detail_ui::album_header_of(ui, &mut self.covers, view, kind)
-                    };
-                }
-                // On an album's or playlist's page everything from the header
-                // to the list is 25 points apart by the letters.
-                let mut under_heading = false;
-                if let Some(DetailPage::Playlist(playlist)) = data
-                    && let Some(description) = playlist
-                        .description
-                        .as_deref()
-                        .filter(|description| !description.trim().is_empty())
-                {
-                    detail_ui::playlist_description(ui, description);
-                    ui.add_space(4.0);
-                } else {
-                    ui.add_space(if artist.is_some() { 20.0 } else { 5.0 });
-                }
-                if artist.is_some() {
-                    if detail_ui::popular_tracks_heading(ui, language, !tracks.is_empty()) {
-                        open_popular = true;
-                    }
-                } else {
-                    let total = match data {
-                        Some(DetailPage::Album(album) | DetailPage::Playlist(album)) => {
-                            album.total_tracks
-                        }
+                        &album.title
+                    },
+                    artists: &album_artists,
+                    creator: match data {
+                        Some(DetailPage::Playlist(playlist)) => playlist.creator.as_ref(),
                         _ => None,
-                    };
-                    let count = total.map_or(tracks.len(), |total| total.max(tracks.len()));
-                    let length = release_info::total_length(tracks, language);
-                    let heading = detail_ui::tracks_heading(ui, language, Some(count), length);
-                    if !tracks.is_empty() {
-                        self.search_in_list(ui, heading);
-                    }
-                    if let Some(DetailPage::Album(page) | DetailPage::Playlist(page)) = data {
-                        under_heading = theme::inset_heading(ui, |ui| {
-                            release_info::show(ui, language, &page.stats)
-                        });
-                    }
-                }
-                ui.add_space(if under_heading { 3.0 } else { 8.0 });
-                if loading && tracks.is_empty() {
-                    theme::inset_heading(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(language.text("Загружаем…", "Loading…"));
-                            ui.add(Spinner::new());
-                        })
-                    });
-                } else if tracks.is_empty() && self.detail_error.is_none() {
-                    let empty = matches!(data,Some(DetailPage::Album(album)|DetailPage::Playlist(album)) if album.confirmed_empty());
-                    let text = match (&page, empty) {
-                        (MusicPage::Playlist(_), true) => language.text(
-                            "В этом плейлисте пока нет треков.",
-                            "This playlist is empty.",
-                        ),
-                        (MusicPage::Album(_) | MusicPage::TrackAlbum(..), true) => {
-                            language.text("В этом альбоме пока нет треков.", "This album is empty.")
-                        }
-                        (MusicPage::Artist(_), _) => language.text(
-                            "VK не вернул популярные треки.",
-                            "VK did not return popular tracks.",
-                        ),
-                        (MusicPage::Playlist(_), _) => language.text(
-                            "VK не вернул треки плейлиста.",
-                            "VK did not return the playlist tracks.",
-                        ),
-                        _ => language.text(
-                            "VK не вернул треки альбома.",
-                            "VK did not return the album tracks.",
-                        ),
-                    };
-                    theme::inset_heading(ui, |ui| ui.label(text));
-                }
-                ui.spacing_mut().item_spacing.y = 4.0;
-                let expanded_id = ui.make_persistent_id(("artist-all-tracks", page.detail_key()));
-                let expanded = ui
-                    .ctx()
-                    .data(|data| data.get_temp::<bool>(expanded_id))
-                    .unwrap_or(false);
-                let count = if artist.is_some() && !expanded {
-                    tracks.len().min(6)
+                    },
+                    image_url: cover.as_deref(),
+                    subtitle: &subtitle,
+                    track_count: tracks.len(),
+                    loading,
+                    playing,
+                    can_edit_playlist,
+                    follow,
+                    mix: connected && album.owner_id != 0 && album.id > 0,
+                    more,
+                };
+                action = if matches!(page, MusicPage::Playlist(_)) {
+                    detail_ui::playlist_header(ui, &mut self.covers, view)
                 } else {
-                    tracks.len()
+                    detail_ui::album_header_of(ui, &mut self.covers, view, kind)
                 };
-                let columns = if artist.is_some() { 2 } else { 1 };
-                // Albums and playlists sort from their column header; an
-                // artist's top tracks keep VK's order.
-                let show_date = track_sort::Extra {
-                    // An album page would repeat its own title on every row.
-                    album: artist.is_none() && matches!(self.page, MusicPage::Playlist(_)),
-                    date: artist.is_none() && self.show_date_column(),
-                };
-                // No "Shuffle" line over the tracks: the header has the button.
-                let list = stored
-                    .as_ref()
-                    .filter(|_| artist.is_none())
-                    .map(track_sort::PageList::Detail);
-                let mut rows = list.and_then(|list| self.page_rows(list));
-                let nothing =
-                    !tracks.is_empty() && rows.as_ref().is_some_and(|rows| rows.indices.is_empty());
-                if nothing {
-                    self.nothing_found(ui);
-                } else if artist.is_none() && !tracks.is_empty() {
-                    let sort = self.current_sort();
-                    let index_width = track_index_width(ui, tracks.len());
-                    if let Some(column) = track_sort::header(
-                        ui,
-                        language,
-                        sort,
-                        show_date,
-                        index_width,
-                        download_app::controls_width(self.list_buttons(ui.available_width())),
-                    ) {
-                        self.set_sort(column);
-                        rows = list.and_then(|list| self.page_rows(list));
-                        ui.ctx().request_repaint();
-                    }
+            }
+            // On an album's or playlist's page everything from the header
+            // to the list is 25 points apart by the letters.
+            let mut under_heading = false;
+            if let Some(DetailPage::Playlist(playlist)) = data
+                && let Some(description) = playlist
+                    .description
+                    .as_deref()
+                    .filter(|description| !description.trim().is_empty())
+            {
+                detail_ui::playlist_description(ui, description);
+                ui.add_space(4.0);
+            } else {
+                ui.add_space(if artist.is_some() { 20.0 } else { 5.0 });
+            }
+            if artist.is_some() {
+                if detail_ui::popular_tracks_heading(ui, language, !tracks.is_empty()) {
+                    open_popular = true;
                 }
-                let reorder = artist.is_none() && rows.is_none() && self.playlist_reorderable();
-                track_action = self.ordered_track_rows(
+            } else {
+                let total = match data {
+                    Some(DetailPage::Album(album) | DetailPage::Playlist(album)) => {
+                        album.total_tracks
+                    }
+                    _ => None,
+                };
+                let count = total.map_or(tracks.len(), |total| total.max(tracks.len()));
+                let length = release_info::total_length(tracks, language);
+                let heading = detail_ui::tracks_heading(ui, language, Some(count), length);
+                if !tracks.is_empty() {
+                    self.search_in_list(ui, heading);
+                }
+                if let Some(DetailPage::Album(page) | DetailPage::Playlist(page)) = data {
+                    under_heading = theme::inset_heading(ui, |ui| {
+                        release_info::show(ui, language, &page.stats)
+                    });
+                }
+            }
+            ui.add_space(if under_heading { 3.0 } else { 8.0 });
+            if loading && tracks.is_empty() {
+                theme::inset_heading(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(language.text("Загружаем…", "Loading…"));
+                        ui.add(Spinner::new());
+                    })
+                });
+            } else if tracks.is_empty() && self.detail_error.is_none() {
+                let empty = matches!(data,Some(DetailPage::Album(album)|DetailPage::Playlist(album)) if album.confirmed_empty());
+                let text = match (&page, empty) {
+                    (MusicPage::Playlist(_), true) => language.text(
+                        "В этом плейлисте пока нет треков.",
+                        "This playlist is empty.",
+                    ),
+                    (MusicPage::Album(_) | MusicPage::TrackAlbum(..), true) => {
+                        language.text("В этом альбоме пока нет треков.", "This album is empty.")
+                    }
+                    (MusicPage::Artist(_), _) => language.text(
+                        "VK не вернул популярные треки.",
+                        "VK did not return popular tracks.",
+                    ),
+                    (MusicPage::Playlist(_), _) => language.text(
+                        "VK не вернул треки плейлиста.",
+                        "VK did not return the playlist tracks.",
+                    ),
+                    _ => language.text(
+                        "VK не вернул треки альбома.",
+                        "VK did not return the album tracks.",
+                    ),
+                };
+                theme::inset_heading(ui, |ui| ui.label(text));
+            }
+            ui.spacing_mut().item_spacing.y = 4.0;
+            let expanded_id = ui.make_persistent_id(("artist-all-tracks", page.detail_key()));
+            let expanded = ui
+                .ctx()
+                .data(|data| data.get_temp::<bool>(expanded_id))
+                .unwrap_or(false);
+            // Albums and playlists sort from their column header; an
+            // artist's top tracks keep VK's order.
+            let show_date = track_sort::Extra {
+                // An album page would repeat its own title on every row.
+                album: artist.is_none() && matches!(self.page, MusicPage::Playlist(_)),
+                date: artist.is_none() && self.show_date_column(),
+            };
+            // No "Shuffle" line over the tracks: the header has the button.
+            let list = stored
+                .as_ref()
+                .filter(|_| artist.is_none())
+                .map(track_sort::PageList::Detail);
+            let mut rows = list.and_then(|list| self.page_rows(list));
+            let nothing =
+                !tracks.is_empty() && rows.as_ref().is_some_and(|rows| rows.indices.is_empty());
+            if nothing {
+                self.nothing_found(ui);
+            } else if artist.is_none() && !tracks.is_empty() {
+                let sort = self.current_sort();
+                let index_width = track_index_width(ui, tracks.len());
+                if let Some(column) = track_sort::header(
                     ui,
-                    // Shortened only for an artist, whose tracks never sort.
-                    &tracks[..count],
+                    language,
+                    sort,
+                    show_date,
+                    index_width,
+                    download_app::controls_width(self.list_buttons(ui.available_width())),
+                ) {
+                    self.set_sort(column);
+                    rows = list.and_then(|list| self.page_rows(list));
+                    ui.ctx().request_repaint();
+                }
+            }
+            let reorder = artist.is_none() && rows.is_none() && self.playlist_reorderable();
+            track_action = if artist.is_some() {
+                let opening = reveal::Opening {
+                    id: expanded_id,
+                    open: expanded,
+                };
+                self.popular_rows(ui, tracks, opening, active)
+            } else {
+                self.ordered_track_rows(
+                    ui,
+                    tracks,
                     rows.as_ref(),
-                    columns,
+                    1,
                     active,
                     "detail-track-rows",
                     show_date,
                     reorder,
-                );
-                if matches!(data, Some(DetailPage::Album(_) | DetailPage::Playlist(_))) {
-                    ui.add_space(20.0);
-                    self.hold_searched_page(ui, page_bottom);
-                }
-                if artist.is_some()
-                    && tracks.len() > 6
-                    && detail_ui::popular_expand_button(ui, language, expanded)
-                {
-                    ui.ctx()
-                        .data_mut(|data| data.insert_temp(expanded_id, !expanded));
-                    ui.ctx()
-                        .request_discard("popular tracks expanded or hidden");
-                }
-                // The artist's tracks the account keeps in My music, one entry
-                // that opens them as a list.
-                if let Some(library_tracks) = &library_tracks
-                    && self.artist_library_entry(
-                        ui,
+                )
+            };
+            if matches!(data, Some(DetailPage::Album(_) | DetailPage::Playlist(_))) {
+                ui.add_space(20.0);
+                self.hold_searched_page(ui, page_bottom);
+            }
+            if artist.is_some()
+                && tracks.len() > track_list_app::POPULAR_SHOWN
+                && detail_ui::popular_expand_button(ui, language, expanded)
+            {
+                ui.ctx()
+                    .data_mut(|data| data.insert_temp(expanded_id, !expanded));
+                ui.ctx().request_repaint();
+            }
+            // The artist's tracks the account keeps in My music, one entry
+            // that opens them as a list.
+            if let Some(library_tracks) = &library_tracks
+                && self.artist_library_entry(ui, language, artist_image.as_deref(), library_tracks)
+            {
+                open_library = true;
+            }
+            if let Some(DetailPage::Artist(artist_page)) = data
+                && let Some(intent) = detail_ui::artist_releases(
+                    ui,
+                    &mut self.covers,
+                    detail_ui::ReleasesView {
                         language,
-                        artist_image.as_deref(),
-                        library_tracks,
-                    )
-                {
-                    open_library = true;
-                }
-                if let Some(DetailPage::Artist(artist_page)) = data
-                    && let Some(intent) = detail_ui::artist_releases(
-                        ui,
-                        &mut self.covers,
-                        detail_ui::ReleasesView {
-                            language,
-                            artist_id: &artist_page.artist.id,
-                            latest: &albums,
-                            discography: &artist_page.discography,
-                            incomplete: artist_page.releases_error.is_some(),
-                            loading,
-                            pending: releases_pending,
-                            playback: cover_playback,
-                            related: &artist_page.related,
-                            featuring: &artist_page.featuring,
-                        },
-                    )
-                {
-                    action = Some(intent);
-                }
-            },
-        );
+                        artist_id: &artist_page.artist.id,
+                        latest: &albums,
+                        discography: &artist_page.discography,
+                        incomplete: artist_page.releases_error.is_some(),
+                        loading,
+                        pending: releases_pending,
+                        playback: cover_playback,
+                        related: &artist_page.related,
+                        featuring: &artist_page.featuring,
+                    },
+                )
+            {
+                action = Some(intent);
+            }
+        });
+        reveal::page_drawn(&ctx, scroll_id, &scrolled);
         if let Some(action) = track_action {
             self.handle_track_action(&ctx, action);
             return;

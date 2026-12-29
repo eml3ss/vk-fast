@@ -30,6 +30,7 @@ pub(crate) mod qr_login_ui;
 pub(crate) mod queue_flight;
 pub(crate) mod recommendations_ui;
 pub(crate) mod repaint_target;
+pub(crate) mod reveal;
 pub(crate) mod scrolling;
 pub(crate) mod search_field;
 pub(crate) mod search_ui;

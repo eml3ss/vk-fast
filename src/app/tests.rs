@@ -7339,14 +7339,14 @@ fn an_artist_page_shows_all_popular_in_heading_and_expands_on_the_left() {
     );
     // Clicking "Развернуть" keeps the inline 6/30 expand behavior and switches to "Свернуть".
     account_ui_click(&ctx, &mut app, size, &mut frame, expand.center());
-    for _ in 0..3 {
+    for _ in 0..6 {
         output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
     }
     assert!(matches!(app.page, MusicPage::Artist(_)));
     assert!(account_ui_text_rect(&output, "Хит 9").is_some());
     let collapse = account_ui_text_rect(&output, "Свернуть").expect("collapse button");
     account_ui_click(&ctx, &mut app, size, &mut frame, collapse.center());
-    for _ in 0..3 {
+    for _ in 0..6 {
         output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
     }
     assert!(account_ui_text_rect(&output, "Хит 6").is_none());

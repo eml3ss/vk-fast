@@ -63,6 +63,8 @@ mod playlist_removal;
 mod quality_app;
 mod queue_app;
 mod recommendations_app;
+#[cfg(test)]
+mod reveal_tests;
 mod right_panel_app;
 mod row_drag;
 mod row_moves;

@@ -2,6 +2,9 @@ use super::*;
 use crate::platform::file_manager;
 use crate::ui::spinner::Spinner;
 
+/// How many of an artist's popular tracks show before "Expand".
+pub(super) const POPULAR_SHOWN: usize = 6;
+
 impl MusicApp {
     // Reserve the complete list height, but lay out only rows in the viewport.
     // Detail pages share this with search so large playlists do not create
@@ -231,7 +234,7 @@ impl MusicApp {
         let stride = row_moves::STRIDE;
         let flow = crate::ui::flow::columns(ui, id, |room| if room >= 560.0 { columns } else { 1 });
         if !flow.is_list() {
-            return self.track_cells(ui, tracks, order, flow, active, id);
+            return self.track_cells(ui, tracks, order, flow, None, active, id);
         }
         let room = ui.available_rect_before_wrap();
         let mut moves = std::mem::take(&mut self.row_moves);
@@ -360,14 +363,31 @@ impl MusicApp {
         });
     }
 
+    /// An artist's popular tracks in two columns: the first few, or all of
+    /// them when `opening` is open.
+    pub(super) fn popular_rows(
+        &mut self,
+        ui: &mut egui::Ui,
+        tracks: &[Track],
+        opening: crate::ui::reveal::Opening,
+        active: bool,
+    ) -> Option<TrackAction> {
+        let id = "detail-track-rows";
+        let columns = crate::ui::flow::columns(ui, id, |room| if room >= 560.0 { 2 } else { 1 });
+        let opening = Some((opening, POPULAR_SHOWN));
+        self.track_cells(ui, tracks, None, columns, opening, active, id)
+    }
+
     /// Rows side by side in `columns`, or on their way between those and a
     /// plain list. Too narrow for Album and Date added.
+    #[allow(clippy::too_many_arguments)]
     fn track_cells(
         &mut self,
         ui: &mut egui::Ui,
         tracks: &[Track],
         order: Option<&track_sort::PageRows>,
         columns: crate::ui::flow::Columns,
+        opening: Option<(crate::ui::reveal::Opening, usize)>,
         active: bool,
         id: &'static str,
     ) -> Option<TrackAction> {
@@ -381,7 +401,7 @@ impl MusicApp {
         // As many ids as the plain list takes: what is below keeps its own.
         ui.skip_ahead_auto_ids(1);
         ui.push_id(id, |ui| {
-            crate::ui::flow::grid(ui, columns, count, cell, gap, |ui, row| {
+            crate::ui::flow::opening_grid(ui, columns, count, opening, cell, gap, |ui, row| {
                 let index = order.map_or(Some(row), |order| order.indices.get(row).copied());
                 if let Some(track) = index.and_then(|index| tracks.get(index))
                     && let Some(intent) =

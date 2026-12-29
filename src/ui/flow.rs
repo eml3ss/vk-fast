@@ -13,6 +13,7 @@
 //!
 //! Only a change of the room starts a move: more cards, another page or a
 //! dragged column stand in their places at once.
+use crate::ui::reveal::Opening;
 use eframe::egui::{self, Context, Id, Rect, emath::easing};
 
 /// How long a move takes, in seconds.
@@ -265,23 +266,42 @@ pub fn grid(
     count: usize,
     cell: impl Fn(usize, f32) -> egui::Vec2,
     gap: egui::Vec2,
+    item: impl FnMut(&mut egui::Ui, usize),
+) {
+    opening_grid(ui, columns, count, None, cell, gap, item);
+}
+
+/// A [`grid`] that has only so many first cards until its `opening` opens.
+pub fn opening_grid(
+    ui: &mut egui::Ui,
+    columns: Columns,
+    count: usize,
+    opening: Option<(Opening, usize)>,
+    cell: impl Fn(usize, f32) -> egui::Vec2,
+    gap: egui::Vec2,
     mut item: impl FnMut(&mut egui::Ui, usize),
 ) {
     if count == 0 {
         return;
     }
-    let height = columns.height(
-        count,
-        None,
-        |columns, room| cell(columns, room).y + gap.y,
-        gap.y,
-    );
+    let tall = |count| {
+        let stride = |columns, room| cell(columns, room).y + gap.y;
+        columns.height(count, None, stride, gap.y)
+    };
+    let edge =
+        opening.and_then(|(opening, first)| opening.edge(ui, tall(first.min(count)), tall(count)));
+    let count = match opening {
+        Some((opening, first)) if edge.is_none() && !opening.open => first.min(count),
+        _ => count,
+    };
+    let height = edge.map_or_else(|| tall(count), |edge| edge.height);
     let (area, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), height),
         egui::Sense::hover(),
     );
     // Pictures load a little before they come into view.
     let near = ui.clip_rect().expand2(egui::vec2(0.0, 64.0));
+    let near = edge.map_or(near, |edge| edge.clip(near));
     for index in 0..count {
         let rect = columns.rect(|columns, room| {
             let size = cell(columns, room);
@@ -300,6 +320,10 @@ pub fn grid(
                 .max_rect(rect)
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
+        if let Some(edge) = edge {
+            card.set_clip_rect(edge.clip(ui.clip_rect()));
+            card.multiply_opacity(edge.shown(rect));
+        }
         item(&mut card, index);
     }
 }
