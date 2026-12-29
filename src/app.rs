@@ -540,6 +540,10 @@ struct SearchState {
     /// where it was drawn last frame.
     popup: bool,
     popup_anchor: Option<egui::Rect>,
+    /// The field is being typed in, or its popup is open: it is wide then.
+    field_open: bool,
+    /// How wide it is on the way there and back, from 0 to 1.
+    field_motion: crate::ui::flow::Motion<bool>,
     popup_rect: Option<egui::Rect>,
     generation: u64,
     results: Option<Arc<crate::vk::api::SearchResults>>,
@@ -2792,7 +2796,14 @@ impl MusicApp {
                 available
             } else {
                 let drag_width = if self.system_titlebar { 0.0 } else { 32.0 };
-                search_ui::INPUT_WIDTH.min((available - drag_width).max(80.0))
+                let wide = search_ui::INPUT_WIDTH.min((available - drag_width).max(80.0));
+                let rest = search_ui::input_rest_width(ui, language).min(wide);
+                let open = self.search.field_open;
+                let share =
+                    self.search
+                        .field_motion
+                        .advance(ui.ctx(), open, if open { 1.0 } else { 0.0 });
+                egui::lerp(rest..=wide, share)
             };
             let input = ui
                 .allocate_ui_with_layout(
@@ -2808,7 +2819,13 @@ impl MusicApp {
                 )
                 .inner;
             if let Some(input) = input {
+                let focused = input.focused;
                 self.handle_global_search(ui, input);
+                let open = focused || self.search_popup_shown();
+                if self.search.field_open != open {
+                    self.search.field_open = open;
+                    ui.ctx().request_repaint();
+                }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if !self.system_titlebar {

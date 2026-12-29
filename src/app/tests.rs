@@ -5515,7 +5515,7 @@ fn custom_header_drag_does_not_capture_search_or_home_clicks() {
                 if rect.fill == theme::surface()
                     && rect.rect.top() < 50.0
                     && rect.rect.left() >= 252.0
-                    && rect.rect.width() > 200.0 =>
+                    && rect.rect.width() > 100.0 =>
             {
                 Some(rect.rect)
             }
@@ -5523,7 +5523,7 @@ fn custom_header_drag_does_not_capture_search_or_home_clicks() {
         })
         .expect("Global search frame");
     let hint = account_ui_text_rect(&output, "Search all music").unwrap();
-    assert!(search_rect.right() - hint.right() > 18.0);
+    assert!(search_rect.right() - hint.right() > 10.0);
     let caption_gap = egui::pos2(search_rect.right() + 16.0, search_rect.center().y);
     let pressed = account_ui_frame(
         &ctx,
@@ -5879,7 +5879,7 @@ fn shell_has_full_height_navigation_compact_toolbar_and_only_player_separator() 
             .find_map(|shape| match shape {
                 egui::Shape::Rect(rect)
                     if rect.fill == theme::surface()
-                        && rect.rect.width() > 200.0
+                        && rect.rect.width() > 100.0
                         && header.contains_rect(rect.rect) =>
                 {
                     Some(rect.rect)
@@ -6098,7 +6098,7 @@ fn search_defaults_to_all_and_category_content_starts_next_to_the_pills() {
                         if rect.fill == theme::surface()
                             && rect.rect.top() < 52.0
                             && rect.rect.left() >= 252.0
-                            && rect.rect.width() > 200.0 =>
+                            && rect.rect.width() > 100.0 =>
                     {
                         Some(rect.rect)
                     }

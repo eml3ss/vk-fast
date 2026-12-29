@@ -24,8 +24,22 @@ fn input_hint(language: Language) -> &'static str {
     language.text("Поиск по всей музыке", "Search all music")
 }
 
-/// How wide the field is where there is room for it.
+/// How wide the field is while someone types in it, where there is room.
 pub const INPUT_WIDTH: f32 = 508.0;
+
+/// How wide it is otherwise: its hint, with as much room after it as the
+/// magnifier takes before it.
+pub fn input_rest_width(ui: &egui::Ui, language: Language) -> f32 {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let hint = ui.fonts_mut(|fonts| {
+        fonts
+            .layout_no_wrap(input_hint(language).into(), font, Color32::PLACEHOLDER)
+            .size()
+            .x
+    });
+    let side = f32::from(INPUT_PADDING_X) + INPUT_ICON_SIZE + INPUT_ICON_GAP;
+    2.0 * side + hint.ceil()
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {

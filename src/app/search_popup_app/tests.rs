@@ -205,6 +205,10 @@ fn popup_results(search_on_enter: bool) {
     let mut tick = 0;
     let field = open(&ctx, &mut app, &mut tick);
     typed(&ctx, &mut app, &mut tick, "res");
+    // The field and the popup under it have widened.
+    for _ in 0..5 {
+        account_ui_frame(&ctx, &mut app, SIZE, &mut tick, Vec::new());
+    }
     let output = account_ui_frame(&ctx, &mut app, SIZE, &mut tick, Vec::new());
     // Typing no longer opens the search page by itself.
     assert!(app.page == MusicPage::Library);
@@ -630,4 +634,63 @@ fn the_popup_searches_again_for_a_search_left_before_its_results_came() {
     app.search.hints_due = Some(Instant::now());
     app.drive_search(&ctx);
     assert!(app.search.results_request.is_some());
+}
+
+#[test]
+fn the_field_is_as_long_as_its_hint_and_widens_while_it_is_typed_in() {
+    for (language, hint) in [
+        (Language::Russian, "Поиск по всей музыке"),
+        (Language::English, FIELD_HINT),
+    ] {
+        let ctx = egui::Context::default();
+        let mut app = library_app(&ctx);
+        app.language = language;
+        let mut tick = 0;
+        let width = |app: &MusicApp| app.search.popup_anchor.unwrap().width();
+        let mut output = account_ui_frame(&ctx, &mut app, SIZE, &mut tick, Vec::new());
+        for _ in 0..3 {
+            output = account_ui_frame(&ctx, &mut app, SIZE, &mut tick, Vec::new());
+        }
+        // The whole hint in the middle: as much room after it as the
+        // magnifier takes before it.
+        let text = account_ui_text_rect(&output, hint).expect("the hint is not cut");
+        let field = app.search.popup_anchor.unwrap();
+        let (before, after) = (text.left() - field.left(), field.right() - text.right());
+        assert!((before - after).abs() < 2.0, "{before} and {after}");
+        let rest = field.width();
+
+        account_ui_click(&ctx, &mut app, SIZE, &mut tick, text.center());
+        let mut widths = vec![width(&app)];
+        for _ in 0..60 {
+            account_ui_frame(&ctx, &mut app, SIZE, &mut tick, Vec::new());
+            widths.push(width(&app));
+        }
+        assert!(widths.is_sorted(), "{widths:?}");
+        assert!(widths.iter().any(|at| *at > rest + 5.0 && *at < 500.0));
+        assert!((widths.last().unwrap() - search_ui::INPUT_WIDTH).abs() < 1.0);
+        // Its left end and its height stay.
+        let open = app.search.popup_anchor.unwrap();
+        assert!((open.left_top() - field.left_top()).length() < 0.1);
+        assert!((open.height() - field.height()).abs() < 0.1);
+
+        // Text does not keep it wide: only typing in it does.
+        account_ui_frame(
+            &ctx,
+            &mut app,
+            SIZE,
+            &mut tick,
+            vec![egui::Event::Text("a long search that does not fit".into())],
+        );
+        let elsewhere = egui::pos2(950.0, 400.0);
+        account_ui_click(&ctx, &mut app, SIZE, &mut tick, elsewhere);
+        assert!(!app.search_popup_shown());
+        let mut widths = vec![width(&app)];
+        for _ in 0..60 {
+            account_ui_frame(&ctx, &mut app, SIZE, &mut tick, Vec::new());
+            widths.push(width(&app));
+        }
+        assert!(widths.is_sorted_by(|a, b| a >= b), "{widths:?}");
+        assert!(widths.iter().any(|at| *at > rest + 5.0 && *at < 500.0));
+        assert!((widths.last().unwrap() - rest).abs() < 1.0);
+    }
 }

@@ -152,6 +152,7 @@ impl MusicApp {
             self.search.popup_rect = None;
             return;
         }
+        // It widens with the field, which has just been clicked.
         let width = anchor.width().max(MIN_WIDTH);
         let top = anchor.bottom() + GAP;
         let max_height = (ctx.content_rect().bottom() - top - 16.0).clamp(120.0, MAX_HEIGHT);
