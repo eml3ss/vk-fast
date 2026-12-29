@@ -1,6 +1,12 @@
 use super::*;
 use crate::ui::unfold::Unfold;
 
+/// The pages at the top of the sidebar: how high one is, the gap between
+/// them, and the room under the last one, before the library's divider.
+const NAV_HEIGHT: f32 = 34.0;
+const NAV_GAP: f32 = 2.0;
+const NAV_BELOW: f32 = 12.0;
+
 impl MusicApp {
     pub(super) fn playlist_ready(&self) -> bool {
         self.session
@@ -257,6 +263,8 @@ impl MusicApp {
         ctx.request_repaint();
     }
 
+    /// A page of the app: slimmer than a settings section, and its name is
+    /// semibold only while it is the one open.
     fn nav_item(
         ui: &mut egui::Ui,
         icon: Icon,
@@ -264,7 +272,15 @@ impl MusicApp {
         selected: bool,
         unfold: Unfold,
     ) -> egui::Response {
-        Self::navigation_button(ui, icon, label, selected, 42.0, Some(SIDEBAR_PILL), unfold)
+        Self::navigation_button(
+            ui,
+            icon,
+            label,
+            selected,
+            NAV_HEIGHT,
+            Some(SIDEBAR_PILL),
+            unfold,
+        )
     }
 
     /// `pill`: the list whose moving pill marks the selected item
@@ -319,14 +335,26 @@ impl MusicApp {
             } else {
                 crate::ui::unfold::cut(ui.clip_rect(), rect)
             };
-            ui.painter().with_clip_rect(clip).text(
-                egui::pos2(rect.left() + 43.0, rect.center().y),
-                egui::Align2::LEFT_CENTER,
-                label,
-                egui::TextStyle::Button.resolve(ui.style()),
-                crate::ui::nav_pill::blend(text, theme::on_active(text), covered)
-                    .gamma_multiply(unfold.labels()),
-            );
+            let weight = if pill == Some(SIDEBAR_PILL) {
+                crate::ui::nav_pill::emphasis(ui.ctx(), response.id, selected)
+            } else {
+                1.0
+            };
+            let size = egui::TextStyle::Button.resolve(ui.style()).size;
+            let galley = ui
+                .painter()
+                .layout_job(egui::text::LayoutJob::single_section(
+                    label.to_owned(),
+                    theme::between_weights(size, weight),
+                ));
+            ui.painter()
+                .with_clip_rect(clip)
+                .galley_with_override_text_color(
+                    egui::pos2(rect.left() + 43.0, rect.center().y - galley.size().y * 0.5),
+                    galley,
+                    crate::ui::nav_pill::blend(text, theme::on_active(text), covered)
+                        .gamma_multiply(unfold.labels()),
+                );
         }
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
@@ -360,6 +388,7 @@ impl MusicApp {
         let language = self.language;
         let unfold = self.left_motion.unfold;
         let mut open = None;
+        let spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, NAV_GAP);
         if Self::nav_item(
             ui,
             Icon::Home,
@@ -424,7 +453,8 @@ impl MusicApp {
             }
             return open;
         }
-        ui.add_space(12.0);
+        ui.spacing_mut().item_spacing.y = spacing;
+        ui.add_space(NAV_BELOW - NAV_GAP);
         let (divider, _) =
             ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), Sense::hover());
         ui.painter().line_segment(

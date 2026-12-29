@@ -89,17 +89,22 @@ impl Window {
                 rects.push((rect.fill, rect.rect));
             }
         }
-        let find = |fill, size: std::ops::RangeInclusive<f32>| {
+        // The folded pill is nearly as high as a cover, but not square.
+        let find = |fill, size: std::ops::RangeInclusive<f32>, square: bool| {
             rects
                 .iter()
-                .find(|(color, rect)| *color == fill && size.contains(&rect.height()))
+                .find(|(color, rect)| {
+                    *color == fill
+                        && size.contains(&rect.height())
+                        && square == ((rect.width() - rect.height()).abs() < 0.1)
+                })
                 .unwrap_or_else(|| panic!("{size:?} high of {rects:?}"))
                 .1
         };
         Seen {
             edge,
-            cover: find(theme::selected(), 31.9..=36.1),
-            pill: find(theme::active(), 41.9..=42.1),
+            cover: find(theme::selected(), 31.9..=36.1, true),
+            pill: find(theme::active(), 33.9..=34.1, false),
             name: output
                 .shapes
                 .iter()
@@ -278,4 +283,97 @@ fn the_settings_sections_slide_like_the_music() {
     };
     let output = window.frame(Vec::new());
     assert_eq!(page_rect(&output).left(), LEFT_PANEL_COLLAPSED_WIDTH);
+}
+
+/// Where a page's name in the sidebar begins, how wide it is and its weight.
+fn page_name(output: &egui::FullOutput, name: &str) -> (egui::Pos2, f32, f32) {
+    output
+        .shapes
+        .iter()
+        .find_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) if text.galley.text() == name && text.pos.x < 100.0 => {
+                let format = &text.galley.job.sections[0].format;
+                let weight = match format.coords.as_ref() {
+                    [(_, weight)] => *weight,
+                    _ if format.font_id.family == theme::semibold() => 600.0,
+                    _ => 400.0,
+                };
+                Some((text.pos, text.galley.size().x, weight))
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no {name}"))
+}
+
+#[test]
+fn the_pages_are_slim_rows_close_together_above_the_library() {
+    let mut window = Window::new();
+    let output = window.frame(Vec::new());
+    let middle = |name: &str| {
+        let shapes = account_ui_shapes(&output);
+        shapes
+            .iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Text(text) if text.galley.text() == name && text.pos.x < 100.0 => {
+                    Some(text.pos.y + text.galley.size().y * 0.5)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no {name}"))
+    };
+    let (home, search, music) = (middle("Home"), middle("Search"), middle("My music"));
+    assert!((search - home - 36.0).abs() < 0.6 && (music - search - 36.0).abs() < 0.6);
+    let pill = window.see(Vec::new()).pill;
+    assert!((pill.center().y - music).abs() < 0.6);
+    let divider = account_ui_shapes(&output)
+        .iter()
+        .find_map(|shape| match shape {
+            egui::Shape::LineSegment { points, .. }
+                if points[0].x < 100.0 && points[0].y > music && points[0].y < music + 60.0 =>
+            {
+                Some(points[0].y)
+            }
+            _ => None,
+        })
+        .expect("the divider");
+    assert!((divider - pill.bottom() - 12.5).abs() < 0.6, "{divider}");
+}
+
+#[test]
+fn only_the_open_page_has_a_semibold_name_and_it_turns_so_with_the_pill() {
+    let mut window = Window::new();
+    let output = window.frame(Vec::new());
+    let weight = |output: &egui::FullOutput, name: &str| page_name(output, name).2;
+    assert_eq!(weight(&output, "My music"), 600.0);
+    assert_eq!(weight(&output, "Home"), 400.0);
+    assert_eq!(weight(&output, "Search"), 400.0);
+    let home = page_name(&output, "Home").0;
+    window.app.page = MusicPage::Home;
+    let frames: Vec<_> = (0..SLIDE).map(|_| window.frame(Vec::new())).collect();
+    // The frame of the change does not move.
+    assert_eq!(weight(&frames[0], "My music"), 600.0);
+    assert_eq!(weight(&frames[0], "Home"), 400.0);
+    for pair in frames.windows(2) {
+        let (before, after) = (page_name(&pair[0], "Home"), page_name(&pair[1], "Home"));
+        assert_eq!(after.0, home, "it begins where it did");
+        assert!(after.2 >= before.2 && after.2 - before.2 <= 30.0);
+        assert!(after.1 >= before.1 - 0.01 && after.1 - before.1 < 1.0);
+        assert!(weight(&pair[1], "My music") <= weight(&pair[0], "My music"));
+        // The pill passes over it: that is not a choice.
+        assert_eq!(weight(&pair[1], "Search"), 400.0);
+    }
+    let last = frames.last().unwrap();
+    assert_eq!(weight(last, "Home"), 600.0);
+    assert_eq!(weight(last, "My music"), 400.0);
+    // Asked back on the way, it turns from where it is.
+    window.app.page = MusicPage::Library;
+    let mut before = 400.0;
+    for _ in 0..12 {
+        before = weight(&window.frame(Vec::new()), "My music");
+    }
+    assert!(before > 420.0 && before < 580.0, "{before}");
+    window.app.page = MusicPage::Home;
+    assert_eq!(weight(&window.frame(Vec::new()), "My music"), before);
+    let after = weight(&window.frame(Vec::new()), "My music");
+    assert!(after <= before && before - after <= 30.0);
 }

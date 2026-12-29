@@ -398,8 +398,34 @@ fn stops_mesh(
     mesh
 }
 
+const REGULAR_WEIGHT: f32 = 400.0;
+const SEMIBOLD_WEIGHT: f32 = 600.0;
+
 pub fn semibold() -> FontFamily {
     FontFamily::Name("Inter Semibold".into())
+}
+
+/// Text on its way from the regular weight (0) to the semibold one (1).
+pub fn between_weights(size: f32, share: f32) -> egui::TextFormat {
+    /// Every weight on the way has its own glyphs in the atlas: few are
+    /// enough for it to look smooth.
+    const STEPS: f32 = 20.0;
+    let step = (share.clamp(0.0, 1.0) * STEPS).round();
+    let family = if step == 0.0 {
+        FontFamily::Proportional
+    } else {
+        semibold()
+    };
+    let mut format = egui::TextFormat {
+        font_id: FontId::new(size, family),
+        color: Color32::PLACEHOLDER,
+        ..Default::default()
+    };
+    if step > 0.0 && step < STEPS {
+        let weight = egui::lerp(REGULAR_WEIGHT..=SEMIBOLD_WEIGHT, step / STEPS);
+        format.coords = egui::epaint::text::VariationCoords::new([(b"wght", weight)]);
+    }
+    format
 }
 
 /// Offset a heading without indenting the inputs, cards or rows following it.
@@ -1273,7 +1299,10 @@ pub fn install(ctx: &egui::Context) {
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     let fallback = fonts.families[&FontFamily::Proportional].clone();
-    for (name, weight) in [("Inter", 400.0), ("Inter Semibold", 600.0)] {
+    for (name, weight) in [
+        ("Inter", REGULAR_WEIGHT),
+        ("Inter Semibold", SEMIBOLD_WEIGHT),
+    ] {
         let mut data = FontData::from_static(crate::ui::ui_fonts::INTER);
         data.tweak.coords = egui::epaint::text::VariationCoords::new([(b"wght", weight)]);
         fonts.font_data.insert(name.into(), data.into());

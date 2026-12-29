@@ -114,6 +114,48 @@ pub fn coverage(ctx: &Context, group: Id, rect: Rect, selected: bool) -> f32 {
     }
 }
 
+/// How far `item` is into being the selected one, in the time the pill takes
+/// to get to it. Unlike [`coverage`], an item the pill only passes keeps
+/// still. The frame of the change does not move; an item not drawn in the
+/// previous frame stands at once.
+pub fn emphasis(ctx: &Context, item: Id, selected: bool) -> f32 {
+    #[derive(Clone, Copy)]
+    struct Emphasis {
+        share: f32,
+        selected: bool,
+        tick: f64,
+        frame: u64,
+    }
+    let id = item.with("emphasis");
+    let now = ctx.input(|input| input.time);
+    let frame = ctx.cumulative_frame_nr();
+    let end = f32::from(u8::from(selected));
+    let mut state = ctx
+        .data(|data| data.get_temp::<Emphasis>(id))
+        .filter(|state| frame <= state.frame + 1)
+        .unwrap_or(Emphasis {
+            share: end,
+            selected,
+            tick: now,
+            frame,
+        });
+    if state.selected == selected {
+        let step = crate::ui::animations::progress(
+            crate::ui::animations::Kind::Selection,
+            (now - state.tick).max(0.0) as f32,
+        );
+        state.share += (end - state.share).clamp(-step, step);
+    }
+    state.selected = selected;
+    state.tick = now;
+    state.frame = frame;
+    ctx.data_mut(|data| data.insert_temp(id, state));
+    if state.share != end {
+        ctx.request_repaint();
+    }
+    easing::cubic_in_out(state.share)
+}
+
 /// After the list: draws the pill, `color`, where it is this frame.
 pub fn finish(ui: &egui::Ui, group: Id, color: Color32) {
     let ctx = ui.ctx();
