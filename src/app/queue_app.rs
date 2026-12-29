@@ -874,6 +874,7 @@ impl MusicApp {
                     );
                 } else {
                     ui.spacing_mut().item_spacing.y = 2.0;
+                    theme::fade_next_scroll_bar();
                     theme::scroll_rows(
                         ui,
                         egui::ScrollArea::vertical()

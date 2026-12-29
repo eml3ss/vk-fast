@@ -855,6 +855,7 @@ fn scrollbar_scope<R>(
 ) -> egui::scroll_area::ScrollAreaOutput<R> {
     // Taken here, so a list nested inside a fading one keeps its own bar.
     let fading = FADE_NEXT_BARS.with(|next| next.replace(false));
+    let bare = BARE_NEXT_BAR.with(|next| next.replace(false));
     let user_scrolling = USER_SCROLLING.with(|next| next.replace(None));
     // Apply the lighter colors to the bar while keeping content controls unchanged.
     let content_style = ui.style().clone();
@@ -898,7 +899,7 @@ fn scrollbar_scope<R>(
             interact_handle_opacity: 1.0,
             dormant_background_opacity: 0.0,
             active_background_opacity: 0.0,
-            interact_background_opacity: 1.0,
+            interact_background_opacity: if bare { 0.0 } else { 1.0 },
             ..solid
         };
         // The bar lies over the rows' right edge. While the pointer is on it
@@ -960,6 +961,7 @@ fn scrollbar_scope<R>(
 
 thread_local! {
     static FADE_NEXT_BARS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static BARE_NEXT_BAR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static FADE_IN_TESTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static USER_SCROLLING: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     static BLOCKED_STRIP: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
@@ -1000,14 +1002,22 @@ fn bar_opacity(since: f64) -> f32 {
 
 /// Makes the next scroll list (one of the `scroll_*` functions, called
 /// right after) show its bar over its right edge, taking no room, only while
-/// it scrolls, for 1.5 s after it stops and while the pointer is on the bar. For the main pages; panels,
-/// popups and settings keep their bars.
+/// it scrolls, for 1.5 s after it stops and while the pointer is on the bar.
+/// For the main pages, the queue, lyrics and the search popup; other popups
+/// and settings keep their bars.
 pub fn fade_next_scroll_bar() {
     // Tests measure the bars at rest; the fade has its own test.
     if cfg!(test) && !FADE_IN_TESTS.with(std::cell::Cell::get) {
         return;
     }
     FADE_NEXT_BARS.with(|next| next.set(true));
+}
+
+/// `fade_next_scroll_bar` with nothing behind the handle under the pointer,
+/// for the library in the sidebar. In tests too: its bar never takes room.
+pub fn fade_next_scroll_bar_bare() {
+    FADE_NEXT_BARS.with(|next| next.set(true));
+    BARE_NEXT_BAR.with(|next| next.set(true));
 }
 
 /// Lets a test see fading bars (they are off in tests).

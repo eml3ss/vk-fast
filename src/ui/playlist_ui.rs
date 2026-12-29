@@ -404,20 +404,7 @@ pub fn show_sidebar(
     }
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 4.0;
-        // Keep the whole row width. Reveal the overlay handle only when the
-        // pointer reaches it, rather than reserving an empty scrollbar gutter.
-        ui.spacing_mut().scroll = egui::style::ScrollStyle {
-            floating: true,
-            floating_width: 8.0,
-            floating_allocated_width: 0.0,
-            dormant_handle_opacity: 0.0,
-            active_handle_opacity: 0.0,
-            interact_handle_opacity: 1.0,
-            dormant_background_opacity: 0.0,
-            active_background_opacity: 0.0,
-            interact_background_opacity: 0.0,
-            ..ui.spacing().scroll
-        };
+        theme::fade_next_scroll_bar_bare();
         theme::scroll_rows(
             ui,
             egui::ScrollArea::vertical()
@@ -2644,12 +2631,21 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_uses_full_row_width_and_reveals_scroll_handle_only_at_its_edge() {
+    fn the_sidebars_bar_takes_no_room_has_no_track_and_shows_only_when_needed() {
         let ctx = egui::Context::default();
         theme::install(&ctx);
         let mut covers = CoverCache::new();
         let items: Vec<_> = (1..=32).map(item).collect();
-        let render = |covers: &mut CoverCache, tick, position| {
+        let render_with = |covers: &mut CoverCache, tick, position, wheel: f32| {
+            let mut events = vec![egui::Event::PointerMoved(position)];
+            if wheel != 0.0 {
+                events.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, wheel),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
             frame(
                 &ctx,
                 covers,
@@ -2661,16 +2657,28 @@ mod tests {
                 },
                 Language::English,
                 tick,
-                vec![egui::Event::PointerMoved(position)],
+                events,
             )
             .0
         };
-        let visible_handle = |output: &egui::FullOutput| {
-            output.shapes.iter().any(|shape| {
-                matches!(&shape.shape,egui::Shape::Rect(rect) if (rect.rect.width()-8.0).abs()<0.5
-                && rect.rect.height()>=28.0 && rect.rect.left()>200.0 && rect.fill.a()>0)
-            })
+        let render =
+            |covers: &mut CoverCache, tick, position| render_with(covers, tick, position, 0.0);
+        // The handle, thin or full, and the track that must not be there.
+        let bars = |output: &egui::FullOutput| {
+            let bar = |shape: &egui::epaint::ClippedShape| match &shape.shape {
+                egui::Shape::Rect(rect)
+                    if (3.5..8.5).contains(&rect.rect.width())
+                        && rect.rect.height() >= 20.0
+                        && rect.rect.left() > 200.0
+                        && rect.fill.a() > 0 =>
+                {
+                    Some(rect.rect)
+                }
+                _ => None,
+            };
+            output.shapes.iter().filter_map(bar).collect::<Vec<_>>()
         };
+        let visible_handle = |output: &egui::FullOutput| !bars(output).is_empty();
         let mut output = render(&mut covers, 1, egui::pos2(20.0, 200.0));
         for tick in 2..5 {
             output = render(&mut covers, tick, egui::pos2(20.0, 200.0));
@@ -2700,8 +2708,24 @@ mod tests {
             visible_handle(&output),
             "The scrollbar edge must reveal a usable handle"
         );
-        output = render(&mut covers, 8, egui::pos2(20.0, 200.0));
+        assert_eq!(bars(&output).len(), 1, "no track behind the handle");
+        // It stays for a moment, as on the pages, and comes with the wheel.
+        let mut tick = 8;
+        let mut wait = |covers: &mut CoverCache, frames| {
+            let mut output = egui::FullOutput::default();
+            for _ in 0..frames {
+                output = render(covers, tick, egui::pos2(20.0, 200.0));
+                tick += 1;
+            }
+            (output, tick)
+        };
+        let (output, _) = wait(&mut covers, 1);
+        assert!(visible_handle(&output));
+        let (output, tick) = wait(&mut covers, 25);
         assert!(!visible_handle(&output));
+        render_with(&mut covers, tick, egui::pos2(20.0, 200.0), -60.0);
+        let output = render(&mut covers, tick + 1, egui::pos2(20.0, 200.0));
+        assert_eq!(bars(&output).len(), 1, "shown while the list scrolls");
     }
 
     #[test]

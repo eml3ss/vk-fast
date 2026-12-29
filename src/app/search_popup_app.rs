@@ -175,6 +175,7 @@ impl MusicApp {
                     .inner_margin(PADDING)
                     .show(ui, |ui| {
                         ui.set_width(inner_width);
+                        theme::fade_next_scroll_bar();
                         theme::scroll_area(
                             ui,
                             egui::ScrollArea::vertical()
@@ -182,8 +183,7 @@ impl MusicApp {
                                 .max_height(max_height - 2.0 * f32::from(PADDING))
                                 .auto_shrink([false, true]),
                             |ui| {
-                                // What is left beside the scrollbar, when it
-                                // shows: the popup keeps its width.
+                                // The popup keeps its width, whatever is in it.
                                 ui.set_width(ui.available_width());
                                 self.search_popup_contents(ui)
                             },

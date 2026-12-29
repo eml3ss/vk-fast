@@ -630,3 +630,67 @@ fn home_glides_beside_the_sliding_panels() {
         app.home_catalog.recent = Some(record(3, "Release"));
     });
 }
+
+/// The bars of the queue and the lyrics are the pages' own: over the rows and
+/// only for the list being scrolled.
+#[test]
+fn the_queue_and_the_lyrics_show_their_bars_only_while_they_are_scrolled() {
+    let ctx = egui::Context::default();
+    let mut app = prepared(&ctx);
+    let ids: Vec<i64> = (101..=140).collect();
+    for track in page(ids.len(), &ids).items {
+        app.play_order.enqueue(track.key());
+        app.queued_tracks.insert(track.key(), track);
+    }
+    let playing = app.playing.clone().unwrap();
+    app.lyrics
+        .found_for_tests(&playing, Some(crate::lyrics::test_data(80, true)));
+    app.toggle_lyrics(&ctx);
+    app.toggle_queue(&ctx);
+    theme::fade_bars_in_tests(true);
+    let mut tick = 0;
+    let mut frames = |app: &mut MusicApp, at: Option<egui::Pos2>, wheel: f32, count: u32| {
+        let mut output = egui::FullOutput::default();
+        for index in 0..count {
+            let mut events: Vec<_> = at.map(egui::Event::PointerMoved).into_iter().collect();
+            if wheel != 0.0 && index == 0 {
+                events.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, wheel),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            output = account_ui_frame(&ctx, app, SIZE, &mut tick, events);
+        }
+        let bar = |shape: &egui::Shape| match shape {
+            egui::Shape::Rect(rect)
+                if (3.5..8.5).contains(&rect.rect.width())
+                    && rect.rect.height() >= 12.0
+                    && rect.rect.left() > SIZE.x - 40.0
+                    && rect.fill.a() > 0 =>
+            {
+                Some(rect.rect)
+            }
+            _ => None,
+        };
+        account_ui_shapes(&output)
+            .into_iter()
+            .filter_map(bar)
+            .collect::<Vec<_>>()
+    };
+    assert!(frames(&mut app, None, 0.0, 8).is_empty(), "at rest");
+    let (queue, lyrics) = (
+        egui::pos2(SIZE.x - 120.0, 300.0),
+        egui::pos2(SIZE.x - 120.0, 520.0),
+    );
+    let mut seen = Vec::new();
+    for at in [queue, lyrics] {
+        let shown = frames(&mut app, Some(at), -80.0, 3);
+        assert_eq!(shown.len(), 1, "{at:?} {shown:?}");
+        seen.push(shown[0]);
+        assert!(frames(&mut app, Some(at), 0.0, 25).is_empty(), "{at:?}");
+    }
+    theme::fade_bars_in_tests(false);
+    assert!(seen[0].bottom() < seen[1].top(), "{seen:?}");
+}

@@ -924,7 +924,6 @@ pub fn compact(ui: &mut egui::Ui, state: &mut State, rect: Rect, view: View<'_>)
         state.followed = None;
     }
     state.moving = false;
-    fade_bar(ui, rect);
     lines(
         ui,
         state,
@@ -1097,9 +1096,7 @@ fn lines(
     let should_follow = state.follow && state.followed != Some(active);
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
         ui.set_clip_rect(ui.clip_rect().intersect(rect));
-        if fullscreen {
-            fade_bar(ui, rect);
-        }
+        fade_bar(ui, rect);
         // A fresh identity also discards the previous track's animated target
         // and kinetic scrolling, which setting only the offset would retain.
         let shown = theme::scroll_viewport(

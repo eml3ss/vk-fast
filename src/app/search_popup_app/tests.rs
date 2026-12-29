@@ -723,3 +723,55 @@ fn typing_over_the_results_leaves_them_and_each_search_is_a_step_back() {
     app.go_back(&ctx);
     assert!(app.page == MusicPage::Library);
 }
+
+/// The bar is the pages' own: over the rows, only while the list scrolls.
+#[test]
+fn the_popups_bar_shows_only_while_it_is_scrolled_and_takes_no_room() {
+    let ctx = egui::Context::default();
+    let mut app = library_app(&ctx);
+    let mut tick = 0;
+    theme::fade_bars_in_tests(true);
+    open(&ctx, &mut app, &mut tick);
+    typed(&ctx, &mut app, &mut tick, "res");
+    app.search.typed.results = Some(results());
+    app.search.typed.query = "res".into();
+    let mut rest = egui::FullOutput::default();
+    for _ in 0..8 {
+        rest = account_ui_frame(&ctx, &mut app, SIZE, &mut tick, Vec::new());
+    }
+    let popup = app.search.popup_rect.unwrap();
+    let bars = |output: &egui::FullOutput| {
+        account_ui_shapes(output)
+            .into_iter()
+            .filter(|shape| match shape {
+                egui::Shape::Rect(rect) => {
+                    (3.5..8.5).contains(&rect.rect.width())
+                        && rect.rect.height() >= 12.0
+                        && popup.contains_rect(rect.rect)
+                        && rect.rect.right() > popup.right() - 12.0
+                        && rect.fill.a() > 0
+                }
+                _ => false,
+            })
+            .count()
+    };
+    let over = popup.center();
+    let wheel = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -80.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let events = vec![egui::Event::PointerMoved(over), wheel];
+    account_ui_frame(&ctx, &mut app, SIZE, &mut tick, events);
+    let mut moving = egui::FullOutput::default();
+    for _ in 0..2 {
+        moving = account_ui_frame(&ctx, &mut app, SIZE, &mut tick, Vec::new());
+    }
+    let mut after = egui::FullOutput::default();
+    for _ in 0..25 {
+        after = account_ui_frame(&ctx, &mut app, SIZE, &mut tick, Vec::new());
+    }
+    theme::fade_bars_in_tests(false);
+    assert_eq!((bars(&rest), bars(&moving), bars(&after)), (0, 1, 0));
+}
