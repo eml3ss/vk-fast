@@ -805,8 +805,7 @@ impl MusicApp {
                 self.set_lyrics_fullscreen(ctx, false);
                 self.lyrics.open = false;
                 self.queue_ui.open = false;
-                self.settings_section = SettingsSection::Playback;
-                self.settings_query = "lyrics".into();
+                self.show_settings_section(ctx, SettingsSection::Playback, "lyrics".into());
                 self.open_settings(ctx);
             }
             lyrics_ui::Action::Seek(at) => {

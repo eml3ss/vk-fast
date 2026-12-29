@@ -12,6 +12,8 @@ use crate::{i18n::Language, ui::flow, ui::icons::Icon, ui::palette::Palette, ui:
 const ITEM: egui::Vec2 = egui::vec2(260.0, 30.0);
 const PLATE: egui::Vec2 = egui::vec2(42.0, 28.0);
 const GAP: f32 = 12.0;
+const SAVE: egui::Vec2 = egui::vec2(120.0, 34.0);
+const CANCEL: egui::Vec2 = egui::vec2(104.0, 34.0);
 
 pub struct Editor {
     /// The id of the user's own theme being changed; none for a new one.
@@ -45,6 +47,15 @@ impl Editor {
             palette,
             focus_name: false,
             opened: (name.to_owned(), palette),
+        }
+    }
+
+    /// The heading of its page.
+    pub fn title(&self, language: Language) -> &'static str {
+        if self.editing.is_some() {
+            language.text("Изменение темы", "Edit theme")
+        } else {
+            language.text("Новая тема", "New theme")
         }
     }
 
@@ -229,77 +240,102 @@ impl Field {
     }
 }
 
+/// A plate as the sections of the settings have.
+fn card(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .fill(theme::surface())
+        .corner_radius(12)
+        .inner_margin(20)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            contents(ui);
+        });
+}
+
+/// The page under its heading: the name with the buttons, then the colours.
 pub fn show(ui: &mut egui::Ui, editor: &mut Editor, language: Language) -> Outcome {
     let t = |ru, en| language.text(ru, en);
     let mut outcome = Outcome::default();
-    ui.label(
-        RichText::new(if editor.editing.is_some() {
-            t("Изменение темы", "Edit theme")
-        } else {
-            t("Новая тема", "New theme")
-        })
-        .size(18.0)
-        .family(theme::semibold()),
-    );
-    ui.label(
-        RichText::new(t(
-            "Цвета сразу видны во всём окне, и на других страницах тоже. Тема сохранится, когда вы нажмёте «Сохранить».",
-            "Colours show at once across the whole window, on other pages too. The theme is kept once you press Save.",
-        ))
-        .small()
-        .color(theme::muted()),
-    );
-    ui.add_space(8.0);
-    ui.label(t("Название", "Name"));
-    let field = ui.add_sized(
-        egui::vec2(ui.available_width().min(320.0), 34.0),
-        egui::TextEdit::singleline(&mut editor.name)
-            .id_salt("theme-editor-name")
-            .hint_text(t("Моя тема", "My theme"))
-            .char_limit(80)
-            .margin(egui::vec2(10.0, 8.0))
-            .vertical_align(Align::Center),
-    );
-    if std::mem::take(&mut editor.focus_name) {
-        field.request_focus();
-    }
-    // Save and Cancel right under the name.
-    ui.add_space(2.0);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
-        let save = ui
-            .add_enabled_ui(editor.valid(), |ui| {
-                ui.add_sized(
-                    egui::vec2(120.0, 34.0),
-                    egui::Button::new(theme::on_primary_text(t("Сохранить", "Save")))
-                        .fill(theme::primary())
-                        .corner_radius(8),
+    let width = ui.available_width().min(640.0);
+    ui.set_max_width(width);
+    // The name and the buttons stay in sight above the colours.
+    card(ui, |ui| {
+        ui.label(t("Название", "Name"));
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(10.0, 8.0);
+            let buttons = SAVE.x + CANCEL.x + 20.0;
+            let room = ui.available_width();
+            // Beside the field, or under it where the page is narrow.
+            let field = if room >= buttons + 160.0 {
+                room - buttons
+            } else {
+                room
+            };
+            let field = ui.add_sized(
+                egui::vec2(field.min(320.0), 34.0),
+                egui::TextEdit::singleline(&mut editor.name)
+                    .id_salt("theme-editor-name")
+                    .hint_text(t("Моя тема", "My theme"))
+                    .char_limit(80)
+                    .margin(egui::vec2(10.0, 8.0))
+                    .vertical_align(Align::Center),
+            );
+            if std::mem::take(&mut editor.focus_name) {
+                field.request_focus();
+            }
+            let save = ui
+                .add_enabled_ui(editor.valid(), |ui| {
+                    ui.add_sized(
+                        SAVE,
+                        egui::Button::new(theme::on_primary_text(t("Сохранить", "Save")))
+                            .fill(theme::primary())
+                            .corner_radius(8),
+                    )
+                })
+                .inner;
+            let enter = editor.valid()
+                && field.lost_focus()
+                && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            if save.clicked() || enter {
+                outcome.action = Some(Action::Save);
+            }
+            if ui
+                .add_sized(
+                    CANCEL,
+                    egui::Button::new(t("Отмена", "Cancel")).corner_radius(8),
                 )
-            })
-            .inner;
-        let enter = editor.valid()
-            && field.lost_focus()
-            && ui.input(|input| input.key_pressed(egui::Key::Enter));
-        if save.clicked() || enter {
-            outcome.action = Some(Action::Save);
-        }
-        if ui
-            .add_sized(
-                egui::vec2(104.0, 34.0),
-                egui::Button::new(t("Отмена", "Cancel")).corner_radius(8),
-            )
-            .clicked()
-        {
-            outcome.action = Some(Action::Cancel);
-        }
+                .clicked()
+            {
+                outcome.action = Some(Action::Cancel);
+            }
+        });
+        ui.label(
+            RichText::new(t(
+                "Цвета сразу видны во всём окне. Тема сохранится, когда вы нажмёте «Сохранить».",
+                "Colours show at once across the whole window. The theme is kept once you press Save.",
+            ))
+            .small()
+            .color(theme::muted()),
+        );
     });
-    for (ru, en, fields) in GROUPS {
-        ui.add_space(10.0);
-        ui.label(RichText::new(t(ru, en)).family(theme::semibold()));
-        if color_grid(ui, &mut editor.palette, fields, language) {
-            outcome.changed = true;
-        }
-    }
+    ui.add_space(10.0);
+    let area = egui::ScrollArea::vertical()
+        .id_salt("theme-editor-colours")
+        .auto_shrink([false, false]);
+    theme::scroll_area(ui, area, |ui| {
+        ui.set_max_width(ui.available_width().min(640.0));
+        card(ui, |ui| {
+            for (index, (ru, en, fields)) in GROUPS.into_iter().enumerate() {
+                if index > 0 {
+                    ui.add_space(10.0);
+                }
+                ui.label(RichText::new(t(ru, en)).family(theme::semibold()));
+                if color_grid(ui, &mut editor.palette, fields, language) {
+                    outcome.changed = true;
+                }
+            }
+        });
+    });
     if outcome.changed {
         // A page brighter than its text is a light theme: shades with no
         // colour of their own and shadows follow.

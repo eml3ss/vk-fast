@@ -72,13 +72,18 @@ impl MusicApp {
         // Chosen after every section is drawn, as in the sidebar: the pill
         // then moves up as well as down.
         let mut chosen = None;
+        let shown = if self.theme_editor.is_some() {
+            Some(SettingsSection::Appearance)
+        } else {
+            (self.settings_query.trim().is_empty()).then_some(self.settings_section)
+        };
         for section in SettingsSection::ALL {
             ui.push_id(section as u8, |ui| {
                 if Self::navigation_button(
                     ui,
                     section.icon(),
                     section.title(language),
-                    self.settings_query.trim().is_empty() && self.settings_section == section,
+                    shown == Some(section),
                     36.0,
                     Some(SETTINGS_PILL),
                     unfold,
@@ -90,21 +95,18 @@ impl MusicApp {
             });
         }
         if let Some(section) = chosen {
-            self.settings_section = section;
-            self.settings_query.clear();
-            self.settings_scroll.go(ui.ctx());
+            self.show_settings_section(ui.ctx(), section, String::new());
         }
         crate::ui::nav_pill::finish(ui, group, theme::active());
     }
 
-    pub(super) fn settings_content(&mut self, ui: &mut egui::Ui) {
-        let language = self.language;
+    /// The heading of the settings and of the pages that open from them.
+    pub(super) fn settings_heading(ui: &mut egui::Ui, title: &str) {
         ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width(), 36.0),
             Layout::left_to_right(Align::Center),
             |ui| {
                 theme::inset_heading(ui, |ui| {
-                    let title = language.text("Настройки", "Settings");
                     let width = ui
                         .painter()
                         .layout_no_wrap(
@@ -123,6 +125,15 @@ impl MusicApp {
                 });
             },
         );
+    }
+
+    pub(super) fn settings_content(&mut self, ui: &mut egui::Ui) {
+        if self.theme_editor.is_some() {
+            self.theme_editor_content(ui);
+            return;
+        }
+        let language = self.language;
+        Self::settings_heading(ui, language.text("Настройки", "Settings"));
         ui.add_space(10.0);
         let field_spacing = ui.spacing().item_spacing.y;
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -790,35 +801,6 @@ impl MusicApp {
             }
             SettingsSection::Appearance => {
                 self.follow_theme_files(&ctx);
-                if query.matches(Setting::Theme)
-                    && let Some(editor) = &mut self.theme_editor
-                {
-                    let outcome = crate::ui::theme_editor::show(ui, editor, language);
-                    if outcome.changed {
-                        theme::preview(&ctx, Some(editor.palette));
-                    }
-                    match outcome.action {
-                        Some(crate::ui::theme_editor::Action::Save) => {
-                            self.close_theme_editor(&ctx, true);
-                        }
-                        Some(crate::ui::theme_editor::Action::Cancel) => {
-                            self.leave_theme_editor(&ctx)
-                        }
-                        None => {}
-                    }
-                    if self.theme_leave
-                        && let Some(editor) = &self.theme_editor
-                        && let Some(leave) =
-                            crate::ui::theme_editor::confirm_leave(&ctx, editor, language)
-                    {
-                        if leave {
-                            self.close_theme_editor(&ctx, false);
-                        } else {
-                            self.theme_leave = false;
-                        }
-                    }
-                    return;
-                }
                 if query.matches(Setting::Theme) {
                     ui.label(t("Тема оформления", "Theme"));
                     ui.add_space(4.0);

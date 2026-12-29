@@ -1267,7 +1267,16 @@ fn create_theme_draws_the_window_in_its_draft_and_keeps_it_only_on_save() {
 
     // The editor starts from the window as it is, and draws it in its draft.
     let output = open(&mut app, &mut tick);
-    assert!(account_ui_text_rect(&output, "Open themes folder").is_none());
+    // It has a page of its own: nothing of the settings is around it.
+    assert!(account_ui_text_rect(&output, "New theme").is_some());
+    for gone in [
+        "Settings",
+        "Theme",
+        "Open themes folder",
+        "Interface scale: 100 %",
+    ] {
+        assert!(account_ui_text_rect(&output, gone).is_none(), "{gone}");
+    }
     let original = crate::ui::palette::current();
     assert_eq!(
         crate::ui::palette::draft().map(|draft| draft.background),
@@ -1363,6 +1372,142 @@ fn create_theme_draws_the_window_in_its_draft_and_keeps_it_only_on_save() {
     assert_eq!(saved.title(Language::English), "Ночная дорога");
     assert_eq!(saved.palette.accent, violet);
     assert_eq!(saved.palette.background, original.background);
+}
+
+#[test]
+fn every_way_out_of_an_edited_theme_asks_first_and_then_goes_there() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::search_test_app(&ctx);
+    app.language = Language::English;
+    app.page = MusicPage::Library;
+    let size = egui::vec2(1120.0, 850.0);
+    let mut tick = 0;
+    let artist = || {
+        MusicPage::Artist(ArtistRef {
+            id: "7".into(),
+            name: "Synthetic".into(),
+        })
+    };
+    type Way = fn(&mut MusicApp, &egui::Context, MusicPage);
+    type There = fn(&MusicApp) -> bool;
+    let ways: [(&str, Way, There); 6] = [
+        (
+            "cancel",
+            |app, ctx, _| app.leave_theme_editor(ctx),
+            |app| app.settings_open && app.settings_query == "theme",
+        ),
+        (
+            "another section",
+            |app, ctx, _| {
+                app.show_settings_section(ctx, SettingsSection::Cache, String::new());
+            },
+            |app| {
+                app.settings_open
+                    && app.settings_section == SettingsSection::Cache
+                    && app.settings_query.is_empty()
+            },
+        ),
+        (
+            "back to music",
+            |app, ctx, _| app.go_back(ctx),
+            |app| !app.settings_open && app.page == MusicPage::Library,
+        ),
+        (
+            "back",
+            |app, ctx, _| app.step_back_page(ctx),
+            |app| app.settings_open,
+        ),
+        (
+            "forward",
+            |app, ctx, _| app.go_forward(ctx),
+            |app| !app.settings_open && app.page == MusicPage::Recent,
+        ),
+        (
+            "an artist in the player",
+            |app, ctx, page| app.navigate_music(ctx, page),
+            |app| !app.settings_open && matches!(app.page, MusicPage::Artist(_)),
+        ),
+    ];
+    for (name, leave, there) in ways {
+        for changed in [false, true] {
+            app.page = MusicPage::Library;
+            app.back_history.clear();
+            app.settings_open = true;
+            app.settings_section = SettingsSection::Appearance;
+            app.settings_query = "theme".into();
+            app.forward_history = vec![NavigationLocation {
+                page: MusicPage::Recent,
+                tab: None,
+                settings: false,
+                section: SettingsSection::General,
+                filter: String::new(),
+            }];
+            app.open_theme_editor(&ctx, None);
+            if changed {
+                app.theme_editor.as_mut().unwrap().name = "Dusk".into();
+            }
+            warm(&ctx, &mut app, size, &mut tick);
+            leave(&mut app, &ctx, artist());
+            if changed {
+                assert!(app.settings_open && app.theme_editor.is_some(), "{name}");
+                assert_eq!(app.forward_history.len(), 1, "{name}");
+                // Stay forgets where it was going.
+                let output = warm(&ctx, &mut app, size, &mut tick);
+                let stay = account_ui_text_rect(&output, "Stay").expect(name);
+                account_ui_click(&ctx, &mut app, size, &mut tick, stay.center());
+                assert!(app.theme_editor.is_some() && app.theme_exit.is_none());
+                warm(&ctx, &mut app, size, &mut tick);
+                leave(&mut app, &ctx, artist());
+                let output = warm(&ctx, &mut app, size, &mut tick);
+                let sure = account_ui_text_rect(&output, "Leave").expect(name);
+                account_ui_click(&ctx, &mut app, size, &mut tick, sure.center());
+            }
+            assert!(app.theme_editor.is_none(), "{name} changed={changed}");
+            assert_eq!(crate::ui::palette::draft(), None, "{name}");
+            assert!(there(&app), "{name} changed={changed}");
+            assert!(app.saved_theme.is_none());
+        }
+    }
+}
+
+#[test]
+fn the_settings_wait_behind_the_theme_editor_where_they_were_scrolled() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::search_test_app(&ctx);
+    app.language = Language::English;
+    app.settings_open = true;
+    app.settings_section = SettingsSection::Appearance;
+    let size = egui::vec2(1120.0, 700.0);
+    let mut tick = 0;
+    warm(&ctx, &mut app, size, &mut tick);
+    // A little further than the section's heading.
+    for _ in 0..4 {
+        account_ui_frame(
+            &ctx,
+            &mut app,
+            size,
+            &mut tick,
+            vec![
+                egui::Event::PointerMoved(egui::pos2(600.0, 400.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -20.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    for _ in 0..12 {
+        warm(&ctx, &mut app, size, &mut tick);
+    }
+    let before = app.settings_scroll.position();
+    assert!(before > 0.0);
+    app.open_theme_editor(&ctx, None);
+    warm(&ctx, &mut app, size, &mut tick);
+    app.leave_theme_editor(&ctx);
+    warm(&ctx, &mut app, size, &mut tick);
+    assert!((app.settings_scroll.position() - before).abs() < 0.5);
 }
 
 #[test]

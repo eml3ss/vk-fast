@@ -533,7 +533,7 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         theme_editor: None,
         theme_file_failed: Arc::default(),
         theme_delete: None,
-        theme_leave: false,
+        theme_exit: None,
         theme_missing: None,
         theme_reload: None,
         theme_watcher: None,

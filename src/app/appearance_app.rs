@@ -142,13 +142,78 @@ impl MusicApp {
         );
         theme::preview(ctx, Some(editor.palette));
         self.theme_editor = Some(editor);
-        self.show_appearance(ctx);
     }
 
-    /// The editor and the theme cards take each other's place on the page
-    /// and differ in height: show the section from its start.
-    fn show_appearance(&mut self, ctx: &egui::Context) {
-        self.settings_section = SettingsSection::Appearance;
+    /// The theme editor in place of the settings, which wait behind it
+    /// scrolled as they were left.
+    pub(super) fn theme_editor_content(&mut self, ui: &mut egui::Ui) {
+        let language = self.language;
+        let ctx = ui.ctx().clone();
+        // The settings stay open: coming back to them is no new opening.
+        self.follow_theme_files(&ctx);
+        let Some(editor) = &mut self.theme_editor else {
+            return;
+        };
+        Self::settings_heading(ui, editor.title(language));
+        ui.add_space(10.0);
+        let outcome = crate::ui::theme_editor::show(ui, editor, language);
+        if outcome.changed {
+            theme::preview(&ctx, Some(editor.palette));
+        }
+        match outcome.action {
+            Some(crate::ui::theme_editor::Action::Save) => self.close_theme_editor(&ctx, true),
+            Some(crate::ui::theme_editor::Action::Cancel) => self.leave_theme_editor(&ctx),
+            None => {}
+        }
+        if self.theme_exit.is_some()
+            && let Some(editor) = &self.theme_editor
+            && let Some(leave) = crate::ui::theme_editor::confirm_leave(&ctx, editor, language)
+        {
+            let exit = self.theme_exit.take();
+            if leave && let Some(exit) = exit {
+                self.close_theme_editor(&ctx, false);
+                match exit {
+                    ThemeExit::Settings => {}
+                    ThemeExit::Section(section, query) => {
+                        self.show_settings_section(&ctx, section, query);
+                    }
+                    ThemeExit::Back => self.go_back(&ctx),
+                    ThemeExit::Forward => self.go_forward(&ctx),
+                    ThemeExit::To(location) => self.navigate(&ctx, *location),
+                }
+            }
+        }
+    }
+
+    /// Going to `exit` leaves the theme editor, if it is open. True when it
+    /// has changes to lose: the way there waits for the answer.
+    pub(super) fn theme_editor_holds(&mut self, ctx: &egui::Context, exit: ThemeExit) -> bool {
+        match &self.theme_editor {
+            Some(editor) if editor.changed() => {
+                self.theme_exit = Some(exit);
+                ctx.request_repaint();
+                true
+            }
+            Some(_) => {
+                self.close_theme_editor(ctx, false);
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// Scroll the settings to `section`, or search them for `query`.
+    pub(super) fn show_settings_section(
+        &mut self,
+        ctx: &egui::Context,
+        section: SettingsSection,
+        query: String,
+    ) {
+        if self.theme_editor_holds(ctx, ThemeExit::Section(section, query.clone())) {
+            return;
+        }
+        self.settings_section = section;
+        self.settings_query = query;
         self.settings_scroll.go(ctx);
     }
 
@@ -281,22 +346,17 @@ impl MusicApp {
         }
     }
 
-    /// Cancel or the mouse's Back button: leave at once, or ask first when
+    /// Cancel or Back: return to the settings at once, or ask first when
     /// something was changed.
     pub(super) fn leave_theme_editor(&mut self, ctx: &egui::Context) {
-        match &self.theme_editor {
-            Some(editor) if editor.changed() => self.theme_leave = true,
-            Some(_) => self.close_theme_editor(ctx, false),
-            None => {}
-        }
+        self.theme_editor_holds(ctx, ThemeExit::Settings);
     }
 
     pub(super) fn close_theme_editor(&mut self, ctx: &egui::Context, save: bool) {
-        self.theme_leave = false;
+        self.theme_exit = None;
         let Some(editor) = self.theme_editor.take() else {
             return;
         };
-        self.show_appearance(ctx);
         theme::preview(ctx, None);
         if !save || !editor.valid() {
             crate::diagnostics::event("appearance", "theme editor cancelled");

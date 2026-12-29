@@ -832,6 +832,17 @@ struct NavigationLocation {
     filter: String,
 }
 
+/// Where the theme editor is being left for.
+enum ThemeExit {
+    /// The settings behind it.
+    Settings,
+    /// A section of the settings, or a search in them.
+    Section(SettingsSection, String),
+    Back,
+    Forward,
+    To(Box<NavigationLocation>),
+}
+
 struct MixRequest {
     owner: i64,
     start: bool,
@@ -1786,8 +1797,9 @@ pub struct MusicApp {
     theme_file_failed: Arc<AtomicBool>,
     /// «Удалить тему?» is asked for this theme of the user's.
     theme_delete: Option<theme::Theme>,
-    /// «Выйти без сохранения?» is asked before leaving an edited theme.
-    theme_leave: bool,
+    /// «Выйти без сохранения?» is asked before going there from an edited
+    /// theme.
+    theme_exit: Option<ThemeExit>,
     /// The themes folder being read again for «Оформление».
     /// The chosen theme while its file is gone or broken; the dark one shows.
     theme_missing: Option<String>,
@@ -2025,7 +2037,9 @@ impl MusicApp {
 
     fn navigate(&mut self, ctx: &egui::Context, location: NavigationLocation) {
         let current = self.location();
-        if current == location {
+        if current == location
+            || self.theme_editor_holds(ctx, ThemeExit::To(Box::new(location.clone())))
+        {
             return;
         }
         self.back_history.push(current);
@@ -2074,7 +2088,7 @@ impl MusicApp {
 
     fn go_back(&mut self, ctx: &egui::Context) {
         let frame = ctx.cumulative_frame_nr();
-        if self.last_history_frame == Some(frame) {
+        if self.last_history_frame == Some(frame) || self.theme_editor_holds(ctx, ThemeExit::Back) {
             return;
         }
         if let Some(location) = self.back_history.pop() {
@@ -2093,11 +2107,8 @@ impl MusicApp {
 
     /// Back as its button and the mouse's take it.
     fn step_back_page(&mut self, ctx: &egui::Context) {
-        if self.settings_open
-            && self.theme_editor.is_some()
-            && SettingsQuery::new(&self.settings_query).matches(Setting::Theme)
-        {
-            // Back from the theme editor is back to the theme cards, after
+        if self.theme_editor.is_some() {
+            // Back from the theme editor is back to the settings, after
             // asking if something was changed.
             self.leave_theme_editor(ctx);
         } else {
@@ -2107,7 +2118,10 @@ impl MusicApp {
 
     fn go_forward(&mut self, ctx: &egui::Context) {
         let frame = ctx.cumulative_frame_nr();
-        if self.last_history_frame == Some(frame) {
+        if self.last_history_frame == Some(frame)
+            || self.forward_history.is_empty()
+            || self.theme_editor_holds(ctx, ThemeExit::Forward)
+        {
             return;
         }
         if let Some(location) = self.forward_history.pop() {
@@ -2477,7 +2491,7 @@ impl MusicApp {
             theme_editor: None,
             theme_file_failed: Arc::default(),
             theme_delete: None,
-            theme_leave: false,
+            theme_exit: None,
             theme_missing: None,
             theme_reload: None,
             theme_watcher,
@@ -3048,7 +3062,7 @@ impl MusicApp {
             && !self.playlist_controls.has_modal()
             && !self.audio_upload.has_modal()
             && self.theme_delete.is_none()
-            && !self.theme_leave
+            && self.theme_exit.is_none()
         {
             if ui.input(|input| input.pointer.button_pressed(egui::PointerButton::Extra1)) {
                 if self.lyrics.fullscreen {
