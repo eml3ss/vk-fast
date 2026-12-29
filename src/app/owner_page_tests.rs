@@ -73,6 +73,7 @@ fn owner_links_navigate_inside_the_player_and_back_without_changing_playback() {
         app.details.insert(
             source.detail_key().unwrap(),
             Arc::new(DetailPage::Playlist(AlbumPage {
+                unfinished: false,
                 kind: Default::default(),
                 album,
                 artists: Vec::new(),

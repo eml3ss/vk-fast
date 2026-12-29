@@ -1518,6 +1518,7 @@ fn a_page_names_its_queue_by_its_loaded_title_and_a_restart_keeps_it() {
     app.details.insert(
         "album:42_9".into(),
         Arc::new(DetailPage::Album(crate::vk::api::AlbumPage {
+            unfinished: false,
             kind: Default::default(),
             album: playlist("Loaded name"),
             artists: Vec::new(),

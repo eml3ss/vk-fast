@@ -368,6 +368,7 @@ pub(super) fn parse_album_page(value: &Value, reference: &AlbumRef) -> Result<Al
     album.access_key = album.access_key.or_else(|| reference.access_key.clone());
     album.cover_url = album.cover_url.or_else(|| reference.cover_url.clone());
     Ok(AlbumPage {
+        unfinished: false,
         album,
         artists: artists_from_object(source),
         year: source
@@ -582,6 +583,10 @@ pub(super) fn album_stats(value: &Value) -> AlbumStats {
 /// Rows of an album or playlist asked for at a time. Requests go three a
 /// second, so a long list has to fit in few of them.
 const COLLECTION_ROWS: usize = 1000;
+
+/// The first of them, asked for alone where someone waits to see the list: VK
+/// answers 20 rows in a fifth of a second and 1000 in over three.
+const COLLECTION_ROWS_FIRST: usize = 20;
 
 /// The same after a reply that was too large to accept.
 const COLLECTION_ROWS_SMALL: usize = 100;
@@ -814,12 +819,10 @@ impl ApiClient {
         reference: &AlbumRef,
         canceled: &AtomicBool,
     ) -> Result<AlbumPage, ApiError> {
-        self.collection_page(expected_owner, reference, canceled)
+        self.collection_page(expected_owner, reference, canceled, None)
             .map(|(page, _)| page)
     }
 
-    /// Like `album_page`, plus whether VK calls the collection an album or
-    /// single: a `/music/playlist/` link can point at either.
     /// Only a release's own title, as its page shows it. Track rows can
     /// name an EP or single "Unnamed" or after one of its versions.
     pub fn collection_title(
@@ -868,11 +871,15 @@ impl ApiClient {
         Ok((!title.is_empty() && !title.eq_ignore_ascii_case("unnamed")).then_some(title))
     }
 
+    /// Like `album_page`, plus whether VK calls the collection an album or
+    /// single: a `/music/playlist/` link can point at either. `first` gets the
+    /// page with its first tracks while the rest of a longer list load.
     pub fn collection_page(
         &self,
         expected_owner: i64,
         reference: &AlbumRef,
         canceled: &AtomicBool,
+        mut first: Option<&mut dyn FnMut(AlbumPage, CollectionKind)>,
     ) -> Result<(AlbumPage, CollectionKind), ApiError> {
         if reference.owner_id == 0 || reference.id == 0 {
             return Err(ApiError::Format);
@@ -901,12 +908,14 @@ impl ApiClient {
             &mut page,
             canceled,
             |params| self.detail_request(expected_owner, generation, "audio.get", params, canceled),
+            first.as_mut().map(|first| |page| first(page, kind)),
         )?;
         Ok((page, kind))
     }
 
     /// Reads every track of the album or playlist into `page`, however many
-    /// rows VK puts in one reply.
+    /// rows VK puts in one reply. With `first`, a longer list starts with a
+    /// few rows, handed over as an unfinished page.
     pub(super) fn collection_tracks_request(
         &self,
         expected_owner: i64,
@@ -914,8 +923,17 @@ impl ApiClient {
         page: &mut AlbumPage,
         canceled: &AtomicBool,
         mut request: impl FnMut(Vec<(&'static str, String)>) -> Result<Value, ApiError>,
+        mut first: Option<impl FnMut(AlbumPage)>,
     ) -> Result<(), ApiError> {
-        let mut asked = COLLECTION_ROWS;
+        // A list barely longer than that comes whole as fast.
+        let long = page
+            .total_tracks
+            .is_none_or(|total| total > COLLECTION_ROWS_FIRST * 2);
+        let mut asked = if first.is_some() && long {
+            COLLECTION_ROWS_FIRST
+        } else {
+            COLLECTION_ROWS
+        };
         let mut offset = 0;
         let mut seen = HashSet::new();
         let mut starts = HashSet::new();
@@ -967,6 +985,13 @@ impl ApiClient {
                 } else {
                     Ok(())
                 };
+            }
+            if let Some(mut first) = first.take() {
+                first(AlbumPage {
+                    unfinished: true,
+                    ..page.clone()
+                });
+                asked = COLLECTION_ROWS;
             }
         }
     }

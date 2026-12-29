@@ -123,7 +123,9 @@ enum RowClick {
 
 impl MusicApp {
     pub(super) fn open_add_tracks(&mut self, ctx: &egui::Context, playlist: AlbumRef) {
-        if self.demo || !self.search_ready() || self.add_tracks.is_some() {
+        // The window marks what the playlist has, so it needs all of it.
+        if self.demo || !self.search_ready() || self.add_tracks.is_some() || self.list_unfinished()
+        {
             return;
         }
         let Some(session) = &self.session else { return };

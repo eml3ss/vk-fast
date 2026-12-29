@@ -37,7 +37,8 @@ impl MusicApp {
     /// A track listed twice would share its row's motion, so such
     /// playlists keep their order.
     pub(super) fn playlist_reorderable(&self) -> bool {
-        if self.editable_own_playlist().is_none() || !self.reorder_ready() {
+        if self.editable_own_playlist().is_none() || !self.reorder_ready() || self.list_unfinished()
+        {
             return false;
         }
         let mut seen = HashSet::new();

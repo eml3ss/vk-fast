@@ -327,6 +327,8 @@ pub struct AlbumPage {
     pub stats: AlbumStats,
     /// Album, single or EP, as VK marks the release (`album.type`).
     pub kind: crate::vk::artist_releases::Kind,
+    /// Only the first of `tracks` are here yet; the rest are on their way.
+    pub unfinished: bool,
 }
 
 impl AlbumPage {

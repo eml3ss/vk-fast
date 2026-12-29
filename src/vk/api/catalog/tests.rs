@@ -747,7 +747,17 @@ mod collection_tracks {
     type Loaded = (Result<(), ApiError>, Vec<i64>, Vec<(usize, usize)>);
 
     /// Loads a playlist from `answer`, which gets `count` and `offset`.
-    fn load(mut answer: impl FnMut(usize, usize) -> Result<Value, ApiError>) -> Loaded {
+    fn load(answer: impl FnMut(usize, usize) -> Result<Value, ApiError>) -> Loaded {
+        load_page(None, None::<fn(AlbumPage)>, answer)
+    }
+
+    /// The same for a playlist VK said has `total` tracks, whose first ones
+    /// go to `first`.
+    fn load_page(
+        total: Option<usize>,
+        first: Option<impl FnMut(AlbumPage)>,
+        mut answer: impl FnMut(usize, usize) -> Result<Value, ApiError>,
+    ) -> Loaded {
         let client = ApiClient::synthetic();
         client.accept_profile(42).unwrap();
         let canceled = AtomicBool::new(false);
@@ -761,9 +771,14 @@ mod collection_tracks {
         };
         let source = json!({"id": 71, "owner_id": 42, "title": "Fixture"});
         let mut page = parse_album_page(&source, &reference).unwrap();
+        page.total_tracks = total;
         let mut asked = Vec::new();
-        let result =
-            client.collection_tracks_request(42, generation, &mut page, &canceled, |params| {
+        let result = client.collection_tracks_request(
+            42,
+            generation,
+            &mut page,
+            &canceled,
+            |params| {
                 assert_eq!(
                     params[..3],
                     [
@@ -779,7 +794,9 @@ mod collection_tracks {
                 asked.push((value("count"), value("offset")));
                 assert!(asked.len() < 50, "the list must end");
                 answer(value("count"), value("offset"))
-            });
+            },
+            first,
+        );
         assert!(page.tracks.iter().all(|track| track.url.is_none()));
         let state = client.state.lock().unwrap();
         assert!(
@@ -836,6 +853,35 @@ mod collection_tracks {
                 assert_eq!((result, tracks), (Ok(()), ids(total)));
             }
         }
+    }
+
+    #[test]
+    fn a_long_list_is_shown_from_its_first_twenty_tracks() {
+        let shown = |total: usize, known: Option<usize>| {
+            let mut early = Vec::new();
+            let (result, tracks, asked) = load_page(
+                known,
+                Some(|page: AlbumPage| {
+                    assert!(page.unfinished);
+                    assert_eq!(page.total_tracks, Some(total));
+                    assert!(page.tracks.iter().all(|track| track.url.is_none()));
+                    early.push(page.tracks.len());
+                }),
+                |count, offset| Ok(json!({"count": total, "items": rows(total, count, offset)})),
+            );
+            assert_eq!((result, tracks), (Ok(()), ids(total)));
+            (early, asked)
+        };
+        for known in [Some(1500), None] {
+            assert_eq!(
+                shown(1500, known),
+                (vec![20], vec![(20, 0), (1000, 20), (1000, 1020)])
+            );
+        }
+        // Nothing to wait for: one request, and no page in between.
+        assert_eq!(shown(12, Some(12)), (vec![], vec![(1000, 0)]));
+        assert_eq!(shown(40, Some(40)), (vec![], vec![(1000, 0)]));
+        assert_eq!(shown(20, None), (vec![], vec![(20, 0)]));
     }
 
     #[test]

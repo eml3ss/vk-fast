@@ -62,6 +62,7 @@ fn opens(app: &mut MusicApp, ctx: &egui::Context, id: i64) -> MusicPage {
 
 fn content(id: i64, tracks: Vec<Track>) -> crate::vk::api::AlbumPage {
     crate::vk::api::AlbumPage {
+        unfinished: false,
         album: source(id).playlist(),
         artists: Vec::new(),
         year: None,

@@ -21,6 +21,8 @@ pub(super) struct State {
     picker:
         Option<Receiver<Result<Option<playlist_cover::ChosenCover>, playlist_cover::CoverError>>>,
     autoplay: Option<PlayRequest>,
+    /// Shuffle was pressed on this page before all its tracks were here.
+    pub(super) shuffle_waits: Option<MusicPage>,
     mix_notice: Option<Instant>,
     pub(super) track_notice: Option<Instant>,
     follow: Option<FollowRequest>,
@@ -114,9 +116,10 @@ impl State {
     }
     pub(super) fn cancel_play(&mut self) {
         self.autoplay = None;
+        self.shuffle_waits = None;
     }
     pub(super) fn loading_play(&self) -> bool {
-        self.autoplay.is_some()
+        self.autoplay.is_some() || self.shuffle_waits.is_some()
     }
     /// As while a playlist's tracks are on their way, to play once here.
     #[cfg(test)]
@@ -283,6 +286,9 @@ impl MusicApp {
                             self.playlist_controls.pins.retain(|pin| *pin != removed);
                             let _ = write_pins(request.owner, &self.playlist_controls.pins);
                             self.repoint_unfollowed_playlist(removed, &change.original);
+                            if self.list_unfinished() && self.detail_request.is_none() {
+                                self.ensure_detail(ctx, false);
+                            }
                             // The page is the original's now: so is the heart
                             // still breaking on it.
                             if let Some(beat) = &mut self.follow_beat
@@ -361,7 +367,7 @@ impl MusicApp {
             }
             if self.page.detail_key().as_ref() == Some(&old_key) {
                 self.page = replacement.clone();
-                self.detail_request = None;
+                self.leave_detail_request();
             }
             // The queue it plays from opens the original as well.
             if let Some(place) = &mut self.queue_place
@@ -803,7 +809,9 @@ impl MusicApp {
     ) {
         self.cancel_delayed_advance();
         let page_key = page.detail_key().unwrap();
-        if let Some(data) = self.details.get(&page_key) {
+        if let Some(data) = self.details.get(&page_key)
+            && !data.list_unfinished()
+        {
             let tracks = data.tracks().to_vec();
             self.start_sidebar_playlist(ctx, page, tracks, shuffle);
             return;
@@ -848,7 +856,7 @@ impl MusicApp {
         }
     }
 
-    fn start_sidebar_playlist(
+    pub(super) fn start_sidebar_playlist(
         &mut self,
         ctx: &egui::Context,
         page: MusicPage,

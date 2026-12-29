@@ -128,6 +128,7 @@ impl MusicApp {
         self.playlist_error = None;
         self.details.clear();
         self.detail_request = None;
+        self.detail_behind = None;
         self.detail_error = None;
         self.metadata_request = None;
         self.metadata_attempted.clear();

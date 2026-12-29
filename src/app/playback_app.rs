@@ -528,6 +528,7 @@ impl MusicApp {
             self.name_queue(&origin, &self.page.clone());
         }
         self.play_queue = queue;
+        self.queue_unfinished = origin == self.view_queue_origin() && self.list_unfinished();
         self.queue_origin = Some(origin);
         let keys = self.playback_keys();
         if same_source {

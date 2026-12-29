@@ -36,6 +36,7 @@ fn own_playlist() -> AlbumRef {
 
 fn playlist(tracks: Vec<Track>) -> DetailPage {
     DetailPage::Playlist(AlbumPage {
+        unfinished: false,
         kind: Default::default(),
         album: own_playlist(),
         artists: Vec::new(),
@@ -508,6 +509,7 @@ fn a_header_s_menu_copies_the_artist_s_name_or_the_title() {
         })
     };
     let record_page = DetailPage::Album(AlbumPage {
+        unfinished: false,
         kind: Default::default(),
         album: record.clone(),
         artists: vec![artist.clone()],
@@ -583,4 +585,193 @@ fn a_header_s_menu_copies_the_artist_s_name_or_the_title() {
             "{name}"
         );
     }
+}
+
+/// A playlist of `COUNT` tracks with only its first five yet.
+fn beginning() -> DetailPage {
+    let DetailPage::Playlist(mut page) = playlist((1..=COUNT).map(track).collect()) else {
+        unreachable!()
+    };
+    page.tracks.truncate(5);
+    page.unfinished = true;
+    DetailPage::Playlist(page)
+}
+
+/// Opens the playlist, whose first tracks have come and the rest have not.
+fn opening(ctx: &egui::Context) -> (MusicApp, mpsc::SyncSender<Result<DetailPage, ApiError>>) {
+    let mut app = search_test_app(ctx);
+    app.demo = false;
+    app.double_click_to_play = false;
+    app.page = MusicPage::Playlist(own_playlist());
+    let (sender, receiver) = mpsc::sync_channel(2);
+    app.detail_request = Some(DetailRequest {
+        owner: 42,
+        key: app.page.detail_key().unwrap(),
+        canceled: Arc::new(AtomicBool::new(false)),
+        receiver,
+    });
+    sender.send(Ok(beginning())).ok().unwrap();
+    app.poll_detail(ctx);
+    assert!(app.detail_request.is_some() && app.list_unfinished());
+    (app, sender)
+}
+
+fn whole() -> Result<DetailPage, ApiError> {
+    Ok(playlist((1..=COUNT).map(track).collect()))
+}
+
+fn ids(tracks: &[Track]) -> Vec<i64> {
+    tracks.iter().map(|track| track.id).collect()
+}
+
+fn says(output: &egui::FullOutput, words: &str) -> Option<egui::Rect> {
+    account_ui_shapes(output)
+        .into_iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Text(text) if text.galley.text().contains(words) => {
+                Some(text.visual_bounding_rect())
+            }
+            _ => None,
+        })
+}
+
+#[test]
+fn a_long_playlist_shows_its_first_tracks_while_the_rest_load() {
+    let ctx = egui::Context::default();
+    let (mut app, sender) = opening(&ctx);
+    let mut tick = 0;
+    for _ in 0..5 {
+        frame(&ctx, &mut app, &mut tick, Vec::new());
+    }
+    let output = frame(&ctx, &mut app, &mut tick, Vec::new());
+    let first = shown(&output);
+    assert_eq!(first.len(), 5);
+    // How many there are is known already, how long they play is not.
+    assert!(says(&output, "23").is_some() && says(&output, "min").is_none());
+    let more = says(&output, "Loading").expect("the rest are on their way");
+    assert!(more.top() > first[4].1.bottom());
+    // Nothing can be moved or missed in a list that is not all here.
+    assert!(!app.playlist_reorderable());
+
+    sender.send(whole()).ok().unwrap();
+    app.poll_detail(&ctx);
+    assert!(app.detail_request.is_none() && !app.list_unfinished());
+    let output = frame(&ctx, &mut app, &mut tick, Vec::new());
+    let all = shown(&output);
+    assert!(all.len() > 5);
+    assert_eq!(all[..5], first[..], "the rows stay where they were");
+    assert!(says(&output, "min").is_some() && says(&output, "Loading").is_none());
+}
+
+#[test]
+fn a_sort_and_a_search_wait_for_all_tracks() {
+    let ctx = egui::Context::default();
+    let (mut app, sender) = opening(&ctx);
+    let mut tick = 0;
+    app.set_sort(Column::Title);
+    frame(&ctx, &mut app, &mut tick, Vec::new());
+    let output = frame(&ctx, &mut app, &mut tick, Vec::new());
+    assert!(shown(&output).is_empty() && says(&output, "Loading").is_some());
+    app.track_sorts.clear();
+    app.filter = "no such track yet".into();
+    let output = frame(&ctx, &mut app, &mut tick, Vec::new());
+    assert!(says(&output, "No matching").is_none() && says(&output, "Loading").is_some());
+
+    app.filter.clear();
+    app.set_sort(Column::Title);
+    sender.send(whole()).ok().unwrap();
+    app.poll_detail(&ctx);
+    for _ in 0..5 {
+        frame(&ctx, &mut app, &mut tick, Vec::new());
+    }
+    let output = frame(&ctx, &mut app, &mut tick, Vec::new());
+    assert_shown_in_order(&app, &output, "all of them");
+}
+
+#[test]
+fn what_plays_from_the_first_tracks_goes_on_through_the_rest() {
+    let playing = |app: &mut MusicApp, ctx: &egui::Context| {
+        app.start_queue(ctx, app.view_tracks().to_vec());
+        assert_eq!(app.playing.as_ref().map(|track| track.id), Some(1));
+        assert_eq!(ids(app.play_queue.as_deref().unwrap()), [1, 2, 3, 4, 5]);
+    };
+    let all: Vec<i64> = (1..=COUNT).collect();
+    let ctx = egui::Context::default();
+    // On the page, after it was left, and back on it before they came.
+    for (leave, back) in [(false, false), (true, false), (true, true)] {
+        let (mut app, sender) = opening(&ctx);
+        playing(&mut app, &ctx);
+        if leave {
+            app.navigate_music(&ctx, MusicPage::Recent);
+            assert!(app.detail_request.is_none() && app.detail_behind.is_some());
+        }
+        if back {
+            app.navigate_music(&ctx, MusicPage::Playlist(own_playlist()));
+            assert!(app.detail_request.is_some() && app.detail_behind.is_none());
+        }
+        sender.send(whole()).ok().unwrap();
+        app.poll_detail(&ctx);
+        assert_eq!(ids(app.play_queue.as_deref().unwrap()), all);
+        assert_eq!(app.play_order.next((42, 5), false), Some((42, 6)));
+        assert!(app.detail_behind.is_none() && !app.queue_unfinished);
+        let key = MusicPage::Playlist(own_playlist()).detail_key().unwrap();
+        assert_eq!(ids(app.details[&key].tracks()), all);
+    }
+
+    // A list nothing plays from is let go, and a queue from elsewhere stays.
+    let (mut app, _sender) = opening(&ctx);
+    app.navigate_music(&ctx, MusicPage::Recent);
+    assert!(app.detail_request.is_none() && app.detail_behind.is_none());
+    let (mut app, sender) = opening(&ctx);
+    app.start_queue_from(&ctx, vec![track(9)], "recent".into());
+    sender.send(whole()).ok().unwrap();
+    app.poll_detail(&ctx);
+    assert_eq!(ids(app.play_queue.as_deref().unwrap()), [9]);
+}
+
+#[test]
+fn shuffle_waits_for_all_tracks_even_after_the_page_is_left() {
+    let ctx = egui::Context::default();
+    let mut tick = 0;
+    for leave in [false, true] {
+        let (mut app, sender) = opening(&ctx);
+        frame(&ctx, &mut app, &mut tick, Vec::new());
+        let output = frame(&ctx, &mut app, &mut tick, Vec::new());
+        let button = says(&output, "Shuffle").unwrap().center();
+        click(&ctx, &mut app, &mut tick, button);
+        assert!(app.playing.is_none() && app.playlist_controls.loading_play());
+        if leave {
+            app.navigate_music(&ctx, MusicPage::Recent);
+        }
+        sender.send(whole()).ok().unwrap();
+        app.poll_detail(&ctx);
+        assert!(app.playing.is_some() && app.play_order.shuffle());
+        assert!(!app.playlist_controls.loading_play());
+        assert_eq!(app.play_queue.as_ref().unwrap().len(), COUNT as usize);
+    }
+    // Something else was played meanwhile: that is what goes on.
+    let (mut app, sender) = opening(&ctx);
+    app.playlist_controls.shuffle_waits = Some(app.page.clone());
+    app.start_queue_from(&ctx, vec![track(9)], "recent".into());
+    sender.send(whole()).ok().unwrap();
+    app.poll_detail(&ctx);
+    assert_eq!(app.playing.as_ref().map(|track| track.id), Some(9));
+}
+
+#[test]
+fn a_list_cut_short_by_an_error_keeps_its_first_tracks_and_says_so() {
+    let ctx = egui::Context::default();
+    let (mut app, sender) = opening(&ctx);
+    app.playlist_controls.shuffle_waits = Some(app.page.clone());
+    sender.send(Err(ApiError::Rejected)).ok().unwrap();
+    app.poll_detail(&ctx);
+    assert!(app.page == MusicPage::Playlist(own_playlist()));
+    assert!(app.detail_error.is_some() && !app.playlist_controls.loading_play());
+    let mut tick = 0;
+    for _ in 0..5 {
+        frame(&ctx, &mut app, &mut tick, Vec::new());
+    }
+    let output = frame(&ctx, &mut app, &mut tick, Vec::new());
+    assert_eq!(shown(&output).len(), 5);
+    assert!(says(&output, "Loading").is_none());
 }

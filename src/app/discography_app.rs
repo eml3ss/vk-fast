@@ -582,7 +582,7 @@ impl MusicApp {
                 .detail_key()
                 .and_then(|detail| self.details.get(&detail))
                 .and_then(|page| match page.as_ref() {
-                    DetailPage::Album(page) => Some(Arc::new(page.clone())),
+                    DetailPage::Album(page) if !page.unfinished => Some(Arc::new(page.clone())),
                     _ => None,
                 });
             match known {
@@ -742,6 +742,7 @@ impl MusicApp {
                     .detail_key()
                     .unwrap_or_default(),
                 Arc::new(DetailPage::Album(crate::vk::api::AlbumPage {
+                    unfinished: false,
                     kind: Default::default(),
                     album: album.clone(),
                     artists: vec![artist.clone()],

@@ -578,7 +578,7 @@ impl MusicApp {
         self.search.cache.clear();
         self.search.fetched = None;
         self.details.clear();
-        self.detail_request = None;
+        self.leave_detail_request();
     }
 
     fn settings_fields(

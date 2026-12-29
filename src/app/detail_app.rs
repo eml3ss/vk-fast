@@ -14,7 +14,124 @@ fn owner_page(stored: Option<&Arc<DetailPage>>) -> Option<&crate::vk::api::Owner
     }
 }
 
+/// More of the open list is on its way.
+fn loading_line(ui: &mut egui::Ui, language: Language) {
+    theme::inset_heading(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(language.text("Загружаем…", "Loading…"));
+            ui.add(Spinner::new());
+        })
+    });
+}
+
 impl MusicApp {
+    /// The open album or playlist has only its first tracks yet.
+    pub(super) fn list_unfinished(&self) -> bool {
+        self.page
+            .detail_key()
+            .and_then(|key| self.details.get(&key))
+            .is_some_and(|page| page.list_unfinished())
+    }
+
+    /// How many tracks the open list has, those still loading too.
+    pub(super) fn view_length(&self) -> usize {
+        let here = self.view_tracks().len();
+        let page = self
+            .page
+            .detail_key()
+            .and_then(|key| self.details.get(&key));
+        match page.map(Arc::as_ref) {
+            Some(DetailPage::Album(page) | DetailPage::Playlist(page)) if page.unfinished => {
+                page.total_tracks.map_or(here, |total| total.max(here))
+            }
+            _ => here,
+        }
+    }
+
+    /// The page loading is left. A list that plays already, or is to be
+    /// shuffled, still gets its other tracks.
+    pub(super) fn leave_detail_request(&mut self) {
+        if let Some(request) = self.detail_request.take()
+            && self.awaits_list(&request.key)
+        {
+            self.detail_behind = Some(request);
+        }
+    }
+
+    fn awaits_list(&self, key: &str) -> bool {
+        self.queue_unfinished && self.queue_origin.as_deref() == Some(key)
+            || self.shuffle_awaits(key)
+    }
+
+    fn shuffle_awaits(&self, key: &str) -> bool {
+        self.playlist_controls
+            .shuffle_waits
+            .as_ref()
+            .is_some_and(|page| page.detail_key().as_deref() == Some(key))
+    }
+
+    /// All tracks of a list are here: what plays from it goes on through
+    /// them, and a Shuffle that waited for them starts.
+    fn list_finished(&mut self, ctx: &egui::Context, key: &str, tracks: &[Track]) {
+        if self.queue_unfinished && self.queue_origin.as_deref() == Some(key) {
+            self.queue_unfinished = false;
+            self.play_queue = Some(tracks.to_vec());
+            let keys = self.playback_keys();
+            let current = self.playing.as_ref().map(Track::key).or(self.selected);
+            self.play_order.complete_source(&keys, current);
+        }
+        if self.shuffle_awaits(key)
+            && let Some(page) = self.playlist_controls.shuffle_waits.take()
+        {
+            self.start_sidebar_playlist(ctx, page, tracks.to_vec(), true);
+        }
+    }
+
+    fn poll_detail_behind(&mut self, ctx: &egui::Context) {
+        let Some(request) = &self.detail_behind else {
+            return;
+        };
+        let result = match request.receiver.try_recv() {
+            Ok(Ok(page)) if page.unfinished() => return,
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err(ApiError::Network),
+        };
+        let Some(request) = self.detail_behind.take() else {
+            return;
+        };
+        if self
+            .session
+            .as_ref()
+            .is_none_or(|session| session.profile.id != request.owner)
+        {
+            return;
+        }
+        match result {
+            Ok(page) => {
+                let mut tracks = page.tracks().to_vec();
+                if let Some(kept) = self.details.get_mut(&request.key) {
+                    *kept = Arc::new(page);
+                    self.hide_playlist_removals(&request.key);
+                    self.apply_playlist_dates();
+                    if let Some(kept) = self.details.get(&request.key) {
+                        tracks = kept.tracks().to_vec();
+                    }
+                }
+                self.list_finished(ctx, &request.key, &tracks);
+            }
+            Err(error @ ApiError::WrongAccount) => {
+                self.reset();
+                self.auth_error = Some(UiError::Music(error));
+            }
+            Err(_) if self.shuffle_awaits(&request.key) => {
+                self.playlist_controls.shuffle_waits = None;
+            }
+            Err(_) => {}
+        }
+        ctx.request_repaint();
+    }
+
     pub(super) fn ensure_detail(&mut self, ctx: &egui::Context, reload: bool) {
         let Some(key) = self.page.data_key() else {
             self.detail_request = None;
@@ -23,10 +140,16 @@ impl MusicApp {
         };
         // An artist page left before its discography finished (its request
         // dropped for the next page's) is loaded again: kept as it was, its
-        // discography would spin for ever.
-        let complete = self.details.get(&key).is_some_and(
-            |page| !matches!(page.as_ref(), DetailPage::Artist(artist) if artist.releases_pending),
-        );
+        // discography would spin for ever. So is a list with only its first
+        // tracks.
+        let stored = self.details.get(&key);
+        let complete = stored.is_some_and(|page| !page.unfinished());
+        if !reload && stored.is_some() && self.detail_request.is_none() {
+            // The list that went on loading after its page was left.
+            self.detail_request = self
+                .detail_behind
+                .take_if(|request| request.key == key && !complete);
+        }
         if !reload
             && (complete
                 || self
@@ -48,36 +171,54 @@ impl MusicApp {
         };
         let canceled = Arc::new(AtomicBool::new(false));
         let worker_cancel = canceled.clone();
-        // Two slots: an artist page arrives first without its full discography.
+        // Two slots: an artist page arrives first without its full discography,
+        // a long list with its first tracks. One shown whole reloads at once.
         let (sender, receiver) = mpsc::sync_channel(2);
         let ctx = self.repaint_target.with_context(ctx);
         match thread::Builder::new()
             .name("vk-artist-album".into())
             .spawn(move || {
+                let start = |page| {
+                    let _ = sender.try_send(Ok(page));
+                    ctx.request_repaint();
+                };
+                let page_of = |page, kind| match kind {
+                    crate::vk::api::CollectionKind::Album => DetailPage::Album(page),
+                    crate::vk::api::CollectionKind::Playlist => DetailPage::Playlist(page),
+                };
+                let album_page = |album: &AlbumRef| {
+                    let mut first = |page, _| start(DetailPage::Album(page));
+                    client
+                        .collection_page(
+                            owner,
+                            album,
+                            &worker_cancel,
+                            (!complete).then_some(&mut first),
+                        )
+                        .map(|(page, _)| DetailPage::Album(page))
+                };
                 let result = match page {
                     MusicPage::Artist(artist) => client
                         .artist_page_progressive(owner, &artist, &worker_cancel, |first| {
-                            let _ = sender.try_send(Ok(DetailPage::Artist(first)));
-                            ctx.request_repaint();
+                            start(DetailPage::Artist(first));
                         })
                         .map(DetailPage::Artist),
-                    MusicPage::Album(album) => client
-                        .album_page(owner, &album, &worker_cancel)
-                        .map(DetailPage::Album),
+                    MusicPage::Album(album) => album_page(&album),
                     MusicPage::Playlist(playlist) => client
-                        .collection_page(owner, &playlist, &worker_cancel)
-                        .map(|(page, kind)| match kind {
-                            crate::vk::api::CollectionKind::Album => DetailPage::Album(page),
-                            crate::vk::api::CollectionKind::Playlist => DetailPage::Playlist(page),
-                        }),
+                        .collection_page(
+                            owner,
+                            &playlist,
+                            &worker_cancel,
+                            (!complete).then_some(&mut |page, kind| start(page_of(page, kind))),
+                        )
+                        .map(|(page, kind)| page_of(page, kind)),
                     MusicPage::Owner(creator) => client
                         .owner_page(owner, &creator, 0, &worker_cancel)
                         .map(DetailPage::Owner),
                     MusicPage::TrackAlbum(key, _) => client
                         .track_metadata(owner, key, &worker_cancel)
                         .and_then(|track| track.album.ok_or(ApiError::NoAlbum))
-                        .and_then(|album| client.album_page(owner, &album, &worker_cancel))
-                        .map(DetailPage::Album),
+                        .and_then(|album| album_page(&album)),
                     _ => Err(ApiError::Canceled),
                 };
                 let _ = sender.send(result);
@@ -97,6 +238,7 @@ impl MusicApp {
     }
 
     pub(super) fn poll_detail(&mut self, ctx: &egui::Context) {
+        self.poll_detail_behind(ctx);
         let Some(request) = &self.detail_request else {
             return;
         };
@@ -105,8 +247,9 @@ impl MusicApp {
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => Err(ApiError::Network),
         };
-        // A partial artist page keeps the request open for its discography.
-        let partial = matches!(&result, Ok(DetailPage::Artist(page)) if page.releases_pending);
+        // A partial artist page keeps the request open for its discography,
+        // the start of a list for its other tracks.
+        let partial = matches!(&result, Ok(page) if page.unfinished());
         let (owner, mut key, canceled) = (
             request.owner,
             request.key.clone(),
@@ -143,6 +286,9 @@ impl MusicApp {
         if let (MusicPage::Playlist(reference), Ok(DetailPage::Album(_))) = (&self.page, &result) {
             self.page = MusicPage::Album(reference.clone());
             key = self.page.detail_key().unwrap_or(key);
+            if let Some(request) = &mut self.detail_request {
+                request.key = key.clone();
+            }
         }
         match result {
             Ok(mut page) => {
@@ -225,6 +371,12 @@ impl MusicApp {
                 self.hide_playlist_removals(&key);
                 self.detail_error = None;
                 self.apply_playlist_dates();
+                if !partial
+                    && self.awaits_list(&key)
+                    && let Some(page) = self.details.get(&key).cloned()
+                {
+                    self.list_finished(ctx, &key, page.tracks());
+                }
                 if let Some(playlist) = nothing {
                     self.collection_refused(ctx, &playlist, None);
                 }
@@ -234,6 +386,18 @@ impl MusicApp {
                 self.auth_error = Some(UiError::Music(error));
             }
             Err(ApiError::Canceled) => {}
+            // The first tracks stay, with the error over them.
+            Err(error)
+                if self
+                    .details
+                    .get(&key)
+                    .is_some_and(|page| page.list_unfinished()) =>
+            {
+                if self.shuffle_awaits(&key) {
+                    self.playlist_controls.shuffle_waits = None;
+                }
+                self.detail_error = Some(error);
+            }
             Err(error) => {
                 // Failed after part of an artist page came: its discography
                 // stops loading, with the error and its Retry.
@@ -530,16 +694,21 @@ impl MusicApp {
         let releases_pending =
             matches!(data, Some(DetailPage::Artist(artist)) if artist.releases_pending);
         let loading = loading && !releases_pending;
+        // So are the first tracks of a list whose others are.
+        let unfinished = data.is_some_and(DetailPage::list_unfinished);
         let can_edit_playlist =
             matches!(&page, MusicPage::Playlist(reference) if self.can_edit_playlist(reference));
         let tracks = data.map_or(&[][..], DetailPage::tracks);
         let active = self.shows_pause();
         // The current track (playing or paused) is one of this page's: Play
         // resumes it instead of starting the page over.
-        let current = self
-            .playing
-            .as_ref()
-            .is_some_and(|playing| tracks.iter().any(|track| track.key() == playing.key()));
+        let current = self.playing.as_ref().is_some_and(|playing| {
+            tracks.iter().any(|track| track.key() == playing.key())
+                    // It may be one of those still loading.
+                    || unfinished
+                        && !self.mix_active
+                        && self.queue_origin == page.detail_key()
+        });
         let playing = active && current;
         let (artist, artist_image, albums, album, album_artists, year) = match (&page, data) {
             (_, Some(DetailPage::Artist(data))) => (
@@ -605,7 +774,7 @@ impl MusicApp {
         let mut open_library = false;
         let mut open_popular = false;
         let connected = !self.demo && self.search_ready();
-        let more = self.more_view(tracks, loading);
+        let more = self.more_view(tracks, loading || unfinished);
         let page_bottom = ui.available_rect_before_wrap().bottom();
         theme::fade_next_scroll_bar();
         let scroll_id = ui.make_persistent_id(("music-detail-end", page.detail_key()));
@@ -720,7 +889,9 @@ impl MusicApp {
                     _ => None,
                 };
                 let count = total.map_or(tracks.len(), |total| total.max(tracks.len()));
-                let length = release_info::total_length(tracks, language);
+                let length = (!unfinished)
+                    .then(|| release_info::total_length(tracks, language))
+                    .flatten();
                 let heading = detail_ui::tracks_heading(ui, language, Some(count), length);
                 if !tracks.is_empty() {
                     self.search_in_list(ui, heading);
@@ -734,12 +905,7 @@ impl MusicApp {
             ui.set_opacity(shown);
             ui.add_space(if under_heading { 3.0 } else { 8.0 });
             if loading && tracks.is_empty() {
-                theme::inset_heading(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(language.text("Загружаем…", "Loading…"));
-                        ui.add(Spinner::new());
-                    })
-                });
+                loading_line(ui, language);
             } else if tracks.is_empty() && self.detail_error.is_none() {
                 let empty = matches!(data,Some(DetailPage::Album(album)|DetailPage::Playlist(album)) if album.confirmed_empty());
                 let text = match (&page, empty) {
@@ -786,11 +952,14 @@ impl MusicApp {
             let mut rows = list.and_then(|list| self.page_rows(list));
             let nothing =
                 !tracks.is_empty() && rows.as_ref().is_some_and(|rows| rows.indices.is_empty());
+            let rest = unfinished && loading;
             if nothing {
-                self.nothing_found(ui);
+                if !rest {
+                    self.nothing_found(ui);
+                }
             } else if artist.is_none() && !tracks.is_empty() {
                 let sort = self.current_sort();
-                let index_width = track_index_width(ui, tracks.len());
+                let index_width = track_index_width(ui, self.view_length());
                 if let Some(column) = track_sort::header(
                     ui,
                     language,
@@ -811,6 +980,9 @@ impl MusicApp {
                     open: expanded,
                 };
                 self.popular_rows(ui, tracks, opening, active)
+            } else if rest && self.current_sort().active() {
+                // Sorted, the first tracks would scatter once the rest come.
+                None
             } else {
                 self.ordered_track_rows(
                     ui,
@@ -823,6 +995,10 @@ impl MusicApp {
                     reorder,
                 )
             };
+            if rest {
+                ui.add_space(8.0);
+                loading_line(ui, language);
+            }
             if matches!(data, Some(DetailPage::Album(_) | DetailPage::Playlist(_))) {
                 ui.add_space(20.0);
                 self.hold_searched_page(ui, page_bottom);
@@ -955,6 +1131,10 @@ impl MusicApp {
                 self.navigate_music(&ctx, MusicPage::Owner(creator));
             }
             Some(detail_ui::Action::Play) if current => self.toggle_playback(&ctx),
+            Some(detail_ui::Action::Shuffle) if unfinished && loading => {
+                self.playlist_controls.cancel_play();
+                self.playlist_controls.shuffle_waits = Some(page);
+            }
             Some(detail_ui::Action::Play | detail_ui::Action::Shuffle) if !tracks.is_empty() => {
                 self.leave_mix();
                 if matches!(action, Some(detail_ui::Action::Shuffle)) {

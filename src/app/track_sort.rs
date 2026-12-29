@@ -955,6 +955,7 @@ mod tests {
         // Every edit of a stored page goes through `make_mut`, whether or
         // not something else holds the page then.
         let mut page = Arc::new(DetailPage::Album(crate::vk::api::AlbumPage {
+            unfinished: false,
             kind: Default::default(),
             album: AlbumRef {
                 id: 1,

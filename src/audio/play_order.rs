@@ -670,6 +670,16 @@ impl PlaybackOrder {
         }
     }
 
+    /// The rest of a source that started playing with its first tracks. What
+    /// is left of Shuffle's bag is drawn anew from all of them: only added,
+    /// they would all wait behind those first ones.
+    pub fn complete_source(&mut self, keys: &[TrackKey], current: Option<TrackKey>) {
+        self.sync(keys, current);
+        let mut remaining: Vec<_> = std::mem::take(&mut self.remaining).into();
+        self.randomize(&mut remaining);
+        self.remaining = remaining.into();
+    }
+
     /// Manual row selection is a new history branch. Calling this after an
     /// advance is harmless because that target is already the current entry.
     pub fn record_played(&mut self, key: TrackKey) {
@@ -1009,6 +1019,30 @@ mod tests {
             current = next;
         }
         assert_eq!(played.len(), 5);
+    }
+
+    #[test]
+    fn the_rest_of_a_list_is_shuffled_in_among_its_first_tracks() {
+        let all = keys(200);
+        let first = &all[..20];
+        let mut order = shuffled(first, Some(first[0]));
+        let second = order.advance_next(first[0], false, false).unwrap();
+        order.complete_source(&all, Some(second));
+        assert_eq!(order.previous(second, false), Some(first[0]));
+        let mut played = vec![first[0], second];
+        while let Some(next) = order.advance_next(*played.last().unwrap(), false, false) {
+            played.push(next);
+        }
+        assert_eq!(played.iter().collect::<HashSet<_>>().len(), 200);
+        assert_eq!(played.len(), 200);
+        // Added behind them, the others would wait for all first twenty.
+        assert!(played[..20].iter().any(|key| !first.contains(key)));
+
+        let mut order = PlaybackOrder::with_modes(false, RepeatMode::Off);
+        order.reset_source(first, Some(first[19]));
+        assert_eq!(order.next(first[19], false), None);
+        order.complete_source(&all, Some(first[19]));
+        assert_eq!(order.next(first[19], false), Some(all[20]));
     }
 
     #[test]

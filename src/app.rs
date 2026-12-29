@@ -441,6 +441,16 @@ impl DetailPage {
             Self::Owner(page) => &page.tracks,
         }
     }
+
+    /// An album or playlist with only its first tracks yet.
+    fn list_unfinished(&self) -> bool {
+        matches!(self, Self::Album(page) | Self::Playlist(page) if page.unfinished)
+    }
+
+    /// Shown already, with more of it on the way.
+    fn unfinished(&self) -> bool {
+        self.list_unfinished() || matches!(self, Self::Artist(page) if page.releases_pending)
+    }
 }
 
 type LibraryTailReceiver = Receiver<Result<(usize, Vec<Track>), ApiError>>;
@@ -1483,6 +1493,9 @@ pub struct MusicApp {
     left_motion: left_panel_app::State,
     lyrics: lyrics_app::State,
     queue_origin: Option<String>,
+    /// The queue was taken from a list with only its first tracks yet, and
+    /// gets the rest when they come.
+    queue_unfinished: bool,
     /// What the queue came from, by name: shown above the current track.
     queue_place: Option<queue_app::Place>,
     /// The same for a mix that is still on its way.
@@ -1535,6 +1548,8 @@ pub struct MusicApp {
     playlist_error: Option<ApiError>,
     details: HashMap<String, Arc<DetailPage>>,
     detail_request: Option<DetailRequest>,
+    /// The rest of a list left before it came, which still plays.
+    detail_behind: Option<DetailRequest>,
     detail_error: Option<ApiError>,
     metadata_request: Option<MetadataRequest>,
     metadata_attempted: HashSet<(i64, i64)>,
@@ -1912,7 +1927,7 @@ impl MusicApp {
         // An artist page and its discography share one load: going between
         // them keeps the discography still loading behind the latest releases.
         if self.page.data_key() != location.page.data_key() {
-            self.detail_request = None;
+            self.leave_detail_request();
             self.detail_error = None;
         }
         self.discography.leave(&location.page, location.settings);
@@ -2204,6 +2219,7 @@ impl MusicApp {
             left_motion: left_panel_app::State::default(),
             lyrics: lyrics_app::State::default(),
             queue_origin: None,
+            queue_unfinished: false,
             queue_place: None,
             mix_place: None,
             home_sources: Vec::new(),
@@ -2244,6 +2260,7 @@ impl MusicApp {
             playlist_error: None,
             details: HashMap::new(),
             detail_request: None,
+            detail_behind: None,
             detail_error: None,
             metadata_request: None,
             metadata_attempted: HashSet::new(),
@@ -3661,6 +3678,7 @@ impl Drop for MusicApp {
         self.home_request = None;
         self.explore = explore_app::State::default();
         self.detail_request = None;
+        self.detail_behind = None;
         self.playlist_request = None;
         self.metadata_request = None;
         // Dropping one of these cancels it: what was pressed is still sent,

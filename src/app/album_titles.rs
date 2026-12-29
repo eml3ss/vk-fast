@@ -729,6 +729,7 @@ mod tests {
         app.details.insert(
             app.page.detail_key().unwrap(),
             Arc::new(DetailPage::Playlist(crate::vk::api::AlbumPage {
+                unfinished: false,
                 kind: Default::default(),
                 album,
                 artists: Vec::new(),

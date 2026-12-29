@@ -1378,11 +1378,7 @@ impl MusicApp {
         );
         let index_width = track_index_width(
             ui,
-            self.view_tracks()
-                .len()
-                .max(index + 1)
-                .max(self.row_number_count)
-                + self.row_number_offset,
+            self.view_length().max(index + 1).max(self.row_number_count) + self.row_number_offset,
         );
         let unavailable = self.unplayable(track);
         // A local track and VK's have different buttons. The space stays
