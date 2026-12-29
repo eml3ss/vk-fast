@@ -79,9 +79,13 @@ pub struct HomeCatalog {
     pub genres: Vec<MixTile>,
     pub moods: Vec<MixTile>,
     pub friends: Vec<FriendPlaylist>,
+    /// VK's page with more of them.
+    pub friends_all: Option<ExploreSource>,
     pub artist_mixes: Vec<ArtistMix>,
     /// The album or playlist VK shows as listened to lately.
     pub recent: Option<AlbumRef>,
+    /// «Собрано редакцией», drawn as on Explore.
+    pub editorial: Option<ExploreBlock>,
 }
 
 #[cfg(test)]
@@ -92,6 +96,7 @@ impl HomeCatalog {
             && self.friends.is_empty()
             && self.artist_mixes.is_empty()
             && self.recent.is_none()
+            && self.editorial.is_none()
     }
 }
 
@@ -241,7 +246,7 @@ fn recent_playlist(value: &Value, block: &Value) -> Option<AlbumRef> {
         })
 }
 
-fn owner_identity(value: &Value, owner: i64) -> (String, Option<String>) {
+pub(super) fn owner_identity(value: &Value, owner: i64) -> (String, Option<String>) {
     let (collection, id) = if owner > 0 {
         ("profiles", owner)
     } else {
@@ -347,7 +352,6 @@ fn friends(
                 tracks: preview,
             })
         })
-        .take(MAX_FRIENDS)
         .collect()
 }
 
@@ -413,13 +417,13 @@ pub(super) fn parse_home_catalog(value: &Value) -> Result<(HomeCatalog, StreamMa
             tracks.entry(track.key()).or_insert(track);
         }
     }
-    let mut catalog = HomeCatalog::default();
-    for block in section
-        .get("blocks")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
+    let mut catalog = HomeCatalog {
+        editorial: explore::editorial(value, section),
+        ..Default::default()
+    };
+    let blocks = section.get("blocks").and_then(Value::as_array);
+    let blocks = blocks.map_or(&[][..], Vec::as_slice);
+    for (at, block) in blocks.iter().enumerate() {
         let data_type = block.get("data_type").and_then(Value::as_str);
         let anchor = block.pointer("/meta/anchor").and_then(Value::as_str);
         let style = block.pointer("/layout/style").and_then(Value::as_str);
@@ -435,6 +439,8 @@ pub(super) fn parse_home_catalog(value: &Value) -> Result<(HomeCatalog, StreamMa
             }
             (Some("music_recommended_playlists"), _, _) if catalog.friends.is_empty() => {
                 catalog.friends = friends(value, block, &tracks);
+                catalog.friends.truncate(MAX_FRIENDS);
+                catalog.friends_all = explore::rest_of(blocks, at);
             }
             (Some("links"), _, _) if catalog.recent.is_none() => {
                 catalog.recent = recent_playlist(value, block);
@@ -465,7 +471,6 @@ pub(super) fn parse_home_collection(playlist: &Value) -> Option<HomeCollection> 
         subtitle,
         cover_url,
         access_key,
-        tracks: Vec::new(),
     })
 }
 

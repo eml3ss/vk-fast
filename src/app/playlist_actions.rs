@@ -118,6 +118,25 @@ impl State {
     pub(super) fn loading_play(&self) -> bool {
         self.autoplay.is_some()
     }
+    /// As while a playlist's tracks are on their way, to play once here.
+    #[cfg(test)]
+    pub(super) fn test_loading(&mut self) {
+        let reference = AlbumRef {
+            id: 5,
+            owner_id: 42,
+            title: "Synthetic playlist".into(),
+            access_key: None,
+            cover_url: None,
+        };
+        self.autoplay = Some(PlayRequest {
+            owner: 42,
+            page: MusicPage::Playlist(reference.clone()),
+            reference,
+            shuffle: false,
+            canceled: Arc::default(),
+            receiver: mpsc::sync_channel(1).1,
+        });
+    }
     /// The collection waiting for its tracks before it starts playing.
     pub(super) fn pending_play(&self) -> Option<(i64, i64)> {
         self.autoplay
@@ -1138,9 +1157,14 @@ impl MusicApp {
         }
         match result {
             Ok(tracks) => {
+                if tracks.is_empty() {
+                    self.collection_refused(ctx, &request.reference, None);
+                }
                 self.start_sidebar_playlist(ctx, request.page.clone(), tracks, request.shuffle)
             }
             Err(ApiError::Canceled) => {}
+            Err(error @ (ApiError::Rejected | ApiError::Format))
+                if self.collection_refused(ctx, &request.reference, Some(error.clone())) => {}
             Err(error) => self.track_menu_error = Some(error),
         }
     }

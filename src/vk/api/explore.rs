@@ -1,15 +1,22 @@
-//! VK's music catalog as its phone app shows it: the tabs of
-//! `catalog.getAudio` and the blocks of each. Blocks are told apart by VK's
+//! VK's music catalog as its phone app shows it: its «Обзор» tab, the pages
+//! that opens, and the shortcuts of its «Моя музыка». Blocks are told apart by VK's
 //! own metadata; one the app cannot show is left out, never the page.
 //! Advertising is left out too ([`advertising`]).
-use super::home_catalog::{StreamMap, artist_mixes, image_near, mix_tiles, playlist_cover};
+use super::home_catalog::{
+    StreamMap, artist_mixes, image_near, mix_tiles, owner_identity, playlist_cover,
+};
 use super::*;
 use crate::platform::link_router::{self, Target, TrackLink};
+
+mod curators;
+pub use curators::Curator;
 
 /// A tab grows no further than this, however much VK goes on with.
 const MAX_BLOCKS: usize = 200;
 const MAX_ITEMS: usize = 1000;
-const MAX_TABS: usize = 24;
+const MAX_TILES: usize = 24;
+/// The same for the row saved on disk and for VK's answer that replaces it.
+pub const EDITORIAL_ID: &str = "home-editorial";
 const MAX_IDLE: usize = 3;
 /// Rows asked for per page of a block's own continuation.
 const BLOCK_PAGE: usize = 100;
@@ -30,6 +37,15 @@ pub enum ExploreSource {
         id: String,
         url: String,
     },
+    /// The account's own lists, which the app has already: nothing is asked.
+    Library(LibraryList),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LibraryList {
+    Playlists,
+    Albums,
+    Artists,
 }
 
 impl ExploreSource {
@@ -49,11 +65,49 @@ pub struct ExploreLink {
     pub source: ExploreSource,
 }
 
-/// The catalog's tabs, in VK's order, and the one to open first.
-#[derive(Clone)]
+/// The two of the catalog's tabs the app reads. The rest repeat its own pages.
+#[derive(Clone, Default)]
 pub struct ExploreTabs {
-    pub tabs: Vec<ExploreLink>,
-    pub first: usize,
+    pub explore: Option<ExploreSource>,
+    /// «Моя музыка», whose shortcuts stand on the app's own page.
+    pub library: Option<ExploreSource>,
+    /// All of them, for a shortcut that leads to one.
+    pub(super) all: Vec<Tab>,
+}
+
+#[cfg(test)]
+impl ExploreTabs {
+    pub fn synthetic(explore: ExploreSource) -> Self {
+        Self {
+            explore: Some(explore),
+            ..Default::default()
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Tab {
+    title: String,
+    /// `section` of its address.
+    key: Option<String>,
+    source: ExploreSource,
+}
+
+/// `section` of an address of VK Music.
+fn section_key(url: &str) -> Option<String> {
+    query_value(url, "section")
+}
+
+/// Whether an address is VK's Home itself, not one block of it.
+fn leads_home(url: &str) -> bool {
+    section_key(url).as_deref() == Some("general") && query_value(url, "block").is_none()
+}
+
+fn query_value(url: &str, key: &str) -> Option<String> {
+    let url = reqwest::Url::parse(url).ok()?;
+    url.query_pairs()
+        .find(|(name, _)| name == key)
+        .map(|(_, value)| value.into_owned())
 }
 
 /// What a card opens or plays.
@@ -154,17 +208,31 @@ pub struct ExplorePage {
     /// the section VK answered with.
     pub source: ExploreSource,
     pub next: Option<String>,
+    /// Whose page it is, for a curator's.
+    pub curator: Option<Curator>,
     /// Continuations in a row that brought nothing the app can show.
     pub(super) idle: usize,
 }
 
 impl ExplorePage {
+    /// A page that does not go on.
+    pub fn whole(source: ExploreSource, blocks: Vec<ExploreBlock>) -> Self {
+        Self {
+            blocks,
+            source,
+            next: None,
+            curator: None,
+            idle: 0,
+        }
+    }
+
     #[cfg(test)]
     pub fn synthetic(blocks: Vec<ExploreBlock>, next: Option<&str>) -> Self {
         Self {
             blocks,
             source: ExploreSource::Section("synthetic".into()),
             next: next.map(str::to_owned),
+            curator: None,
             idle: 0,
         }
     }
@@ -299,6 +367,10 @@ fn url_target(url: &str, title: &str, meta: &Value) -> Option<ExploreTarget> {
     {
         return None;
     }
+    // The app has its own Home.
+    if leads_home(url) {
+        return None;
+    }
     let page = |source| {
         Some(ExploreTarget::Page(ExploreLink {
             title: title.to_owned(),
@@ -336,6 +408,10 @@ fn url_target(url: &str, title: &str, meta: &Value) -> Option<ExploreTarget> {
             parsed.query()?;
             page(ExploreSource::Url(url.to_owned()))
         }
+        // The address of a section holds its id.
+        "music" if segments.len() == 3 && segments[1] == "catalog" => page(ExploreSource::Section(
+            catalog_token(Some(&Value::from(segments[2])))?,
+        )),
         "music" if segments.len() > 1 => {
             if segments[1] == "curator" || meta["content_type"] == "curator" {
                 curator(url, segments.last()?, meta).and_then(page)
@@ -347,7 +423,13 @@ fn url_target(url: &str, title: &str, meta: &Value) -> Option<ExploreTarget> {
         _ if segments.len() > 1 => None,
         _ => {
             if let Some(rest) = first.strip_prefix("audios") {
-                owner(id(rest))
+                // VK puts the account's own id into addresses of the catalog:
+                // with a section they are not that person's page.
+                match section_key(url).as_deref() {
+                    Some("recent") => Some(ExploreTarget::Recent),
+                    None | Some("all") => owner(id(rest)),
+                    Some(_) => page(ExploreSource::Url(url.to_owned())),
+                }
             } else if let Some(rest) = first.strip_prefix("id") {
                 owner(id(rest).filter(|id| *id > 0))
             } else {
@@ -410,6 +492,39 @@ fn show_all(block: &Value, title: &str) -> Option<ExploreLink> {
     })
 }
 
+/// The page with everything of the block at `at`: VK says it in the block, in
+/// its heading, or in a button of its own under it («Показать больше»).
+pub(super) fn rest_of(blocks: &[Value], at: usize) -> Option<ExploreSource> {
+    let block = blocks.get(at)?;
+    let name = |block: &Value| {
+        let name = block["layout"]["name"].as_str();
+        name.unwrap_or_default().to_owned()
+    };
+    let head = at
+        .checked_sub(1)
+        .map(|before| &blocks[before])
+        .filter(|block| name(block).starts_with("header"));
+    let under = blocks
+        .get(at + 1)
+        .filter(|block| block["data_type"] == "action" && name(block) == "horizontal_buttons");
+    let link = [head, Some(block), under]
+        .into_iter()
+        .flatten()
+        .find_map(|block| show_all(block, ""));
+    // Whatever kind of action the button calls itself, its section opens.
+    let section = || {
+        buttons(under?).find_map(|button| {
+            catalog_token(button.get("section_id"))
+                .or_else(|| catalog_token(button["action"].get("section_id")))
+                .map(ExploreSource::Section)
+        })
+    };
+    link.map(|link| link.source).or_else(section).or_else(|| {
+        catalog_token(block.get("next_from"))?;
+        catalog_token(block.get("id")).map(ExploreSource::Block)
+    })
+}
+
 fn image(value: &Value, edge: i64) -> Option<String> {
     ["image", "images", "photo", "photos"]
         .into_iter()
@@ -438,7 +553,9 @@ fn subtitle_of(value: &Value) -> String {
         .unwrap_or_default()
 }
 
-fn playlist_card(playlist: &Value) -> Option<ExploreCard> {
+/// Under its name: an album's artists, or who made a playlist (VK names them
+/// beside the blocks).
+fn playlist_card(value: &Value, playlist: &Value) -> Option<ExploreCard> {
     let mut reference = AlbumRef::from_value(playlist)?;
     reference.title = home_text(&reference.title, 256);
     if reference.title.is_empty() {
@@ -454,15 +571,13 @@ fn playlist_card(playlist: &Value) -> Option<ExploreCard> {
             .map(|artists| home_text(&artists, 256))
             .unwrap_or_default()
     } else {
-        String::new()
+        super::catalog::playlist_creator_id(playlist)
+            .map(|owner| owner_identity(value, owner).0)
+            .unwrap_or_default()
     };
     Some(ExploreCard {
         title: reference.title.clone(),
-        subtitle: if subtitle.is_empty() {
-            subtitle_of(playlist)
-        } else {
-            subtitle
-        },
+        subtitle,
         image_url: reference.cover_url.clone(),
         target: if album {
             ExploreTarget::Album(reference)
@@ -526,12 +641,18 @@ fn round(cards: &[ExploreCard]) -> bool {
     })
 }
 
-/// Playlists of people with a similar taste, with how similar it is.
-fn matched_playlists(value: &Value, block: &Value) -> Vec<ExploreCard> {
+/// Playlists of people with a similar taste, with how similar it is. The
+/// `cover` VK sends with the match is a plain backdrop for Home's cards; here
+/// they have the playlist's own, or else its first track's.
+fn matched_playlists(
+    value: &Value,
+    block: &Value,
+    tracks: &HashMap<(i64, i64), Track>,
+) -> Vec<ExploreCard> {
     ids(block, "playlists_ids")
         .iter()
         .filter_map(|id| {
-            let mut card = playlist_card(catalog_playlist(value, id)?)?;
+            let mut card = playlist_card(value, catalog_playlist(value, id)?)?;
             let entry = list(value, "recommended_playlists")
                 .find(|entry| number(&entry["owner_id"]).zip(number(&entry["id"])) == pair(id));
             let share = entry
@@ -545,11 +666,12 @@ fn matched_playlists(value: &Value, block: &Value) -> Vec<ExploreCard> {
                     format!("{percent} · {}", card.subtitle)
                 };
             }
-            if let Some(cover) = entry
-                .and_then(|entry| entry["cover"].as_str())
-                .and_then(valid_cover_url)
-            {
-                card.image_url = Some(cover);
+            if card.image_url.is_none() {
+                card.image_url = entry
+                    .into_iter()
+                    .flat_map(|entry| ids(entry, "audios"))
+                    .filter_map(|id| tracks.get(&pair(&id)?)?.cover_url.clone())
+                    .next();
             }
             Some(card)
         })
@@ -576,11 +698,19 @@ fn block_items(
             ))
         }
         "music_playlists" => {
+            let tall = matches!(layout, "recomms_slider");
             let found = ids(block, "playlists_ids")
                 .iter()
-                .filter_map(|id| playlist_card(catalog_playlist(value, id)?))
+                .filter_map(|id| {
+                    let playlist = catalog_playlist(value, id)?;
+                    let mut card = playlist_card(value, playlist)?;
+                    // The tall cards say what is in them, as on Home.
+                    if tall {
+                        card.subtitle = subtitle_of(playlist);
+                    }
+                    Some(card)
+                })
                 .collect();
-            let tall = matches!(layout, "recomms_slider");
             cards(
                 if tall {
                     ExploreLook::Poster
@@ -590,7 +720,9 @@ fn block_items(
                 found,
             )
         }
-        "music_recommended_playlists" => cards(ExploreLook::Cover, matched_playlists(value, block)),
+        "music_recommended_playlists" => {
+            cards(ExploreLook::Cover, matched_playlists(value, block, tracks))
+        }
         "links" => {
             let found: Vec<_> = named(value, "links", ids(block, "links_ids"))
                 .into_iter()
@@ -839,9 +971,13 @@ fn parse_page(
         value.get("section")
     }
     .ok_or(ApiError::Format)?;
+    let curator = curators::of_page(value, holder);
     let (mut blocks, streams) = match source {
         ExploreSource::Block(_) => parse_blocks(value, std::iter::once(holder)),
-        _ => parse_blocks(value, list(holder, "blocks")),
+        _ => {
+            let header = |block: &&Value| curator.is_some() && curators::is_banner(block);
+            parse_blocks(value, list(holder, "blocks").filter(|block| !header(block)))
+        }
     };
     if let [only] = &mut blocks[..]
         && !more
@@ -862,6 +998,7 @@ fn parse_page(
             blocks,
             source: source.clone(),
             next: catalog_token(holder.get("next_from")),
+            curator,
             idle: 0,
         },
         streams,
@@ -873,64 +1010,176 @@ fn parse_tabs(value: &Value) -> Result<ExploreTabs, ApiError> {
         .pointer("/catalog/sections")
         .and_then(Value::as_array)
         .ok_or(ApiError::Format)?;
-    let default = value
-        .pointer("/catalog/default_section")
-        .and_then(Value::as_str);
-    let mut tabs: Vec<ExploreLink> = Vec::new();
-    let (mut explore, mut named, mut opened) = (None, None, None);
-    for section in sections {
-        let (Some(id), Some(title)) = (catalog_token(section.get("id")), title_of(section)) else {
-            continue;
-        };
-        if tabs.len() >= MAX_TABS || advertising(section) {
-            continue;
-        }
-        let at = Some(tabs.len());
-        if default == Some(id.as_str()) {
-            opened = at;
-        }
-        let by_url = section["url"]
-            .as_str()
-            .and_then(|url| reqwest::Url::parse(url).ok())
-            .is_some_and(|url| {
-                url.query_pairs()
-                    .any(|(key, value)| key == "section" && value == "explore")
-            });
-        if by_url {
-            explore = at;
-        }
-        if matches!(title.to_lowercase().as_str(), "обзор" | "explore") {
-            named = at;
-        }
-        tabs.push(ExploreLink {
-            title,
-            source: ExploreSource::Section(id),
-        });
-    }
-    if tabs.is_empty() {
-        return Err(ApiError::Format);
-    }
+    let all: Vec<Tab> = sections
+        .iter()
+        .filter_map(|section| {
+            Some(Tab {
+                title: title_of(section)?.to_lowercase(),
+                key: section["url"].as_str().and_then(section_key),
+                source: ExploreSource::Section(catalog_token(section.get("id"))?),
+            })
+        })
+        .collect();
+    // By the tab's address, else by its name in the language asked for.
+    let find = |key: &str, names: [&str; 2]| {
+        all.iter()
+            .find(|tab| tab.key.as_deref() == Some(key))
+            .or_else(|| all.iter().find(|tab| names.contains(&tab.title.as_str())))
+            .map(|tab| tab.source.clone())
+    };
     Ok(ExploreTabs {
-        tabs,
-        first: explore.or(named).or(opened).unwrap_or(0),
+        explore: find("explore", ["обзор", "explore"]),
+        library: find("all", ["моя музыка", "my music"]),
+        all,
     })
 }
 
-/// The section a page opened by its address came as.
-fn opened_section(value: &Value) -> Result<&Value, ApiError> {
+/// A shortcut's name in the app's own words.
+pub fn tile_title(title: String) -> String {
+    if title == "Артисты и кураторы" {
+        "Исполнители и кураторы".into()
+    } else {
+        title
+    }
+}
+
+/// Where a shortcut of «Моя музыка» leads. The account's lists are the app's
+/// own; what the app has no pages for (podcasts, books, radio) and an address
+/// it does not know lead nowhere.
+fn tile_target(card: &ExploreCard, tabs: &ExploreTabs) -> Option<ExploreTarget> {
+    let page = |source| {
+        Some(ExploreTarget::Page(ExploreLink {
+            title: card.title.clone(),
+            source,
+        }))
+    };
+    let url = match &card.target {
+        ExploreTarget::Library => return None,
+        ExploreTarget::Page(ExploreLink {
+            source: ExploreSource::Url(url),
+            ..
+        }) => url,
+        target => return Some(target.clone()),
+    };
+    let key = section_key(url).or_else(|| query_value(url, "catalog"))?;
+    match key.as_str() {
+        "my_playlists" => page(ExploreSource::Library(LibraryList::Playlists)),
+        "my_albums" => page(ExploreSource::Library(LibraryList::Albums)),
+        "followings" => page(ExploreSource::Library(LibraryList::Artists)),
+        key if key.contains("radio") => None,
+        key => {
+            let title = card.title.to_lowercase();
+            let tab = tabs
+                .all
+                .iter()
+                .find(|tab| tab.key.as_deref() == Some(key) || tab.title == title)?;
+            page(tab.source.clone())
+        }
+    }
+}
+
+/// VK's shortcuts on «Моя музыка»: playlists, albums, artists and the rest.
+fn library_tiles(page: ExplorePage, tabs: &ExploreTabs) -> Vec<ExploreCard> {
+    page.blocks
+        .into_iter()
+        .find_map(|block| match block.items {
+            ExploreItems::Cards(ExploreLook::Chip, cards) => Some(cards),
+            _ => None,
+        })
+        .into_iter()
+        .flatten()
+        .filter_map(|mut card| {
+            card.title = tile_title(card.title);
+            card.target = tile_target(&card, tabs)?;
+            Some(card)
+        })
+        .take(MAX_TILES)
+        .collect()
+}
+
+/// «Собрано редакцией» of VK's Home. «Новые релизы» there is a row of the
+/// same kind, but only this one has an address of its own.
+pub(super) fn editorial(value: &Value, section: &Value) -> Option<ExploreBlock> {
+    let blocks = section["blocks"].as_array()?;
+    let row = |block: &Value| {
+        block["data_type"] == "music_playlists"
+            && block["layout"]["name"] == "large_slider"
+            && block["url"].as_str().is_some_and(|url| !url.is_empty())
+    };
+    let at = blocks
+        .iter()
+        .position(|block| {
+            row(block)
+                && block["url"]
+                    .as_str()
+                    .is_some_and(|url| url.contains("editorial"))
+        })
+        .or_else(|| blocks.iter().rposition(row))?;
+    let head = blocks[..at]
+        .iter()
+        .rposition(|block| {
+            block["layout"]["name"]
+                .as_str()
+                .is_some_and(|name| name.starts_with("header"))
+        })
+        .unwrap_or(at);
+    let (mut found, _) = parse_blocks(value, blocks[head..=at].iter());
+    let mut block = found.pop()?;
+    block.id = EDITORIAL_ID.into();
+    let ExploreItems::Cards(_, cards) = &block.items else {
+        return None;
+    };
+    // A row of albums is new releases, whatever its address.
+    let playlists = cards
+        .iter()
+        .any(|card| matches!(card.target, ExploreTarget::Playlist(_)));
+    (playlists && !block.title.is_empty()).then_some(block)
+}
+
+/// The section a page opened by its address came as; `asked` is the `section`
+/// of that address. To one VK does not know it answers with the whole catalog,
+/// open on Home: that is not the page.
+fn opened_section<'a>(value: &'a Value, asked: Option<&str>) -> Result<&'a Value, ApiError> {
     let sections = value
         .pointer("/catalog/sections")
         .and_then(Value::as_array)
         .ok_or(ApiError::Format)?;
+    let home = |section: &Value| {
+        section["url"].as_str().is_some_and(leads_home)
+            || title_of(section)
+                .is_some_and(|title| matches!(title.to_lowercase().as_str(), "главная" | "home"))
+    };
+    let key = |section: &Value| section["url"].as_str().and_then(section_key);
+    if let Some(own) = sections
+        .iter()
+        .find(|section| asked.is_some() && key(section).as_deref() == asked && !home(section))
+    {
+        return Ok(own);
+    }
     let default = value.pointer("/catalog/default_section");
     sections
         .iter()
         .find(|section| default.is_some() && section.get("id") == default)
         .or_else(|| sections.first())
+        .filter(|section| !home(section))
         .ok_or(ApiError::Format)
 }
 
 impl ApiClient {
+    /// The shortcuts of VK's «Моя музыка».
+    pub fn library_tiles(
+        &self,
+        owner: i64,
+        tabs: &ExploreTabs,
+        canceled: &AtomicBool,
+    ) -> Result<Vec<ExploreCard>, ApiError> {
+        let Some(source) = &tabs.library else {
+            return Ok(Vec::new());
+        };
+        self.explore_page(owner, source, None, canceled)
+            .map(|page| library_tiles(page, tabs))
+    }
+
     /// The tabs of VK's music catalog, without their blocks.
     pub fn explore_tabs(&self, owner: i64, canceled: &AtomicBool) -> Result<ExploreTabs, ApiError> {
         let generation = self.home_owner(owner, canceled)?;
@@ -1002,6 +1251,7 @@ impl ApiClient {
                 let value = request(generation, "catalog.getBlockItems", params)?;
                 return self.explore_answer(owner, generation, value, source, cursor, canceled);
             }
+            ExploreSource::Library(_) => return Err(ApiError::Format),
             ExploreSource::Url(url) => request(
                 generation,
                 "catalog.getAudio",
@@ -1023,7 +1273,11 @@ impl ApiClient {
             ),
         };
         let mut value = addressed?;
-        let opened = opened_section(&value)?.clone();
+        let asked = match source {
+            ExploreSource::Url(url) => section_key(url),
+            _ => None,
+        };
+        let opened = opened_section(&value, asked.as_deref())?.clone();
         let id = catalog_token(opened.get("id")).ok_or(ApiError::Format)?;
         if opened["blocks"].is_array() {
             value["section"] = opened;

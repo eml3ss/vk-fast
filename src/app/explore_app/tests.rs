@@ -59,17 +59,14 @@ fn answer(blocks: Vec<ExploreBlock>, next: Option<&str>) -> ExplorePage {
     ExplorePage::synthetic(blocks, next)
 }
 
-/// Signed in, on Explore, with the tabs "One" and "Two".
+/// Signed in, on Explore, whose tab of the catalog is "One".
 fn app(ctx: &egui::Context) -> MusicApp {
     let mut app = search_test_app(ctx);
     app.library.exhausted = true;
     app.session.as_mut().unwrap().music = Some(ApiClient::synthetic());
     app.playlists_requested = true;
     app.page = MusicPage::Explore(None);
-    app.explore.tabs = Some(Arc::new(ExploreTabs {
-        tabs: vec![tab("One"), tab("Two")],
-        first: 0,
-    }));
+    app.explore.tabs = Some(Arc::new(ExploreTabs::synthetic(tab("One").source)));
     app
 }
 
@@ -226,7 +223,7 @@ fn a_block_out_of_sight_keeps_its_place_when_the_page_is_drawn_again() {
 }
 
 #[test]
-fn tabs_switch_and_show_all_opens_a_page_with_a_way_back() {
+fn show_all_and_a_card_open_pages_with_a_way_back() {
     let ctx = egui::Context::default();
     let mut app = app(&ctx);
     let mut list = block("list", tracks(&[1, 2]));
@@ -235,14 +232,13 @@ fn tabs_switch_and_show_all_opens_a_page_with_a_way_back() {
         source: ExploreSource::Section("all".into()),
     };
     list.all = Some(all.clone());
-    put(&mut app, tab("One").source, answer(vec![list], None));
     let genre = ExploreLink {
         title: "Genre".into(),
         source: ExploreSource::Url("https://vk.ru/audio?section=genre".into()),
     };
     let chips = vec![card("Genre", ExploreTarget::Page(genre.clone()))];
     let chips = block("chips", ExploreItems::Cards(ExploreLook::Chip, chips));
-    put(&mut app, tab("Two").source, answer(vec![chips], None));
+    put(&mut app, tab("One").source, answer(vec![list, chips], None));
     put(
         &mut app,
         all.source.clone(),
@@ -256,17 +252,461 @@ fn tabs_switch_and_show_all_opens_a_page_with_a_way_back() {
     let output = settled(&ctx, &mut app, SIZE, &mut frame);
     assert!(account_ui_text_rect(&output, "Everything").is_some());
     assert!(account_ui_text_rect(&output, "Song 3").is_some());
-    assert!(account_ui_text_rect(&output, "Two").is_none(), "no tabs");
     app.go_back(&ctx);
     let output = settled(&ctx, &mut app, SIZE, &mut frame);
-    let two = account_ui_text_rect(&output, "Two").unwrap();
-    account_ui_click(&ctx, &mut app, SIZE, &mut frame, two.center());
-    let output = settled(&ctx, &mut app, SIZE, &mut frame);
-    assert_eq!(app.explore.selected, 1);
-    assert!(account_ui_text_rect(&output, "Song 1").is_none());
     let chip = account_ui_text_rect(&output, "Genre").unwrap();
     account_ui_click(&ctx, &mut app, SIZE, &mut frame, chip.center());
     assert!(app.page == MusicPage::Explore(Some(genre)));
+}
+
+/// The application on My music with these shortcuts on their way.
+fn answers_tiles(app: &mut MusicApp, ctx: &egui::Context, cards: Vec<ExploreCard>) {
+    let (sender, receiver) = mpsc::sync_channel(1);
+    app.explore.tiles.request = Some(Request {
+        owner: 42,
+        more: false,
+        canceled: Arc::default(),
+        receiver,
+    });
+    assert!(sender.send(Ok(cards)).is_ok());
+    app.poll_explore(ctx);
+}
+
+fn shortcuts() -> Vec<ExploreCard> {
+    let page = |name: &str| {
+        card(
+            name,
+            ExploreTarget::Page(ExploreLink {
+                title: name.into(),
+                source: ExploreSource::Section(name.into()),
+            }),
+        )
+    };
+    vec![
+        card("Lately", ExploreTarget::Recent),
+        page("Lists"),
+        page("Books"),
+    ]
+}
+
+#[test]
+fn my_music_makes_room_for_vks_shortcuts_and_they_open_their_pages() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    app.page = MusicPage::Library;
+    let mut frame = 0;
+    let output = settled(&ctx, &mut app, SIZE, &mut frame);
+    let field = |output: &egui::FullOutput| {
+        account_ui_text_rect(output, "Search tracks")
+            .expect("the field")
+            .top()
+    };
+    let without = field(&output);
+    put(&mut app, tab("Lists").source, answer(Vec::new(), None));
+    answers_tiles(&mut app, &ctx, shortcuts());
+    let mut tops = vec![without];
+    for _ in 0..60 {
+        let output = account_ui_frame(&ctx, &mut app, SIZE, &mut frame, Vec::new());
+        tops.push(field(&output));
+    }
+    assert_eq!(tops[1], without, "the frame they came in stands");
+    for pair in tops.windows(2) {
+        assert!(pair[1] >= pair[0] - 0.01, "{pair:?}");
+    }
+    let room = explore_ui::TILE_HEIGHT + 12.0;
+    assert!((tops[60] - without - room).abs() < 0.6, "{tops:?}");
+    let output = settled(&ctx, &mut app, SIZE, &mut frame);
+    let at = |label| account_ui_text_rect(&output, label).unwrap();
+    assert!(at("Lately").left() < at("Lists").left() && at("Lists").left() < at("Books").left());
+    assert!(
+        (at("Lately").top() - at("Books").top()).abs() < 0.5,
+        "one row"
+    );
+    assert!(at("About Lists").bottom() < field(&output));
+    account_ui_click(&ctx, &mut app, SIZE, &mut frame, at("Lists").center());
+    assert!(matches!(&app.page, MusicPage::Explore(Some(link)) if link.title == "Lists"));
+    // It belongs to My music in the sidebar, as it opened from there.
+    assert!(*app.sidebar_page() == MusicPage::Library);
+    app.go_back(&ctx);
+    assert!(app.page == MusicPage::Library);
+    app.navigate_music(&ctx, MusicPage::Explore(None));
+    app.navigate_music(&ctx, MusicPage::Explore(Some(tab("Deeper"))));
+    assert!(matches!(app.sidebar_page(), MusicPage::Explore(_)));
+}
+
+#[test]
+fn sections_stand_as_far_apart_as_on_home() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    let tiles = |name: &str| -> Vec<_> {
+        (0..8)
+            .map(|index| crate::vk::api::MixTile {
+                id: format!("{name}{index}"),
+                title: format!("{name} {index}"),
+                image_url: None,
+                mix: CatalogMix::Common {
+                    options: vec![(name.into(), index.to_string())],
+                },
+            })
+            .collect()
+    };
+    app.home_catalog.genres = tiles("Genre");
+    app.home_catalog.moods = tiles("Mood");
+    let named = |title: &str| {
+        let mut block = block(title, ExploreItems::Mixes(tiles(title)));
+        block.title = title.into();
+        block
+    };
+    let blocks = vec![named("Upper"), named("Lower")];
+    put(&mut app, tab("One").source, answer(blocks, None));
+    let size = egui::vec2(1240.0, 1600.0);
+    let mut frame = 0;
+    let explore = settled(&ctx, &mut app, size, &mut frame);
+    app.session.as_mut().unwrap().music = None;
+    app.page = MusicPage::Home;
+    let home = settled(&ctx, &mut app, size, &mut frame);
+    let steps = |output: &egui::FullOutput, texts: [&str; 3]| {
+        let [upper, tile, lower] = texts.map(|text| {
+            account_ui_text_rect(output, text)
+                .expect("on the page")
+                .center()
+                .y
+        });
+        [tile - upper, lower - tile]
+    };
+    let there = steps(&home, ["Genres", "Genre 0", "Moods and activities"]);
+    let here = steps(&explore, ["Upper", "Upper 0", "Lower"]);
+    for (here, there) in here.into_iter().zip(there) {
+        assert!(
+            (here - there).abs() < 2.0,
+            "{here} on Explore, {there} on Home"
+        );
+    }
+}
+
+#[test]
+fn a_banners_long_name_stays_on_one_line() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    let name = "A very long synthetic name of a banner ".repeat(4);
+    let banner = |name: &str| card(name, ExploreTarget::Playlist(album(5)));
+    let cards = vec![banner("Short"), banner(&name)];
+    let cards = ExploreItems::Cards(ExploreLook::Banner, cards);
+    put(
+        &mut app,
+        tab("One").source,
+        answer(vec![block("b", cards)], None),
+    );
+    let mut frame = 0;
+    let output = settled(&ctx, &mut app, SIZE, &mut frame);
+    assert!(output.shapes.iter().any(|shape| matches!(
+        &shape.shape,
+        egui::Shape::Text(text) if text.galley.text() == name
+            && text.galley.elided
+            && text.galley.rows.len() == 1
+    )));
+}
+
+#[test]
+fn the_accounts_own_lists_open_as_cards_from_what_the_sidebar_has() {
+    use crate::vk::api::{CollectionKind, FollowedArtist};
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    // Nothing can be asked: it is all here.
+    app.session.as_mut().unwrap().music = None;
+    let item = |id: i64, kind| playlist_ui::PlaylistItem {
+        reference: album(id),
+        kind,
+        release: Default::default(),
+        subtitle: format!("Line {id}"),
+        can_edit: false,
+        pinned: false,
+    };
+    app.playlist_items = vec![
+        item(1, CollectionKind::Playlist),
+        item(2, CollectionKind::Album),
+        item(3, CollectionKind::Playlist),
+    ];
+    app.library_browser.artists = vec![FollowedArtist {
+        artist: ArtistRef {
+            id: "synthetic".into(),
+            name: "Somebody".into(),
+        },
+        image_url: None,
+    }];
+    let titles = |app: &mut MusicApp, list| {
+        app.fill_library_list(&ctx, list);
+        let page = app.explore.pages[&ExploreSource::Library(list)]
+            .page
+            .clone();
+        match &page.unwrap().blocks[0].items {
+            ExploreItems::Cards(_, cards) => cards
+                .iter()
+                .map(|card| card.title.clone())
+                .collect::<Vec<_>>(),
+            _ => panic!("cards"),
+        }
+    };
+    assert_eq!(
+        titles(&mut app, LibraryList::Playlists),
+        ["Album 1", "Album 3"]
+    );
+    assert_eq!(titles(&mut app, LibraryList::Albums), ["Album 2"]);
+    assert_eq!(titles(&mut app, LibraryList::Artists), ["Somebody"]);
+    // One removed goes from the page too.
+    app.playlist_items.remove(0);
+    assert_eq!(titles(&mut app, LibraryList::Playlists), ["Album 3"]);
+    app.playlist_items.clear();
+    app.fill_library_list(&ctx, LibraryList::Albums);
+    let empty = &app.explore.pages[&ExploreSource::Library(LibraryList::Albums)];
+    assert!(empty.page.as_ref().unwrap().blocks.is_empty());
+}
+
+fn curator() -> crate::vk::api::Curator {
+    crate::vk::api::Curator {
+        id: 5,
+        name: "Synthetic Curator".into(),
+        description: "What they are about".into(),
+        image_url: None,
+        url: "https://vk.ru/music/curator/synthetic".into(),
+        followed: Some(true),
+    }
+}
+
+fn curator_card() -> ExploreCard {
+    let source = ExploreSource::Curator {
+        id: "code".into(),
+        url: curator().url,
+    };
+    card(
+        "Synthetic Curator",
+        ExploreTarget::Page(ExploreLink {
+            title: "Synthetic Curator".into(),
+            source,
+        }),
+    )
+}
+
+#[test]
+fn a_curators_page_has_an_artists_header_with_their_words_under_it() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    let ExploreTarget::Page(link) = curator_card().target else {
+        unreachable!()
+    };
+    let mut page = answer(vec![block("tracks", tracks(&[1, 2]))], None);
+    page.curator = Some(curator());
+    put(&mut app, link.source.clone(), page);
+    app.navigate_music(&ctx, MusicPage::Explore(Some(link)));
+    let mut frame = 0;
+    let output = settled(&ctx, &mut app, SIZE, &mut frame);
+    let at = |label| account_ui_text_rect(&output, label).unwrap_or_else(|| panic!("{label}"));
+    let name = at("Synthetic Curator");
+    assert!(at("Go back").bottom() < at("CURATOR").top());
+    assert!(at("CURATOR").bottom() <= name.top() + 1.0);
+    assert!(name.bottom() < at("Listen").top());
+    assert!(at("Listen").bottom() < at("What they are about").top());
+    assert!(at("What they are about").bottom() < at("Song 1").top());
+    let names = output.shapes.iter().filter(|shape| {
+        matches!(&shape.shape, egui::Shape::Text(text)
+            if text.galley.text() == "Synthetic Curator")
+    });
+    assert_eq!(names.count(), 1, "only in the header");
+}
+
+#[test]
+fn a_curators_heart_shows_what_was_asked_and_the_row_follows_vks_answer() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    let ExploreTarget::Page(link) = curator_card().target else {
+        unreachable!()
+    };
+    let mut page = answer(Vec::new(), None);
+    page.curator = Some(curator());
+    put(&mut app, link.source.clone(), page);
+    app.explore.curators.asked = true;
+    app.explore.curators.shown = Some(block(
+        "row",
+        ExploreItems::Cards(ExploreLook::Round, vec![curator_card()]),
+    ));
+    let own = |app: &MusicApp| {
+        let page = app.explore.pages[&link.source].page.clone().unwrap();
+        page.curator.clone().unwrap()
+    };
+    let ask = |app: &mut MusicApp, follow: bool| {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        app.explore.curators.follow = Some(curators::Follow {
+            request: Request {
+                owner: 42,
+                more: false,
+                canceled: Arc::default(),
+                receiver,
+            },
+            curator: own(app),
+            follow,
+        });
+        sender
+    };
+    let view = |app: &MusicApp| app.curator_follow_view(&own(app)).unwrap();
+    assert!(view(&app).saved && !view(&app).busy);
+    // Refused: as it was.
+    let answer = ask(&mut app, false);
+    assert!(!view(&app).saved && view(&app).pending);
+    answer.send(Err(ApiError::Rejected)).unwrap();
+    app.poll_explore(&ctx);
+    assert!(view(&app).saved && !view(&app).busy);
+    assert!(app.track_menu_error.is_some() && app.explore.curators.shown.is_some());
+    ask(&mut app, false).send(Ok(())).unwrap();
+    app.poll_explore(&ctx);
+    assert!(!view(&app).saved && app.explore.curators.shown.is_none());
+    ask(&mut app, true).send(Ok(())).unwrap();
+    app.poll_explore(&ctx);
+    assert!(
+        view(&app).saved && !app.explore.curators.asked,
+        "the row is read anew"
+    );
+}
+
+#[test]
+fn followed_artists_and_curators_stand_apart_on_one_page() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    app.library_browser = library_app::State::fixture();
+    app.library_browser.artists = vec![crate::vk::api::FollowedArtist {
+        artist: ArtistRef {
+            id: "synthetic".into(),
+            name: "Somebody".into(),
+        },
+        image_url: None,
+    }];
+    app.explore.curators.asked = true;
+    app.explore.curators.shown = Some(block(
+        "row",
+        ExploreItems::Cards(ExploreLook::Round, vec![curator_card()]),
+    ));
+    let source = ExploreSource::Library(LibraryList::Artists);
+    let title = "Artists and curators".to_owned();
+    app.navigate_music(
+        &ctx,
+        MusicPage::Explore(Some(ExploreLink { title, source })),
+    );
+    app.fill_library_list(&ctx, LibraryList::Artists);
+    let size = egui::vec2(1240.0, 1100.0);
+    let mut frame = 0;
+    let output = settled(&ctx, &mut app, size, &mut frame);
+    let top = |label| {
+        account_ui_text_rect(&output, label)
+            .unwrap_or_else(|| panic!("{label}"))
+            .top()
+    };
+    let order = ["Artists", "Somebody", "Curators", "Synthetic Curator"].map(top);
+    assert!(order.is_sorted(), "{order:?}");
+    // One no longer followed goes from the page.
+    app.curator_followed(&curator(), false);
+    app.fill_library_list(&ctx, LibraryList::Artists);
+    let output = settled(&ctx, &mut app, size, &mut frame);
+    assert!(account_ui_text_rect(&output, "Curators").is_none());
+    assert!(account_ui_text_rect(&output, "Somebody").is_some());
+}
+
+#[test]
+fn a_shortcuts_long_name_is_shown_whole() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    let mut cards = shortcuts();
+    cards[1].title = "Исполнители и кураторы".into();
+    answers_tiles(&mut app, &ctx, cards);
+    app.page = MusicPage::Library;
+    let mut frame = 0;
+    for width in [900.0, 1240.0] {
+        let size = egui::vec2(width, 700.0);
+        let output = settled(&ctx, &mut app, size, &mut frame);
+        assert!(output.shapes.iter().any(|shape| matches!(
+            &shape.shape,
+            egui::Shape::Text(text) if text.galley.text() == "Исполнители и кураторы"
+                && !text.galley.elided
+        )));
+    }
+}
+
+#[test]
+fn saved_shortcuts_stand_from_the_first_frame_and_open_once_vk_answers() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    answers_tiles(&mut app, &ctx, shortcuts());
+    let saved = app.saved_library_tiles();
+    app.explore = State::default();
+    app.restore_library_tiles(saved);
+    app.page = MusicPage::Library;
+    let mut frame = 0;
+    let first = settled(&ctx, &mut app, SIZE, &mut frame);
+    let lists = account_ui_text_rect(&first, "Lists").unwrap();
+    account_ui_click(&ctx, &mut app, SIZE, &mut frame, lists.center());
+    assert!(app.page == MusicPage::Library, "not known yet");
+    answers_tiles(&mut app, &ctx, shortcuts());
+    assert!(matches!(&app.page, MusicPage::Explore(Some(link)) if link.title == "Lists"));
+    app.go_back(&ctx);
+    let output = settled(&ctx, &mut app, SIZE, &mut frame);
+    assert_eq!(account_ui_text_rect(&output, "Lists"), Some(lists));
+}
+
+#[test]
+fn home_shows_vks_own_picks_last_and_opens_them() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    app.session.as_mut().unwrap().music = None;
+    app.page = MusicPage::Home;
+    let all = tab("Everything");
+    let mut picks = block(
+        crate::vk::api::EDITORIAL_ID,
+        ExploreItems::Cards(
+            ExploreLook::Cover,
+            vec![card("Pick", ExploreTarget::Playlist(album(5)))],
+        ),
+    );
+    picks.title = "Picks".into();
+    picks.all = Some(all.clone());
+    app.home_catalog.editorial = Some(picks);
+    let size = egui::vec2(1240.0, 1600.0);
+    let mut frame = 0;
+    let output = settled(&ctx, &mut app, size, &mut frame);
+    let at = |label| account_ui_text_rect(&output, label).unwrap_or_else(|| panic!("{label}"));
+    assert!(at("Made for you").bottom() < at("Picks").top());
+    assert!(at("Picks").bottom() < at("Pick").top());
+    account_ui_click(&ctx, &mut app, size, &mut frame, at("Pick").center());
+    assert!(matches!(&app.page, MusicPage::Playlist(own) if own.id == 5));
+    app.go_back(&ctx);
+    account_ui_click(&ctx, &mut app, size, &mut frame, at("Show all").center());
+    assert!(app.page == MusicPage::Explore(Some(all)));
+    assert!(*app.sidebar_page() == MusicPage::Home);
+}
+
+#[test]
+fn listen_with_friends_opens_the_page_vk_has_for_all_of_them() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    app.page = MusicPage::Home;
+    app.home_catalog.friends = vec![crate::vk::api::FriendPlaylist {
+        playlist: album(1),
+        owner_name: "Friend".into(),
+        owner_photo: None,
+        match_percent: Some(90),
+        color: None,
+        tracks: Vec::new(),
+    }];
+    let size = egui::vec2(1240.0, 1600.0);
+    let mut frame = 0;
+    let output = settled(&ctx, &mut app, size, &mut frame);
+    assert!(account_ui_text_rect(&output, "Listen with friends").is_some());
+    assert_eq!(account_ui_text_rect(&output, "Show all"), None);
+
+    let source = tab("Everyone").source;
+    app.home_catalog.friends_all = Some(source.clone());
+    let output = settled(&ctx, &mut app, size, &mut frame);
+    let all = account_ui_text_rect(&output, "Show all").expect("the link");
+    account_ui_click(&ctx, &mut app, size, &mut frame, all.center());
+    assert!(matches!(&app.page, MusicPage::Explore(Some(link))
+        if link.source == source && link.title == "Listen with friends"));
 }
 
 #[test]
@@ -302,44 +742,35 @@ fn cards_open_the_exact_pages() {
 }
 
 #[test]
-fn a_failed_page_leaves_the_other_tab_and_a_failed_end_keeps_what_is_there() {
+fn a_failed_page_offers_a_retry_and_a_failed_end_keeps_what_is_there() {
     let ctx = egui::Context::default();
     let mut app = app(&ctx);
-    let (one, two) = (tab("One").source, tab("Two").source);
-    put(
-        &mut app,
-        two.clone(),
-        answer(vec![block("b", tracks(&[5]))], None),
-    );
+    let one = tab("One").source;
     let mut frame = 0;
     // Nothing yet: neither an error nor "nothing here".
     let output = settled(&ctx, &mut app, SIZE, &mut frame);
+    assert!(account_ui_text_rect(&output, "Loading…").is_some());
     assert!(account_ui_text_rect(&output, "Retry").is_none());
     answers(&mut app, &ctx, &one, false, Err(ApiError::Rejected));
     let output = settled(&ctx, &mut app, SIZE, &mut frame);
     assert!(account_ui_text_rect(&output, "Retry").is_some());
     assert_eq!(app.explore_error(), &Some(ApiError::Rejected));
-    app.explore.selected = 1;
-    let output = settled(&ctx, &mut app, SIZE, &mut frame);
-    assert!(account_ui_text_rect(&output, "Song 5").is_some());
-    assert!(account_ui_text_rect(&output, "Retry").is_none());
 
     let more = answer(vec![block("b", tracks(&[5]))], Some("next"));
-    answers(&mut app, &ctx, &two, false, Ok(more));
-    answers(&mut app, &ctx, &two, true, Err(ApiError::Network));
-    let loaded = &app.explore.pages[&two];
+    answers(&mut app, &ctx, &one, false, Ok(more));
+    answers(&mut app, &ctx, &one, true, Err(ApiError::Network));
+    let loaded = &app.explore.pages[&one];
     assert!(loaded.more_failed && loaded.page.is_some());
     let output = settled(&ctx, &mut app, SIZE, &mut frame);
     let song = account_ui_text_rect(&output, "Song 5").unwrap();
     assert!(song.top() < account_ui_text_rect(&output, "Retry").unwrap().top());
     let more = answer(vec![block("c", tracks(&[6]))], None);
-    answers(&mut app, &ctx, &two, true, Ok(more));
+    answers(&mut app, &ctx, &one, true, Ok(more));
     let output = settled(&ctx, &mut app, SIZE, &mut frame);
     assert!(account_ui_text_rect(&output, "Song 6").is_some());
     assert!(account_ui_text_rect(&output, "Retry").is_none());
 
     answers(&mut app, &ctx, &one, false, Ok(answer(Vec::new(), None)));
-    app.explore.selected = 0;
     let output = settled(&ctx, &mut app, SIZE, &mut frame);
     assert!(account_ui_text_rect(&output, "There is nothing to show here yet.").is_some());
     // Another account's answer is not taken.
@@ -349,34 +780,22 @@ fn a_failed_page_leaves_the_other_tab_and_a_failed_end_keeps_what_is_there() {
 }
 
 #[test]
-fn a_refresh_keeps_the_open_tab_and_its_blocks_until_the_answer() {
+fn a_refresh_keeps_the_blocks_until_the_answer_and_other_tabs_never_stand_in() {
     let ctx = egui::Context::default();
     let mut app = app(&ctx);
-    app.explore.selected = 1;
-    let old = tab("Two").source;
+    let old = tab("One").source;
     put(&mut app, old, answer(vec![block("b", tracks(&[5]))], None));
     let renamed = ExploreSource::Section("another id".into());
     // The session is gone by then, so nothing is sent for the page itself.
     app.session.as_mut().unwrap().music = None;
     app.explore.refresh = true;
-    app.take_explore_tabs(
-        &ctx,
-        ExploreTabs {
-            tabs: vec![
-                tab("New"),
-                tab("One"),
-                ExploreLink {
-                    title: "Two".into(),
-                    source: renamed.clone(),
-                },
-            ],
-            first: 0,
-        },
-    );
-    assert_eq!(app.explore.selected, 2);
+    app.take_explore_tabs(&ctx, ExploreTabs::synthetic(renamed.clone()));
     assert!(app.explore_source() == Some(renamed.clone()));
     assert!(app.explore.pages[&renamed].page.is_some());
     assert_eq!(app.explore.pages.len(), 1);
+    app.take_explore_tabs(&ctx, ExploreTabs::default());
+    assert!(app.explore_source().is_none());
+    assert_eq!(app.explore_error(), &Some(ApiError::Format));
 }
 
 #[test]
@@ -411,7 +830,7 @@ fn signed_out_explore_offers_to_sign_in_and_asks_nothing() {
     let mut frame = 0;
     let output = settled(&ctx, &mut app, SIZE, &mut frame);
     assert!(account_ui_text_rect(&output, "Sign in to VK to explore its music.").is_some());
-    app.drive_explore(&ctx);
+    app.fill_library_list(&ctx, LibraryList::Artists);
     app.reload_explore(&ctx);
     assert!(app.explore.request.is_none() && app.workers.is_empty());
 }

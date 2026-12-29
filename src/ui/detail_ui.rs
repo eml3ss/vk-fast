@@ -63,6 +63,8 @@ pub struct MoreView {
 #[derive(Clone, Copy)]
 enum MixKind {
     Artist,
+    /// Has none: their header is an artist's otherwise.
+    Curator,
     Album,
     Playlist,
 }
@@ -238,6 +240,36 @@ pub fn artist_header(
     covers: &mut CoverCache,
     view: ArtistView<'_>,
 ) -> Option<Action> {
+    person_header(ui, covers, view, MixKind::Artist)
+}
+
+/// A curator of VK Music: an artist's header without a mix of theirs.
+pub fn curator_header(
+    ui: &mut egui::Ui,
+    covers: &mut CoverCache,
+    view: ArtistView<'_>,
+) -> Option<Action> {
+    person_header(ui, covers, view, MixKind::Curator)
+}
+
+fn person_header(
+    ui: &mut egui::Ui,
+    covers: &mut CoverCache,
+    view: ArtistView<'_>,
+    kind: MixKind,
+) -> Option<Action> {
+    let (kicker_text, line) = match kind {
+        MixKind::Curator => (
+            view.language.text("КУРАТОР", "CURATOR"),
+            view.language
+                .text("Треки и плейлисты", "Tracks and playlists"),
+        ),
+        _ => (
+            view.language.text("ИСПОЛНИТЕЛЬ", "ARTIST"),
+            view.language
+                .text("Популярные треки и релизы", "Popular tracks and releases"),
+        ),
+    };
     let width = ui.available_width();
     // As tall as a wide album page's header.
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 226.0), Sense::hover());
@@ -303,7 +335,6 @@ pub fn artist_header(
         "artist-heading",
         egui::Rect::from_min_max(inner.min, egui::pos2(inner.right(), inner.bottom() - 38.0)),
     );
-    let kicker_text = view.language.text("ИСПОЛНИТЕЛЬ", "ARTIST");
     kicker(&mut text, kicker_text);
     // The kicker, the name, the line below and the buttons stand with the
     // same clear space between their letters (29 points wide).
@@ -343,15 +374,9 @@ pub fn artist_header(
     text.allocate_exact_size(egui::vec2(0.0, name.min_rect().height()), Sense::hover());
     text.add_space(8.0);
     text.add(
-        egui::Label::new(
-            RichText::new(
-                view.language
-                    .text("Популярные треки и релизы", "Popular tracks and releases"),
-            )
-            .color(theme::muted()),
-        )
-        .truncate()
-        .selectable(false),
+        egui::Label::new(RichText::new(line).color(theme::muted()))
+            .truncate()
+            .selectable(false),
     );
     let mut buttons = child(
         ui,
@@ -374,7 +399,7 @@ pub fn artist_header(
         view.loading,
         view.playing,
         view.follow,
-        Some((MixKind::Artist, view.mix)),
+        Some((kind, view.mix)),
         false,
         false,
         view.more,
@@ -839,6 +864,17 @@ pub fn artist_releases(
     if tab == ReleaseTab::Featuring && view.featuring.is_empty() {
         tab = ReleaseTab::default();
     }
+    let t = |ru, en| view.language.text(ru, en);
+    let tabs = [
+        (ReleaseTab::Albums, t("Альбомы", "Albums")),
+        (ReleaseTab::Singles, t("Синглы и EP", "Singles & EPs")),
+        (ReleaseTab::Featuring, t("Участие в релизах", "Appears on")),
+    ];
+    let tabs = if view.featuring.is_empty() {
+        &tabs[..2]
+    } else {
+        &tabs[..]
+    };
     ui.horizontal(|ui| {
         crate::ui::tabs::items(ui, "artist-releases", &mut tab, tabs);
         if view.pending {
@@ -916,6 +952,7 @@ pub fn artist_releases(
     let ready = !view.pending || !view.discography.is_empty();
     let shown = crate::ui::appear::share(ui, ("artist-discography", view.artist_id), ready);
     ui.push_id(("artist-discography", view.artist_id, tab as u8), |ui| {
+        ui.multiply_opacity(shown);
         let caption = if tab == ReleaseTab::Featuring {
             Caption::Artists
         } else {
@@ -1083,27 +1120,47 @@ pub fn heading_with_link(
             .layout(*ui.layout()),
         |ui| {
             ui.horizontal(|ui| {
-                ui.add(
+                let heading = ui.add(
                     egui::Label::new(RichText::new(title).size(20.0).family(theme::semibold()))
                         .selectable(false),
                 );
                 let Some(label) = link else {
                     return false;
                 };
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let response = ui.add(
-                        egui::Label::new(RichText::new(label).color(theme::accent()))
-                            .sense(Sense::click())
-                            .selectable(false),
-                    );
-                    response.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+                // The words stand on one line: with the lines' middles level,
+                // the smaller letters hang above the heading's. A whole number
+                // of pixels, so the two scroll as one.
+                let line = |text: &str, font: egui::FontId| {
+                    let color = theme::accent();
+                    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+                    let row = galley.rows.first();
+                    let base = row.map_or(0.0, |row| {
+                        row.pos.y + row.glyphs.first().map_or(0.0, |glyph| glyph.pos.y)
                     });
-                    response
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                })
-                .inner
+                    (galley.size(), base)
+                };
+                let (_, under) = line(title, egui::FontId::new(20.0, theme::semibold()));
+                let (size, own) = line(label, egui::TextStyle::Body.resolve(ui.style()));
+                let pixel = ui.pixels_per_point();
+                let top = heading.rect.top() + ((under - own) * pixel).round() / pixel;
+                let place = egui::Rect::from_min_size(
+                    egui::pos2(ui.max_rect().right() - size.x, top),
+                    size,
+                );
+                let place = egui::UiBuilder::new()
+                    .max_rect(place)
+                    .layout(Layout::right_to_left(Align::Center));
+                let text = egui::Label::new(RichText::new(label).color(theme::accent()))
+                    .sense(Sense::click())
+                    .extend()
+                    .selectable(false);
+                let response = ui.scope_builder(place, |ui| ui.add(text)).inner;
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+                });
+                response
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
             })
             .inner
         },
@@ -1813,7 +1870,8 @@ fn more_menu(
     item(ui, Icon::PlayNext, label, more.play_next, Action::PlayNext);
     // Local tracks are files already, and VK has no mix or link for them. An
     // artist's page lists only popular tracks, so it offers no download.
-    let download = !local && !matches!(mix, Some((MixKind::Artist, _)));
+    let person = matches!(mix, Some((MixKind::Artist | MixKind::Curator, _)));
+    let download = !local && !person;
     if download && more.downloading {
         let label = language.text("Остановить скачивание", "Stop downloading");
         item(ui, Icon::Close, label, true, Action::StopDownload);
@@ -1822,27 +1880,30 @@ fn more_menu(
         item(ui, Icon::Save, label, more.download, Action::Download);
     }
     if let Some((kind, enabled)) = mix {
-        let (label, mix) = match kind {
-            MixKind::Artist => (
+        let mix = match kind {
+            MixKind::Curator => None,
+            MixKind::Artist => Some((
                 language.text("Микс по исполнителю", "Go to artist mix"),
                 Action::ArtistMix,
-            ),
-            MixKind::Album => (
+            )),
+            MixKind::Album => Some((
                 language.text("Микс по альбому", "Go to album mix"),
                 Action::CollectionMix,
-            ),
-            MixKind::Playlist => (
+            )),
+            MixKind::Playlist => Some((
                 language.text("Микс по плейлисту", "Go to playlist mix"),
                 Action::CollectionMix,
-            ),
+            )),
         };
-        item(ui, Icon::Radio, label, enabled, mix);
+        if let Some((label, mix)) = mix {
+            item(ui, Icon::Radio, label, enabled, mix);
+        }
     }
     if local {
         let label = language.text("Открыть папку", "Open folder");
         item(ui, Icon::Folder, label, true, Action::OpenLocalFolder);
     } else {
-        let label = if matches!(mix, Some((MixKind::Artist, _))) {
+        let label = if person {
             language.text("Копировать имя", "Copy name")
         } else {
             language.text("Копировать название", "Copy title")

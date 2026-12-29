@@ -1,10 +1,17 @@
-//! Explore: VK's whole music catalog, tab by tab. Each page is asked for when
-//! it is opened and goes on as it is scrolled; one that fails leaves the rest
-//! of the page, and of the application, as they are.
+//! Explore: the «Обзор» tab of VK's music catalog and the pages it opens. Each
+//! is asked for when it is opened and goes on as it is scrolled; one that
+//! fails leaves the rest of the application as it is. The shortcuts of VK's
+//! «Моя музыка» come from the same catalog and stand on My music.
+mod curators;
+
 use super::*;
 use crate::{
-    ui::{explore_ui, spinner::Spinner, tab_swipe},
-    vk::api::{ExploreItems, ExploreLink, ExplorePage, ExploreSource, ExploreTabs, ExploreTarget},
+    storage::screen_cache,
+    ui::{appear, explore_ui, flow::Motion, spinner::Spinner},
+    vk::api::{
+        ExploreCard, ExploreItems, ExploreLink, ExplorePage, ExploreSource, ExploreTabs,
+        ExploreTarget, LibraryList,
+    },
 };
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -12,8 +19,6 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 const KEPT_PAGES: usize = 24;
 /// How far below the window the page is already being continued.
 const AHEAD: f32 = 700.0;
-/// How long the blocks take to come up in place of the spinner, in seconds.
-const APPEAR: f64 = 0.22;
 
 struct Request<T> {
     owner: i64,
@@ -46,20 +51,31 @@ struct Loaded {
     error: Option<ApiError>,
     /// The error is of the continuation: what is there stays.
     more_failed: bool,
-    /// When the first blocks came, for their fade.
-    arrived: Option<f64>,
 }
 
 #[derive(Default)]
 pub(super) struct State {
     tabs: Option<Arc<ExploreTabs>>,
-    selected: usize,
-    swipe: tab_swipe::Swipe,
     request: Option<Request<ExploreTabs>>,
     error: Option<ApiError>,
     /// The tabs are being asked again, and the open one after them.
     refresh: bool,
     pages: HashMap<ExploreSource, Loaded>,
+    tiles: Tiles,
+    curators: curators::State,
+}
+
+/// The shortcuts on My music.
+#[derive(Default)]
+struct Tiles {
+    shown: Vec<explore_ui::Tile>,
+    request: Option<Request<Vec<ExploreCard>>>,
+    /// Asked for already; not again until My music is refreshed.
+    asked: bool,
+    /// Clicked before VK said where it leads.
+    wanted: Option<String>,
+    /// Makes room for them when they come while the page is shown.
+    motion: Motion<bool>,
 }
 
 enum Intent {
@@ -67,6 +83,7 @@ enum Intent {
     /// A row of the block with this index.
     Track(usize, Box<TrackAction>),
     ShowAll(ExploreLink),
+    Curator(Box<crate::ui::detail_ui::Action>),
     More,
     Retry,
 }
@@ -76,10 +93,7 @@ impl MusicApp {
     fn explore_source(&self) -> Option<ExploreSource> {
         match &self.page {
             MusicPage::Explore(Some(link)) => Some(link.source.clone()),
-            MusicPage::Explore(None) => {
-                let tabs = self.explore.tabs.as_ref()?;
-                Some(tabs.tabs.get(self.explore.selected)?.source.clone())
-            }
+            MusicPage::Explore(None) => self.explore.tabs.as_ref()?.explore.clone(),
             _ => None,
         }
     }
@@ -93,14 +107,22 @@ impl MusicApp {
     /// Asks for what the open page lacks. Nothing that failed is asked again
     /// by itself.
     pub(super) fn drive_explore(&mut self, ctx: &egui::Context) {
-        if self.settings_open
-            || self.demo
-            || !matches!(self.page, MusicPage::Explore(_))
-            || !self.search_ready()
-        {
+        if self.settings_open || self.demo || !self.search_ready() {
+            return;
+        }
+        if self.page == MusicPage::Library {
+            self.drive_library_tiles(ctx);
+        }
+        if !matches!(self.page, MusicPage::Explore(_)) {
             return;
         }
         match self.explore_source() {
+            Some(ExploreSource::Library(list)) => {
+                if list == LibraryList::Artists {
+                    self.load_curators(ctx, false);
+                }
+                self.fill_library_list(ctx, list);
+            }
             Some(source) => {
                 if self.explore.pages.get(&source).is_none_or(|loaded| {
                     loaded.page.is_none() && loaded.request.is_none() && loaded.error.is_none()
@@ -200,7 +222,6 @@ impl MusicApp {
                 ctx.request_repaint();
             }
         }
-        let now = ctx.input(|input| input.time);
         for loaded in self.explore.pages.values_mut() {
             let Some(result) = loaded.request.as_ref().and_then(Request::answer) else {
                 continue;
@@ -219,12 +240,7 @@ impl MusicApp {
                         Some(own) if request.more => {
                             Arc::make_mut(own).extend(page);
                         }
-                        own => {
-                            if own.is_none() {
-                                loaded.arrived = Some(now);
-                            }
-                            *own = Some(Arc::new(page));
-                        }
+                        own => *own = Some(Arc::new(page)),
                     }
                 }
                 Err(ApiError::Canceled) => {}
@@ -238,6 +254,8 @@ impl MusicApp {
             }
             ctx.request_repaint();
         }
+        lost = lost.or(self.poll_library_tiles(ctx));
+        lost = lost.or(self.poll_curators(ctx));
         if let Some(error) = lost {
             self.disconnect_session("explore", error);
         }
@@ -247,6 +265,7 @@ impl MusicApp {
     /// Returns one that ends the session.
     fn explore_failed(&mut self, error: ApiError) -> Option<ApiError> {
         self.explore.refresh = false;
+        self.explore.tiles.wanted = None;
         if matches!(
             error,
             ApiError::Expired | ApiError::NoSession | ApiError::WrongAccount
@@ -257,8 +276,8 @@ impl MusicApp {
             .explore
             .tabs
             .as_ref()
-            .and_then(|tabs| tabs.tabs.get(self.explore.selected))
-            .and_then(|tab| self.explore.pages.get_mut(&tab.source));
+            .and_then(|tabs| tabs.explore.as_ref())
+            .and_then(|source| self.explore.pages.get_mut(source));
         match open {
             Some(loaded) => {
                 loaded.error = Some(error);
@@ -270,25 +289,19 @@ impl MusicApp {
     }
 
     fn take_explore_tabs(&mut self, ctx: &egui::Context, tabs: ExploreTabs) {
-        self.explore.error = None;
+        // Without a tab of that name there is nothing to open: its own pages
+        // are not shown in place of it.
+        self.explore.error = tabs.explore.is_none().then_some(ApiError::Format);
         let refresh = std::mem::take(&mut self.explore.refresh);
         let open = self
             .explore
             .tabs
-            .as_ref()
-            .and_then(|old| old.tabs.get(self.explore.selected))
-            .cloned();
-        // The open tab stays open, whatever its id is now.
-        self.explore.selected = open
-            .as_ref()
-            .and_then(|open| tabs.tabs.iter().position(|tab| tab.title == open.title))
-            .unwrap_or(tabs.first);
-        let source = tabs.tabs[self.explore.selected].source.clone();
-        self.explore.tabs = Some(Arc::new(tabs));
-        self.explore.swipe.clear();
-        if refresh {
+            .replace(Arc::new(tabs))
+            .and_then(|old| old.explore.clone());
+        let source = self.explore_tab();
+        if let (true, Some(source)) = (refresh, source) {
             // What it shows stays there until its answer comes.
-            let shown = open.and_then(|open| self.explore.pages.remove(&open.source));
+            let shown = open.and_then(|open| self.explore.pages.remove(&open));
             self.explore.pages.clear();
             if let Some(shown) = shown {
                 self.explore.pages.insert(source.clone(), shown);
@@ -297,8 +310,267 @@ impl MusicApp {
         }
     }
 
+    fn explore_tab(&self) -> Option<ExploreSource> {
+        self.explore.tabs.as_ref()?.explore.clone()
+    }
+
+    /// The page of the sidebar an open page of the catalog belongs to: Home
+    /// and My music lead to such pages too.
+    pub(super) fn sidebar_page(&self) -> &MusicPage {
+        if !matches!(self.page, MusicPage::Explore(Some(_))) {
+            return &self.page;
+        }
+        self.back_history
+            .iter()
+            .rev()
+            .map(|location| &location.page)
+            .find(|page| !matches!(page, MusicPage::Explore(Some(_))))
+            .filter(|page| matches!(page, MusicPage::Home | MusicPage::Library))
+            .unwrap_or(&self.page)
+    }
+
+    /// Asks for the shortcuts once, and for where they are first.
+    fn drive_library_tiles(&mut self, ctx: &egui::Context) {
+        if cfg!(test) || self.explore.tiles.asked {
+            return;
+        }
+        let Some(tabs) = self.explore.tabs.clone() else {
+            if self.explore.error.is_none() {
+                self.load_explore_tabs(ctx);
+            }
+            return;
+        };
+        self.explore.tiles.asked = true;
+        self.explore.tiles.request =
+            self.explore_request(ctx, false, move |client, owner, canceled| {
+                client.library_tiles(owner, &tabs, canceled)
+            });
+    }
+
+    /// Returns an error that ends the session; any other leaves what is shown.
+    fn poll_library_tiles(&mut self, ctx: &egui::Context) -> Option<ApiError> {
+        let result = self.explore.tiles.request.as_ref()?.answer()?;
+        let owner = self.explore.tiles.request.take()?.owner;
+        if self.session.as_ref()?.profile.id != owner {
+            return None;
+        }
+        ctx.request_repaint();
+        let wanted = self.explore.tiles.wanted.take();
+        match result {
+            Ok(cards) => {
+                self.explore.tiles.shown = cards.into_iter().map(explore_ui::Tile::from).collect();
+                self.save_library_cache();
+                let open = wanted.filter(|_| self.page == MusicPage::Library);
+                if let Some(target) = open.and_then(|wanted| {
+                    let tiles = &self.explore.tiles.shown;
+                    tiles
+                        .iter()
+                        .find(|tile| tile.title == wanted)?
+                        .target
+                        .clone()
+                }) {
+                    self.explore_intent(ctx, Intent::Cards(explore_ui::Action::Open(target)));
+                }
+                None
+            }
+            Err(error @ (ApiError::Expired | ApiError::NoSession | ApiError::WrongAccount)) => {
+                Some(error)
+            }
+            Err(_) => None,
+        }
+    }
+
+    /// My music is being refreshed: its shortcuts and their numbers too.
+    pub(super) fn refresh_library_tiles(&mut self) {
+        if self.explore.tiles.request.is_none() {
+            self.explore.tiles.asked = false;
+            if self.explore.tabs.is_none() {
+                self.explore.error = None;
+            }
+        }
+    }
+
+    /// The saved shortcuts, until VK tells them anew.
+    pub(super) fn restore_library_tiles(&mut self, saved: Vec<screen_cache::Shortcut>) {
+        if self.explore.tiles.shown.is_empty() {
+            self.explore.tiles.shown = saved
+                .into_iter()
+                .map(|tile| explore_ui::Tile {
+                    title: crate::vk::api::tile_title(tile.title),
+                    subtitle: tile.subtitle,
+                    image_url: tile
+                        .image_url
+                        .and_then(|url| crate::model::valid_cover_url(&url)),
+                    target: None,
+                })
+                .collect();
+        }
+    }
+
+    pub(super) fn saved_library_tiles(&self) -> Vec<screen_cache::Shortcut> {
+        let tiles = self.explore.tiles.shown.iter();
+        tiles
+            .map(|tile| screen_cache::Shortcut {
+                title: tile.title.clone(),
+                subtitle: tile.subtitle.clone(),
+                image_url: tile.image_url.clone(),
+            })
+            .collect()
+    }
+
+    /// The shortcuts of VK's «Моя музыка» in one row on the app's own.
+    pub(super) fn library_tiles(&mut self, ui: &mut egui::Ui) {
+        let any = !self.explore.tiles.shown.is_empty();
+        let end = f32::from(u8::from(any));
+        let share = self.explore.tiles.motion.advance(ui.ctx(), any, end);
+        if share <= 0.0 || !any {
+            return;
+        }
+        let gap = 8.0;
+        let whole = explore_ui::TILE_HEIGHT + gap + 4.0;
+        let size = egui::vec2(ui.available_width(), whole);
+        let pixel = ui.ctx().pixels_per_point();
+        let height = (whole * share * pixel).round() / pixel;
+        // The row stands in its place and the list below uncovers it.
+        let place = egui::Rect::from_min_size(ui.next_widget_position(), size);
+        let mut row = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("library-tiles")
+                .max_rect(place.translate(egui::vec2(0.0, gap)))
+                .layout(Layout::top_down(Align::Min)),
+        );
+        if share < 1.0 {
+            let clip = ui.clip_rect();
+            row.set_clip_rect(clip.with_max_y(clip.bottom().min(place.top() + height)));
+            row.multiply_opacity(share);
+        }
+        let tiles = &self.explore.tiles.shown;
+        let clicked = explore_ui::tiles(&mut row, &mut self.covers, self.language, tiles);
+        ui.add_space(height);
+        let Some(tile) = clicked.and_then(|index| self.explore.tiles.shown.get(index)) else {
+            return;
+        };
+        match tile.target.clone() {
+            Some(target) => {
+                let ctx = ui.ctx().clone();
+                self.explore_intent(&ctx, Intent::Cards(explore_ui::Action::Open(target)));
+            }
+            None => {
+                self.explore.tiles.wanted = Some(tile.title.clone());
+                self.refresh_library_tiles();
+            }
+        }
+    }
+
+    /// The account's playlists, albums or artists as a page of cards, from
+    /// what the sidebar has: made anew when that changes.
+    fn fill_library_list(&mut self, ctx: &egui::Context, list: LibraryList) {
+        use crate::vk::api::{CollectionKind, ExploreBlock, ExploreLook};
+        let source = ExploreSource::Library(list);
+        let kind = match list {
+            LibraryList::Playlists => Some(CollectionKind::Playlist),
+            LibraryList::Albums => Some(CollectionKind::Album),
+            LibraryList::Artists => None,
+        };
+        let releases: Vec<ExploreCard> = self
+            .playlist_items
+            .iter()
+            .filter(|item| Some(item.kind) == kind)
+            .map(|item| ExploreCard {
+                title: item.reference.title.clone(),
+                subtitle: item.subtitle.clone(),
+                image_url: item.reference.cover_url.clone(),
+                target: match list {
+                    LibraryList::Albums => ExploreTarget::Album(item.reference.clone()),
+                    _ => ExploreTarget::Playlist(item.reference.clone()),
+                },
+            })
+            .collect();
+        let followed = self.library_browser.artists.iter();
+        let artists: Vec<ExploreCard> = followed
+            .filter(|_| kind.is_none())
+            .map(|item| ExploreCard {
+                title: item.artist.name.clone(),
+                subtitle: String::new(),
+                image_url: item.image_url.clone(),
+                target: ExploreTarget::Artist(item.artist.clone()),
+            })
+            .collect();
+        let curators = kind
+            .is_none()
+            .then(|| self.curators_block(String::new()))
+            .flatten();
+        let mut hasher = DefaultHasher::new();
+        self.language.text("ru", "en").hash(&mut hasher);
+        let third = curators.as_ref().map(|block| &block.items);
+        let third = match third {
+            Some(ExploreItems::Cards(_, cards)) => &cards[..],
+            _ => &[],
+        };
+        for cards in [&releases[..], &artists[..], third] {
+            cards.len().hash(&mut hasher);
+            for card in cards {
+                (&card.title, &card.subtitle, &card.image_url).hash(&mut hasher);
+                match &card.target {
+                    ExploreTarget::Album(own) | ExploreTarget::Playlist(own) => {
+                        (own.owner_id, own.id).hash(&mut hasher);
+                    }
+                    ExploreTarget::Artist(artist) => artist.id.hash(&mut hasher),
+                    ExploreTarget::Page(link) => link.source.hash(&mut hasher),
+                    _ => {}
+                }
+            }
+        }
+        let id = format!("library:{:x}", hasher.finish());
+        let mut blocks = Vec::new();
+        let artists_title = self.language.text("Исполнители", "Artists");
+        for (cards, look, title) in [
+            (releases, ExploreLook::Cover, ""),
+            (artists, ExploreLook::Round, artists_title),
+        ] {
+            if !cards.is_empty() {
+                blocks.push(ExploreBlock {
+                    id: id.clone(),
+                    title: title.into(),
+                    subtitle: String::new(),
+                    all: None,
+                    list: true,
+                    items: ExploreItems::Cards(look, cards),
+                });
+            }
+        }
+        blocks.extend(curators.map(|block| ExploreBlock {
+            id: format!("{id}:curators"),
+            ..block
+        }));
+        let page = self.explore.pages.get(&source);
+        let shown = page.and_then(|loaded| loaded.page.as_ref());
+        let same = shown.is_some_and(|page| match page.blocks.first() {
+            Some(block) => block.id.starts_with(&id),
+            None => blocks.is_empty(),
+        });
+        if same || (blocks.is_empty() && self.library_list_loading(list)) {
+            return;
+        }
+        let page = ExplorePage::whole(source.clone(), blocks);
+        self.explore.pages.entry(source).or_default().page = Some(Arc::new(page));
+        ctx.request_repaint();
+    }
+
+    fn library_list_loading(&self, list: LibraryList) -> bool {
+        match list {
+            LibraryList::Artists => {
+                self.library_browser.loading() || self.explore.curators.request.is_some()
+            }
+            _ => self.playlist_request.is_some() || !self.playlists_requested,
+        }
+    }
+
     /// Whether the open page is being asked for from its start.
     fn explore_loading(&self) -> bool {
+        if let Some(ExploreSource::Library(list)) = self.explore_source() {
+            return self.library_list_loading(list);
+        }
         self.explore.request.is_some()
             || self
                 .explore_source()
@@ -313,6 +585,14 @@ impl MusicApp {
         match &self.page {
             MusicPage::Explore(Some(link)) => {
                 let source = link.source.clone();
+                match source {
+                    ExploreSource::Library(LibraryList::Artists) => {
+                        self.load_curators(ctx, true);
+                        return self.load_library_artists(ctx, true);
+                    }
+                    ExploreSource::Library(_) => return self.load_playlists(ctx, true),
+                    _ => {}
+                }
                 self.load_explore_page(ctx, source, None);
             }
             _ => {
@@ -356,6 +636,10 @@ impl MusicApp {
             MusicPage::Explore(link) => link.clone(),
             _ => None,
         };
+        // The header of a curator's page has their name, as an artist's.
+        let curator = child
+            .clone()
+            .filter(|link| matches!(link.source, ExploreSource::Curator { .. }));
         let title = child
             .as_ref()
             .map(|link| link.title.clone())
@@ -374,6 +658,11 @@ impl MusicApp {
                 egui::vec2(width, 36.0),
                 Layout::left_to_right(Align::Center),
                 |ui| {
+                    if curator.is_some() {
+                        let back = RichText::new(t("Вернуться назад", "Go back"));
+                        ui.label(back.small().color(theme::muted()));
+                        return;
+                    }
                     theme::inset_heading(ui, |ui| {
                         ui.add(
                             egui::Label::new(
@@ -421,8 +710,16 @@ impl MusicApp {
             .auto_shrink([false, false]);
         theme::fade_next_scroll_bar();
         let intent = theme::scroll_area(ui, area, |ui| match &child {
-            Some(link) => self.explore_blocks(ui, Some(&link.source), true),
-            None => self.explore_tabs(ui),
+            Some(link) => {
+                let header = curator
+                    .as_ref()
+                    .and_then(|curator| self.curator_header(ui, curator));
+                self.explore_blocks(ui, Some(&link.source), true).or(header)
+            }
+            None => {
+                let source = self.explore_source();
+                self.explore_blocks(ui, source.as_ref(), false)
+            }
         })
         .inner;
         // Like Home: a small spinner in the corner while what is shown is
@@ -441,31 +738,6 @@ impl MusicApp {
         }
     }
 
-    fn explore_tabs(&mut self, ui: &mut egui::Ui) -> Option<Intent> {
-        let Some(tabs) = self.explore.tabs.clone() else {
-            return self.explore_blocks(ui, None, false);
-        };
-        if tabs.tabs.len() > 1 {
-            let clicked = explore_ui::tabs(ui, &tabs.tabs, self.explore.selected);
-            if let Some(index) = clicked.filter(|index| *index != self.explore.selected) {
-                let now = ui.input(|input| input.time);
-                self.explore.swipe.start(self.explore.selected, index, now);
-                self.explore.selected = index;
-                self.scrolling.stop();
-                ui.ctx().request_repaint();
-            }
-            ui.add_space(14.0);
-        }
-        let selected = self.explore.selected;
-        let mut swipe = std::mem::take(&mut self.explore.swipe);
-        let intent = tab_swipe::show(ui, &mut swipe, "explore-tab", selected, |ui, index| {
-            let source = tabs.tabs.get(index).map(|tab| &tab.source);
-            self.explore_blocks(ui, source, false)
-        });
-        self.explore.swipe = swipe;
-        intent.flatten()
-    }
-
     /// The blocks of a page, or what stands in their place. `child`: a page
     /// opened from another one.
     fn explore_blocks(
@@ -476,15 +748,14 @@ impl MusicApp {
     ) -> Option<Intent> {
         let language = self.language;
         let loaded = source.and_then(|source| self.explore.pages.get(source));
-        let (page, error, more_failed, arrived, loading) = match loaded {
+        let (page, error, more_failed, loading) = match loaded {
             Some(loaded) => (
                 loaded.page.clone(),
                 loaded.error.clone(),
                 loaded.more_failed,
-                loaded.arrived,
                 loaded.request.is_some(),
             ),
-            None => (None, self.explore.error.clone(), false, None, false),
+            None => (None, self.explore.error.clone(), false, false),
         };
         let failure = |ui: &mut egui::Ui, error: &ApiError| {
             theme::inset_heading(ui, |ui| {
@@ -502,14 +773,18 @@ impl MusicApp {
             })
             .then_some(Intent::Retry)
         };
+        let shown = appear::share(ui, "explore", page.is_some());
         let Some(page) = page else {
             if let Some(error) = error.filter(|_| !loading) {
                 return failure(ui, &error);
             }
-            let size = egui::vec2(ui.available_width(), 180.0);
-            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-            let place = egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(28.0));
-            Spinner::new().size(28.0).paint_at(ui, place);
+            // As on every other page.
+            theme::inset_heading(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(language.text("Загружаем…", "Loading…"));
+                    ui.add(Spinner::new());
+                })
+            });
             return None;
         };
         let mut intent = None;
@@ -517,12 +792,7 @@ impl MusicApp {
             intent = failure(ui, error);
             ui.add_space(explore_ui::HEADING_GAP);
         }
-        let now = ui.input(|input| input.time);
-        let shown = arrived.map_or(1.0, |at| ((now - at) / APPEAR).clamp(0.0, 1.0));
-        if shown < 1.0 {
-            ui.multiply_opacity(egui::emath::easing::cubic_out(shown as f32));
-            ui.ctx().request_repaint();
-        }
+        ui.multiply_opacity(shown);
         if page.blocks.is_empty() && page.next.is_none() {
             theme::inset_heading(ui, |ui| {
                 ui.label(
@@ -617,6 +887,7 @@ impl MusicApp {
 
     fn explore_intent(&mut self, ctx: &egui::Context, intent: Intent) {
         match intent {
+            Intent::Curator(action) => self.curator_action(ctx, *action),
             Intent::ShowAll(link) => self.navigate_music(ctx, MusicPage::Explore(Some(link))),
             Intent::Retry => self.retry_explore(ctx),
             Intent::More => {
@@ -642,6 +913,7 @@ impl MusicApp {
                 ExploreTarget::Track(track) => self.play_linked_track(ctx, track),
                 ExploreTarget::Recommendations => self.open_recommendation_settings(ctx),
                 target => {
+                    self.keep_curator_picture(&target);
                     if let Some(page) = self.explore_target_page(&target) {
                         self.navigate_music(ctx, page);
                     }
@@ -684,12 +956,25 @@ impl MusicApp {
         };
         self.unavailable_playback.clear();
         self.leave_mix();
+        let origin = self.name_explore_queue(block);
+        self.replace_play_queue_from(Some(tracks.clone()), origin);
+        self.play_order.select_source(key);
+        self.play_track(ctx, key);
+    }
+
+    /// Says where the queue is from; returns its origin.
+    fn name_explore_queue(&mut self, block: &crate::vk::api::ExploreBlock) -> String {
         // VK's id of the block is not kept: the queue is saved with its origin.
         let mut hasher = DefaultHasher::new();
         block.id.hash(&mut hasher);
         let origin = format!("explore:{:x}", hasher.finish());
         let name = match &self.page {
-            MusicPage::Explore(Some(link)) if block.title.is_empty() => link.title.clone(),
+            MusicPage::Explore(Some(link))
+                if block.title.is_empty()
+                    || matches!(link.source, ExploreSource::Curator { .. }) =>
+            {
+                link.title.clone()
+            }
             _ => block.title.clone(),
         };
         self.queue_place = Some(queue_app::Place::new(
@@ -697,9 +982,7 @@ impl MusicApp {
             name,
             Some(self.page.clone()),
         ));
-        self.replace_play_queue_from(Some(tracks.clone()), origin);
-        self.play_order.select_source(key);
-        self.play_track(ctx, key);
+        origin
     }
 }
 

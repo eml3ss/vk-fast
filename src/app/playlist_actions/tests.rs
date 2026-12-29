@@ -481,11 +481,11 @@ fn delayed_playlist_play_is_account_bound_cancelable_and_superseded_by_manual_pl
 fn a_new_playlist_play_intent_discards_older_delayed_sources_without_waiting_for_audio() {
     let ctx = egui::Context::default();
     let mut app = search_test_app(&ctx);
-    app.home_autoplay = Some("old-collection".into());
+    app.playlist_controls.test_loading();
     app.advance_on_load = true;
     app.mix_advance = true;
     app.play_sidebar_playlist(&ctx, reference(5), false);
-    assert!(app.home_autoplay.is_none());
+    assert!(!app.playlist_controls.loading_play());
     assert!(!app.advance_on_load && !app.mix_advance);
     assert!(app.workers.is_empty());
 }

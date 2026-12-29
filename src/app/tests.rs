@@ -346,7 +346,6 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         queue_origin: None,
         queue_place: None,
         mix_place: None,
-        home_collections: Vec::new(),
         home_sources: Vec::new(),
         home_refused: None,
         home_catalog: Default::default(),
@@ -361,7 +360,6 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         home_request: None,
         home_requested: false,
         home_error: None,
-        home_autoplay: None,
         details: HashMap::new(),
         playlist_items: Vec::new(),
         editable_playlists: Vec::new(),
@@ -1102,11 +1100,8 @@ fn a_late_catalog_keeps_loaded_tracks_and_a_collection_named_like_a_mood() {
         subtitle: String::new(),
         cover_url: None,
         access_key: None,
-        tracks: Vec::new(),
     };
     app.home_sources = vec![source("year", "Новый год"), source("for-you", "Для вас")];
-    app.rebuild_home_collections();
-    app.home_collections[1].tracks = page(2, &[7, 8]).items;
 
     let mut catalog = crate::vk::api::HomeCatalog::default();
     catalog.moods.push(crate::vk::api::MixTile {
@@ -1127,18 +1122,17 @@ fn a_late_catalog_keeps_loaded_tracks_and_a_collection_named_like_a_mood() {
     app.poll_home_catalog();
     assert!(app.catalog_request.is_none());
     assert_eq!(
-        app.home_collections
+        app.home_sources
             .iter()
             .map(|collection| collection.id.as_str())
             .collect::<Vec<_>>(),
         ["year", "for-you"]
     );
-    assert_eq!(app.home_collections[1].tracks.len(), 2);
     assert_eq!(app.home_catalog.moods.len(), 1);
 }
 
 #[test]
-fn playing_a_collection_while_home_loads_keeps_the_genres_and_moods_coming() {
+fn another_load_of_home_leaves_the_genres_and_moods_to_the_first() {
     let ctx = egui::Context::default();
     let mut app = account_ui_app(&ctx, Language::English);
     app.session = Some(Session {
@@ -1152,30 +1146,9 @@ fn playing_a_collection_while_home_loads_keeps_the_genres_and_moods_coming() {
         music: Some(ApiClient::synthetic()),
         cache_warning: false,
     });
-    app.home_sources = vec![crate::vk::api::HomeCollection {
-        id: "for-you".into(),
-        owner_id: 42,
-        playlist_id: 5,
-        title: "For you".into(),
-        subtitle: String::new(),
-        cover_url: None,
-        access_key: None,
-        tracks: Vec::new(),
-    }];
-    app.rebuild_home_collections();
     app.load_home(&ctx);
     assert_eq!(app.workers.len(), 1, "both parts come with one reply");
-    let home = app.home_request.as_ref().unwrap().canceled.clone();
     let catalog = app.catalog_request.as_ref().unwrap().canceled.clone();
-
-    app.play_home_collection(&ctx, "for-you".into());
-    assert_eq!(
-        app.home_request.as_ref().unwrap().collection.as_deref(),
-        Some("for-you")
-    );
-    assert!(home.load(Ordering::Acquire));
-    assert!(!catalog.load(Ordering::Acquire));
-
     // Another load of Home leaves the blocks to the one that is bringing them.
     app.home_request = None;
     app.load_home(&ctx);
@@ -1186,41 +1159,6 @@ fn playing_a_collection_while_home_loads_keeps_the_genres_and_moods_coming() {
     let home = app.home_request.as_ref().unwrap().canceled.clone();
     app.reset();
     assert!(home.load(Ordering::Acquire) && catalog.load(Ordering::Acquire));
-}
-
-#[test]
-fn home_play_button_starts_a_collection_without_opening_its_page() {
-    let ctx = egui::Context::default();
-    let mut app = account_ui_app(&ctx, Language::English);
-    app.page = MusicPage::Home;
-    app.home_sources.push(crate::vk::api::HomeCollection {
-        id: "unloaded".into(),
-        owner_id: 42,
-        playlist_id: 5,
-        title: "Unloaded playlist".into(),
-        subtitle: String::new(),
-        cover_url: None,
-        access_key: None,
-        tracks: Vec::new(),
-    });
-    app.home_collections.push(home_ui::Collection {
-        id: "unloaded".into(),
-        title: "Unloaded playlist".into(),
-        subtitle: String::new(),
-        cover_url: None,
-        tracks: Vec::new(),
-    });
-    app.play_home_collection(&ctx, "unloaded".into());
-    assert!(
-        app.page == MusicPage::Home,
-        "play must not open the playlist"
-    );
-
-    app.home_collections[0].tracks = page(2, &[7, 8]).items;
-    app.play_home_collection(&ctx, "unloaded".into());
-    assert!(app.page == MusicPage::Home);
-    assert_eq!(app.queue_origin.as_deref(), Some("collection:unloaded"));
-    assert_eq!(app.play_queue.as_ref().map(Vec::len), Some(2));
 }
 
 #[test]
@@ -1283,44 +1221,12 @@ fn manual_playback_toggle_cancels_a_delayed_collection_start() {
     let ctx = egui::Context::default();
     let mut app = account_ui_app(&ctx, Language::English);
     app.demo = true;
-    app.session = Some(Session {
-        profile: Profile {
-            id: 42,
-            first_name: "Test".into(),
-            last_name: "User".into(),
-            avatar_url: None,
-        },
-        music: None,
-        cache_warning: false,
-    });
-    app.home_collections.push(home_ui::Collection {
-        id: "pending".into(),
-        title: "Pending playlist".into(),
-        subtitle: String::new(),
-        cover_url: None,
-        tracks: Vec::new(),
-    });
-    let (sender, receiver) = mpsc::sync_channel(1);
-    app.home_request = Some(HomeRequest {
-        owner: 42,
-        collection: None,
-        canceled: Arc::new(AtomicBool::new(false)),
-        receiver,
-    });
-    app.home_autoplay = Some("pending".into());
+    app.playlist_controls.test_loading();
     app.advance_on_load = true;
     app.toggle_playback(&ctx);
-    assert!(app.home_autoplay.is_none());
+    assert!(!app.playlist_controls.loading_play());
     assert!(!app.advance_on_load);
-    assert!(
-        sender
-            .send(Ok(HomeReply::Tracks("pending".into(), page(1, &[7]).items)))
-            .is_ok()
-    );
-    app.poll_home(&ctx);
-    assert_eq!(app.home_collections[0].tracks.len(), 1);
-    assert!(app.playing.is_none());
-    assert!(app.playback_pending.is_none());
+    assert!(app.playing.is_none() && app.playback_pending.is_none());
 }
 
 #[test]
@@ -1467,20 +1373,19 @@ fn reset_cancels_home_requests_and_discards_late_account_data() {
     let (sender, receiver) = mpsc::sync_channel(1);
     app.home_request = Some(HomeRequest {
         owner: 42,
-        collection: None,
         canceled: canceled.clone(),
         receiver,
     });
-    app.home_autoplay = Some("old-playlist".into());
+    app.playlist_controls.test_loading();
     app.recent = page(1, &[7]).items;
     app.play_queue = Some(page(1, &[7]).items);
-    app.page = MusicPage::Collection("old-playlist".into());
+    app.page = MusicPage::Recent;
     app.reset();
     assert!(canceled.load(Ordering::Acquire));
-    assert!(sender.send(Ok(HomeReply::Catalog(Vec::new()))).is_err());
+    assert!(sender.send(Ok(Vec::new())).is_err());
     assert!(app.recent.is_empty());
     assert!(app.play_queue.is_none());
-    assert!(app.home_autoplay.is_none());
+    assert!(!app.playlist_controls.loading_play());
     assert!(app.page == MusicPage::Home);
 }
 
@@ -3891,7 +3796,6 @@ fn expired_music_key_keeps_profile_and_cached_tracks_across_library_home_and_pla
     let (sender, receiver) = mpsc::sync_channel(1);
     app.home_request = Some(HomeRequest {
         owner: 42,
-        collection: None,
         canceled: Arc::new(AtomicBool::new(false)),
         receiver,
     });

@@ -35,11 +35,6 @@ impl MusicApp {
                         && query == &self.search.results_query
                 })
                 .map_or(&[], |results| results.tracks.as_slice()),
-            MusicPage::Collection(id) => self
-                .home_collections
-                .iter()
-                .find(|collection| &collection.id == id)
-                .map_or(&[], |collection| collection.tracks.as_slice()),
             MusicPage::Artist(_)
             | MusicPage::Album(_)
             | MusicPage::Playlist(_)
@@ -124,7 +119,6 @@ impl MusicApp {
                 self.page,
                 MusicPage::Recent
                     | MusicPage::Search(_)
-                    | MusicPage::Collection(_)
                     | MusicPage::Artist(_)
                     | MusicPage::Album(_)
                     | MusicPage::Playlist(_)
@@ -838,11 +832,6 @@ impl MusicApp {
             .chain(self.play_queue.iter_mut().flatten())
             .chain(self.queued_tracks.values_mut())
             .chain(self.playing.iter_mut())
-            .chain(
-                self.home_collections
-                    .iter_mut()
-                    .flat_map(|collection| &mut collection.tracks),
-            )
         {
             update(track);
         }
@@ -1408,13 +1397,6 @@ impl MusicApp {
             .chain(self.play_queue.iter_mut().flatten())
             .chain(self.queued_tracks.values_mut())
             .chain(self.playing.iter_mut())
-        {
-            enrich(track, false);
-        }
-        for track in self
-            .home_collections
-            .iter_mut()
-            .flat_map(|collection| &mut collection.tracks)
         {
             enrich(track, false);
         }

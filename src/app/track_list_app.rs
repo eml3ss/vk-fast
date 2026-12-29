@@ -452,23 +452,12 @@ impl MusicApp {
             MusicPage::ArtistPopular(artist) => {
                 format!("{} · {}", t("Популярное", "Popular"), artist.name)
             }
-            MusicPage::Collection(id) => self
-                .home_collections
-                .iter()
-                .find(|collection| &collection.id == id)
-                .map_or_else(
-                    || t("Подборка", "Playlist").to_owned(),
-                    |collection| collection.title.clone(),
-                ),
             _ => t("Моя музыка", "My music").to_owned(),
         };
         ui.horizontal(|ui| {
             if matches!(
                 self.page,
-                MusicPage::Recent
-                    | MusicPage::Collection(_)
-                    | MusicPage::ArtistLibrary(_)
-                    | MusicPage::ArtistPopular(_)
+                MusicPage::Recent | MusicPage::ArtistLibrary(_) | MusicPage::ArtistPopular(_)
             ) && !self.back_history.is_empty()
                 && icons::compact_button(ui, Icon::ArrowLeft, t("Назад", "Back"), true, false)
                     .clicked()
@@ -553,11 +542,10 @@ impl MusicApp {
                 .clicked()
                 {
                     ctx.data_mut(|data| data.remove::<(i64, usize, usize)>(pagination_id));
-                    if let MusicPage::Collection(id) = self.page.clone() {
-                        self.open_collection(&ctx, id, true);
-                    } else if matches!(self.page, MusicPage::ArtistPopular(_)) {
+                    if matches!(self.page, MusicPage::ArtistPopular(_)) {
                         self.ensure_artist_popular(&ctx, true);
                     } else {
+                        self.refresh_library_tiles();
                         self.load_page(&ctx, true);
                     }
                 }
@@ -641,6 +629,12 @@ impl MusicApp {
                         .color(theme::muted()),
                     )
                 });
+            }
+        }
+        if is_library {
+            self.library_tiles(ui);
+            if self.page != rendered_page {
+                return;
             }
         }
         ui.add_space(8.0);
@@ -746,48 +740,33 @@ impl MusicApp {
             theme::inset_heading(ui, |ui| {
                 ui.colored_label(theme::error(), error.localized(language))
             });
-        } else if !is_library
-            && !artist_library
-            && !artist_popular
-            && let Some(error) = &self.home_error
-        {
-            theme::inset_heading(ui, |ui| {
-                ui.colored_label(theme::error(), error.localized(language))
-            });
         }
-        if self.view_tracks().is_empty() && !is_library {
-            if (artist_popular && self.artist_popular_request.is_some())
-                || (!artist_popular && !artist_library && self.home_request.is_some())
-            {
+        let ready = !self.view_tracks().is_empty();
+        let shown = crate::ui::appear::share(ui, ("tracks", self.view_queue_origin()), ready);
+        if !ready && !is_library {
+            if artist_popular && self.artist_popular_request.is_some() {
                 theme::inset_heading(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(t("Загружаем треки…", "Loading tracks…"));
                         ui.add(Spinner::new());
                     })
                 });
-            } else if (artist_popular && self.artist_popular_error.is_none())
-                || (!artist_popular && (self.home_error.is_none() || artist_library))
-            {
+            } else if !artist_popular || self.artist_popular_error.is_none() {
                 theme::inset_heading(ui, |ui| {
                     ui.label(if self.page == MusicPage::Recent {
                         t(
                             "Здесь появятся треки, которые вы слушаете в VK Fast.",
                             "Tracks you listen to in VK Fast will appear here.",
                         )
-                    } else if matches!(self.page, MusicPage::ArtistLibrary(_)) {
+                    } else if artist_library {
                         t(
                             "В вашей музыке больше нет треков этого исполнителя.",
                             "My music has no more tracks by this artist.",
                         )
-                    } else if artist_popular {
+                    } else {
                         t(
                             "VK не вернул популярные треки.",
                             "VK did not return popular tracks.",
-                        )
-                    } else {
-                        t(
-                            "VK не вернул треки подборки.",
-                            "VK did not return the collection tracks.",
                         )
                     })
                 });
@@ -801,6 +780,7 @@ impl MusicApp {
         {
             self.load_library_tail(&ctx);
         }
+        ui.multiply_opacity(shown);
         if self.view_tracks().is_empty() {
             ctx.data_mut(|data| data.remove::<(i64, usize, usize)>(pagination_id));
             if (self.pending.is_some() || self.library_tail_request.is_some())
@@ -939,7 +919,6 @@ impl MusicApp {
                             "track-list",
                             match &self.page {
                                 MusicPage::Recent => "recent",
-                                MusicPage::Collection(id) => id,
                                 MusicPage::ArtistLibrary(artist)
                                 | MusicPage::ArtistPopular(artist) => artist.id.as_str(),
                                 _ => "library",

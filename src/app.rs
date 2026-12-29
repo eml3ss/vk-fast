@@ -367,7 +367,6 @@ enum MusicPage {
     Recent,
     /// VK's music catalog: its tabs, or a page opened from them.
     Explore(Option<crate::vk::api::ExploreLink>),
-    Collection(String),
     Artist(ArtistRef),
     Album(AlbumRef),
     Playlist(AlbumRef),
@@ -704,6 +703,7 @@ struct HiddenRows {
 enum Followed {
     Artist(String),
     Collection((i64, i64)),
+    Curator(i64),
 }
 
 /// What the user has just added to the library or taken from it.
@@ -761,21 +761,14 @@ struct PlaylistCreateRequest {
     receiver: Receiver<Result<crate::vk::api::UserPlaylist, ApiError>>,
 }
 
-enum HomeReply {
-    Catalog(Vec<crate::vk::api::HomeCollection>),
-    Tracks(String, Vec<Track>),
-}
-
 struct HomeRequest {
     owner: i64,
-    collection: Option<String>,
     canceled: Arc<AtomicBool>,
-    receiver: Receiver<Result<HomeReply, ApiError>>,
+    receiver: Receiver<Result<Vec<crate::vk::api::HomeCollection>, ApiError>>,
 }
 
 /// Home's genres, moods, friends and artist mixes. They come with the same
-/// VK reply as its collections, but opening a collection meanwhile, which
-/// takes over `HomeRequest`, must not cancel them.
+/// VK reply as its collections, but are shown as soon as it is here.
 struct CatalogRequest {
     owner: i64,
     canceled: Arc<AtomicBool>,
@@ -1494,11 +1487,10 @@ pub struct MusicApp {
     queue_place: Option<queue_app::Place>,
     /// The same for a mix that is still on its way.
     mix_place: Option<queue_app::Place>,
-    home_collections: Vec<home_ui::Collection>,
     home_sources: Vec<crate::vk::api::HomeCollection>,
-    /// The collection whose tracks VK refused, and how, while Home is asked
-    /// whether it is still there.
-    home_refused: Option<(String, ApiError)>,
+    /// The collection VK gave no tracks for, and the error if there was one,
+    /// while Home is asked whether it is still there.
+    home_refused: Option<((i64, i64), Option<ApiError>)>,
     home_catalog: crate::vk::api::HomeCatalog,
     catalog_request: Option<CatalogRequest>,
     catalog_mix: Option<(u64, crate::vk::api::CatalogMix)>,
@@ -1513,7 +1505,6 @@ pub struct MusicApp {
     home_request: Option<HomeRequest>,
     home_requested: bool,
     home_error: Option<ApiError>,
-    home_autoplay: Option<String>,
     playlist_items: Vec<playlist_ui::PlaylistItem>,
     editable_playlists: Vec<AlbumRef>,
     playlist_add_request: Option<PlaylistAddRequest>,
@@ -1916,12 +1907,7 @@ impl MusicApp {
         }
     }
 
-    fn apply_location(
-        &mut self,
-        ctx: &egui::Context,
-        location: NavigationLocation,
-        restore_pending: bool,
-    ) {
+    fn apply_location(&mut self, ctx: &egui::Context, location: NavigationLocation) {
         let opening_settings = location.settings && !self.settings_open;
         // An artist page and its discography share one load: going between
         // them keeps the discography still loading behind the latest releases.
@@ -1966,23 +1952,6 @@ impl MusicApp {
                 self.start_link_handler_job(ctx, None);
             }
         }
-        if restore_pending
-            && !self.settings_open
-            && let MusicPage::Collection(id) = self.page.clone()
-        {
-            let empty = self
-                .home_collections
-                .iter()
-                .find(|collection| collection.id == id)
-                .is_none_or(|collection| collection.tracks.is_empty());
-            let loading_this = self
-                .home_request
-                .as_ref()
-                .is_some_and(|request| request.collection.as_deref() == Some(id.as_str()));
-            if empty && !loading_this {
-                self.open_collection(ctx, id, false);
-            }
-        }
         if !self.settings_open {
             self.ensure_detail(ctx, false);
             self.ensure_artist_popular(ctx, false);
@@ -2012,7 +1981,7 @@ impl MusicApp {
             self.back_history.remove(0);
         }
         self.forward_history.clear();
-        self.apply_location(ctx, location, false);
+        self.apply_location(ctx, location);
     }
 
     fn navigate_music(&mut self, ctx: &egui::Context, page: MusicPage) {
@@ -2054,7 +2023,7 @@ impl MusicApp {
             self.forward_history.push(self.location());
             // Leaving a release's page, its cover flies back into its card.
             crate::ui::page_flight::back(ctx);
-            self.apply_location(ctx, location, true);
+            self.apply_location(ctx, location);
         } else if self.settings_open {
             self.last_history_frame = Some(frame);
             self.forward_history.push(self.location());
@@ -2071,7 +2040,7 @@ impl MusicApp {
         if let Some(location) = self.forward_history.pop() {
             self.last_history_frame = Some(frame);
             self.back_history.push(self.location());
-            self.apply_location(ctx, location, true);
+            self.apply_location(ctx, location);
         }
     }
 
@@ -2237,7 +2206,6 @@ impl MusicApp {
             queue_origin: None,
             queue_place: None,
             mix_place: None,
-            home_collections: Vec::new(),
             home_sources: Vec::new(),
             home_refused: None,
             home_catalog: Default::default(),
@@ -2252,7 +2220,6 @@ impl MusicApp {
             home_request: None,
             home_requested: false,
             home_error: None,
-            home_autoplay: None,
             playlist_items: Vec::new(),
             editable_playlists: Vec::new(),
             playlist_add_request: None,
@@ -3596,7 +3563,7 @@ impl MusicApp {
             }
             // The open page, too, if the pause left it with an error.
             let error = match &self.page {
-                MusicPage::Home | MusicPage::Collection(_) => &self.home_error,
+                MusicPage::Home => &self.home_error,
                 MusicPage::Search(_) => &self.search.results_error,
                 MusicPage::ArtistPopular(_) => &self.artist_popular_error,
                 MusicPage::Explore(_) => self.explore_error(),

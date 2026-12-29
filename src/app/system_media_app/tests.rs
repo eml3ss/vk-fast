@@ -99,7 +99,7 @@ fn media_play_does_not_toggle_a_resolver_and_pause_cancels_it_into_a_resumable_l
     app.playback_pending = Some(receiver);
     app.playback_cancel = Some(cancel.clone());
     app.resume_position = Some(73.5);
-    app.home_autoplay = Some("old-collection".into());
+    app.playlist_controls.test_loading();
     app.advance_on_load = true;
     assert_eq!(app.system_media_snapshot().status, Status::Playing);
     app.handle_system_media_command(&ctx, Command::Play);
@@ -114,7 +114,7 @@ fn media_play_does_not_toggle_a_resolver_and_pause_cancels_it_into_a_resumable_l
     let paused = app.system_media_snapshot();
     assert_eq!(paused.status, Status::Paused);
     assert_eq!(paused.position, Duration::from_secs_f64(73.5));
-    assert!(app.home_autoplay.is_none() && !app.advance_on_load);
+    assert!(!app.playlist_controls.loading_play() && !app.advance_on_load);
     app.handle_system_media_command(&ctx, Command::Pause);
     assert_eq!(app.system_media_snapshot(), paused);
     assert!(app.workers.is_empty() && app.player.decoder_starts() == 0);
@@ -231,7 +231,7 @@ fn system_and_tray_previous_restart_playing_and_restored_tracks_without_needing_
                 }
                 app.seek_position = Some(100.0);
                 app.finished_handled = true;
-                app.home_autoplay = Some("pending-collection".into());
+                app.playlist_controls.test_loading();
                 if via_tray {
                     app.handle_tray_command(&ctx, crate::platform::system_tray::Command::Previous);
                 } else {
@@ -258,7 +258,7 @@ fn system_and_tray_previous_restart_playing_and_restored_tracks_without_needing_
                         .collect::<Vec<_>>(),
                     keys
                 );
-                assert!(app.seek_position.is_none() && app.home_autoplay.is_none());
+                assert!(app.seek_position.is_none() && !app.playlist_controls.loading_play());
                 assert!(!app.finished_handled);
                 assert!(app.workers.is_empty() && app.playback_pending.is_none());
                 assert_eq!(app.player.decoder_starts(), 0);

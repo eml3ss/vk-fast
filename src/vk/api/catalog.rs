@@ -1021,40 +1021,6 @@ impl ApiClient {
             Err(_) => Ok(None),
         }
     }
-
-    /// Load a finite playlist advertised by VK Home via `audio.get`.
-    pub fn playlist_tracks(
-        &self,
-        expected_owner: i64,
-        collection: &HomeCollection,
-        canceled: &AtomicBool,
-    ) -> Result<Vec<Track>, ApiError> {
-        let generation = self.home_owner(expected_owner, canceled)?;
-        if collection.owner_id == 0 || collection.playlist_id == 0 {
-            return Err(ApiError::Format);
-        }
-        let mut params = vec![
-            ("owner_id", collection.owner_id.to_string()),
-            ("album_id", collection.playlist_id.to_string()),
-            ("offset", "0".into()),
-            ("count", "1000".into()),
-        ];
-        if let Some(key) = &collection.access_key {
-            params.push(("access_key", key.to_string()));
-        }
-        let value =
-            self.detail_request(expected_owner, generation, "audio.get", params, canceled)?;
-        let rows = value
-            .get("items")
-            .and_then(Value::as_array)
-            .ok_or(ApiError::Format)?;
-        let (mut tracks, streams) = home_tracks(rows)?;
-        for track in &mut tracks {
-            track.url = None;
-        }
-        self.commit_home_streams(expected_owner, generation, streams, canceled)?;
-        Ok(tracks)
-    }
 }
 
 #[cfg(test)]

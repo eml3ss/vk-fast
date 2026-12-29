@@ -571,10 +571,10 @@ fn check_home() -> Result<(), String> {
         .map_err(|error| error.localized(language))?;
     println!("Подборок VK получено: {}", collections.len());
     if let Some(collection) = collections.first() {
-        let tracks = client
-            .playlist_tracks(profile.id, collection, &canceled)
+        let page = client
+            .album_page(profile.id, &collection.playlist(), &canceled)
             .map_err(|error| error.localized(language))?;
-        println!("Треков первой подборки получено: {}", tracks.len());
+        println!("Треков первой подборки получено: {}", page.tracks.len());
     }
     Ok(())
 }

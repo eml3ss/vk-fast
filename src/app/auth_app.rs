@@ -100,7 +100,6 @@ impl MusicApp {
         self.home_request = None;
         self.explore = explore_app::State::default();
         self.home_requested = false;
-        self.home_collections.clear();
         self.home_sources.clear();
         self.home_refused = None;
         self.home_catalog = Default::default();
@@ -143,7 +142,6 @@ impl MusicApp {
         self.library_check = Default::default();
         self.search = SearchState::default();
         self.home_error = None;
-        self.home_autoplay = None;
         if matches!(self.page, MusicPage::Search(_)) {
             self.page = MusicPage::Search(String::new());
         } else if !matches!(self.page, MusicPage::Home | MusicPage::Library) {

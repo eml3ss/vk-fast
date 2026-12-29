@@ -394,7 +394,7 @@ impl MusicApp {
             Icon::Home,
             language.text("Главная", "Home"),
             !matches!(
-                self.page,
+                self.sidebar_page(),
                 MusicPage::Library
                     | MusicPage::Explore(_)
                     | MusicPage::Search(_)
@@ -413,7 +413,7 @@ impl MusicApp {
             ui,
             Icon::Compass,
             language.text("Обзор", "Explore"),
-            matches!(self.page, MusicPage::Explore(_)),
+            matches!(self.sidebar_page(), MusicPage::Explore(_)),
             unfold,
         )
         .clicked()
@@ -435,7 +435,7 @@ impl MusicApp {
             ui,
             Icon::Heart,
             language.text("Моя музыка", "My music"),
-            self.page == MusicPage::Library,
+            *self.sidebar_page() == MusicPage::Library,
             unfold,
         )
         .clicked()

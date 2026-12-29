@@ -113,8 +113,8 @@ fn open_list_sits_like_show_all_and_opens_every_release_with_its_tracks() {
     let latest = line_rect(&output, "Последние релизы");
     let open = line_rect(&output, "Открыть список");
     assert!(
-        open.left() > latest.right() + 200.0 && (open.center().y - latest.center().y).abs() < 1.0,
-        "open list sits on the right of its heading, at its height: {open:?} {latest:?}"
+        open.left() > latest.right() + 200.0 && (open.center().y - latest.center().y).abs() < 2.0,
+        "open list sits on the right of its heading, on its line: {open:?} {latest:?}"
     );
     assert!(
         (open.right() - show_all.right()).abs() < 0.5

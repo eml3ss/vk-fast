@@ -314,9 +314,9 @@ fn an_older_resolver_failure_cannot_replace_a_newer_source_selection() {
     app.playing = Some(tracks[0].clone());
     app.play_queue = Some(tracks.clone());
     app.queue_origin = Some("old-source".into());
-    app.home_autoplay = Some("new-collection".into());
+    app.playlist_controls.test_loading();
     app.reject_unavailable_track(&ctx, tracks[0].key(), true);
-    assert_eq!(app.home_autoplay.as_deref(), Some("new-collection"));
+    assert!(app.playlist_controls.loading_play());
     assert_eq!(app.playing.as_ref().unwrap().key(), tracks[0].key());
     assert_eq!(app.playing.as_ref().unwrap().unavailable, Some(true));
     assert!(!app.unavailable_playback.active());

@@ -790,7 +790,7 @@ impl MusicApp {
             );
             self.cancel_mix_start();
             self.mix_advance = false;
-            self.home_autoplay = None;
+            self.playlist_controls.cancel_play();
             self.advance_on_load = false;
             self.finished_handled = false;
             self.commit_playback_seek(target);

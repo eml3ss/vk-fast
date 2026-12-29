@@ -50,8 +50,8 @@ mod types;
 use self::{catalog::*, mix::*, parse::*, search::*, streams::*};
 pub use artist_follow::{ArtistPicks, FollowedArtist};
 pub use explore::{
-    ExploreBlock, ExploreCard, ExploreItems, ExploreLink, ExploreLook, ExplorePage, ExploreSource,
-    ExploreTabs, ExploreTarget,
+    Curator, EDITORIAL_ID, ExploreBlock, ExploreCard, ExploreItems, ExploreLink, ExploreLook,
+    ExplorePage, ExploreSource, ExploreTabs, ExploreTarget, LibraryList, tile_title,
 };
 pub use hold::*;
 pub use home_catalog::MixTile;

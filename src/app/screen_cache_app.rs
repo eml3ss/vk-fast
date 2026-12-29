@@ -2,7 +2,10 @@
 //! regular VK requests replace them. Reads and writes stay off the UI thread.
 use super::*;
 use crate::storage::screen_cache::{self, Card, Friend, SidebarArtist, SidebarItem, Tile};
-use crate::vk::api::{CatalogMix, CollectionKind, FollowedArtist, FriendPlaylist, MixTile};
+use crate::vk::api::{
+    CatalogMix, CollectionKind, ExploreBlock, ExploreCard, ExploreItems, ExploreLook,
+    ExploreTarget, FollowedArtist, FriendPlaylist, MixTile,
+};
 
 pub(super) type Snapshot = (
     Option<screen_cache::Home>,
@@ -79,6 +82,57 @@ fn mix_tile(tile: Tile) -> MixTile {
                 options: tile.options,
             },
         },
+    }
+}
+
+fn editorial_row(block: &ExploreBlock) -> Option<screen_cache::Row> {
+    let ExploreItems::Cards(_, cards) = &block.items else {
+        return None;
+    };
+    Some(screen_cache::Row {
+        title: block.title.clone(),
+        cards: cards
+            .iter()
+            .filter_map(|card| match &card.target {
+                ExploreTarget::Playlist(playlist) => Some(Card {
+                    id: playlist_key(playlist),
+                    owner_id: playlist.owner_id,
+                    playlist_id: playlist.id,
+                    title: card.title.clone(),
+                    subtitle: card.subtitle.clone(),
+                    cover_url: card.image_url.clone(),
+                }),
+                _ => None,
+            })
+            .collect(),
+    })
+}
+
+fn editorial_block(row: screen_cache::Row) -> ExploreBlock {
+    let cards = row.cards.into_iter().map(|card| {
+        let image_url = card
+            .cover_url
+            .and_then(|url| crate::model::valid_cover_url(&url));
+        ExploreCard {
+            title: card.title.clone(),
+            subtitle: card.subtitle,
+            image_url: image_url.clone(),
+            target: ExploreTarget::Playlist(AlbumRef {
+                id: card.playlist_id,
+                owner_id: card.owner_id,
+                title: card.title,
+                access_key: None,
+                cover_url: image_url,
+            }),
+        }
+    });
+    ExploreBlock {
+        id: crate::vk::api::EDITORIAL_ID.into(),
+        title: row.title,
+        subtitle: String::new(),
+        all: None,
+        list: false,
+        items: ExploreItems::Cards(ExploreLook::Cover, cards.collect()),
     }
 }
 
@@ -162,7 +216,6 @@ impl MusicApp {
                         subtitle: card.subtitle,
                         cover_url: card.cover_url,
                         access_key: None,
-                        tracks: Vec::new(),
                     })
                     .collect();
                 crate::vk::api::order_collections(&mut self.home_sources);
@@ -173,6 +226,7 @@ impl MusicApp {
                 && catalog.friends.is_empty()
                 && catalog.artist_mixes.is_empty()
                 && catalog.recent.is_none()
+                && catalog.editorial.is_none()
             {
                 catalog.recent = home.recent.map(|playlist| AlbumRef {
                     id: playlist.playlist_id,
@@ -181,6 +235,7 @@ impl MusicApp {
                     access_key: None,
                     cover_url: playlist.cover_url,
                 });
+                catalog.editorial = home.editorial.map(editorial_block);
                 catalog.genres = home.genres.into_iter().map(mix_tile).collect();
                 catalog.moods = home.moods.into_iter().map(mix_tile).collect();
                 catalog.artist_mixes = home
@@ -217,9 +272,9 @@ impl MusicApp {
                     })
                     .collect();
             }
-            self.rebuild_home_collections();
         }
         if let Some(library) = library {
+            self.restore_library_tiles(library.shortcuts);
             if self.playlist_items.is_empty() {
                 self.editable_playlists = library
                     .playlists
@@ -362,6 +417,7 @@ impl MusicApp {
         }
         let catalog = &self.home_catalog;
         let home = screen_cache::Home {
+            editorial: catalog.editorial.as_ref().and_then(editorial_row),
             recent: catalog
                 .recent
                 .as_ref()
@@ -453,6 +509,7 @@ impl MusicApp {
             return;
         }
         let library = screen_cache::Library {
+            shortcuts: self.saved_library_tiles(),
             playlists: self
                 .playlist_items
                 .iter()

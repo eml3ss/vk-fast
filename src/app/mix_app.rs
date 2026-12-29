@@ -348,7 +348,7 @@ impl MusicApp {
             return;
         };
         let owner = session.profile.id;
-        self.home_autoplay = None;
+        self.playlist_controls.cancel_play();
         self.advance_on_load = false;
         self.mix_error = None;
         let catalog = match seed {

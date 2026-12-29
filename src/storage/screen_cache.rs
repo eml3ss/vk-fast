@@ -89,6 +89,24 @@ pub struct Home {
     /// The album or playlist played lately; an older snapshot has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recent: Option<Playlist>,
+    /// VK's own picks of playlists; an older snapshot has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editorial: Option<Row>,
+}
+
+/// A named row of playlists.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Row {
+    pub title: String,
+    pub cards: Vec<Card>,
+}
+
+/// A shortcut on My music. Where it leads is VK's to tell anew.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shortcut {
+    pub title: String,
+    pub subtitle: String,
+    pub image_url: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,6 +142,9 @@ pub struct SidebarArtist {
 pub struct Library {
     pub playlists: Vec<SidebarItem>,
     pub artists: Vec<SidebarArtist>,
+    /// An older snapshot has none.
+    #[serde(default)]
+    pub shortcuts: Vec<Shortcut>,
 }
 
 /// "Date added" of tracks in the account's own playlists, by playlist:
@@ -261,6 +282,10 @@ mod tests {
                 title: "Synthetic album".into(),
                 cover_url: None,
             }),
+            editorial: Some(Row {
+                title: "Synthetic picks".into(),
+                cards: vec![Card::default()],
+            }),
             ..Default::default()
         };
         let bytes = serde_json::to_vec(&Stored {
@@ -313,7 +338,10 @@ mod tests {
             "match_percent":90,"color":null}]}}"#;
         let restored: Stored<Home> = serde_json::from_str(old).unwrap();
         assert!(restored.data.friends[0].tracks.is_empty());
-        assert!(restored.data.recent.is_none());
+        assert!(restored.data.recent.is_none() && restored.data.editorial.is_none());
+        let old = r#"{"format_version":1,"account_id":42,"data":{"playlists":[],"artists":[]}}"#;
+        let restored: Stored<Library> = serde_json::from_str(old).unwrap();
+        assert!(restored.data.shortcuts.is_empty());
     }
 
     #[test]

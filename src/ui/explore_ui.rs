@@ -11,7 +11,7 @@ use crate::{
         cover_play::{self, PlayState, Playback},
         flow, home_ui,
         icons::{self, Icon},
-        nav_pill, theme,
+        theme,
     },
     vk::api::{
         CatalogMix, ExploreBlock, ExploreCard, ExploreItems, ExploreLink, ExploreLook,
@@ -55,58 +55,9 @@ impl View<'_> {
     }
 }
 
-/// Between the blocks, and between a heading and its cards.
-pub const BLOCK_GAP: f32 = 22.0;
-pub const HEADING_GAP: f32 = 10.0;
-
-const TAB_HEIGHT: f32 = 32.0;
-
-/// The catalog's tabs in a row, wrapped where the window is narrow. The pill
-/// under the open one moves to the one clicked.
-pub fn tabs(ui: &mut egui::Ui, tabs: &[ExploreLink], selected: usize) -> Option<usize> {
-    let group = egui::Id::new("explore-tabs");
-    let mut clicked = None;
-    nav_pill::begin(ui, group);
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-        for (index, tab) in tabs.iter().enumerate() {
-            let font = FontId::new(15.0, theme::semibold());
-            let galley = ui
-                .painter()
-                .layout_no_wrap(tab.title.clone(), font, Color32::PLACEHOLDER);
-            let size = egui::vec2(galley.size().x + 28.0, TAB_HEIGHT);
-            let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-            let open = index == selected;
-            let radius = TAB_HEIGHT * 0.5;
-            if open {
-                nav_pill::select(ui, group, response.id, rect, radius);
-            } else if response.hovered() || response.has_focus() {
-                nav_pill::hover(ui, group, rect, radius, theme::panel_hover());
-            }
-            let covered = nav_pill::coverage(ui.ctx(), group, rect, open);
-            let text = ui.visuals().text_color();
-            let color = nav_pill::blend(theme::muted(), theme::on_active(text), covered);
-            ui.painter()
-                .galley(rect.center() - galley.size() * 0.5, galley, color);
-            response.widget_info(|| {
-                egui::WidgetInfo::selected(
-                    egui::WidgetType::Button,
-                    ui.is_enabled(),
-                    open,
-                    &tab.title,
-                )
-            });
-            if response
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked()
-            {
-                clicked = Some(index);
-            }
-        }
-    });
-    nav_pill::finish(ui, group, theme::active());
-    clicked
-}
+/// Between the blocks, and between a heading and its cards, as on Home.
+pub const BLOCK_GAP: f32 = home_ui::SECTION_GAP;
+pub const HEADING_GAP: f32 = home_ui::SECTION_GAP;
 
 /// A block's name with "Show all" beside it. Returns whether that was clicked.
 pub fn heading(ui: &mut egui::Ui, language: Language, block: &ExploreBlock) -> bool {
@@ -307,7 +258,7 @@ pub fn cards(
 }
 
 /// The card's place, lit under the pointer.
-fn base(ui: &mut egui::Ui, card: &ExploreCard, fill: bool) -> (Rect, egui::Response) {
+fn base(ui: &mut egui::Ui, title: &str, fill: bool) -> (Rect, egui::Response) {
     let rect = ui.max_rect();
     let response = ui.interact(rect, ui.id().with("card"), Sense::click());
     let lit = response.hovered() || response.has_focus();
@@ -321,7 +272,7 @@ fn base(ui: &mut egui::Ui, card: &ExploreCard, fill: bool) -> (Rect, egui::Respo
     }
     focus(ui, &response, rect);
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &card.title)
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), title)
     });
     (
         rect,
@@ -426,46 +377,27 @@ fn captions(ui: &egui::Ui, card: &ExploreCard, area: Rect, centred: bool) {
     }
 }
 
-/// A release or a playlist, as on an artist's page; its cover flies into the
-/// page it opens.
+/// A release or a playlist, as on an artist's page.
 fn cover_card(
     ui: &mut egui::Ui,
     covers: &mut CoverCache,
     view: &View<'_>,
     card: &ExploreCard,
 ) -> Option<Action> {
-    use crate::ui::page_flight;
-    let (rect, response) = base(ui, card, true);
+    let (rect, response) = base(ui, &card.title, true);
     let edge = cover_edge(rect.width());
     let art = Rect::from_min_size(
         rect.min + egui::vec2((rect.width() - edge) * 0.5, 12.0),
         Vec2::splat(edge),
     );
-    let album = match &card.target {
-        ExploreTarget::Album(album) | ExploreTarget::Playlist(album) => Some(album),
-        _ => None,
-    };
-    let key = album.map(|album| (album.owner_id, album.id));
-    let slot = ui.id().with("cover");
-    let url = card.image_url.as_deref();
-    let arriving = ui.is_rect_visible(art)
-        && key.is_some_and(|key| {
-            page_flight::arrive(ui.ctx(), page_flight::Place::Card, slot, key, url, art)
-        });
-    if !arriving {
-        covers.show(&mut child(ui, "art", art), url, edge);
-    }
+    covers.show(&mut child(ui, "art", art), card.image_url.as_deref(), edge);
     let play = play_button(ui, view, card, rect, art);
     let below = Rect::from_min_max(
         egui::pos2(rect.left() + 12.0, art.bottom() + 9.0),
         rect.max - egui::vec2(12.0, 0.0),
     );
     captions(ui, card, below, false);
-    let action = result(card, &response, play);
-    if let (Some(Action::Open(_)), Some(key)) = (&action, key) {
-        page_flight::launch(ui.ctx(), key, slot, url, art);
-    }
-    action
+    result(card, &response, play)
 }
 
 /// One of the tall cards of Home's «Подборки для вас».
@@ -478,12 +410,14 @@ fn poster_card(
     let (ExploreTarget::Album(album) | ExploreTarget::Playlist(album)) = &card.target else {
         return None;
     };
-    let collection = home_ui::Collection {
+    let collection = crate::vk::api::HomeCollection {
         id: format!("{}_{}", album.owner_id, album.id),
+        owner_id: album.owner_id,
+        playlist_id: album.id,
         title: card.title.clone(),
         subtitle: card.subtitle.clone(),
         cover_url: card.image_url.clone(),
-        tracks: Vec::new(),
+        access_key: None,
     };
     let state = view.state(&card.target).unwrap_or(PlayState::Idle);
     let (response, play) = home_ui::collection_card(ui, covers, &collection, view.language, state);
@@ -522,15 +456,19 @@ fn banner_card(
     } else {
         (ui.visuals().text_color(), theme::muted())
     };
-    let width = (rect.width() * 0.62).max(120.0).min(rect.width() - 36.0);
-    let lay = |text: &str, font: FontId, color: Color32| {
+    // The name is one line, cut where the shade under it ends.
+    let lay = |text: &str, font: FontId, color: Color32, part: f32, rows: usize| {
+        let width = (rect.width() * part).max(120.0).min(rect.width() - 36.0);
         let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, color, width);
-        job.wrap.max_rows = 2;
+        job.wrap.max_rows = rows;
+        job.wrap.break_anywhere = rows == 1;
         ui.painter().layout_job(job)
     };
-    let name = lay(&card.title, FontId::new(24.0, theme::semibold()), title);
-    let about =
-        (!card.subtitle.is_empty()).then(|| lay(&card.subtitle, FontId::proportional(14.0), muted));
+    let name_font = FontId::new(24.0, theme::semibold());
+    let name = lay(&card.title, name_font, title, 0.72, 1);
+    let cut = name.elided;
+    let about = (!card.subtitle.is_empty())
+        .then(|| lay(&card.subtitle, FontId::proportional(14.0), muted, 0.62, 2));
     let clip = ui.painter().with_clip_rect(ui.clip_rect().intersect(rect));
     let mut bottom = rect.bottom() - 16.0;
     if let Some(about) = about {
@@ -543,14 +481,17 @@ fn banner_card(
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &card.title)
     });
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let mut response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if cut {
+        response = response.on_hover_text(&card.title);
+    }
     let play = play_button(ui, view, card, rect, rect);
     result(card, &response, play)
 }
 
 /// An artist, a community or a curator.
 fn round_card(ui: &mut egui::Ui, covers: &mut CoverCache, card: &ExploreCard) -> Option<Action> {
-    let (rect, response) = base(ui, card, false);
+    let (rect, response) = base(ui, &card.title, false);
     let edge = round_edge(rect.width());
     let art = Rect::from_min_size(
         egui::pos2(rect.center().x - edge * 0.5, rect.top() + 10.0),
@@ -577,25 +518,16 @@ fn chip_card(
     view: &View<'_>,
     card: &ExploreCard,
 ) -> Option<Action> {
-    let (rect, response) = base(ui, card, true);
-    let art = Rect::from_min_size(rect.min + egui::vec2(8.0, 8.0), Vec2::splat(48.0));
-    if let Some(url) = &card.image_url {
-        covers.show_rounded(&mut child(ui, "picture", art), Some(url), 48.0, 8);
-    } else {
-        ui.painter().rect_filled(art, 8.0, theme::selected());
-        let icon = match &card.target {
-            ExploreTarget::Library => Icon::Heart,
-            ExploreTarget::Recent => Icon::Clock,
-            ExploreTarget::Recommendations => Icon::Sliders,
-            ExploreTarget::Page(ExploreLink {
-                source: ExploreSource::Curator { .. },
-                ..
-            }) => Icon::Account,
-            _ => Icon::Headphones,
-        };
-        let sign = Rect::from_center_size(art.center(), Vec2::splat(22.0));
-        icons::paint(ui.painter(), sign, icon, theme::muted());
-    }
+    let (rect, response) = base(ui, &card.title, true);
+    let icon = chip_icon(Some(&card.target));
+    let art = chip(
+        ui,
+        covers,
+        rect,
+        [&card.title, &card.subtitle],
+        card.image_url.as_deref(),
+        icon,
+    );
     let state = view
         .state(&card.target)
         .filter(|_| ui.rect_contains_pointer(rect));
@@ -610,21 +542,153 @@ fn chip_card(
         )
         .clicked()
     });
+    result(card, &response, play)
+}
+
+fn chip_icon(target: Option<&ExploreTarget>) -> Icon {
+    match target {
+        Some(ExploreTarget::Library) => Icon::Heart,
+        Some(ExploreTarget::Recent) => Icon::Clock,
+        Some(ExploreTarget::Recommendations) => Icon::Sliders,
+        Some(ExploreTarget::Page(ExploreLink {
+            source: ExploreSource::Curator { .. },
+            ..
+        })) => Icon::Account,
+        _ => Icon::Headphones,
+    }
+}
+
+/// A small picture, or `icon` without one, with the name and a line under it
+/// beside. Returns the picture's place.
+fn chip(
+    ui: &mut egui::Ui,
+    covers: &mut CoverCache,
+    rect: Rect,
+    [title, subtitle]: [&str; 2],
+    image_url: Option<&str>,
+    icon: Icon,
+) -> Rect {
+    let art = Rect::from_min_size(rect.min + egui::vec2(8.0, 8.0), Vec2::splat(48.0));
+    if image_url.is_some() {
+        covers.show_rounded(&mut child(ui, "picture", art), image_url, 48.0, 8);
+    } else {
+        ui.painter().rect_filled(art, 8.0, theme::selected());
+        let sign = Rect::from_center_size(art.center(), Vec2::splat(22.0));
+        icons::paint(ui.painter(), sign, icon, theme::muted());
+    }
     let left = art.right() + 12.0;
     let width = rect.right() - 12.0 - left;
     let small = egui::TextStyle::Small.resolve(ui.style());
-    let title = FontId::new(15.0, theme::semibold());
+    let font = FontId::new(15.0, theme::semibold());
     let text = ui.visuals().text_color();
     let measure = |font: &FontId| ui.fonts_mut(|fonts| fonts.row_height(font));
-    let mut height = measure(&title);
-    if !card.subtitle.is_empty() {
+    let mut height = measure(&font);
+    if !subtitle.is_empty() {
         height += 2.0 + measure(&small);
     }
     let top = egui::pos2(left, rect.center().y - height * 0.5);
-    let first = line(ui, &card.title, title, text, top, width, false);
-    if !card.subtitle.is_empty() {
+    let first = line(ui, title, font, text, top, width, false);
+    if !subtitle.is_empty() {
         let at = top + egui::vec2(0.0, first + 2.0);
-        line(ui, &card.subtitle, small, theme::muted(), at, width, false);
+        line(ui, subtitle, small, theme::muted(), at, width, false);
     }
-    result(card, &response, play)
+    art
+}
+
+/// A shortcut on My music.
+pub struct Tile {
+    pub title: String,
+    pub subtitle: String,
+    pub image_url: Option<String>,
+    /// Not known for one saved on disk, until VK answers.
+    pub target: Option<ExploreTarget>,
+}
+
+impl From<ExploreCard> for Tile {
+    fn from(card: ExploreCard) -> Self {
+        Self {
+            title: card.title,
+            subtitle: card.subtitle,
+            image_url: card.image_url,
+            target: Some(card.target),
+        }
+    }
+}
+
+pub const TILE_HEIGHT: f32 = CHIP_HEIGHT;
+/// The narrowest a shortcut gets.
+const TILE_WIDTH: f32 = 150.0;
+
+/// Each as wide as its name needs, sharing the room left where all fit.
+fn tile_spans(ui: &egui::Ui, tiles: &[Tile], gap: f32) -> Vec<(f32, f32)> {
+    let font = FontId::new(15.0, theme::semibold());
+    let own: Vec<f32> = tiles
+        .iter()
+        .map(|tile| {
+            let name = tile.title.clone();
+            let name = ui
+                .painter()
+                .layout_no_wrap(name, font.clone(), Color32::PLACEHOLDER);
+            // The picture before it and the edges.
+            (name.size().x.ceil() + 81.0).max(TILE_WIDTH)
+        })
+        .collect();
+    let gaps = gap * own.len().saturating_sub(1) as f32;
+    let left = ui.available_width() - own.iter().sum::<f32>() - gaps;
+    let share = (left / own.len().max(1) as f32).max(0.0);
+    let mut at = 0.0;
+    own.into_iter()
+        .map(|width| {
+            let span = (at, width + share);
+            at += width + share + gap;
+            span
+        })
+        .collect()
+}
+
+/// The shortcuts in one row that slides, sharing the width where all of them
+/// fit. Returns the one clicked.
+pub fn tiles(
+    ui: &mut egui::Ui,
+    covers: &mut CoverCache,
+    language: Language,
+    tiles: &[Tile],
+) -> Option<usize> {
+    let gap = CHIP.gap.x;
+    let spans = tile_spans(ui, tiles, gap);
+    let mut clicked = None;
+    carousel(
+        ui,
+        "library-tiles",
+        &spans,
+        TILE_HEIGHT,
+        language,
+        |ui, index| {
+            let tile = &tiles[index];
+            let place =
+                Rect::from_min_size(ui.max_rect().min, egui::vec2(spans[index].1, TILE_HEIGHT));
+            let mut card = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt(("library-tile", index))
+                    .max_rect(place)
+                    .layout(Layout::top_down(Align::Min)),
+            );
+            let (rect, response) = base(&mut card, &tile.title, true);
+            let icon = chip_icon(tile.target.as_ref());
+            let lines = [tile.title.as_str(), tile.subtitle.as_str()];
+            chip(
+                &mut card,
+                covers,
+                rect,
+                lines,
+                tile.image_url.as_deref(),
+                icon,
+            );
+            if response.clicked() {
+                response.surrender_focus();
+                clicked = Some(index);
+            }
+        },
+    );
+    clicked
 }

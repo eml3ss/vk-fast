@@ -1357,23 +1357,6 @@ fn artist() -> ArtistRef {
 fn every_source_of_the_queue_is_named_and_opens_its_page() {
     let ctx = egui::Context::default();
     let mut app = prepared(&ctx);
-    app.home_collections = vec![home_ui::Collection {
-        id: "day".into(),
-        title: "Mix of the day".into(),
-        subtitle: String::new(),
-        cover_url: None,
-        tracks: Vec::new(),
-    }];
-    app.home_sources = vec![crate::vk::api::HomeCollection {
-        id: "day".into(),
-        owner_id: -1,
-        playlist_id: 1,
-        title: "Mix of the day".into(),
-        subtitle: String::new(),
-        cover_url: None,
-        access_key: None,
-        tracks: Vec::new(),
-    }];
     let owner = crate::vk::api::PlaylistCreator {
         owner_id: -5,
         name: "Synthetic group".into(),
@@ -1402,11 +1385,6 @@ fn every_source_of_the_queue_is_named_and_opens_its_page() {
             "Synthetic group",
             "Synthetic group",
         ),
-        (
-            MusicPage::Collection("day".into()),
-            "Mix of the day",
-            "Mix of the day",
-        ),
         (MusicPage::Library, "Моя музыка", "My music"),
         (MusicPage::Recent, "Недавнее", "Recent"),
         (MusicPage::LocalFiles, "Локальные треки", "Local tracks"),
@@ -1428,8 +1406,6 @@ fn every_source_of_the_queue_is_named_and_opens_its_page() {
     assert!(place(&mut app, "mix") == ("VK Микс".into(), "VK Mix".into(), Some(MusicPage::Home)));
     assert!(place(&mut app, "link:-2001_7") == ("Ссылка VK".into(), "VK link".into(), None));
     assert!(place(&mut app, "resume") == ("Очередь".into(), "Queue".into(), None));
-    // A collection VK took down is named by its kind and opens nothing.
-    assert!(place(&mut app, "collection:gone") == ("Подборка".into(), "Playlist".into(), None));
     // Without a saved name, the track tells its album and its artist.
     let track = app.playing.as_mut().unwrap();
     track.album = Some(playlist("Own album"));
@@ -1567,4 +1543,21 @@ fn a_page_names_its_queue_by_its_loaded_title_and_a_restart_keeps_it() {
     let (name, page) = app.playing_place().unwrap();
     assert_eq!(name, "Loaded name");
     assert_eq!(page.unwrap().detail_key().as_deref(), Some("album:42_9"));
+}
+
+#[test]
+fn a_queue_saved_from_a_home_collection_opens_it_as_the_playlist_it_is() {
+    let ctx = egui::Context::default();
+    let mut app = prepared(&ctx);
+    // As versions with a page of their own for the collections saved it.
+    let old = "collection:42_-21".to_owned();
+    app.queue_place = Some(Place::new(old.clone(), "For you".into(), None));
+    app.replace_play_queue_from(Some(app.library.tracks.clone()), old);
+    let (_, saved) = app.playback_resume_snapshot().unwrap();
+    app.stop_playback();
+    app.resume_saved(saved);
+    assert_eq!(app.queue_origin.as_deref(), Some("playlist:42_-21"));
+    let (name, page) = app.playing_place().unwrap();
+    assert_eq!(name, "For you");
+    assert!(matches!(page, Some(MusicPage::Playlist(open)) if open.id == -21));
 }

@@ -14,7 +14,23 @@ pub struct HomeCollection {
     pub subtitle: String,
     pub cover_url: Option<String>,
     pub access_key: Option<Zeroizing<String>>,
-    pub tracks: Vec<Track>,
+}
+
+impl HomeCollection {
+    pub fn key(&self) -> (i64, i64) {
+        (self.owner_id, self.playlist_id)
+    }
+
+    /// The playlist it is, to open or play.
+    pub fn playlist(&self) -> AlbumRef {
+        AlbumRef {
+            id: self.playlist_id,
+            owner_id: self.owner_id,
+            title: self.title.clone(),
+            access_key: self.access_key.as_ref().map(|key| key.to_string()),
+            cover_url: self.cover_url.clone(),
+        }
+    }
 }
 
 pub(super) struct ParsedHome {

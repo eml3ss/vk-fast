@@ -300,6 +300,7 @@ fn the_local_files_row_is_in_its_place_from_the_first_frame_of_a_start() {
         ..Default::default()
     };
     let library = crate::storage::screen_cache::Library {
+        shortcuts: Vec::new(),
         playlists: vec![saved(1), saved(2)],
         artists: Vec::new(),
     };

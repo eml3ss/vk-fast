@@ -90,6 +90,10 @@ impl MusicApp {
         self.selected = Some(key);
         self.playing = Some(saved.track.clone());
         let mut queue = saved.queue.take().unwrap_or_default();
+        // Home's collections were not playlists of their own once.
+        if let Some(playlist) = queue.origin.strip_prefix("collection:") {
+            queue.origin = format!("playlist:{playlist}");
+        }
         self.queue_place = queue
             .place
             .take()
@@ -260,7 +264,6 @@ impl MusicApp {
     pub(super) fn play_track_at(&mut self, ctx: &egui::Context, key: (i64, i64), position: f64) {
         self.playback_retry.starting();
         self.playlist_controls.cancel_play();
-        self.home_autoplay = None;
         self.mix_advance = false;
         if self.demo {
             return;
@@ -354,11 +357,6 @@ impl MusicApp {
             .chain(self.recent.iter())
             .chain(self.queued_tracks.get(&key))
             .chain(self.playing.iter())
-            .chain(
-                self.home_collections
-                    .iter()
-                    .flat_map(|collection| collection.tracks.iter()),
-            )
             .find(|track| track.key() == key)
             .cloned()
     }
@@ -508,7 +506,6 @@ impl MusicApp {
         match &self.page {
             MusicPage::Recent => "recent".into(),
             MusicPage::Search(query) => format!("search:{query}"),
-            MusicPage::Collection(id) => format!("collection:{id}"),
             MusicPage::Artist(_)
             | MusicPage::Album(_)
             | MusicPage::Playlist(_)
@@ -527,9 +524,7 @@ impl MusicApp {
 
     pub(super) fn replace_play_queue_from(&mut self, queue: Option<Vec<Track>>, origin: String) {
         let same_source = self.queue_origin.as_ref() == Some(&origin);
-        if let Some(id) = origin.strip_prefix("collection:") {
-            self.name_queue(&origin, &MusicPage::Collection(id.to_owned()));
-        } else if origin == self.view_queue_origin() {
+        if origin == self.view_queue_origin() {
             self.name_queue(&origin, &self.page.clone());
         }
         self.play_queue = queue;
@@ -617,7 +612,6 @@ impl MusicApp {
         self.playlist_controls.cancel_play();
         self.cancel_mix_start();
         self.mix_advance = false;
-        self.home_autoplay = None;
         self.advance_on_load = false;
     }
 
@@ -739,6 +733,7 @@ impl MusicApp {
             MusicPage::Explore(_) => self.reload_explore(ctx),
             MusicPage::Library | MusicPage::ArtistLibrary(_) => {
                 if self.pending.is_none() && self.home_request.is_none() {
+                    self.refresh_library_tiles();
                     self.load_page(ctx, true);
                 }
             }
@@ -751,11 +746,6 @@ impl MusicApp {
                 if self.detail_request.is_none() {
                     self.discography = discography_app::State::default();
                     self.ensure_detail(ctx, true);
-                }
-            }
-            MusicPage::Collection(id) => {
-                if self.pending.is_none() && self.home_request.is_none() {
-                    self.open_collection(ctx, id, true);
                 }
             }
             MusicPage::Search(query) if !query.is_empty() => {
@@ -871,7 +861,7 @@ impl MusicApp {
         self.unavailable_playback.clear();
         self.cancel_mix_start();
         self.mix_advance = false;
-        self.home_autoplay = None;
+        self.playlist_controls.cancel_play();
         self.advance_on_load = false;
         if let Some(position) = self.playback_retry.give_up() {
             self.resume_position = Some(position);
@@ -1139,7 +1129,7 @@ impl MusicApp {
         }
         self.cancel_mix_start();
         self.mix_advance = false;
-        self.home_autoplay = None;
+        self.playlist_controls.cancel_play();
         if self.playing.is_none() && self.play_order.has_added() {
             self.synchronize_order();
             if let Some(key) = self.play_order.start_queued(None) {
@@ -1210,7 +1200,6 @@ impl MusicApp {
             && self.playing.is_some()
             && matches!(self.player.snapshot().state, PlaybackState::Ended)
             && !self.finished_handled
-            && self.home_autoplay.is_none()
             && !self.newer_source_loading()
         {
             self.finished_handled = true;
@@ -1430,7 +1419,6 @@ impl MusicApp {
             || self.playback_pending.is_some()
             || self.resume_position.is_some()
             || self.seek_position.is_some()
-            || self.home_autoplay.is_some()
             || self.newer_source_loading()
             || self.unavailable_playback.active()
         {
@@ -1507,7 +1495,6 @@ impl MusicApp {
             || self.playback_pending.is_some()
             || self.resume_position.is_some()
             || self.seek_position.is_some()
-            || self.home_autoplay.is_some()
             || self.newer_source_loading()
         {
             return;

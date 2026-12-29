@@ -138,7 +138,6 @@ pub(super) fn origin_page(kind: &str, about: &str) -> Option<MusicPage> {
     };
     match kind {
         "search" => Some(MusicPage::Search(about.to_owned())),
-        "collection" => Some(MusicPage::Collection(about.to_owned())),
         "album" => release().map(MusicPage::Album),
         "playlist" | "friend-playlist" | "playlist-mix" => release().map(MusicPage::Playlist),
         "track-album" | "track-mix" => release()
@@ -295,10 +294,6 @@ impl MusicApp {
                 };
                 (either(&owner.name, name), page.clone())
             }
-            MusicPage::Collection(id) => {
-                let collection = self.home_collections.iter().find(|item| &item.id == id)?;
-                (collection.title.clone(), page.clone())
-            }
             _ => return None,
         };
         (!name.trim().is_empty()).then_some((name, page))
@@ -405,7 +400,6 @@ impl MusicApp {
             "search" => quoted(t("Поиск", "Search"), about.trim()),
             "album" | "track-album" => or(t("Альбом", "Album")),
             "playlist" | "friend-playlist" => or(t("Плейлист", "Playlist")),
-            "collection" => or(t("Подборка", "Playlist")),
             "explore" => or(t("Обзор", "Explore")),
             "artist" | "artist-name" | "artist-discography" => or(t("Исполнитель", "Artist")),
             "artist-popular" => headed(t("Популярное", "Popular")),
@@ -431,10 +425,7 @@ impl MusicApp {
             _ => return None,
         };
         // Nothing to open once it is gone.
-        let page = page.filter(|page| match page {
-            MusicPage::Collection(id) => self.home_sources.iter().any(|item| &item.id == id),
-            _ => place.is_none_or(|place| !place.gone),
-        });
+        let page = page.filter(|_| place.is_none_or(|place| !place.gone));
         Some((label, page))
     }
 
@@ -453,11 +444,7 @@ impl MusicApp {
         if here.is_some() && !self.settings_open && self.page.detail_key() == here {
             return;
         }
-        match page {
-            // Its tracks may have to be loaded first.
-            MusicPage::Collection(id) => self.open_collection(ctx, id, false),
-            page => self.navigate_music(ctx, page),
-        }
+        self.navigate_music(ctx, page);
     }
 
     /// Adds `track` to the end of the queue (`at_end`, after the source's

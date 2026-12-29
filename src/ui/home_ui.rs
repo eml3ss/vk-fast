@@ -8,23 +8,16 @@ use crate::{
     model::{AlbumRef, Track},
     ui::carousel::carousel,
     ui::cover_play::{self, PlayState, Playback, state_icon},
+    ui::detail_ui::heading_with_link,
+    ui::explore_ui,
     ui::flow,
     ui::icons::{self, Icon},
     ui::theme,
     vk::{
-        api::{ArtistMix, CatalogMix, FriendPlaylist, HomeCatalog},
+        api::{ArtistMix, CatalogMix, FriendPlaylist, HomeCatalog, HomeCollection},
         release_info::counted,
     },
 };
-
-#[derive(Clone)]
-pub struct Collection {
-    pub id: String,
-    pub title: String,
-    pub subtitle: String,
-    pub cover_url: Option<String>,
-    pub tracks: Vec<Track>,
-}
 
 pub struct HomeView<'a> {
     pub language: Language,
@@ -41,10 +34,7 @@ pub struct HomeView<'a> {
     /// What the user chose in VK Mix's settings: the first category's
     /// choice, in VK's order (mood, familiarity, language).
     pub mix_choice: Option<&'a str>,
-    pub collections: &'a [Collection],
-    /// The collection whose queue is current, and one loading to autoplay.
-    pub active_collection: Option<&'a str>,
-    pub pending_collection: Option<&'a str>,
+    pub collections: &'a [HomeCollection],
     pub catalog: &'a HomeCatalog,
     /// The Home catalog mix that is current, and whether it is audible.
     pub active_mix: Option<&'a CatalogMix>,
@@ -63,13 +53,15 @@ pub enum Action {
     PlayLibrary,
     PlayRecent,
     PlayMix,
-    OpenCollection(String),
-    PlayCollection(String),
     PlayCatalogMix(CatalogMix),
     OpenPlaylist(AlbumRef),
     /// Play an album or playlist without opening it, or pause and resume it.
     PlayPlaylist(AlbumRef),
     PlayFriendTrack((i64, i64), (i64, i64)),
+    /// More playlists of people with a similar taste.
+    OpenFriends,
+    /// Everything of VK's own picks.
+    OpenEditorial,
     SignIn,
     /// Open VK Mix settings: mood, familiarity and language.
     ConfigureMix,
@@ -81,7 +73,7 @@ pub enum Action {
 
 /// One vertical rhythm for Home: the gap above a section heading equals the
 /// gap between that heading and its content (plus egui's item spacing).
-const SECTION_GAP: f32 = 10.0;
+pub(crate) const SECTION_GAP: f32 = 10.0;
 
 /// Track rows drawn this frame that take the app's track context menu: each
 /// row's response and its track.
@@ -130,16 +122,21 @@ pub fn show(
         }
 
         ui.add_space(SECTION_GAP);
-        if section_heading(
+        if heading_with_link(
             ui,
+            "home-made-for-you",
             view.language.text("Подборки для вас", "Made for you"),
-            view.connected
-                .then(|| (Icon::Sliders, view.language.text("Настроить", "Configure"))),
-            true,
+            view.connected.then(|| {
+                view.language
+                    .text("Настроить рекомендации", "Configure recommendations")
+            }),
         ) {
             action = Some(Action::ConfigureRecommendations);
         }
         ui.add_space(SECTION_GAP);
+        let opacity = ui.opacity();
+        let ready = !view.collections.is_empty() || !view.loading;
+        crate::ui::appear::contents(ui, "home-collections", ready);
         if view.collections.is_empty() {
             empty_collections(ui, &view);
         } else {
@@ -161,18 +158,26 @@ pub fn show(
                 |ui, index| {
                     let collection = &view.collections[index];
                     ui.push_id(("home-collection", &collection.id), |ui| {
-                        let state = collection_state(&view, &collection.id);
+                        let state = view.playback.state(collection.key());
                         let (body, play_clicked) =
                             collection_card(ui, covers, collection, view.language, state);
                         if play_clicked {
-                            action = Some(Action::PlayCollection(collection.id.clone()));
+                            action = Some(Action::PlayPlaylist(collection.playlist()));
                         } else if body.clicked() {
-                            action = Some(Action::OpenCollection(collection.id.clone()));
+                            action = Some(Action::OpenPlaylist(collection.playlist()));
                         }
                     });
                 },
             );
         }
+        ui.set_opacity(opacity);
+        let catalog = view.catalog;
+        let ready = !catalog.genres.is_empty()
+            || !catalog.moods.is_empty()
+            || !catalog.friends.is_empty()
+            || !catalog.artist_mixes.is_empty()
+            || catalog.editorial.is_some();
+        crate::ui::appear::contents(ui, "home-catalog", ready);
         action = catalog_sections(ui, covers, &view, rows).or(action.take());
         ui.add_space(8.0);
     });
@@ -207,14 +212,6 @@ fn track_state(view: &HomeView<'_>, key: (i64, i64), origin: &str) -> PlayState 
     )
 }
 
-fn collection_state(view: &HomeView<'_>, id: &str) -> PlayState {
-    PlayState::new(
-        view.pending_collection == Some(id),
-        view.active_collection == Some(id),
-        view.active_mix_playing,
-    )
-}
-
 fn catalog_sections(
     ui: &mut egui::Ui,
     covers: &mut CoverCache,
@@ -239,7 +236,7 @@ fn catalog_sections(
             continue;
         }
         ui.add_space(SECTION_GAP);
-        section_heading(ui, title, None, true);
+        heading_with_link(ui, key, title, None);
         ui.add_space(SECTION_GAP);
         // Two rows filled column by column, like VK: the first tile on top,
         // the second under it, the third on top of the next column.
@@ -265,12 +262,15 @@ fn catalog_sections(
 
     if !view.catalog.friends.is_empty() {
         ui.add_space(SECTION_GAP);
-        section_heading(
+        let all = view.catalog.friends_all.is_some();
+        if heading_with_link(
             ui,
+            "home-friends-heading",
             language.text("Слушайте друг друга", "Listen with friends"),
-            None,
-            true,
-        );
+            all.then(|| language.text("Показать все", "Show all")),
+        ) {
+            action = Some(Action::OpenFriends);
+        }
         ui.add_space(SECTION_GAP);
         let friends = &view.catalog.friends;
         let width = flow::columns(ui, "home-friends", |room| {
@@ -300,11 +300,11 @@ fn catalog_sections(
 
     if !view.catalog.artist_mixes.is_empty() {
         ui.add_space(SECTION_GAP);
-        section_heading(
+        heading_with_link(
             ui,
+            "home-artist-mixes-heading",
             language.text("Микс по исполнителям", "Artist mixes"),
             None,
-            true,
         );
         ui.add_space(SECTION_GAP);
         let mixes = &view.catalog.artist_mixes;
@@ -333,6 +333,32 @@ fn catalog_sections(
                 });
             },
         );
+    }
+
+    if let Some(block) = &view.catalog.editorial {
+        ui.add_space(SECTION_GAP);
+        let cards = explore_ui::View {
+            language,
+            playback: view.playback,
+            active_mix: None,
+            pending_mix: None,
+            audible: view.active_mix_playing,
+        };
+        ui.push_id("home-editorial", |ui| {
+            if explore_ui::heading(ui, language, block) {
+                action = Some(Action::OpenEditorial);
+            }
+            use crate::vk::api::ExploreTarget::Playlist;
+            match explore_ui::cards(ui, covers, &cards, block) {
+                Some(explore_ui::Action::Open(Playlist(own))) => {
+                    action = Some(Action::OpenPlaylist(own));
+                }
+                Some(explore_ui::Action::Play(Playlist(own))) => {
+                    action = Some(Action::PlayPlaylist(own));
+                }
+                _ => {}
+            }
+        });
     }
     action
 }
@@ -1630,7 +1656,7 @@ pub(crate) fn track_cover_state(
 pub(crate) fn collection_card(
     ui: &mut egui::Ui,
     covers: &mut CoverCache,
-    collection: &Collection,
+    collection: &HomeCollection,
     language: Language,
     state: PlayState,
 ) -> (Response, bool) {
@@ -1642,20 +1668,13 @@ pub(crate) fn collection_card(
     // As on the genre cards: the picture a point inside, the shade over the
     // card's full shape, so the picture's rim never shows past the shade.
     let picture = rect.shrink(1.0);
-    // Collections without their own picture show their first track's cover.
-    let url = collection.cover_url.clone().or_else(|| {
-        collection
-            .tracks
-            .first()
-            .and_then(crate::covers::cover_lookup::cover)
-            .map(std::borrow::Cow::into_owned)
-    });
     let top_crop = if collection.id.ends_with("_-21") {
         0.34
     } else {
         0.0
     };
-    let painted = url
+    let painted = collection
+        .cover_url
         .as_deref()
         .and_then(|url| covers.paint_fill_colored_crop(ui, url, picture, radius - 1, top_crop));
     let pictured = painted.is_some();
@@ -1757,42 +1776,6 @@ pub(crate) fn collection_card(
         })
         .is_some_and(|play| play.clicked());
     (response, play)
-}
-
-/// The labels of the buttons beside Home's section headings.
-const HEADING_ACTIONS: [&str; 4] = ["Слушать", "Play", "Настроить", "Configure"];
-
-fn section_heading(
-    ui: &mut egui::Ui,
-    title: &str,
-    action: Option<(Icon, &str)>,
-    enabled: bool,
-) -> bool {
-    let mut clicked = false;
-    theme::inset_heading(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::Label::new(RichText::new(title).size(20.0).family(theme::semibold()))
-                    .selectable(false),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let Some((icon, label)) = action {
-                    clicked = if matches!(icon, Icon::Refresh) {
-                        icons::compact_button(ui, icon, label, enabled, false).clicked()
-                    } else {
-                        // Recently played's Play and Made for you's Configure
-                        // share one width, in either language.
-                        let width = HEADING_ACTIONS
-                            .iter()
-                            .map(|label| icons::button_width(ui, label))
-                            .fold(0.0, f32::max);
-                        icons::button_at_least(ui, icon, label, enabled, width).clicked()
-                    };
-                }
-            });
-        })
-    });
-    clicked
 }
 
 fn empty_collections(ui: &mut egui::Ui, view: &HomeView<'_>) {
@@ -2117,8 +2100,6 @@ mod tests {
                         mix_playing: state.playing,
                         mix_choice: choice,
                         collections: &[],
-                        active_collection: None,
-                        pending_collection: None,
                         catalog: &HomeCatalog::default(),
                         active_mix: None,
                         active_mix_playing: false,
@@ -2287,7 +2268,7 @@ mod tests {
     fn collection_frame(
         context: &egui::Context,
         covers: &mut CoverCache,
-        collection: &Collection,
+        collection: &HomeCollection,
         language: Language,
         tick: u32,
         events: Vec<egui::Event>,
@@ -2320,8 +2301,6 @@ mod tests {
                         mix_playing: false,
                         mix_choice: None,
                         collections: std::slice::from_ref(collection),
-                        active_collection: None,
-                        pending_collection: None,
                         catalog: &HomeCatalog::default(),
                         active_mix: None,
                         active_mix_playing: false,
@@ -2372,8 +2351,6 @@ mod tests {
                         mix_playing: false,
                         mix_choice: None,
                         collections: &[],
-                        active_collection: None,
-                        pending_collection: None,
                         catalog,
                         active_mix: catalog.genres.first().map(|tile| &tile.mix),
                         active_mix_playing: true,
@@ -2455,8 +2432,6 @@ mod tests {
                         mix_playing: false,
                         mix_choice: None,
                         collections: &[],
-                        active_collection: None,
-                        pending_collection: None,
                         catalog: &catalog,
                         active_mix: None,
                         active_mix_playing: false,
@@ -2526,57 +2501,6 @@ mod tests {
             "none on the right"
         );
         assert!(shade.windows(2).all(|pair| pair[1].a() <= pair[0].a()));
-    }
-
-    #[test]
-    fn heading_play_and_configure_buttons_share_one_width() {
-        for language in [Language::Russian, Language::English] {
-            let context = egui::Context::default();
-            theme::install(&context);
-            let mut output: Option<egui::FullOutput> = None;
-            for _ in 0..2 {
-                if let Some(previous) = &mut output {
-                    previous.textures_delta.clear();
-                }
-                output = Some(context.run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(900.0, 400.0),
-                        )),
-                        ..Default::default()
-                    },
-                    |ui| {
-                        section_heading(
-                            ui,
-                            "Recent",
-                            Some((Icon::Play, language.text("Слушать", "Play"))),
-                            true,
-                        );
-                        section_heading(
-                            ui,
-                            "Made",
-                            Some((Icon::Sliders, language.text("Настроить", "Configure"))),
-                            true,
-                        );
-                    },
-                ));
-            }
-            let mut output = output.unwrap();
-            output.textures_delta.clear();
-            let buttons: Vec<f32> = output
-                .shapes
-                .iter()
-                .filter_map(|shape| match &shape.shape {
-                    egui::Shape::Rect(rect) if (rect.rect.height() - 36.0).abs() < 0.1 => {
-                        Some(rect.rect.width())
-                    }
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(buttons.len(), 2, "{buttons:?}");
-            assert!((buttons[0] - buttons[1]).abs() < 0.1, "{buttons:?}");
-        }
     }
 
     #[test]
@@ -2729,6 +2653,7 @@ mod tests {
             cover_url: None,
         };
         let catalog = HomeCatalog {
+            editorial: None,
             genres: vec![crate::vk::api::MixTile {
                 id: "pop_genre".into(),
                 title: "Поп".into(),
@@ -2749,6 +2674,7 @@ mod tests {
                 color: Some([0x36, 0x81, 0xFF]),
                 tracks: vec![track(1, "Friend track one"), track(2, "Friend track two")],
             }],
+            friends_all: Some(crate::vk::api::ExploreSource::Section("synthetic".into())),
             artist_mixes: vec![ArtistMix {
                 title: "Synthetic Mix Artist".into(),
                 description: "A, B, C".into(),
@@ -2798,6 +2724,7 @@ mod tests {
             Some(Action::PlayFriendTrack((7, 36), (7, 2)))
         );
         assert_eq!(click("Friend list"), Some(Action::OpenPlaylist(playlist)));
+        assert_eq!(click("Показать все"), Some(Action::OpenFriends));
         assert_eq!(
             click("Synthetic Mix Artist"),
             Some(Action::PlayCatalogMix(artist))
@@ -2834,6 +2761,67 @@ mod tests {
     }
 
     #[test]
+    fn every_show_all_stands_level_with_its_heading() {
+        let context = egui::Context::default();
+        theme::install(&context);
+        let mut covers = CoverCache::new();
+        let playlist = AlbumRef {
+            id: 36,
+            owner_id: -7,
+            title: "Picked".into(),
+            access_key: None,
+            cover_url: None,
+        };
+        let catalog = HomeCatalog {
+            editorial: Some(crate::vk::api::ExploreBlock {
+                id: "editorial".into(),
+                title: "Собрано редакцией".into(),
+                subtitle: String::new(),
+                all: Some(crate::vk::api::ExploreLink {
+                    title: "Собрано редакцией".into(),
+                    source: crate::vk::api::ExploreSource::Section("synthetic".into()),
+                }),
+                list: false,
+                items: crate::vk::api::ExploreItems::Cards(
+                    crate::vk::api::ExploreLook::Cover,
+                    vec![crate::vk::api::ExploreCard {
+                        title: "Picked".into(),
+                        subtitle: String::new(),
+                        image_url: None,
+                        target: crate::vk::api::ExploreTarget::Playlist(playlist),
+                    }],
+                ),
+            }),
+            ..Default::default()
+        };
+        let mut output = egui::FullOutput::default();
+        for tick in 1..4 {
+            output = catalog_frame(&context, &mut covers, &catalog, tick, Vec::new()).0;
+        }
+        for (heading, link) in [
+            ("Подборки для вас", "Настроить рекомендации"),
+            ("Собрано редакцией", "Показать все"),
+        ] {
+            // On one line, and level by the letters as they are drawn.
+            let letters = |label: &str| {
+                let found = output.shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        let row = &text.galley.rows[0];
+                        let line = row.pos.y + row.glyphs[0].pos.y;
+                        let middle = text.galley.mesh_bounds.center().y;
+                        Some((text.pos.y + line, text.pos.y + middle))
+                    }
+                    _ => None,
+                });
+                found.unwrap_or_else(|| panic!("Missing {label}"))
+            };
+            let (heading, link) = (letters(heading), letters(link));
+            assert_eq!(heading.0, link.0);
+            assert!((heading.1 - link.1).abs() <= 1.0, "{heading:?} {link:?}");
+        }
+    }
+
+    #[test]
     fn carousel_stops_page_by_whole_items_and_keep_the_last_page_full() {
         // Four cards of 200 with 16 gaps; three are visible in 632.
         let spans = fixed_spans(8, 200.0);
@@ -2855,7 +2843,7 @@ mod tests {
     fn collections_frame(
         context: &egui::Context,
         covers: &mut CoverCache,
-        collections: &[Collection],
+        collections: &[HomeCollection],
         tick: u32,
         events: Vec<egui::Event>,
     ) -> egui::FullOutput {
@@ -2886,8 +2874,6 @@ mod tests {
                         mix_playing: false,
                         mix_choice: None,
                         collections,
-                        active_collection: None,
-                        pending_collection: None,
                         catalog: &HomeCatalog::default(),
                         active_mix: None,
                         active_mix_playing: false,
@@ -2920,8 +2906,6 @@ mod tests {
             mix_playing: false,
             mix_choice: None,
             collections: &[],
-            active_collection: None,
-            pending_collection: None,
             catalog: &catalog,
             active_mix: None,
             active_mix_playing: audible,
@@ -2984,8 +2968,6 @@ mod tests {
                             mix_playing: false,
                             mix_choice: None,
                             collections: &collections,
-                            active_collection: None,
-                            pending_collection: None,
                             catalog: &HomeCatalog::default(),
                             active_mix: None,
                             active_mix_playing: false,
@@ -3015,13 +2997,12 @@ mod tests {
                 _ => None,
             })
             .expect("Made for you heading");
-        // The VK Mix card has its own Configure above; this one shares the
-        // heading's line on the right.
+        // On the heading's line, at its right.
         let configure = output
             .shapes
             .iter()
             .filter_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) if text.galley.text() == "Настроить" => {
+                egui::Shape::Text(text) if text.galley.text() == "Настроить рекомендации" => {
                     Some(text.visual_bounding_rect().center())
                 }
                 _ => None,
@@ -3033,14 +3014,16 @@ mod tests {
         assert_eq!(action, Some(Action::ConfigureRecommendations));
     }
 
-    fn eight_collections() -> Vec<Collection> {
+    fn eight_collections() -> Vec<HomeCollection> {
         (0..8)
-            .map(|index| Collection {
+            .map(|index| HomeCollection {
                 id: format!("c{index}"),
+                owner_id: 42,
+                playlist_id: -21 - index,
                 title: format!("Collection {index}"),
                 subtitle: String::new(),
                 cover_url: None,
-                tracks: Vec::new(),
+                access_key: None,
             })
             .collect()
     }
@@ -3209,8 +3192,6 @@ mod tests {
                             mix_playing: false,
                             mix_choice: None,
                             collections: &[],
-                            active_collection: None,
-                            pending_collection: None,
                             catalog: &catalog,
                             active_mix: None,
                             active_mix_playing: false,
@@ -3417,8 +3398,6 @@ mod tests {
                                     mix_playing: false,
                                     mix_choice: None,
                                     collections: &[],
-                                    active_collection: None,
-                                    pending_collection: None,
                                     catalog: &HomeCatalog::default(),
                                     active_mix: None,
                                     active_mix_playing: false,
@@ -3460,12 +3439,14 @@ mod tests {
             let context = egui::Context::default();
             theme::install(&context);
             let mut covers = CoverCache::new();
-            let collection = Collection {
-                id: "synthetic-playlist".into(),
+            let collection = HomeCollection {
+                id: "42_-24".into(),
+                owner_id: 42,
+                playlist_id: -24,
                 title: "Synthetic playlist".into(),
                 subtitle: "Supplied test data".into(),
                 cover_url: None,
-                tracks: Vec::new(),
+                access_key: None,
             };
             let mut output =
                 collection_frame(&context, &mut covers, &collection, language, 1, Vec::new()).0;
@@ -3543,7 +3524,7 @@ mod tests {
                 5,
                 pointer(play, false),
             );
-            assert_eq!(action, Some(Action::PlayCollection(collection.id.clone())));
+            assert_eq!(action, Some(Action::PlayPlaylist(collection.playlist())));
             let label = language.text("Слушать подборку", "Play playlist");
             assert!(output.platform_output.events.iter().any(|event| matches!(
                 event, egui::output::OutputEvent::Clicked(info)
@@ -3578,7 +3559,7 @@ mod tests {
                 9,
                 pointer(body, false),
             );
-            assert_eq!(action, Some(Action::OpenCollection(collection.id.clone())));
+            assert_eq!(action, Some(Action::OpenPlaylist(collection.playlist())));
             let (_, action) = collection_frame(
                 &context,
                 &mut covers,
@@ -3587,7 +3568,7 @@ mod tests {
                 10,
                 enter(true),
             );
-            assert_eq!(action, Some(Action::OpenCollection(collection.id.clone())));
+            assert_eq!(action, Some(Action::OpenPlaylist(collection.playlist())));
         }
     }
 }
@@ -3600,12 +3581,14 @@ mod recent_preview_tests {
     fn playlist_card_title_and_subtitle_sit_at_the_top_in_vk_style() {
         let ctx = egui::Context::default();
         theme::install(&ctx);
-        let collection = Collection {
-            id: "daily-1".into(),
+        let collection = HomeCollection {
+            id: "42_-25".into(),
+            owner_id: 42,
+            playlist_id: -25,
             title: "Плейлист дня 1".into(),
             subtitle: "Вы слушали: kyNZai, pyatno, #вечныйкод".into(),
             cover_url: None,
-            tracks: Vec::new(),
+            access_key: None,
         };
         let mut covers = CoverCache::new();
         let mut card_rect = egui::Rect::NOTHING;

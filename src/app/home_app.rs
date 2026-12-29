@@ -59,7 +59,6 @@ impl MusicApp {
                             ctx.request_repaint();
                         }
                     })
-                    .map(HomeReply::Catalog)
                     .map_err(|error| client.confirm_expired(owner, error));
                 let _ = sender.send(result);
                 ctx.request_repaint();
@@ -71,32 +70,12 @@ impl MusicApp {
                 }
                 self.home_request = Some(HomeRequest {
                     owner,
-                    collection: None,
                     canceled,
                     receiver,
                 });
             }
             Err(_) => self.home_error = Some(ApiError::Network),
         }
-    }
-
-    pub(super) fn open_collection(&mut self, ctx: &egui::Context, id: String, reload: bool) {
-        self.home_autoplay = None;
-        if !self.home_sources.iter().any(|source| source.id == id) {
-            self.leave_gone_collection();
-            return;
-        }
-        self.navigate_music(ctx, MusicPage::Collection(id.clone()));
-        self.home_error = None;
-        if !reload
-            && self
-                .home_collections
-                .iter()
-                .any(|collection| collection.id == id && !collection.tracks.is_empty())
-        {
-            return;
-        }
-        self.load_collection_tracks(ctx, id);
     }
 
     /// Which album or playlist is current or loading, for cover play buttons.
@@ -167,83 +146,6 @@ impl MusicApp {
         }
     }
 
-    /// Home's play button: start the collection, or toggle it when it is the
-    /// current queue. Missing tracks load in place; it never opens the page.
-    pub(super) fn play_home_collection(&mut self, ctx: &egui::Context, id: String) {
-        let origin = format!("collection:{id}");
-        if !self.mix_active
-            && self.playing.is_some()
-            && self.queue_origin.as_deref() == Some(origin.as_str())
-        {
-            self.toggle_playback(ctx);
-            return;
-        }
-        self.leave_mix();
-        let tracks = self
-            .home_collections
-            .iter()
-            .find(|collection| collection.id == id)
-            .map(|collection| collection.tracks.clone())
-            .unwrap_or_default();
-        if !tracks.is_empty() {
-            self.start_queue_from(ctx, tracks, origin);
-        } else {
-            self.home_error = None;
-            self.load_collection_tracks(ctx, id.clone());
-            if self.home_request.is_some() {
-                self.home_autoplay = Some(id);
-                self.advance_on_load = false;
-            }
-        }
-    }
-
-    /// Fetch a Home collection's tracks in the background, wherever the user is.
-    fn load_collection_tracks(&mut self, ctx: &egui::Context, id: String) {
-        let Some(source) = self
-            .home_sources
-            .iter()
-            .find(|source| source.id == id)
-            .cloned()
-        else {
-            return;
-        };
-        self.home_request = None;
-        self.home_refused = None;
-        let Some(session) = &self.session else {
-            return;
-        };
-        let Some(client) = session.music.clone() else {
-            return;
-        };
-        let owner = session.profile.id;
-        let canceled = Arc::new(AtomicBool::new(false));
-        let worker_cancel = canceled.clone();
-        let (sender, receiver) = mpsc::sync_channel(1);
-        let ctx = self.repaint_target.with_context(ctx);
-        let request_id = id.clone();
-        match thread::Builder::new()
-            .name("vk-home-playlist".into())
-            .spawn(move || {
-                let result = client
-                    .playlist_tracks(owner, &source, &worker_cancel)
-                    .map(|tracks| HomeReply::Tracks(id, tracks))
-                    .map_err(|error| client.confirm_expired(owner, error));
-                let _ = sender.send(result);
-                ctx.request_repaint();
-            }) {
-            Ok(worker) => {
-                self.workers.push(worker);
-                self.home_request = Some(HomeRequest {
-                    owner,
-                    collection: Some(request_id),
-                    canceled,
-                    receiver,
-                });
-            }
-            Err(_) => self.home_error = Some(ApiError::Network),
-        }
-    }
-
     /// Optional blocks: a failed catalog keeps the legacy Home as it is.
     pub(super) fn poll_home_catalog(&mut self) {
         let Some(request) = &self.catalog_request else {
@@ -265,59 +167,75 @@ impl MusicApp {
         }
         if let Ok(catalog) = result {
             self.home_catalog = catalog;
-            self.rebuild_home_collections();
             self.save_home_cache();
         }
     }
 
-    /// Every collection VK names gets its card, even one named like a mood
-    /// ("New Year" is both). Tracks already loaded into a card are kept, and
-    /// so is a collection VK no longer lists, after the others and without a
-    /// card: its page may be open, or a step Back away.
-    pub(super) fn rebuild_home_collections(&mut self) {
-        let mut previous = std::mem::take(&mut self.home_collections);
-        self.home_collections = self
-            .home_sources
+    /// Whether `playlist` is one VK puts together for Home: it has a card
+    /// there, or was made for this account (VK numbers those below zero).
+    pub(super) fn home_collection(&self, playlist: &AlbumRef) -> bool {
+        self.home_sources
             .iter()
-            .map(|source| home_ui::Collection {
-                id: source.id.clone(),
-                title: source.title.clone(),
-                subtitle: source.subtitle.clone(),
-                cover_url: source.cover_url.clone(),
-                tracks: previous
-                    .iter()
-                    .find(|collection| collection.id == source.id && !collection.tracks.is_empty())
-                    .map_or_else(
-                        || source.tracks.clone(),
-                        |collection| collection.tracks.clone(),
-                    ),
-            })
-            .collect();
-        previous.retain(|collection| {
-            !collection.tracks.is_empty()
-                && !self
-                    .home_sources
-                    .iter()
-                    .any(|source| source.id == collection.id)
-        });
-        self.home_collections.append(&mut previous);
+            .any(|source| source.key() == (playlist.owner_id, playlist.id))
+            || (playlist.id < 0
+                && self
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.profile.id == playlist.owner_id))
     }
 
-    /// How many of the collections have a card: those VK lists.
-    fn home_cards(&self) -> usize {
-        self.home_sources.len().min(self.home_collections.len())
+    /// VK gave nothing for `playlist`. It takes its seasonal collections
+    /// down, so for one of Home's it is asked what is there now, and only
+    /// that answer tells whether anything is wrong. False for any other.
+    pub(super) fn collection_refused(
+        &mut self,
+        ctx: &egui::Context,
+        playlist: &AlbumRef,
+        error: Option<ApiError>,
+    ) -> bool {
+        if !self.home_collection(playlist) {
+            return false;
+        }
+        self.load_home(ctx);
+        if self.home_request.is_none() {
+            return false;
+        }
+        self.home_refused = Some(((playlist.owner_id, playlist.id), error));
+        true
     }
 
-    /// The page of a collection VK no longer lists, with nothing to show,
-    /// gives way to Home.
-    fn leave_gone_collection(&mut self) {
-        if let MusicPage::Collection(id) = &self.page
-            && !self
-                .home_collections
-                .iter()
-                .any(|collection| collection.id == *id)
-        {
-            self.page = MusicPage::Home;
+    /// Whether the open page is a collection that Home is asked about.
+    pub(super) fn asking_about_collection(&self) -> bool {
+        self.home_refused
+            .as_ref()
+            .is_some_and(|(key, _)| self.shows_playlist(*key))
+    }
+
+    fn shows_playlist(&self, key: (i64, i64)) -> bool {
+        matches!(&self.page, MusicPage::Playlist(open) if (open.owner_id, open.id) == key)
+    }
+
+    /// Home is here: a refused collection it still lists does have a problem,
+    /// and one it no longer lists goes without a word, to Home when its page
+    /// is open with nothing to show.
+    fn settle_refused_collection(&mut self, key: (i64, i64), error: Option<ApiError>) {
+        let open = self.shows_playlist(key);
+        if self.home_sources.iter().any(|source| source.key() == key) {
+            if open {
+                self.detail_error = error;
+            } else {
+                self.home_error = error;
+            }
+            return;
+        }
+        let page = format!("playlist:{}_{}", key.0, key.1);
+        let empty = |page: &Arc<DetailPage>| page.tracks().is_empty();
+        if self.details.get(&page).is_none_or(empty) {
+            self.details.remove(&page);
+            if open {
+                self.page = MusicPage::Home;
+                self.detail_error = None;
+            }
         }
     }
 
@@ -325,7 +243,7 @@ impl MusicApp {
         let Some(request) = &self.home_request else {
             return;
         };
-        let (owner, asked) = (request.owner, request.collection.clone());
+        let owner = request.owner;
         let result = match request.receiver.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
@@ -344,49 +262,23 @@ impl MusicApp {
             self.track_view_cache.invalidate();
         }
         match result {
-            Ok(HomeReply::Catalog(sources)) => {
+            Ok(sources) => {
                 self.home_sources = sources;
-                self.rebuild_home_collections();
-                // A collection VK took down has just lost its card, and
-                // nothing is wrong; one still there does have a problem.
-                self.home_error = refused
-                    .filter(|(id, _)| self.home_sources.iter().any(|source| source.id == *id))
-                    .map(|(_, error)| error);
-                self.leave_gone_collection();
-                self.save_home_cache();
-            }
-            Ok(HomeReply::Tracks(id, tracks)) => {
-                let autoplay = self
-                    .home_autoplay
-                    .take()
-                    .is_some_and(|pending| pending == id);
-                if let Some(collection) = self
-                    .home_collections
-                    .iter_mut()
-                    .find(|collection| collection.id == id)
-                {
-                    collection.tracks = tracks.clone();
-                }
                 self.home_error = None;
-                if tracks.is_empty() {
-                    // Perhaps VK took it down: Home tells what is there now.
-                    self.load_home(ctx);
-                } else if autoplay {
-                    self.start_queue_from(ctx, tracks, format!("collection:{id}"));
+                if let Some((key, error)) = refused {
+                    self.settle_refused_collection(key, error);
                 }
+                self.save_home_cache();
             }
             Err(error @ (ApiError::Expired | ApiError::NoSession | ApiError::WrongAccount)) => {
                 self.disconnect_session("home", error);
             }
             Err(ApiError::Canceled) => {}
             Err(error) => {
-                self.home_autoplay = None;
-                if let (Some(id), ApiError::Rejected) = (asked, &error) {
-                    self.load_home(ctx);
-                    if self.home_request.is_some() {
-                        self.home_refused = Some((id, error));
-                        return;
-                    }
+                if let Some((key, refused)) = refused
+                    && self.shows_playlist(key)
+                {
+                    self.detail_error = refused;
                 }
                 self.home_error = Some(error);
             }
@@ -453,7 +345,6 @@ impl MusicApp {
         if let Some(playlist) = &mut self.home_catalog.recent {
             self.album_titles.name_release(playlist);
         }
-        let cards = self.home_cards();
         let playback = self.cover_playback();
         let catalog_mix = self.catalog_mix.as_ref();
         let mut track_rows = Vec::new();
@@ -481,16 +372,7 @@ impl MusicApp {
                 mix_playing: self.mix_active && self.mix_seed.is_none() && shows_pause,
                 loading: self.home_request.is_some()
                     || (!self.home_requested && self.pending.is_some() && self.session.is_some()),
-                collections: &self.home_collections[..cards],
-                active_collection: self
-                    .queue_origin
-                    .as_deref()
-                    .filter(|_| !self.mix_active && self.playing.is_some())
-                    .and_then(|origin| origin.strip_prefix("collection:")),
-                pending_collection: self
-                    .home_autoplay
-                    .as_deref()
-                    .filter(|_| self.home_request.is_some()),
+                collections: &self.home_sources,
                 catalog: &self.home_catalog,
                 active_mix: catalog_mix
                     .filter(|_| self.mix_active)
@@ -545,8 +427,6 @@ impl MusicApp {
             Some(home_ui::Action::ConfigureRecommendations) => {
                 self.open_recommendation_settings(&ctx);
             }
-            Some(home_ui::Action::OpenCollection(id)) => self.open_collection(&ctx, id, false),
-            Some(home_ui::Action::PlayCollection(id)) => self.play_home_collection(&ctx, id),
             Some(home_ui::Action::PlayCatalogMix(mix)) => {
                 let catalog = &self.home_catalog;
                 let tiles = catalog.genres.iter().chain(&catalog.moods);
@@ -595,6 +475,22 @@ impl MusicApp {
                     self.name_queue(&origin, &MusicPage::Playlist(reference));
                     self.replace_play_queue_from(Some(tracks), origin);
                     self.play_track(&ctx, key);
+                }
+            }
+            Some(home_ui::Action::OpenFriends) => {
+                if let Some(source) = self.home_catalog.friends_all.clone() {
+                    let title = self
+                        .language
+                        .text("Слушайте друг друга", "Listen with friends");
+                    let title = title.to_owned();
+                    let link = crate::vk::api::ExploreLink { title, source };
+                    self.navigate_music(&ctx, MusicPage::Explore(Some(link)));
+                }
+            }
+            Some(home_ui::Action::OpenEditorial) => {
+                let all = self.home_catalog.editorial.as_ref();
+                if let Some(link) = all.and_then(|block| block.all.clone()) {
+                    self.navigate_music(&ctx, MusicPage::Explore(Some(link)));
                 }
             }
             Some(home_ui::Action::SignIn) => self.open_password_login(),

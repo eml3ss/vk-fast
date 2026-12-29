@@ -87,8 +87,7 @@ impl MusicApp {
         key: Key,
         learned: bool,
     ) {
-        let newer_source_pending = self.home_autoplay.is_some()
-            || self.playlist_controls.loading_play()
+        let newer_source_pending = self.playlist_controls.loading_play()
             || self
                 .mix_request
                 .as_ref()
@@ -150,7 +149,7 @@ impl MusicApp {
         }
         self.advance_on_load = false;
         self.mix_advance = false;
-        self.home_autoplay = None;
+        self.playlist_controls.cancel_play();
         self.selected = Some(key);
         if let Some(mut failed) = failed {
             if learned {
@@ -174,8 +173,7 @@ impl MusicApp {
             self.stop_unavailable_recovery();
             return;
         }
-        if self.home_autoplay.is_some()
-            || self.playlist_controls.loading_play()
+        if self.playlist_controls.loading_play()
             || self
                 .mix_request
                 .as_ref()
@@ -249,7 +247,7 @@ impl MusicApp {
         self.resume_position = None;
         self.time_slots = None;
         self.finished_handled = true;
-        self.home_autoplay = None;
+        self.playlist_controls.cancel_play();
         self.advance_on_load = false;
         self.mix_advance = false;
         self.mix_request = None;

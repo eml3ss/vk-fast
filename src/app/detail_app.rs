@@ -201,10 +201,33 @@ impl MusicApp {
                         self.details.remove(&key);
                     }
                 }
+                let mut nothing = None;
+                if let DetailPage::Playlist(playlist) = &mut page
+                    && self.home_collection(&playlist.album)
+                {
+                    // VK does not count the plays of its own collections.
+                    playlist.stats.plays = playlist.stats.plays.filter(|plays| *plays > 0);
+                    // One without a picture of its own shows its first track's.
+                    let picture = playlist
+                        .tracks
+                        .first()
+                        .and_then(crate::covers::cover_lookup::cover);
+                    let key = (playlist.album.owner_id, playlist.album.id);
+                    if let Some(picture) = picture
+                        && let Some(card) =
+                            self.home_sources.iter_mut().find(|card| card.key() == key)
+                    {
+                        card.cover_url.get_or_insert_with(|| picture.into_owned());
+                    }
+                    nothing = playlist.tracks.is_empty().then(|| playlist.album.clone());
+                }
                 self.details.insert(key.clone(), Arc::new(page));
                 self.hide_playlist_removals(&key);
                 self.detail_error = None;
                 self.apply_playlist_dates();
+                if let Some(playlist) = nothing {
+                    self.collection_refused(ctx, &playlist, None);
+                }
             }
             Err(error @ ApiError::WrongAccount) => {
                 self.reset();
@@ -220,6 +243,14 @@ impl MusicApp {
                 {
                     artist.releases_pending = false;
                     artist.releases_error.get_or_insert(error.clone());
+                }
+                if let (MusicPage::Playlist(playlist), ApiError::Rejected | ApiError::Format) =
+                    (self.page.clone(), &error)
+                    && self.collection_refused(ctx, &playlist, Some(error.clone()))
+                {
+                    self.detail_error = None;
+                    ctx.request_repaint();
+                    return;
                 }
                 let query = if self.settings_open {
                     None
@@ -480,7 +511,7 @@ impl MusicApp {
             return;
         }
         ui.add_space(12.0);
-        let loading = self.detail_request.is_some();
+        let loading = self.detail_request.is_some() || self.asking_about_collection();
         if let Some(error) = &self.detail_error {
             theme::inset_heading(ui, |ui| {
                 ui.colored_label(theme::error(), error.localized(language))

@@ -494,8 +494,44 @@ fn home_and_catalog_readonly() {
     );
     assert_eq!(collections[0].playlist_id, -21);
     let for_you_tracks = client
-        .playlist_tracks(profile.id, &collections[0], &canceled)
-        .expect("for-you (-21) playlist tracks should load");
+        .album_page(profile.id, &collections[0].playlist(), &canceled)
+        .expect("for-you (-21) playlist tracks should load")
+        .tracks;
     assert!(!for_you_tracks.is_empty());
     println!("for-you (-21) verified: tracks={}", for_you_tracks.len());
+}
+
+#[test]
+fn the_page_with_more_friends_playlists_is_found_wherever_vk_names_it() {
+    let section = |id: &str| Some(ExploreSource::Section(id.into()));
+    let friends = json!({"id": "friends", "data_type": "music_recommended_playlists",
+                         "url": "https://vk.ru/audios7?section=general&block=recommended_playlists",
+                         "playlists_ids": ["7_36"]});
+    let with = |before: Value, block: &Value, after: Value| {
+        let mut value = catalog();
+        value["catalog"]["sections"][1]["blocks"] = json!([before, block, after]);
+        let (catalog, _) = parse_home_catalog(&value).unwrap();
+        assert_eq!(catalog.friends.len(), 1);
+        catalog.friends_all
+    };
+    let gap = json!({"data_type": "none", "layout": {"name": "separator"}});
+    let heading = json!({"data_type": "none", "layout": {"name": "header_extended"}, "actions": [
+        {"action": {"type": "open_section"}, "section_id": "heading", "title": "More"}]});
+    let under = |kind: &str| {
+        json!({"data_type": "action", "layout": {"name": "horizontal_buttons"}, "actions": [
+            {"action": {"type": kind}, "section_id": "under", "title": "More"}]})
+    };
+    assert!(with(heading, &friends, gap.clone()) == section("heading"));
+    assert!(with(gap.clone(), &friends, under("open_section")) == section("under"));
+    assert!(with(gap.clone(), &friends, under("something_new")) == section("under"));
+    // Its address is Home itself: that is no page of its own.
+    assert!(with(gap.clone(), &friends, gap.clone()).is_none());
+    // The buttons of what comes after are not its own.
+    let mixes = json!({"data_type": "action", "layout": {"name": "large_slider"}, "actions": [
+        {"action": {"type": "open_section"}, "section_id": "mixes", "title": "Mixes"}]});
+    assert!(with(gap.clone(), &friends, mixes).is_none());
+    let mut goes_on = friends.clone();
+    goes_on["next_from"] = json!("cursor");
+    let rest = with(gap.clone(), &goes_on, gap);
+    assert!(rest == Some(ExploreSource::Block("friends".into())));
 }
