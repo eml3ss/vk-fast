@@ -1,7 +1,9 @@
 //! One embedded brand image for the native window, taskbar and About page.
 use std::sync::{Arc, OnceLock};
 
-use eframe::egui::{self, IconData, TextureHandle};
+use eframe::egui::{self, IconData};
+
+use crate::ui::{fitted, theme};
 
 pub const APP_ID: &str = "vk-fast";
 
@@ -105,26 +107,57 @@ pub fn tray_icon(size: u32) -> Arc<IconData> {
 /// Context memory is copied during window recreation; its old GPU handle is
 /// explicitly discarded before a new renderer uses this texture.
 pub fn rebind(ctx: &egui::Context) {
-    ctx.data_mut(|data| data.remove::<TextureHandle>(egui::Id::new(TEXTURE_KEY)));
+    fitted::forget(ctx, TEXTURE_KEY);
+    crate::ui::mascot::forget(ctx);
 }
 
+/// The round logo `size` points wide, on whole pixels.
 pub fn show(ui: &mut egui::Ui, size: f32) -> egui::Response {
-    let id = egui::Id::new(TEXTURE_KEY);
-    let existing = ui.ctx().data_mut(|data| data.get_temp::<TextureHandle>(id));
-    let texture = existing.unwrap_or_else(|| {
+    let pixel = ui.ctx().pixels_per_point();
+    let side = (size * pixel).round();
+    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::hover());
+    let source = || {
         let icon = native_icon();
-        let image = egui::ColorImage::from_rgba_unmultiplied(
-            [icon.width as usize, icon.height as usize],
-            &icon.rgba,
-        );
-        let texture = ui
-            .ctx()
-            .load_texture(TEXTURE_KEY, image, egui::TextureOptions::LINEAR);
-        ui.ctx()
-            .data_mut(|data| data.insert_temp(id, texture.clone()));
-        texture
-    });
-    ui.image((texture.id(), egui::vec2(size, size)))
+        image::RgbaImage::from_raw(icon.width, icon.height, icon.rgba.clone())
+    };
+    if let Some(texture) = fitted::texture(ui.ctx(), TEXTURE_KEY, side as u32, source) {
+        let corner = (rect.min.to_vec2() * pixel).round() / pixel;
+        let rect = egui::Rect::from_min_size(corner.to_pos2(), egui::Vec2::splat(side / pixel));
+        egui::Image::from_texture((texture.id(), rect.size())).paint_at(ui, rect);
+    }
+    response
+}
+
+/// The name beside a logo `height` points high, with what the program is
+/// under it: together they stand at the logo's middle.
+pub fn wordmark(ui: &mut egui::Ui, height: f32, about: &str) {
+    const GAP: f32 = 2.0;
+    let format = egui::TextFormat {
+        font_id: egui::FontId::new(27.0, theme::semibold()),
+        extra_letter_spacing: -0.6,
+        color: ui.visuals().text_color(),
+        coords: egui::epaint::text::VariationCoords::new([(b"wght", 700.0)]),
+        ..Default::default()
+    };
+    let job = egui::text::LayoutJob::single_section("VK Fast".to_owned(), format);
+    let name = ui.painter().layout_job(job);
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let about = ui
+        .painter()
+        .layout_no_wrap(about.to_owned(), font, theme::muted());
+    // From the top of the capitals down to the line the small letters stand
+    // on; empty room above and tails below do not count.
+    let top = name.mesh_bounds.top();
+    let row = &about.rows[0];
+    let bottom = name.size().y + GAP + row.pos.y + row.glyphs[0].pos.y;
+    let size = egui::vec2(name.size().x.max(about.size().x), height);
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let start = rect.left_center() - egui::vec2(0.0, (top + bottom) * 0.5);
+    let below = start + egui::vec2(0.0, name.size().y + GAP);
+    for (galley, at) in [(name, start), (about, below)] {
+        let place = egui::Rect::from_min_size(at, galley.size());
+        ui.put(place, egui::Label::new(galley));
+    }
 }
 
 #[cfg(test)]
@@ -213,34 +246,32 @@ mod tests {
 
     #[test]
     fn about_texture_is_recreated_after_window_context_memory_is_copied() {
-        fn frame(ctx: &egui::Context) -> egui::FullOutput {
-            ctx.run_ui(egui::RawInput::default(), |ui| {
-                show(ui, 56.0);
-            })
+        // Drawn to the pixel, not 256 pixels wide.
+        fn loads(ctx: &egui::Context) -> bool {
+            let started = std::time::Instant::now();
+            while started.elapsed().as_secs() < 20 {
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    show(ui, 56.0);
+                });
+                let loaded =
+                    output.textures_delta.set.iter().any(|(_, deltas)| {
+                        deltas.iter().any(|delta| delta.image.size() == [56, 56])
+                    });
+                output.textures_delta.clear();
+                if loaded {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            false
         }
         let original = egui::Context::default();
-        let mut output = frame(&original);
-        assert!(
-            output
-                .textures_delta
-                .set
-                .iter()
-                .any(|(_, deltas)| deltas.iter().any(|delta| delta.image.size() == [256, 256]))
-        );
-        output.textures_delta.clear();
+        assert!(loads(&original));
         let replacement = egui::Context::default();
         let memory = original.memory(Clone::clone);
         replacement.memory_mut(|target| *target = memory);
         rebind(&replacement);
-        let mut output = frame(&replacement);
-        assert!(
-            output
-                .textures_delta
-                .set
-                .iter()
-                .any(|(_, deltas)| deltas.iter().any(|delta| delta.image.size() == [256, 256]))
-        );
-        output.textures_delta.clear();
+        assert!(loads(&replacement));
         rebind(&original);
         rebind(&replacement);
         original.tex_manager().write().take_delta().clear();

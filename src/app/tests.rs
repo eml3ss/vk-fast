@@ -2396,35 +2396,47 @@ fn about_settings_contains_brand_and_package_version_in_both_languages() {
             version_rect.left() > 240.0,
             "Version belongs in the settings content"
         );
-        assert!(account_ui_shapes(&output).iter().any(|shape| matches!(shape, egui::Shape::Text(text) if text.galley.text() == "VK" && text.pos.x > 240.0)));
-        assert!(account_ui_shapes(&output).iter().any(|shape| matches!(shape, egui::Shape::Text(text) if text.galley.text() == "FAST" && text.pos.x > 240.0)));
         assert!(account_ui_text_rect(&output, "GPL-3.0-only").is_some());
-        let icon = account_ui_shapes(&output)
-            .into_iter()
-            .find_map(|shape| match shape {
-                egui::Shape::Rect(rect)
-                    if rect.brush.is_some()
-                        && (rect.rect.width() - 56.0).abs() < 0.5
-                        && (rect.rect.height() - 56.0).abs() < 0.5
-                        && rect.rect.left() > 240.0 =>
-                {
-                    Some(rect.rect)
-                }
-                _ => None,
-            })
-            .expect("About should display the embedded application icon");
-        // The last "VK" on the page: the lyrics sources above have one too.
-        let brand_center = account_ui_shapes(&output)
-            .into_iter()
-            .rev()
-            .find_map(|shape| match shape {
-                egui::Shape::Text(text) if text.galley.text() == "VK" && text.pos.x > 240.0 => {
-                    Some(text.pos.y + text.galley.size().y * 0.5)
-                }
-                _ => None,
-            })
-            .unwrap();
-        assert!((icon.center().y - brand_center).abs() < 1.0);
+        let icon = |output: &egui::FullOutput| {
+            account_ui_shapes(output)
+                .into_iter()
+                .find_map(|shape| match shape {
+                    egui::Shape::Rect(rect)
+                        if rect.brush.is_some()
+                            && (rect.rect.width() - 56.0).abs() < 0.5
+                            && (rect.rect.height() - 56.0).abs() < 0.5
+                            && rect.rect.left() > 240.0 =>
+                    {
+                        Some(rect.rect)
+                    }
+                    _ => None,
+                })
+        };
+        // A worker makes it.
+        let started = std::time::Instant::now();
+        while icon(&output).is_none() && started.elapsed().as_secs() < 20 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        }
+        let icon = icon(&output).expect("About should display the embedded application icon");
+        let place = |wanted: &str| {
+            account_ui_shapes(&output)
+                .into_iter()
+                .find_map(|shape| match shape {
+                    egui::Shape::Text(text) if text.galley.text() == wanted => Some(text),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{wanted:?} is missing"))
+        };
+        // The name and the line under it stand at the logo's middle.
+        let name = place("VK Fast");
+        let about = place(language.text("Музыкальный плеер для VK", "Music player for VK"));
+        assert!(name.pos.x > icon.right() && (name.pos.x - about.pos.x).abs() < 1.0);
+        let top = name.pos.y + name.galley.mesh_bounds.top();
+        let row = &about.galley.rows[0];
+        let bottom = about.pos.y + row.pos.y + row.glyphs[0].pos.y;
+        assert!(top > icon.top() && bottom < icon.bottom());
+        assert!((icon.center().y - (top + bottom) * 0.5).abs() < 1.0);
     }
 }
 

@@ -1578,14 +1578,10 @@ impl MusicApp {
             SettingsSection::About => {
                 if query.matches(Setting::About) {
                     ui.horizontal(|ui| {
-                        crate::ui::app_icon::show(ui, 56.0);
-                        ui.label(
-                            RichText::new("VK")
-                                .size(28.0)
-                                .family(theme::semibold())
-                                .color(theme::accent()),
-                        );
-                        ui.label(RichText::new("FAST").size(26.0).family(theme::semibold()));
+                        crate::ui::mascot::logo(ui, 56.0);
+                        ui.add_space(6.0);
+                        let about = t("Музыкальный плеер для VK", "Music player for VK");
+                        crate::ui::app_icon::wordmark(ui, 56.0, about);
                     });
                     ui.add_space(12.0);
                     ui.label(
@@ -1596,8 +1592,6 @@ impl MusicApp {
                         ))
                         .color(theme::muted()),
                     );
-                    ui.label(t("Музыкальный плеер для VK", "Music player for VK"));
-                    ui.add_space(12.0);
                     ui.label(RichText::new("GPL-3.0-only").small().color(theme::muted()));
                 }
                 #[cfg(any(windows, target_os = "macos", test))]
