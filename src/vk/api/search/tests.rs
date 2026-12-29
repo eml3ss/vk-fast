@@ -208,6 +208,10 @@ fn first_search_fetches_playlist_metadata_once_and_keeps_the_library_cursor() {
             "audio.searchPlaylists"
         ]
     );
+    // What VK found none of is not asked for again; the rest goes on.
+    assert_eq!(first.more.artists, SearchCursor::Done);
+    assert_eq!(first.more.albums, SearchCursor::Done);
+    assert_eq!(first.more.playlists, SearchCursor::Start);
     assert_eq!(first.playlists.len(), 1);
     assert_eq!(
         (
@@ -344,6 +348,9 @@ fn stale_search_cannot_commit_tracks_but_a_failed_extra_section_keeps_them() {
     assert_eq!(found.tracks.len(), 1);
     assert_eq!(found.next_offset, 2);
     assert!(found.artists.is_empty() && found.albums.is_empty());
+    // Not known to be empty: their tabs still ask.
+    assert_eq!(found.more.artists, SearchCursor::Start);
+    assert_eq!(found.more.albums, SearchCursor::Start);
     assert_eq!(found.playlists.len(), 1);
     assert_eq!(found.playlists[0].album.id, 10);
 

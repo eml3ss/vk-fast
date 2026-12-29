@@ -510,6 +510,11 @@ impl ApiClient {
         // them failing or carrying an unexpected row must not hide the rest.
         if let Some(artists) = search_section(artists, parse_search_artists)? {
             (page.artists, page.artist_images) = artists;
+            // VK found none: the tab has nothing to go on asking for. One
+            // that failed instead still asks when it is opened.
+            if page.artists.is_empty() {
+                page.more.artists = SearchCursor::Done;
+            }
         }
         // The tracks are playable from the preview already.
         self.commit_home_streams(owner, generation, streams, canceled)?;
@@ -525,9 +530,15 @@ impl ApiClient {
         if let Some((albums, kinds)) = search_section(albums, parse_search_albums)? {
             page.albums = albums;
             page.album_kinds = kinds;
+            if page.albums.is_empty() {
+                page.more.albums = SearchCursor::Done;
+            }
         }
         if let Some(playlists) = search_section(playlists, parse_search_playlists)? {
             page.playlists = playlists;
+            if page.playlists.is_empty() {
+                page.more.playlists = SearchCursor::Done;
+            }
         }
         // Still the same account and session as when the search began.
         self.commit_home_streams(owner, generation, HashMap::new(), canceled)?;

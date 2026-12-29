@@ -852,6 +852,8 @@ impl MusicApp {
         let language = self.language;
         let mut action = None;
         let mut track_action = None;
+        // Asked for on opening the tab, which says so itself.
+        let asking = self.search.more_request.is_some();
         match category {
             SearchCategory::All => {
                 action = search_ui::results_metadata(
@@ -930,7 +932,7 @@ impl MusicApp {
                     &results.artist_images,
                     &results.album_kinds,
                 );
-                if artists.is_empty() && albums.is_empty() {
+                if artists.is_empty() && albums.is_empty() && !asking {
                     theme::inset_heading(ui, |ui| {
                         ui.label(language.text("Ничего не найдено.", "No results found."))
                     });
@@ -945,7 +947,7 @@ impl MusicApp {
                     false,
                     None,
                 );
-                if results.playlists.is_empty() {
+                if results.playlists.is_empty() && !asking {
                     theme::inset_heading(ui, |ui| {
                         ui.label(language.text("Ничего не найдено.", "No results found."))
                     });
