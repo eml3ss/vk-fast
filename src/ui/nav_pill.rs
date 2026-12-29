@@ -18,8 +18,9 @@ use eframe::egui::{
 #[cfg(test)]
 const DURATION: f32 = crate::ui::animations::Kind::Selection.default_seconds();
 
-/// Hover highlights at most: the hovered item and the focused one.
-const HOVERS: usize = 2;
+/// Hover highlights at most: the hovered item, the focused one and those the
+/// pointer has just left, still fading.
+const HOVERS: usize = 4;
 
 #[derive(Clone, Default)]
 struct Pill {

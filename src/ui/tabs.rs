@@ -1,6 +1,6 @@
 //! The tabs of a page (search results, a community's or an artist's music):
 //! names in a row, a round pill under the open one that moves to the one
-//! clicked, and an outline around the one under the pointer.
+//! clicked, and a grey plate under the one the pointer is on.
 use eframe::egui::{self, Color32, FontId, Sense};
 
 use crate::ui::{nav_pill, theme};
@@ -11,8 +11,8 @@ const HEIGHT: f32 = 32.0;
 const PADDING: f32 = 14.0;
 const TIGHT: f32 = 5.0;
 const GAP: f32 = 4.0;
-/// How long the outline takes to show or go, in seconds.
-const OUTLINE: f32 = 0.12;
+/// How long the plate takes to show or go, in seconds.
+const FADE: f32 = 0.12;
 
 /// The tabs in a row of their own.
 /// Returns whether another one was opened.
@@ -56,28 +56,18 @@ pub fn items<T: Copy + PartialEq>(
         let pointed = response.hovered() || response.has_focus();
         if selected {
             nav_pill::select(ui, group, group.with(name), rect, radius);
-        } else if pointed {
-            nav_pill::hover(ui, group, rect, radius, theme::panel_hover());
         }
         let covered = nav_pill::coverage(ui.ctx(), group, rect, selected);
+        let lit = ui
+            .ctx()
+            .animate_bool_with_time(response.id.with("lit"), pointed, FADE);
+        // The grey of the page's other buttons, until the pill is over it.
+        if lit > 0.0 && covered < 1.0 {
+            let grey = ui.visuals().widgets.hovered.bg_fill.gamma_multiply(lit);
+            nav_pill::hover(ui, group, rect, radius, grey);
+        }
         let text = ui.visuals().text_color();
         let color = nav_pill::blend(theme::muted(), theme::on_active(text), covered);
-        let outline =
-            ui.ctx()
-                .animate_bool_with_time(response.id.with("outline"), pointed, OUTLINE);
-        if outline > 0.0 {
-            // The usual one of a hovered control; on the pill, one that reads
-            // on whatever fill the theme gives it.
-            let usual = ui.visuals().widgets.hovered.bg_stroke.color;
-            let on_pill = theme::on_active(text).gamma_multiply(0.4);
-            let line = nav_pill::blend(usual, on_pill, covered).gamma_multiply(outline);
-            ui.painter().rect_stroke(
-                rect,
-                radius,
-                egui::Stroke::new(1.0, line),
-                egui::StrokeKind::Inside,
-            );
-        }
         ui.painter()
             .galley(rect.center() - galley.size() * 0.5, galley, color);
         response.widget_info(|| {
@@ -103,11 +93,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_tab_under_the_pointer_is_outlined_and_only_it() {
+    fn only_the_tab_under_the_pointer_has_the_plate_and_the_open_one_keeps_its_pill() {
         let ctx = egui::Context::default();
         theme::install(&ctx);
+        let grey = ctx.global_style().visuals.widgets.hovered.bg_fill;
+        assert_ne!(grey, theme::background(), "seen on the page");
         let mut tick = 0;
-        // The outlines and the names' places once everything has settled.
+        // The plates and the names' places once everything has settled.
         let mut settle = |pointer: Option<egui::Pos2>| {
             let mut seen = (Vec::new(), Vec::new());
             for _ in 0..30 {
@@ -133,8 +125,11 @@ mod tests {
                 seen = (Vec::new(), Vec::new());
                 for shape in &output.shapes {
                     match &shape.shape {
-                        egui::Shape::Rect(rect) if rect.stroke.width > 0.0 => {
-                            seen.0.push(rect.rect)
+                        egui::Shape::Rect(rect) => {
+                            assert_eq!(rect.stroke.width, 0.0, "no outline");
+                            if rect.fill == grey {
+                                seen.0.push(rect.rect)
+                            }
                         }
                         egui::Shape::Text(text) => {
                             seen.1.push(text.visual_bounding_rect().center())
@@ -145,12 +140,11 @@ mod tests {
             }
             seen
         };
-        let (outlines, names) = settle(None);
-        assert!(outlines.is_empty());
-        for name in names {
-            let (outlines, _) = settle(Some(name));
-            assert!(outlines.len() == 1 && outlines[0].contains(name));
-        }
+        let (plates, names) = settle(None);
+        assert!(plates.is_empty());
+        assert!(settle(Some(names[0])).0.is_empty(), "the pill is there");
+        let (plates, _) = settle(Some(names[1]));
+        assert!(plates.len() == 1 && plates[0].contains(names[1]));
         assert!(settle(None).0.is_empty());
     }
 
@@ -184,9 +178,7 @@ mod tests {
             );
             output.textures_delta.clear();
             let pill = output.shapes.iter().find_map(|shape| match &shape.shape {
-                egui::Shape::Rect(rect) if (rect.rect.height() - HEIGHT).abs() < 0.1 => {
-                    Some(rect.rect)
-                }
+                egui::Shape::Rect(rect) if rect.fill == theme::active() => Some(rect.rect),
                 _ => None,
             });
             let third = output.shapes.iter().find_map(|shape| match &shape.shape {
