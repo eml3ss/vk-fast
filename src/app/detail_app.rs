@@ -661,6 +661,10 @@ impl MusicApp {
             // On an album's or playlist's page everything from the header
             // to the list is 25 points apart by the letters.
             let mut under_heading = false;
+            // What VK has told of the page comes up; its headings stand.
+            let opacity = ui.opacity();
+            let shown = opacity * crate::ui::appear::share(ui, "detail", data.is_some());
+            ui.set_opacity(shown);
             if let Some(DetailPage::Playlist(playlist)) = data
                 && let Some(description) = playlist
                     .description
@@ -672,6 +676,7 @@ impl MusicApp {
             } else {
                 ui.add_space(if artist.is_some() { 20.0 } else { 5.0 });
             }
+            ui.set_opacity(opacity);
             if artist.is_some() {
                 if detail_ui::popular_tracks_heading(ui, language, !tracks.is_empty()) {
                     open_popular = true;
@@ -695,6 +700,7 @@ impl MusicApp {
                     });
                 }
             }
+            ui.set_opacity(shown);
             ui.add_space(if under_heading { 3.0 } else { 8.0 });
             if loading && tracks.is_empty() {
                 theme::inset_heading(ui, |ui| {

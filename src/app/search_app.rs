@@ -746,40 +746,37 @@ impl MusicApp {
                             ui.colored_label(theme::error(), error.localized(language))
                         });
                     }
+                    let opacity = ui.opacity();
+                    crate::ui::appear::contents(ui, "search-results", results.is_some());
                     if let Some(results) = &results {
                         ui.spacing_mut().item_spacing.y = 4.0;
-                        ui.horizontal(|ui| {
-                            for (category, title) in [
-                                (SearchCategory::All, language.text("Всё", "All")),
-                                (SearchCategory::Tracks, language.text("Треки", "Tracks")),
-                                (
-                                    SearchCategory::Artists,
-                                    language.text("Исполнители", "Artists"),
-                                ),
-                                (SearchCategory::Albums, language.text("Альбомы", "Albums")),
-                                (
-                                    SearchCategory::Playlists,
-                                    language.text("Плейлисты", "Playlists"),
-                                ),
-                            ] {
-                                let previous = self.search.category;
-                                if ui
-                                    .selectable_value(&mut self.search.category, category, title)
-                                    .clicked()
-                                    && previous != category
-                                {
-                                    self.search.swipe.start(
-                                        previous as usize,
-                                        category as usize,
-                                        ui.input(|input| input.time),
-                                    );
-                                    self.scrolling.stop();
-                                }
-                            }
-                        });
+                        let previous = self.search.category;
+                        let tabs = [
+                            (SearchCategory::All, language.text("Всё", "All")),
+                            (SearchCategory::Tracks, language.text("Треки", "Tracks")),
+                            (
+                                SearchCategory::Artists,
+                                language.text("Исполнители", "Artists"),
+                            ),
+                            (SearchCategory::Albums, language.text("Альбомы", "Albums")),
+                            (
+                                SearchCategory::Playlists,
+                                language.text("Плейлисты", "Playlists"),
+                            ),
+                        ];
+                        let open = &mut self.search.category;
+                        if crate::ui::tabs::row(ui, "search", open, &tabs) {
+                            self.search.swipe.start(
+                                previous as usize,
+                                self.search.category as usize,
+                                ui.input(|input| input.time),
+                            );
+                            self.scrolling.stop();
+                        }
                         ui.add_space(10.0);
                         (action, track_action) = self.render_search_categories(ui, results);
                     }
+                    ui.set_opacity(opacity);
                     page_short = ui.min_rect().height() + 40.0 < ui.clip_rect().height();
                     if page_short
                         && (self.search.results_request.is_some()

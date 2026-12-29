@@ -334,7 +334,12 @@ pub fn show_sidebar(
     } else {
         (items, artists)
     };
-    if items.is_empty() && artists.is_empty() {
+    let nothing = items.is_empty() && artists.is_empty();
+    let shown = crate::ui::appear::share(ui, "library", !(nothing && loading));
+    if !nothing {
+        ui.multiply_opacity(shown);
+    }
+    if nothing {
         ui.ctx().data_mut(|data| data.remove::<DragMemory>(drag_id));
         if compact {
             if loading {

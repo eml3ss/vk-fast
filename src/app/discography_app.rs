@@ -194,6 +194,10 @@ impl MusicApp {
                 ui.colored_label(theme::error(), error.localized(language))
             });
         }
+        let known = artist_page.as_ref();
+        let ready =
+            known.is_some_and(|page| !page.releases_pending || !page.discography.is_empty());
+        let shown = crate::ui::appear::share(ui, ("discography", key.as_deref()), ready);
         let Some(artist_page) = artist_page else {
             if self.detail_error.is_none() {
                 theme::inset_heading(ui, |ui| {
@@ -228,6 +232,7 @@ impl MusicApp {
             });
             return;
         }
+        ui.multiply_opacity(shown);
         let active = self.shows_pause();
         let playback = self.cover_playback();
         let connected = !self.demo && self.search_ready();
@@ -334,6 +339,7 @@ impl MusicApp {
                 let controls = download_app::controls_width(buttons);
                 track_sort::plain_header(&mut block, language, index_width, controls);
                 block.spacing_mut().item_spacing.y = 4.0;
+                crate::ui::appear::contents(&mut block, release_key, tracks.is_some());
                 match tracks {
                     Some([]) => {
                         note_row(&mut block, |ui| {

@@ -177,6 +177,7 @@ fn grid(
         .show(ui, |ui| {
             let columns = ((ui.available_width() + 8.0) / CELL).floor().max(1.0) as usize;
             let gap = (ui.available_width() - columns as f32 * CELL) / (columns - 1).max(1) as f32;
+            crate::ui::appear::contents(ui, "picks", !view.picks.is_empty());
             for (row, artists) in view.picks.chunks(columns).enumerate() {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = gap.max(0.0);

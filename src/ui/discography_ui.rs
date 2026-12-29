@@ -75,9 +75,8 @@ pub fn tabs(
 ) -> bool {
     let before = (*filter, *oldest_first);
     ui.horizontal(|ui| {
-        for item in Filter::ALL {
-            ui.selectable_value(filter, item, item.label(language));
-        }
+        let tabs = Filter::ALL.map(|item| (item, item.label(language)));
+        crate::ui::tabs::items(ui, "discography", filter, &tabs);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             // Clear of the list's scrollbar below, with a little room.
             ui.add_space(ui.spacing().scroll.allocated_width() + 4.0);

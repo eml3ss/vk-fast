@@ -2,6 +2,7 @@
 
 pub(crate) mod animations;
 pub(crate) mod app_icon;
+pub(crate) mod appear;
 pub(crate) mod appearance_ui;
 pub(crate) mod audio_upload_ui;
 pub(crate) mod autoscroll;
@@ -43,6 +44,7 @@ pub(crate) mod settings_search;
 pub(crate) mod speaker;
 pub(crate) mod spinner;
 pub(crate) mod tab_swipe;
+pub(crate) mod tabs;
 pub(crate) mod theme;
 pub(crate) mod theme_editor;
 pub(crate) mod theme_reveal;

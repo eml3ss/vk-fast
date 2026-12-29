@@ -840,23 +840,7 @@ pub fn artist_releases(
         tab = ReleaseTab::default();
     }
     ui.horizontal(|ui| {
-        ui.selectable_value(
-            &mut tab,
-            ReleaseTab::Albums,
-            view.language.text("Альбомы", "Albums"),
-        );
-        ui.selectable_value(
-            &mut tab,
-            ReleaseTab::Singles,
-            view.language.text("Синглы и EP", "Singles & EPs"),
-        );
-        if !view.featuring.is_empty() {
-            ui.selectable_value(
-                &mut tab,
-                ReleaseTab::Featuring,
-                view.language.text("Участие в релизах", "Appears on"),
-            );
-        }
+        crate::ui::tabs::items(ui, "artist-releases", &mut tab, tabs);
         if view.pending {
             ui.add_space(4.0);
             ui.add(Spinner::new());
@@ -929,6 +913,8 @@ pub fn artist_releases(
         .ctx()
         .data(|data| data.get_temp::<bool>(expanded_id))
         .unwrap_or(false);
+    let ready = !view.pending || !view.discography.is_empty();
+    let shown = crate::ui::appear::share(ui, ("artist-discography", view.artist_id), ready);
     ui.push_id(("artist-discography", view.artist_id, tab as u8), |ui| {
         let caption = if tab == ReleaseTab::Featuring {
             Caption::Artists

@@ -64,16 +64,15 @@ pub fn top(
         detail_ui::playlist_description(ui, description);
     }
     ui.add_space(16.0);
-    ui.horizontal(|ui| {
-        for item in Tab::ALL {
-            let label = match item {
-                Tab::All => language.text("Всё", "All"),
-                Tab::Tracks => language.text("Треки", "Tracks"),
-                Tab::Playlists => language.text("Плейлисты", "Playlists"),
-            };
-            ui.selectable_value(tab, item, label);
-        }
+    let tabs = Tab::ALL.map(|item| {
+        let label = match item {
+            Tab::All => language.text("Всё", "All"),
+            Tab::Tracks => language.text("Треки", "Tracks"),
+            Tab::Playlists => language.text("Плейлисты", "Playlists"),
+        };
+        (item, label)
     });
+    crate::ui::tabs::row(ui, "owner", tab, &tabs);
     if let Some(closed) = page.and_then(|page| page.closed) {
         // Nothing to list in any tab: just why, under the tabs.
         ui.add_space(16.0);
@@ -94,7 +93,10 @@ pub fn playlists(
     playback: Playback,
     tab: Tab,
 ) -> Option<Action> {
+    // The tracks under them too, which the caller draws.
+    let shown = crate::ui::appear::share(ui, "owner-contents", page.is_some());
     if tab == Tab::Tracks {
+        ui.multiply_opacity(shown);
         return None;
     }
     let mut action = None;
@@ -115,6 +117,7 @@ pub fn playlists(
         // The tab itself says what is listed.
         ui.add_space(TAB_GAP);
     }
+    ui.multiply_opacity(shown);
     let Some(page) = page else {
         if loading {
             // Inset like the page's headings and messages.

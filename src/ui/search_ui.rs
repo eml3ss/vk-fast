@@ -193,6 +193,11 @@ pub fn queries(
         );
         ui.add_space(6.0);
     }
+    // Suggestions change with every letter: they stand.
+    let opacity = ui.opacity();
+    if popular {
+        crate::ui::appear::contents(ui, "popular", !queries.is_empty());
+    }
     if queries.is_empty() {
         if !loading && error.is_none() {
             ui.add(
@@ -244,6 +249,7 @@ pub fn queries(
             },
         );
     }
+    ui.set_opacity(opacity);
     action
 }
 
