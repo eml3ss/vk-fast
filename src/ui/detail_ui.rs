@@ -57,6 +57,8 @@ pub struct MoreView {
     pub download: bool,
     /// The list is being downloaded: the menu offers to stop.
     pub downloading: bool,
+    /// Whether the page's artist is blocked here; none on other pages.
+    pub blocked: Option<bool>,
 }
 
 /// Whose mix the header's menu starts.
@@ -96,6 +98,8 @@ pub enum Action {
     CopyName(String),
     /// The open artist's mix.
     ArtistMix,
+    /// Blocks the open artist on this computer, or unblocks a blocked one.
+    ToggleBlock,
     /// The open album's or playlist's mix.
     CollectionMix,
     /// Add tracks to the account's own playlist.
@@ -1899,6 +1903,10 @@ fn more_menu(
             item(ui, Icon::Radio, label, enabled, mix);
         }
     }
+    if let Some(blocked) = more.blocked {
+        let label = track_menu::block_label(language, blocked);
+        item(ui, Icon::Block, label, true, Action::ToggleBlock);
+    }
     if local {
         let label = language.text("Открыть папку", "Open folder");
         item(ui, Icon::Folder, label, true, Action::OpenLocalFolder);
@@ -2057,24 +2065,44 @@ mod tests {
             play_next: true,
             download: true,
             downloading: false,
+            blocked: None,
         };
         // An artist: the heart is not repeated, and nothing to download.
         let artist = Some((MixKind::Artist, true));
+        let person = |blocked| MoreView {
+            blocked: Some(blocked),
+            ..ready
+        };
         for (item, wanted) in [
             ("Play next", Action::PlayNext),
             ("Go to artist mix", Action::ArtistMix),
+            ("Block artist", Action::ToggleBlock),
             ("Copy name", Action::CopyName("Somebody".into())),
             ("Copy link", Action::CopyLink),
         ] {
             let (texts, squares, action) =
-                pick_from_menu(follow(false), artist, (false, false), ready, item);
+                pick_from_menu(follow(false), artist, (false, false), person(false), item);
             assert_eq!(action, Some(wanted));
             assert_eq!(squares, 2, "the heart and the dots");
             assert_eq!(
                 texts,
-                ["Play next", "Go to artist mix", "Copy name", "Copy link"]
+                [
+                    "Play next",
+                    "Go to artist mix",
+                    "Block artist",
+                    "Copy name",
+                    "Copy link"
+                ]
             );
         }
+        let (_, _, action) = pick_from_menu(
+            follow(false),
+            artist,
+            (false, false),
+            person(true),
+            "Unblock artist",
+        );
+        assert_eq!(action, Some(Action::ToggleBlock));
         let album = Some((MixKind::Album, true));
         let (texts, _, action) =
             pick_from_menu(follow(true), album, (false, false), ready, "Download");

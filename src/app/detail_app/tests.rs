@@ -587,6 +587,67 @@ fn a_header_s_menu_copies_the_artist_s_name_or_the_title() {
     }
 }
 
+/// The menu of an artist's page blocks the artist, greys out the tracks on it
+/// and then offers to unblock.
+#[test]
+fn an_artist_s_page_blocks_the_artist_and_unblocks() {
+    let size = egui::vec2(1100.0, 800.0);
+    let ctx = egui::Context::default();
+    let mut app = search_test_app(&ctx);
+    let artist = ArtistRef {
+        id: "9001".into(),
+        name: "Synthetic Artist".into(),
+    };
+    let mut song = track(1);
+    song.artists = vec![artist.clone()];
+    app.page = MusicPage::Artist(artist.clone());
+    app.details.insert(
+        app.page.data_key().unwrap(),
+        Arc::new(DetailPage::Artist(crate::vk::api::ArtistPage {
+            artist: artist.clone(),
+            image_url: None,
+            tracks: vec![song.clone()],
+            popular_source: Default::default(),
+            latest_releases: Vec::new(),
+            discography: Vec::new(),
+            releases_error: None,
+            releases_pending: false,
+            related: Vec::new(),
+            featuring: Vec::new(),
+        })),
+    );
+    let mut tick = 0;
+    for (item, blocked) in [("Block artist", true), ("Unblock artist", false)] {
+        let mut output = egui::FullOutput::default();
+        for _ in 0..3 {
+            output = account_ui_frame(&ctx, &mut app, size, &mut tick, Vec::new());
+        }
+        let row = account_ui_text_rect(&output, "Shuffle").unwrap().center();
+        let dots = account_ui_shapes(&output)
+            .into_iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(rect)
+                    if rect.rect.size() == egui::vec2(36.0, 36.0)
+                        && rect.rect.y_range().contains(row.y) =>
+                {
+                    Some(rect.rect.center())
+                }
+                _ => None,
+            })
+            .max_by(|a, b| a.x.total_cmp(&b.x))
+            .unwrap();
+        account_ui_click(&ctx, &mut app, size, &mut tick, dots);
+        account_ui_frame(&ctx, &mut app, size, &mut tick, Vec::new());
+        output = account_ui_frame(&ctx, &mut app, size, &mut tick, Vec::new());
+        let at = account_ui_text_rect(&output, item)
+            .unwrap_or_else(|| panic!("no {item}"))
+            .center();
+        account_ui_click(&ctx, &mut app, size, &mut tick, at);
+        assert_eq!(app.blocked_artists.contains(&artist), blocked, "{item}");
+        assert_eq!(app.unplayable(&song), blocked, "{item}");
+    }
+}
+
 /// A playlist of `COUNT` tracks with only its first five yet.
 fn beginning() -> DetailPage {
     let DetailPage::Playlist(mut page) = playlist((1..=COUNT).map(track).collect()) else {

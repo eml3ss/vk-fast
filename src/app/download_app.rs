@@ -248,6 +248,7 @@ impl MusicApp {
                 !list.stop.is_canceled()
                     && tracks.iter().any(|track| list.left.contains(&track.key()))
             }),
+            blocked: None,
         }
     }
 

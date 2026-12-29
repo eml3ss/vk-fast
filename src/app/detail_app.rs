@@ -739,7 +739,12 @@ impl MusicApp {
         let mut open_library = false;
         let mut open_popular = false;
         let connected = !self.demo && self.search_ready();
-        let more = self.more_view(tracks, loading || unfinished);
+        let more = detail_ui::MoreView {
+            blocked: artist
+                .as_ref()
+                .map(|artist| self.blocked_artists.contains(artist)),
+            ..self.more_view(tracks, loading || unfinished)
+        };
         let page_bottom = ui.available_rect_before_wrap().bottom();
         theme::fade_next_scroll_bar();
         let scroll_id = ui.make_persistent_id(("music-detail-end", page.detail_key()));
@@ -1050,6 +1055,11 @@ impl MusicApp {
                 }
             }
             Some(detail_ui::Action::CopyName(name)) => self.copy_name(&ctx, name),
+            Some(detail_ui::Action::ToggleBlock) => {
+                if let Some(artist) = &artist {
+                    self.toggle_artist_block(&ctx, artist);
+                }
+            }
             Some(detail_ui::Action::ArtistMix) => {
                 if let Some(artist) = &artist {
                     self.play_artist_mix(&ctx, artist.clone());

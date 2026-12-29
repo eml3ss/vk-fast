@@ -87,6 +87,14 @@ pub struct ArtistView<'a> {
     pub blocked: bool,
 }
 
+pub fn block_label(language: Language, blocked: bool) -> &'static str {
+    if blocked {
+        language.text("Разблокировать исполнителя", "Unblock artist")
+    } else {
+        language.text("Заблокировать исполнителя", "Block artist")
+    }
+}
+
 pub fn show_artist(ui: &mut egui::Ui, view: ArtistView<'_>) -> Option<Action> {
     let ArtistView {
         language, artist, ..
@@ -134,15 +142,10 @@ pub fn show_artist(ui: &mut egui::Ui, view: ArtistView<'_>) -> Option<Action> {
     {
         action = Some(Action::ToggleFollow(artist.clone()));
     }
-    let block = if view.blocked {
-        language.text("Разблокировать исполнителя", "Unblock artist")
-    } else {
-        language.text("Заблокировать исполнителя", "Block artist")
-    };
     if row(
         ui,
         Icon::Block,
-        block,
+        block_label(language, view.blocked),
         !artist.name.trim().is_empty() || linked,
         false,
         false,
