@@ -213,6 +213,28 @@ fn playing_from(ui: &mut egui::Ui, caption: &str, name: &str, link: bool) -> boo
     response.clicked()
 }
 
+/// The heading of the tracks to come, with a small note beside it: the letters
+/// of both stand on one line.
+fn up_next(ui: &mut egui::Ui, title: &str, note: Option<&str>) {
+    let size = egui::TextStyle::Body.resolve(ui.style()).size;
+    let font = egui::FontId::new(size, theme::semibold());
+    let heading = ui.label(RichText::new(title).font(font.clone())).rect;
+    let Some(note) = note else { return };
+    let small = egui::TextStyle::Small.resolve(ui.style());
+    let galley = |text: &str, font| {
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), font, theme::muted())
+    };
+    let line = galley("н", font).mesh_bounds.bottom();
+    let foot = galley("н", small.clone()).mesh_bounds.bottom();
+    let text = galley(note, small);
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(text.size().x, heading.height()), Sense::hover());
+    let at = egui::pos2(rect.left(), heading.top() + line - foot);
+    ui.painter().galley(at, text, theme::muted());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, note));
+}
+
 impl MusicApp {
     /// Remembers what the queue `origin`, about to start, is called: the name
     /// of `page`.
@@ -796,14 +818,8 @@ impl MusicApp {
                     ui.add_space(16.0);
                 }
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(t("Далее", "Up next")).family(theme::semibold()));
-                    if !extra.is_empty() {
-                        ui.label(
-                            RichText::new(t("затем микс по треку", "then a track mix"))
-                                .small()
-                                .color(theme::muted()),
-                        );
-                    }
+                    let note = (!extra.is_empty()).then(|| t("микс по треку", "track mix"));
+                    up_next(ui, t("Далее", "Up next"), note);
                     if self.play_order.has_added() {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui

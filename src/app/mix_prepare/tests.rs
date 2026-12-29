@@ -48,12 +48,31 @@ fn the_queue_end_mix_shows_in_the_queue_and_plays_from_there_at_the_end() {
     for _ in 0..2 {
         output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
     }
-    for title in ["Mix A", "Mix B", "Mix C", "then a track mix"] {
+    for title in ["Mix A", "Mix B", "Mix C", "track mix"] {
         assert!(
             account_ui_text_rect(&output, title).is_some(),
             "the queue shows {title}"
         );
     }
+    // The letters of the note stand on the same line as the heading's. A
+    // space has no picture to count.
+    let foot = |wanted: &str, index: usize| {
+        crate::app::tests::account_ui_shapes(&output)
+            .into_iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Text(text) if text.galley.text() == wanted => {
+                    let row = &text.galley.rows[0];
+                    let place = row.visuals.glyph_vertex_range.start + index * 4;
+                    let corners = &row.visuals.mesh.vertices[place..place + 4];
+                    let bottom = corners.iter().map(|corner| corner.pos.y);
+                    Some(text.pos.y + row.pos.y + bottom.fold(f32::MIN, f32::max))
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+    let (heading, note) = (foot("Up next", 2), foot("track mix", 5));
+    assert!((heading - note).abs() < 0.1, "{heading} {note}");
     // The track ends: the mix starts from the tracks shown, asking VK nothing.
     let last = app.playing.as_ref().unwrap().key();
     app.advance_track(&ctx, true);
