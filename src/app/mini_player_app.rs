@@ -462,7 +462,8 @@ impl MusicApp {
         } else {
             self.language.text("Включить звук", "Unmute")
         };
-        let mute = icons::panel_button_untold(ui, button, Icon::volume(volume), label);
+        let speaker = crate::ui::speaker::icon(&ctx, id.with("speaker"), volume);
+        let mute = icons::panel_button_untold(ui, button, speaker, label);
         release_pointer_focus(&mute);
         if mute.clicked() {
             self.player.toggle_mute();

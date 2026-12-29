@@ -37,6 +37,7 @@ pub(crate) mod search_field;
 pub(crate) mod search_ui;
 pub(crate) mod seek_bar;
 pub(crate) mod settings_search;
+pub(crate) mod speaker;
 pub(crate) mod spinner;
 pub(crate) mod tab_swipe;
 pub(crate) mod theme;

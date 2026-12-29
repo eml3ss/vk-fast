@@ -520,7 +520,7 @@ impl MusicApp {
                 });
                 let mute = icons::toggle_button_sized(
                     ui,
-                    Icon::volume(volume),
+                    crate::ui::speaker::icon(&ctx, egui::Id::new("player-speaker"), volume),
                     if volume > 0.0 {
                         t("Выключить звук", "Mute")
                     } else {

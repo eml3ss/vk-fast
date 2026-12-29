@@ -1,4 +1,5 @@
 //! Small icons drawn directly with egui. No icon font or SVG runtime.
+use crate::ui::speaker;
 use crate::ui::spinner::Spinner;
 use eframe::egui::{self, Color32, Rect, Response, Sense, Stroke, Vec2};
 
@@ -19,6 +20,8 @@ pub enum Icon {
     Next,
     Volume(u8),
     VolumeMuted,
+    /// The speaker on its way between the two above ([`speaker::icon`]).
+    Speaker(speaker::Pose),
     Settings,
     Interface,
     Palette,
@@ -553,7 +556,12 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             );
             polygon(&[(3.5, 3.5), (17.5, 12.0), (3.5, 20.5)], 2.5);
         }
-        Icon::Volume(_) | Icon::VolumeMuted => {
+        Icon::Volume(_) | Icon::VolumeMuted | Icon::Speaker(_) => {
+            let pose = match icon {
+                Icon::Volume(waves) => speaker::Pose::standing(waves),
+                Icon::Speaker(pose) => pose,
+                _ => speaker::Pose::MUTED,
+            };
             let body = rounded_path(
                 &[
                     point(3.0, 8.5),
@@ -571,22 +579,30 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
                 color,
                 painter.ctx().pixels_per_point(),
             )));
-            if matches!(icon, Icon::VolumeMuted) {
-                line(&[(16.0, 9.5), (21.0, 14.5)]);
-                line(&[(16.0, 14.5), (21.0, 9.5)]);
-            } else if let Icon::Volume(waves) = icon {
-                for (radius_x, radius_y) in [(5.0, 7.0), (8.0, 10.0)]
-                    .into_iter()
-                    .take(usize::from(waves.min(2)))
-                {
-                    let points = (0..=20)
-                        .map(|index| {
-                            let angle = (-45.0 + 90.0 * index as f32 / 20.0).to_radians();
-                            point(13.0 + radius_x * angle.cos(), 12.0 + radius_y * angle.sin())
-                        })
-                        .collect();
-                    rounded_stroke(painter, points, stroke, 0.0);
+            let lines = [((16.0, 9.5), (21.0, 14.5)), ((16.0, 14.5), (21.0, 9.5))];
+            for ((from, to), drawn) in lines.into_iter().zip(speaker::cross_lines(pose.cross)) {
+                if drawn > 0.0 {
+                    let end = |from: f32, to: f32| egui::lerp(from..=to, drawn);
+                    line(&[from, (end(from.0, to.0), end(from.1, to.1))]);
                 }
+            }
+            for (index, (radius_x, radius_y)) in [(5.0, 7.0), (8.0, 10.0)].into_iter().enumerate() {
+                let there = pose.waves[index];
+                if there <= 0.0 {
+                    continue;
+                }
+                let (half, out) = speaker::wave(pose, index);
+                let points = (0..=20)
+                    .map(|step| {
+                        let angle = (half * (step as f32 / 10.0 - 1.0)).to_radians();
+                        point(
+                            13.0 + (radius_x + out) * angle.cos(),
+                            12.0 + (radius_y + out) * angle.sin(),
+                        )
+                    })
+                    .collect();
+                let stroke = Stroke::new(stroke.width, color.gamma_multiply(there));
+                rounded_stroke(painter, points, stroke, 0.0);
             }
         }
         Icon::Library => {
