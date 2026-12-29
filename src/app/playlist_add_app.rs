@@ -3,6 +3,7 @@
 //! plus. Additions go to VK one at a time on a worker; the page and the
 //! sidebar are reloaded once the window closes. Queries never reach logs.
 use super::*;
+use crate::ui::dialog::Fading;
 use crate::ui::spinner::Spinner;
 
 #[cfg(test)]
@@ -373,7 +374,7 @@ impl MusicApp {
                     )),
             )
             .backdrop_color(Color32::from_black_alpha(180))
-            .show(ctx, |ui| {
+            .show_fading(ctx, |ui| {
                 ui.set_width(width);
                 ui.horizontal(|ui| {
                     ui.add(

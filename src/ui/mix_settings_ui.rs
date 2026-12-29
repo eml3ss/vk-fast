@@ -1,5 +1,6 @@
 //! The "Configure VK Mix" dialog. It shows VK's own categories and options;
 //! the application loads them and applies the chosen ones to the mix.
+use crate::ui::dialog::Fading;
 use eframe::egui::{self, Color32, FontId, RichText, Sense, Stroke, StrokeKind};
 
 use crate::ui::spinner::Spinner;
@@ -56,7 +57,7 @@ pub fn show(ctx: &egui::Context, view: View<'_>, selection: &mut Vec<(String, St
                 .stroke(Stroke::new(1.0, theme::tone(Color32::from_rgb(44, 53, 67)))),
         )
         .backdrop_color(Color32::from_black_alpha(180))
-        .show(ctx, |ui| {
+        .show_fading(ctx, |ui| {
             ui.set_width(width);
             let title = view
                 .settings

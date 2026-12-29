@@ -2929,6 +2929,7 @@ impl MusicApp {
         crate::ui::page_flight::paint(ui.ctx(), &mut self.covers, self.page_rect);
         crate::ui::queue_flight::paint(ui.ctx(), &mut self.covers);
         icons::paint_left_heart(ui);
+        crate::ui::dialog::paint_closing(ui.ctx());
         self.theme_reveal.paint(ui.ctx());
         self.autoscroll.show_cursor(ui.ctx());
         // Rows drawn this frame that still miss their album's name.

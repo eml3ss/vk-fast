@@ -1,5 +1,6 @@
 //! Playlist edit and removal dialogs. The caller owns the draft, image picker,
 //! permissions and requests; rendering never reads files or writes to VK.
+use crate::ui::dialog::Fading;
 use eframe::egui::{self, Align, Color32, Layout, RichText, TextureHandle};
 
 use crate::ui::spinner::Spinner;
@@ -61,7 +62,7 @@ pub fn show(ctx: &egui::Context, covers: &mut CoverCache, mut view: View<'_>) ->
     let modal = egui::Modal::new(egui::Id::new("edit-playlist-dialog"))
         .frame(frame(ctx))
         .backdrop_color(Color32::from_black_alpha(150))
-        .show(ctx, |ui| {
+        .show_fading(ctx, |ui| {
             ui.set_width(width);
             ui.spacing_mut().item_spacing.y = 8.0;
             ui.style_mut().interaction.selectable_labels = false;
@@ -278,7 +279,7 @@ pub fn show_delete(ctx: &egui::Context, view: DeleteView<'_>) -> Option<DeleteAc
     let modal = egui::Modal::new(egui::Id::new("delete-playlist-dialog"))
         .frame(frame(ctx))
         .backdrop_color(Color32::from_black_alpha(150))
-        .show(ctx, |ui| {
+        .show_fading(ctx, |ui| {
             ui.set_width(width);
             ui.spacing_mut().item_spacing.y = 12.0;
             ui.style_mut().interaction.selectable_labels = false;

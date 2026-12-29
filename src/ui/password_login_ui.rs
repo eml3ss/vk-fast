@@ -1,5 +1,6 @@
 //! Compact modal dialog for VK login + password sign-in (with 2FA support).
 //! Matches `qr_login_ui`'s visual style and keeps authentication off the UI thread.
+use crate::ui::dialog::{self, Fading};
 use eframe::egui::{self, Align, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, Vec2};
 
 use crate::ui::spinner::Spinner;
@@ -190,7 +191,7 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Option<Action> {
                 .inner_margin(24),
         )
         .backdrop_color(Color32::from_black_alpha(180))
-        .show(ctx, |ui| {
+        .show_fading(ctx, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
             ui.spacing_mut().interact_size.y = 28.0;
             ui.style_mut().interaction.selectable_labels = false;
@@ -345,6 +346,7 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Option<Action> {
                     code_field.request_focus();
                 }
                 clear_undoer(ctx, code_field.id);
+                dialog::keep_private(ui, code_field.rect);
                 if let Some(galley) = message {
                     let rect = column.next(galley.size().y, 24.0);
                     text_at(ui, rect, galley);
@@ -398,6 +400,7 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Option<Action> {
                 if !was_cred {
                     login_field.request_focus();
                 }
+                dialog::keep_private(ui, login_field.rect);
 
                 label(
                     ui,
@@ -425,6 +428,7 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Option<Action> {
                     pass_rect.right_center() - egui::vec2(24.0, 0.0),
                     Vec2::splat(32.0),
                 );
+                dialog::keep_private(ui, pass_rect.with_max_x(eye.left()));
                 let eye_resp = ui.interact(eye, ui.id().with("password-eye"), Sense::click());
                 if eye_resp.hovered() {
                     ui.painter()

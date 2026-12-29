@@ -1,4 +1,5 @@
 //! Playlist creation form. The application owns the request and account state.
+use crate::ui::dialog::Fading;
 use eframe::egui::{self, Align, Color32, Layout, RichText};
 
 use crate::ui::spinner::Spinner;
@@ -35,7 +36,7 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Option<Action> {
                 )),
         )
         .backdrop_color(Color32::from_black_alpha(150))
-        .show(ctx, |ui| {
+        .show_fading(ctx, |ui| {
             ui.set_width(width);
             ui.spacing_mut().item_spacing.y = 8.0;
             ui.style_mut().interaction.selectable_labels = false;

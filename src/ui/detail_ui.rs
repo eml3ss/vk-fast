@@ -1,5 +1,6 @@
 //! Artist and album presentation. Networking, history and playback stay with the
 //! application; these widgets only return the action the user chose.
+use crate::ui::dialog::Fading;
 use eframe::egui::{self, Align, Color32, FontId, Layout, RichText, Sense, Stroke};
 
 use crate::ui::spinner::Spinner;
@@ -1564,7 +1565,7 @@ pub(crate) fn cover_viewer(
             color: Color32::BLACK,
         }))
         .backdrop_color(Color32::from_black_alpha(165))
-        .show(ui.ctx(), |ui| {
+        .show_fading(ui.ctx(), |ui| {
             let image = covers.show_high_resolution(ui, Some(url), Some(url), size, 10);
             let image = ui.interact(image.rect, id.with("image"), Sense::click());
             crate::covers::image_menu::show(ui, &image, covers.disk(), url, title, language);

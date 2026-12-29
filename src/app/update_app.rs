@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::ui::dialog::Fading;
 use crate::ui::spinner::Spinner;
 use crate::{
     i18n::Language,
@@ -544,7 +545,7 @@ impl State {
                     .corner_radius(14),
             )
             .backdrop_color(Color32::from_black_alpha(150))
-            .show(ctx, |ui| {
+            .show_fading(ctx, |ui| {
                 ui.set_width(width);
                 ui.style_mut().interaction.selectable_labels = false;
                 ui.horizontal(|ui| {

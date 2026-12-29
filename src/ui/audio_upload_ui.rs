@@ -1,3 +1,4 @@
+use crate::ui::dialog::Fading;
 use crate::ui::spinner::Spinner;
 use crate::{
     i18n::Language,
@@ -42,7 +43,7 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Option<Action> {
                 .corner_radius(14),
         )
         .backdrop_color(Color32::from_black_alpha(150))
-        .show(ctx, |ui| {
+        .show_fading(ctx, |ui| {
             ui.set_width(width);
             ui.style_mut().interaction.selectable_labels = false;
             ui.spacing_mut().item_spacing.y = 8.0;

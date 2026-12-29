@@ -3,6 +3,7 @@
 //! window is drawn in the theme being made (`palette::set_draft`), so every
 //! change shows at once everywhere; nothing is written until «Сохранить».
 
+use crate::ui::dialog::Fading;
 use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Stroke};
 
 use crate::{i18n::Language, ui::flow, ui::icons::Icon, ui::palette::Palette, ui::theme};
@@ -369,7 +370,7 @@ fn confirm(ctx: &egui::Context, question: Question<'_>) -> Option<bool> {
                 .stroke(Stroke::new(1.0, theme::tone(Color32::from_rgb(44, 51, 62)))),
         )
         .backdrop_color(Color32::from_black_alpha(150))
-        .show(ctx, |ui| {
+        .show_fading(ctx, |ui| {
             ui.set_width(width);
             ui.spacing_mut().item_spacing.y = 12.0;
             ui.style_mut().interaction.selectable_labels = false;

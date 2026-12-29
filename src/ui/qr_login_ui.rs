@@ -1,4 +1,5 @@
 //! A compact, staged QR sign-in dialog. Authentication stays in the app worker.
+use crate::ui::dialog::{self, Fading};
 use eframe::egui::{self, Align, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, Vec2};
 
 use crate::ui::spinner::Spinner;
@@ -176,7 +177,7 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Output {
                 .inner_margin(24),
         )
         .backdrop_color(Color32::from_black_alpha(180))
-        .show(ctx, |ui| {
+        .show_fading(ctx, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
             ui.spacing_mut().interact_size.y = 28.0;
             ui.style_mut().interaction.selectable_labels = false;
@@ -299,6 +300,7 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Output {
                                 )),
                         ),
                 );
+                dialog::keep_private(ui, field_rect);
                 if field.changed() {
                     view.code.retain(|ch| ch.is_ascii_digit());
                     view.code.truncate(6);
@@ -436,6 +438,7 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Output {
                     egui::Image::from_texture(texture)
                         .corner_radius(12)
                         .paint_at(ui, qr_rect.shrink(4.0));
+                    dialog::keep_private(ui, qr_rect);
                 } else if view.pending && view.error.is_none() && !expired {
                     ui.put(
                         Rect::from_center_size(qr_rect.center(), Vec2::splat(28.0)),

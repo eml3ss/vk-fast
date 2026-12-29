@@ -1,6 +1,7 @@
 //! "Configure recommendations": pick the artists VK builds the account's
 //! recommendations ("Made for you") from, like vk.ru/music/profile. Picked
 //! artists are the account's followed artists; nothing is sent until Save.
+use crate::ui::dialog::Fading;
 use eframe::egui::{self, Color32, FontId, RichText, Sense, Stroke};
 
 use crate::ui::spinner::Spinner;
@@ -66,7 +67,7 @@ pub fn show(
                 .stroke(Stroke::new(1.0, theme::tone(Color32::from_rgb(44, 53, 67)))),
         )
         .backdrop_color(Color32::from_black_alpha(180))
-        .show(ctx, |ui| {
+        .show_fading(ctx, |ui| {
             ui.set_width(width);
             ui.horizontal(|ui| {
                 ui.add(
