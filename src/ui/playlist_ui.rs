@@ -8,6 +8,7 @@ use crate::{
     covers::cover_art::CoverCache,
     i18n::Language,
     model::{AlbumRef, ArtistRef},
+    ui::cover_play::PlayState,
     ui::icons::{self, Icon},
     ui::library_tags::{self, Tags},
     ui::search_field::{Place, SearchField},
@@ -72,6 +73,7 @@ pub enum Action {
     /// The cover's play button: start the collection, or toggle it when
     /// it is what plays.
     PlayPause(AlbumRef),
+    PlayPauseArtist(ArtistRef),
     Shuffle(AlbumRef),
     TogglePin(AlbumRef),
     Edit(AlbumRef),
@@ -163,6 +165,13 @@ impl SearchState {
     }
 }
 
+/// Which artist's tracks play, and whose are loading to start, by their IDs.
+#[derive(Clone, Copy, Default)]
+pub struct ArtistPlayback<'a> {
+    pub pending: Option<&'a str>,
+    pub active: Option<&'a str>,
+}
+
 pub struct SidebarView<'a> {
     pub language: Language,
     pub items: &'a [PlaylistItem],
@@ -173,6 +182,7 @@ pub struct SidebarView<'a> {
     pub error: Option<&'a str>,
     /// Which collection plays, for the covers' play buttons.
     pub playback: crate::ui::cover_play::Playback,
+    pub artist_playback: ArtistPlayback<'a>,
     /// Full, folded to its icons, or on its way between them.
     pub unfold: Unfold,
 }
@@ -192,6 +202,7 @@ pub fn show_sidebar(
         loading,
         error,
         playback,
+        artist_playback,
         unfold,
     } = view;
     let mut action = None;
@@ -442,6 +453,13 @@ pub fn show_sidebar(
                     artists,
                     items.len(),
                     selected_artist,
+                    |id| {
+                        PlayState::new(
+                            artist_playback.pending == Some(id),
+                            artist_playback.active == Some(id),
+                            playback.audible,
+                        )
+                    },
                     unfold,
                     range,
                 ) {
@@ -496,6 +514,8 @@ struct RowPaint {
     hovered: bool,
     focused: bool,
     ghost: bool,
+    /// Its tracks are the current queue, playing or paused.
+    current: bool,
     unfold: Unfold,
 }
 
@@ -707,6 +727,7 @@ fn playlist_rows(
         });
         let row_hovered = !dragging
             && (response.contains_pointer() || play.as_ref().is_some_and(egui::Response::hovered));
+        let state = view.playback.state(key);
         if memory.active.as_ref().is_none_or(|drag| drag.key != key) {
             title_cut = paint_playlist_row(
                 ui,
@@ -719,40 +740,19 @@ fn playlist_rows(
                     hovered: row_hovered || drop == crate::ui::track_drag::Target::Hovered,
                     focused: response.has_focus() && !dragging,
                     ghost: false,
+                    current: is_current(state),
                     unfold: view.unfold,
                 },
             );
-            let state = view.playback.state(key);
-            let show_overlay = state == crate::ui::cover_play::PlayState::Pending
-                || (view.unfold.is_open() && row_hovered);
-            if show_overlay && ui.is_rect_visible(art) {
-                let painter = ui.painter().with_clip_rect(clip);
-                painter.rect_filled(art, 6.0, Color32::from_black_alpha(165));
-                crate::ui::cover_play::state_icon(
-                    ui,
-                    view.drag_id.with(("playlist-play-sign", key)),
-                    art.shrink(art.width() * 0.25),
-                    state,
-                    Color32::WHITE,
-                );
+            if state != PlayState::Idle || (view.unfold.is_open() && row_hovered) {
+                let id = view.drag_id.with(("playlist-play-sign", key));
+                paint_play_sign(ui, clip, id, (art, 6.0), state);
             }
         }
-        if let Some(play) = play {
-            let pause = view.playback.state(key) == crate::ui::cover_play::PlayState::Playing;
-            let label = if pause {
-                view.language.text("Пауза", "Pause")
-            } else {
-                view.language.text("Воспроизвести", "Play")
-            };
-            play.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
-            });
-            if play
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked()
-            {
-                action = Some(Action::PlayPause(item.reference.clone()));
-            }
+        if let Some(play) = play
+            && play_clicked(ui, play, view.language, state)
+        {
+            action = Some(Action::PlayPause(item.reference.clone()));
         }
         response.widget_info(|| {
             egui::WidgetInfo::selected(
@@ -823,6 +823,7 @@ fn playlist_rows(
             RowPaint {
                 selected: view.selected == Some(drag.key),
                 ghost: true,
+                current: is_current(view.playback.state(drag.key)),
                 unfold: view.unfold,
                 ..Default::default()
             },
@@ -1215,7 +1216,11 @@ fn paint_entry(
         entry.title,
         FontId::new(14.0, theme::semibold()),
         crate::ui::nav_pill::blend(
-            ui.visuals().text_color(),
+            if state.current {
+                theme::accent()
+            } else {
+                ui.visuals().text_color()
+            },
             theme::on_active(theme::accent()),
             covered,
         )
@@ -1246,6 +1251,44 @@ fn paint_entry(
     title_cut && state.unfold.is_open()
 }
 
+fn is_current(state: PlayState) -> bool {
+    matches!(state, PlayState::Playing | PlayState::Paused)
+}
+
+/// Play, Pause or a spinner over a row's darkened picture and its rounding:
+/// while its tracks are the current queue or are loading to start, and under
+/// the pointer.
+fn paint_play_sign(
+    ui: &egui::Ui,
+    clip: egui::Rect,
+    id: egui::Id,
+    (art, rounding): (egui::Rect, f32),
+    state: PlayState,
+) {
+    if !ui.is_rect_visible(art) {
+        return;
+    }
+    ui.painter()
+        .with_clip_rect(clip)
+        .rect_filled(art, rounding, Color32::from_black_alpha(165));
+    let sign = art.shrink(art.width() * 0.25);
+    crate::ui::cover_play::state_icon(ui, id, sign, state, Color32::WHITE);
+}
+
+/// Whether the picture of a row, a button that plays it, was clicked.
+fn play_clicked(ui: &egui::Ui, play: egui::Response, language: Language, state: PlayState) -> bool {
+    let label = if state == PlayState::Playing {
+        language.text("Пауза", "Pause")
+    } else {
+        language.text("Воспроизвести", "Play")
+    };
+    play.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+    });
+    play.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn artist_rows(
     ui: &mut egui::Ui,
@@ -1254,10 +1297,12 @@ fn artist_rows(
     artists: &[FollowedArtist],
     offset: usize,
     selected: Option<&str>,
+    playback: impl Fn(&str) -> PlayState,
     unfold: Unfold,
     range: std::ops::Range<usize>,
 ) -> Option<Action> {
     let origin_y = ui.max_rect().top() - range.start as f32 * ROW_STRIDE;
+    let clip = ui.clip_rect();
     let mut action = None;
     for (index, item) in artists
         .iter()
@@ -1277,6 +1322,16 @@ fn artist_rows(
             ui.id().with(("library-artist", &item.artist.id)),
             Sense::click(),
         );
+        // As in a collection's row: the picture plays, unless it is all there
+        // is of the folded row.
+        let art = art_rect(rect, unfold);
+        let play = unfold.is_open().then(|| {
+            let id = response.id.with("play");
+            ui.interact(art.intersect(clip), id, Sense::click())
+        });
+        let hovered =
+            response.contains_pointer() || play.as_ref().is_some_and(egui::Response::hovered);
+        let state = playback(&item.artist.id);
         let subtitle = language.text("Исполнитель", "Artist");
         let title_cut = paint_entry(
             ui,
@@ -1284,9 +1339,10 @@ fn artist_rows(
             rect,
             RowPaint {
                 selected: selected == Some(item.artist.id.as_str()),
-                hovered: response.hovered(),
+                hovered,
                 focused: response.has_focus(),
                 ghost: false,
+                current: is_current(state),
                 unfold,
             },
             Entry {
@@ -1307,7 +1363,13 @@ fn artist_rows(
                 &item.artist.name,
             )
         });
-        if response.clicked() {
+        if state != PlayState::Idle || (unfold.is_open() && hovered) {
+            let id = response.id.with("play-sign");
+            paint_play_sign(ui, clip, id, (art, art.width() * 0.5), state);
+        }
+        if play.is_some_and(|play| play_clicked(ui, play, language, state)) {
+            action = Some(Action::PlayPauseArtist(item.artist.clone()));
+        } else if response.clicked() {
             action = Some(Action::OpenArtist(item.artist.clone()));
         }
         if let Some(popup) = egui::Popup::context_menu(&response).show(|ui| {
@@ -1422,6 +1484,7 @@ mod tests {
                                 loading: false,
                                 error: None,
                                 playback: Default::default(),
+                                artist_playback: Default::default(),
                                 unfold: Unfold::OPEN,
                             },
                         );
@@ -1598,6 +1661,7 @@ mod tests {
                             loading: false,
                             error: None,
                             playback: Default::default(),
+                            artist_playback: Default::default(),
                             unfold: Unfold::OPEN,
                         },
                     );
@@ -1775,6 +1839,7 @@ mod tests {
                         loading: view.loading,
                         error: view.error,
                         playback: Default::default(),
+                        artist_playback: Default::default(),
                         unfold: Unfold::OPEN,
                     },
                 );
@@ -1893,6 +1958,118 @@ mod tests {
     }
 
     #[test]
+    fn what_plays_is_marked_and_an_artist_s_picture_plays_them() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut covers = CoverCache::new();
+        let mut search = SearchState::default();
+        let items = [item(1), item(2)];
+        let artists = ["one", "two"].map(|id| FollowedArtist {
+            artist: ArtistRef {
+                id: id.into(),
+                name: format!("Artist {id}"),
+            },
+            image_url: None,
+        });
+        let mut tick = 0;
+        let mut frame = |collection, artist, unfold, events| {
+            tick += 1;
+            let mut action = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(f64::from(tick) * 0.1),
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(232.0, 500.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let view = SidebarView {
+                        language: Language::English,
+                        items: &items,
+                        artists: &artists,
+                        selected: None,
+                        selected_artist: None,
+                        loading: false,
+                        error: None,
+                        playback: crate::ui::cover_play::Playback {
+                            pending: None,
+                            active: collection,
+                            audible: true,
+                        },
+                        artist_playback: ArtistPlayback {
+                            pending: None,
+                            active: artist,
+                        },
+                        unfold,
+                    };
+                    action = show_sidebar(ui, &mut covers, &mut search, view);
+                },
+            );
+            output.textures_delta.clear();
+            (output, action)
+        };
+        let shades = |output: &egui::FullOutput| -> Vec<egui::Rect> {
+            let shades = output.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) if rect.fill == Color32::from_black_alpha(165) => {
+                    Some(rect.rect)
+                }
+                _ => None,
+            });
+            shades.collect()
+        };
+        let accented = |output: &egui::FullOutput| -> Vec<String> {
+            let texts = output.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text)
+                    if text.galley.job.sections[0].format.color == theme::accent() =>
+                {
+                    Some(text.galley.text().to_owned())
+                }
+                _ => None,
+            });
+            texts.collect()
+        };
+        let first = Some((items[0].reference.owner_id, items[0].reference.id));
+        for _ in 0..3 {
+            frame(None, None, Unfold::OPEN, Vec::new());
+        }
+        let (output, _) = frame(None, None, Unfold::OPEN, Vec::new());
+        assert!(shades(&output).is_empty() && accented(&output).is_empty());
+        let (output, _) = frame(first, None, Unfold::OPEN, Vec::new());
+        assert_eq!(shades(&output).len(), 1);
+        assert_eq!(accented(&output), ["Playlist 1"]);
+        let (output, _) = frame(None, Some("two"), Unfold::OPEN, Vec::new());
+        assert_eq!(accented(&output), ["Artist two"]);
+        let picture = shades(&output)[0].center();
+        // Folded to its icons, the sidebar says so too.
+        let folded = Unfold::new(0.0, 0.0, 0.0);
+        let (output, _) = frame(None, Some("two"), folded, Vec::new());
+        assert_eq!(shades(&output).len(), 1);
+        for _ in 0..3 {
+            frame(None, None, Unfold::OPEN, Vec::new());
+        }
+        let mut press = |pressed| {
+            let button = egui::PointerButton::Primary;
+            let modifiers = egui::Modifiers::NONE;
+            let press = egui::Event::PointerButton {
+                pos: picture,
+                button,
+                pressed,
+                modifiers,
+            };
+            let events = vec![egui::Event::PointerMoved(picture), press];
+            frame(None, None, Unfold::OPEN, events).1
+        };
+        press(true);
+        assert_eq!(
+            press(false),
+            Some(Action::PlayPauseArtist(artists[1].artist.clone()))
+        );
+    }
+
+    #[test]
     fn the_local_files_menu_plays_shuffles_pins_and_edits_only() {
         let ctx = egui::Context::default();
         theme::install(&ctx);
@@ -1991,6 +2168,7 @@ mod tests {
                         loading: false,
                         error: None,
                         playback: Default::default(),
+                        artist_playback: Default::default(),
                         unfold: Unfold::OPEN,
                     },
                 );
@@ -2072,6 +2250,7 @@ mod tests {
                             loading: false,
                             error: None,
                             playback: Default::default(),
+                            artist_playback: Default::default(),
                             unfold: Unfold::OPEN,
                         },
                     );
@@ -2855,6 +3034,7 @@ mod tests {
                                     loading: false,
                                     error: None,
                                     playback: Default::default(),
+                                    artist_playback: Default::default(),
                                     unfold: Unfold::new(0.0, 0.0, 0.0),
                                 },
                             );

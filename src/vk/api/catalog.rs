@@ -611,17 +611,25 @@ impl ApiClient {
         self.artist_page_progressive(expected_owner, reference, canceled, |_| {})
     }
 
-    /// Like `artist_page`, but hands over the first response (banner, popular
-    /// tracks, latest releases, related artists) before the discography's
-    /// continuation requests, so the page can appear immediately, and then
-    /// the page again as each discography reply adds to it.
-    pub fn artist_page_progressive(
+    /// An artist's popular tracks, as their page has them, without waiting for
+    /// the rest of the page.
+    pub fn artist_tracks(
         &self,
         expected_owner: i64,
         reference: &ArtistRef,
         canceled: &AtomicBool,
-        mut partial: impl FnMut(ArtistPage),
-    ) -> Result<ArtistPage, ApiError> {
+    ) -> Result<Vec<Track>, ApiError> {
+        self.artist_top(expected_owner, reference, canceled)
+            .map(|(_, _, page)| page.tracks)
+    }
+
+    /// The first response of an artist's page, raw and read.
+    fn artist_top(
+        &self,
+        expected_owner: i64,
+        reference: &ArtistRef,
+        canceled: &AtomicBool,
+    ) -> Result<(u64, Value, ArtistPage), ApiError> {
         let generation = self.home_owner(expected_owner, canceled)?;
         let reference = if reference.id.is_empty() {
             if reference.name.trim().is_empty() || reference.name.len() > 4096 {
@@ -650,8 +658,23 @@ impl ApiClient {
             ],
             canceled,
         )?;
-        let (mut page, streams) = parse_artist_page(&value, &reference)?;
+        let (page, streams) = parse_artist_page(&value, &reference)?;
         self.commit_home_streams(expected_owner, generation, streams, canceled)?;
+        Ok((generation, value, page))
+    }
+
+    /// Like `artist_page`, but hands over the first response (banner, popular
+    /// tracks, latest releases, related artists) before the discography's
+    /// continuation requests, so the page can appear immediately, and then
+    /// the page again as each discography reply adds to it.
+    pub fn artist_page_progressive(
+        &self,
+        expected_owner: i64,
+        reference: &ArtistRef,
+        canceled: &AtomicBool,
+        mut partial: impl FnMut(ArtistPage),
+    ) -> Result<ArtistPage, ApiError> {
+        let (generation, value, mut page) = self.artist_top(expected_owner, reference, canceled)?;
         partial(ArtistPage {
             releases_pending: true,
             ..page.clone()

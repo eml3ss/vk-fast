@@ -112,6 +112,20 @@ impl MusicApp {
         playback
     }
 
+    /// The artists of the sidebar: whose tracks are loading to start, and whose
+    /// play, from any page of theirs.
+    pub(super) fn sidebar_artist_playback(&self) -> (Option<String>, Option<String>) {
+        let pending = self.playlist_controls.pending_artist().map(str::to_owned);
+        let active = self
+            .queue_origin
+            .as_deref()
+            .filter(|_| !self.mix_active && self.playing.is_some())
+            .and_then(|origin| origin.split_once(':'))
+            .filter(|(kind, _)| matches!(*kind, "artist" | "artist-popular" | "artist-library"))
+            .map(|(_, id)| id.to_owned());
+        (pending, active)
+    }
+
     /// A cover's play button: toggle the current collection, or start it in
     /// the background without leaving the page.
     pub(super) fn play_cover(&mut self, ctx: &egui::Context, reference: AlbumRef, page: MusicPage) {

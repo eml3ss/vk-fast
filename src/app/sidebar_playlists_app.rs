@@ -476,6 +476,7 @@ impl MusicApp {
             || !self.playlists_requested
             || self.library_browser.loading();
         let playback = self.sidebar_playback();
+        let (pending, active) = self.sidebar_artist_playback();
         if let Some(action) = playlist_ui::show_sidebar(
             ui,
             &mut self.covers,
@@ -496,6 +497,10 @@ impl MusicApp {
                 loading: library_loading,
                 error: error.as_deref(),
                 playback,
+                artist_playback: playlist_ui::ArtistPlayback {
+                    pending: pending.as_deref(),
+                    active: active.as_deref(),
+                },
                 unfold,
             },
         ) {

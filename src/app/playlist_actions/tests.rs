@@ -73,7 +73,7 @@ fn play_reply(owner: i64, reference: AlbumRef, shuffle: bool) -> PlayRequest {
     PlayRequest {
         owner,
         page: MusicPage::Playlist(reference.clone()),
-        reference,
+        reference: Some(reference),
         shuffle,
         canceled: Arc::new(AtomicBool::new(false)),
         receiver,
@@ -425,6 +425,40 @@ fn cross_group_self_and_unknown_reorder_targets_leave_the_sidebar_and_audio_unch
 }
 
 #[test]
+fn an_artist_of_the_sidebar_plays_and_is_shown_playing_there() {
+    let ctx = egui::Context::default();
+    let mut app = search_test_app(&ctx);
+    let artist = |id: &str| ArtistRef {
+        id: id.into(),
+        name: "Synthetic artist".into(),
+    };
+    let mut request = play_reply(42, reference(5), false);
+    request.reference = None;
+    request.page = MusicPage::Artist(artist("one"));
+    app.playlist_controls.autoplay = Some(request);
+    assert_eq!(app.sidebar_artist_playback(), (Some("one".into()), None));
+    assert_eq!(app.sidebar_playback().pending, None);
+    app.poll_playlist_actions(&ctx);
+    assert_eq!(app.queue_origin.as_deref(), Some("artist:one"));
+    assert_eq!(app.play_queue.as_ref().unwrap().len(), 2);
+    app.playing = Some(app.play_queue.as_ref().unwrap()[0].clone());
+    assert_eq!(app.sidebar_artist_playback(), (None, Some("one".into())));
+    // The same press pauses it; its other lists are the artist's as well.
+    app.playlist_sidebar_action(&ctx, playlist_ui::Action::PlayPauseArtist(artist("one")));
+    assert!(!app.playlist_controls.loading_play());
+    for origin in ["artist-popular:one", "artist-library:one"] {
+        app.queue_origin = Some(origin.into());
+        assert_eq!(app.sidebar_artist_playback().1.as_deref(), Some("one"));
+    }
+    // A mix or another list is not.
+    app.queue_origin = Some("artist-discography:one".into());
+    assert_eq!(app.sidebar_artist_playback().1, None);
+    app.queue_origin = Some("artist:one".into());
+    app.mix_active = true;
+    assert_eq!(app.sidebar_artist_playback().1, None);
+}
+
+#[test]
 fn delayed_playlist_play_is_account_bound_cancelable_and_superseded_by_manual_play() {
     let ctx = egui::Context::default();
     let mut app = search_test_app(&ctx);
@@ -444,7 +478,7 @@ fn delayed_playlist_play_is_account_bound_cancelable_and_superseded_by_manual_pl
     let canceled = Arc::new(AtomicBool::new(false));
     app.playlist_controls.autoplay = Some(PlayRequest {
         owner: 42,
-        reference: reference(5),
+        reference: Some(reference(5)),
         page: MusicPage::Playlist(reference(5)),
         shuffle: false,
         canceled: canceled.clone(),

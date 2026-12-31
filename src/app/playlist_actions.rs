@@ -77,7 +77,8 @@ struct ManageRequest {
 }
 struct PlayRequest {
     owner: i64,
-    reference: AlbumRef,
+    /// The album or playlist, unless an artist is started.
+    reference: Option<AlbumRef>,
     /// The page whose queue this start becomes, e.g. `album:1_2`.
     page: MusicPage,
     shuffle: bool,
@@ -134,7 +135,7 @@ impl State {
         self.autoplay = Some(PlayRequest {
             owner: 42,
             page: MusicPage::Playlist(reference.clone()),
-            reference,
+            reference: Some(reference),
             shuffle: false,
             canceled: Arc::default(),
             receiver: mpsc::sync_channel(1).1,
@@ -144,7 +145,15 @@ impl State {
     pub(super) fn pending_play(&self) -> Option<(i64, i64)> {
         self.autoplay
             .as_ref()
-            .map(|request| key(&request.reference))
+            .and_then(|request| request.reference.as_ref())
+            .map(key)
+    }
+    /// The same for an artist.
+    pub(super) fn pending_artist(&self) -> Option<&str> {
+        match &self.autoplay.as_ref()?.page {
+            MusicPage::Artist(artist) => Some(&artist.id),
+            _ => None,
+        }
     }
     pub(super) fn rebind(&mut self, ctx: &egui::Context) {
         if let Some(form) = &mut self.form {
@@ -649,6 +658,13 @@ impl MusicApp {
             playlist_ui::Action::OpenArtist(artist) => {
                 self.navigate_music(ctx, MusicPage::Artist(artist))
             }
+            playlist_ui::Action::PlayPauseArtist(artist) => {
+                if self.sidebar_artist_playback().1.as_ref() == Some(&artist.id) {
+                    self.toggle_playback(ctx);
+                } else {
+                    self.play_page(ctx, MusicPage::Artist(artist), None, false);
+                }
+            }
             playlist_ui::Action::UnfollowArtist(artist) => {
                 if self
                     .artist_follow_view(&artist)
@@ -807,6 +823,18 @@ impl MusicApp {
         page: MusicPage,
         shuffle: bool,
     ) {
+        self.play_page(ctx, page, Some(reference), shuffle);
+    }
+
+    /// Start the tracks of `page` without opening it: those of the album or
+    /// playlist `reference`, or an artist's popular ones.
+    fn play_page(
+        &mut self,
+        ctx: &egui::Context,
+        page: MusicPage,
+        reference: Option<AlbumRef>,
+        shuffle: bool,
+    ) {
         self.cancel_delayed_advance();
         let page_key = page.detail_key().unwrap();
         if let Some(data) = self.details.get(&page_key)
@@ -827,7 +855,7 @@ impl MusicApp {
         }) else {
             return;
         };
-        let target = reference.clone();
+        let target = (page.clone(), reference.clone());
         let canceled = Arc::new(AtomicBool::new(false));
         let worker_cancel = canceled.clone();
         let repaint = self.repaint_target.with_context(ctx);
@@ -835,9 +863,15 @@ impl MusicApp {
         match thread::Builder::new()
             .name("vk-playlist-play".into())
             .spawn(move || {
-                let result = client
-                    .album_page(owner, &target, &worker_cancel)
-                    .map(|page| page.tracks);
+                let result = match &target {
+                    (_, Some(album)) => client
+                        .album_page(owner, album, &worker_cancel)
+                        .map(|page| page.tracks),
+                    (MusicPage::Artist(artist), None) => {
+                        client.artist_tracks(owner, artist, &worker_cancel)
+                    }
+                    _ => Err(ApiError::Format),
+                };
                 let _ = sender.send(result);
                 repaint.request_repaint();
             }) {
@@ -864,10 +898,17 @@ impl MusicApp {
         shuffle: bool,
     ) {
         if tracks.is_empty() {
-            self.playlist_notice(self.language.text(
-                "В плейлисте пока нет треков",
-                "This playlist has no tracks yet",
-            ));
+            self.playlist_notice(if matches!(page, MusicPage::Artist(_)) {
+                self.language.text(
+                    "У исполнителя пока нет треков",
+                    "This artist has no tracks yet",
+                )
+            } else {
+                self.language.text(
+                    "В плейлисте пока нет треков",
+                    "This playlist has no tracks yet",
+                )
+            });
             return;
         }
         self.leave_mix();
@@ -1165,14 +1206,18 @@ impl MusicApp {
         }
         match result {
             Ok(tracks) => {
-                if tracks.is_empty() {
-                    self.collection_refused(ctx, &request.reference, None);
+                if tracks.is_empty()
+                    && let Some(reference) = &request.reference
+                {
+                    self.collection_refused(ctx, reference, None);
                 }
                 self.start_sidebar_playlist(ctx, request.page.clone(), tracks, request.shuffle)
             }
             Err(ApiError::Canceled) => {}
             Err(error @ (ApiError::Rejected | ApiError::Format))
-                if self.collection_refused(ctx, &request.reference, Some(error.clone())) => {}
+                if request.reference.as_ref().is_some_and(|reference| {
+                    self.collection_refused(ctx, reference, Some(error.clone()))
+                }) => {}
             Err(error) => self.track_menu_error = Some(error),
         }
     }
