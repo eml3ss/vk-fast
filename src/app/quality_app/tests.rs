@@ -187,7 +187,13 @@ fn an_older_copy_gives_way_to_flac_once_the_account_is_confirmed() {
         app.poll_playback(&ctx);
     };
     let track = app.playing.clone().unwrap();
-    app.playback_pending = app.spawn_resolve(&ctx, track, KEY, Default::default(), false);
+    app.playback_pending = app.spawn_resolve(
+        &ctx,
+        track,
+        KEY,
+        Default::default(),
+        playback_app::Ask::First,
+    );
     finish(&mut app);
     assert_eq!(app.playing_format, Some(Format::Mp3));
     assert!(app.quality_stand_in && app.quality_switch.is_none());
@@ -203,6 +209,24 @@ fn an_older_copy_gives_way_to_flac_once_the_account_is_confirmed() {
     // Found once and for all: it is not looked for again.
     app.poll_playback(&ctx);
     assert!(!app.quality_stand_in && app.quality_switch.is_none());
+}
+
+/// Whether VK has it in FLAC is asked behind the MP3 that is there.
+#[test]
+fn a_stored_track_starts_at_once_whatever_its_quality() {
+    let ctx = egui::Context::default();
+    let mut app = playing(&ctx);
+    let (_directory, cache) = stored(&[Format::Mp3]);
+    app.audio_cache = Some(cache);
+    app.quality = Quality::Lossless;
+    // VK could be asked now.
+    app.session.as_mut().unwrap().music = Some(ApiClient::synthetic_for(42));
+    let track = app.playing.clone().unwrap();
+    app.play_track_at(&ctx, track.key(), 0.0);
+    let answer = app.playback_pending.take().unwrap().recv().unwrap();
+    let resolved = answer.ok().unwrap();
+    assert_eq!(resolved.cache_key.format, Format::Mp3);
+    assert!(resolved.link.url.is_none() && resolved.stand_in);
 }
 
 #[test]

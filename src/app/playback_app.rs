@@ -12,6 +12,17 @@ struct TakenPreload {
     opened: bool,
 }
 
+/// When VK is asked for a track that is stored, but not in the chosen quality.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Ask {
+    /// Before it plays: there is time for that.
+    First,
+    /// While the stored file plays already (`ResolvedTrack::stand_in`).
+    Later,
+    /// First, and for a fresh link: the last one did not work.
+    Again,
+}
+
 impl MusicApp {
     pub(super) fn stop_playback(&mut self) {
         let ctx = self.ui_context.clone();
@@ -332,8 +343,12 @@ impl MusicApp {
         }
         // One more try after a failure (`playback_retry`) takes the other
         // media server VK names for the track.
-        let retry = self.playback_retry.retried;
-        match self.spawn_resolve(ctx, track, cache_key, cancel, retry) {
+        let ask = if self.playback_retry.retried {
+            Ask::Again
+        } else {
+            Ask::Later
+        };
+        match self.spawn_resolve(ctx, track, cache_key, cancel, ask) {
             Some(receiver) => self.playback_pending = Some(receiver),
             None => self.playback_error = Some(UiError::WorkerStart),
         }
@@ -369,7 +384,7 @@ impl MusicApp {
         track: Track,
         cache_key: CacheKey,
         cancel: Arc<AtomicBool>,
-        retry: bool,
+        question: Ask,
     ) -> Option<ResolveReceiver> {
         let key = track.key();
         let music = self
@@ -427,13 +442,16 @@ impl MusicApp {
                         });
                     }
                     // The original file kept whole plays from disk too.
-                    let reachable = music.as_ref().is_some_and(ApiClient::verified);
+                    // One in another quality does not wait for VK to say
+                    // whether it has a better one: that is asked behind it.
+                    let reachable =
+                        question != Ask::Later && music.as_ref().is_some_and(ApiClient::verified);
                     let (cache_key, link) =
                         quality_app::find(cache.as_ref(), cache_key, wanted, reachable, || {
                             let Some(music) = music else {
                                 return own_link(&track);
                             };
-                            let first = if retry {
+                            let first = if question == Ask::Again {
                                 music.resolve_retry(key, &cancel)
                             } else {
                                 music.resolve_cached(key, &cancel)
@@ -1455,7 +1473,8 @@ impl MusicApp {
             return;
         };
         let cancel = Arc::new(AtomicBool::new(false));
-        let Some(receiver) = self.spawn_resolve(ctx, next, cache_key, cancel.clone(), false) else {
+        let Some(receiver) = self.spawn_resolve(ctx, next, cache_key, cancel.clone(), Ask::First)
+        else {
             return;
         };
         crate::diagnostics::event(

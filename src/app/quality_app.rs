@@ -178,7 +178,13 @@ impl MusicApp {
         let cancel = Arc::new(AtomicBool::new(false));
         let cache_key = self.cache_key(&track)?;
         let key = track.key();
-        let receiver = self.spawn_resolve(ctx, track, cache_key, cancel.clone(), false)?;
+        let receiver = self.spawn_resolve(
+            ctx,
+            track,
+            cache_key,
+            cancel.clone(),
+            playback_app::Ask::First,
+        )?;
         Some(Switch {
             key,
             cancel,
