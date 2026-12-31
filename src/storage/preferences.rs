@@ -99,6 +99,9 @@ struct Preferences {
     /// The page the window opens on.
     #[serde(deserialize_with = "deserialize_start_page")]
     start_page: StartPage,
+    /// How VK Mix looks on Home.
+    #[serde(deserialize_with = "deserialize_mix_style")]
+    mix_style: MixStyle,
     /// AAC 256 from the first start on. Files from before there was a choice
     /// lack the key: their owners keep the MP3 they have been listening to.
     #[serde(
@@ -241,6 +244,7 @@ impl Default for Preferences {
             auto_updates: DEFAULT_AUTO_UPDATES,
             update_channel: UpdateChannel::Stable,
             start_page: StartPage::default(),
+            mix_style: MixStyle::default(),
             quality: Quality::default(),
             vk_mix: None,
             update_check_hours: DEFAULT_UPDATE_CHECK_HOURS,
@@ -446,6 +450,32 @@ pub enum StartPage {
 
 impl StartPage {
     pub const ALL: [Self; 2] = [Self::Home, Self::Library];
+}
+
+/// How VK Mix looks on Home.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MixStyle {
+    /// The big title over colours that run into the page.
+    #[default]
+    Gradient,
+    /// A low strip across the page.
+    Strip,
+    /// A card among the shortcuts.
+    Card,
+    /// A strip with covers fanned out at its end.
+    Fan,
+}
+
+impl MixStyle {
+    pub const ALL: [Self; 4] = [Self::Gradient, Self::Strip, Self::Card, Self::Fan];
+}
+
+fn deserialize_mix_style<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<MixStyle, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 fn deserialize_start_page<'de, D: serde::Deserializer<'de>>(
@@ -1299,6 +1329,10 @@ impl Snapshot {
         self.prefs.start_page
     }
 
+    pub fn mix_style(&self) -> MixStyle {
+        self.prefs.mix_style
+    }
+
     #[cfg(any(windows, target_os = "macos", test))]
     pub fn update_channel(&self) -> UpdateChannel {
         self.prefs.update_channel
@@ -1577,6 +1611,12 @@ pub fn save_vk_mix(mix: Option<SavedMix>) -> io::Result<()> {
 pub fn save_quality(quality: Quality) -> io::Result<()> {
     update_at(&preferences_path()?, |preferences| {
         preferences.quality = quality
+    })
+}
+
+pub fn save_mix_style(style: MixStyle) -> io::Result<()> {
+    update_at(&preferences_path()?, |preferences| {
+        preferences.mix_style = style
     })
 }
 
@@ -1887,6 +1927,21 @@ mod tests {
         let loaded = load_equalizer_at(&path).unwrap();
         assert!(loaded.enabled);
         assert_eq!(loaded.gains[0], crate::audio::equalizer::MAX_DB);
+    }
+
+    #[test]
+    fn vk_mix_keeps_its_look_and_an_unknown_one_reads_as_the_usual() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("preferences.json");
+        for json in ["{}", r#"{"mix_style":"tile"}"#, r#"{"mix_style":7}"#] {
+            let preferences: Preferences = serde_json::from_str(json).unwrap();
+            assert_eq!(preferences.mix_style, MixStyle::Gradient, "{json}");
+        }
+        for style in MixStyle::ALL {
+            update_at(&path, |preferences| preferences.mix_style = style).unwrap();
+            let loaded = load_preferences_at(&path).unwrap().unwrap();
+            assert_eq!(loaded.mix_style, style);
+        }
     }
 
     #[test]

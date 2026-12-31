@@ -505,6 +505,8 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         add_tracks: None,
         start_page: preferences::StartPage::default(),
         start_page_save_failed: false,
+        mix_style: preferences::MixStyle::default(),
+        mix_style_save_failed: false,
         middle_autoscroll: false,
         middle_autoscroll_save_failed: false,
         explicit_badge: true,
@@ -2641,7 +2643,7 @@ fn player_transport_stays_centered_with_solid_glyphs_and_separate_metadata_and_v
                 })
                 .count();
             assert_eq!(
-                idle_backgrounds, 1,
+                idle_backgrounds, 0,
                 "Idle previous/next acquired circular backgrounds"
             );
             for prefix in ["TITLE ", "ARTIST "] {

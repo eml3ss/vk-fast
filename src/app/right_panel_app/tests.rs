@@ -170,19 +170,26 @@ fn opening_the_lyrics_moves_them_up_under_the_queue_and_closing_them_midway_turn
 
 /// The page: where its background is.
 pub(in crate::app) fn page_rect(output: &egui::FullOutput) -> egui::Rect {
-    account_ui_shapes(output)
-        .into_iter()
-        .filter_map(|shape| match shape {
-            egui::Shape::Rect(rect)
-                if rect.fill == theme::background()
-                    && rect.rect.top() > 20.0
-                    && rect.rect.height() > SIZE.y * 0.5 =>
-            {
-                Some(rect.rect)
-            }
-            _ => None,
-        })
-        .fold(egui::Rect::NOTHING, egui::Rect::union)
+    let filled = |fill: egui::Color32| {
+        account_ui_shapes(output)
+            .into_iter()
+            .filter_map(move |shape| match shape {
+                egui::Shape::Rect(rect)
+                    if rect.fill == fill
+                        && rect.rect.top() > 20.0
+                        && rect.rect.height() > SIZE.y * 0.5 =>
+                {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+    };
+    filled(theme::background())
+        .reduce(egui::Rect::union)
+        // Home stands on VK Mix's colours: its own frame is clear. The right
+        // panel's is too, further right.
+        .or_else(|| filled(egui::Color32::TRANSPARENT).min_by(|a, b| a.left().total_cmp(&b.left())))
+        .unwrap_or(egui::Rect::NOTHING)
 }
 
 /// The right edge of the page.

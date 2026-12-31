@@ -636,6 +636,26 @@ impl MusicApp {
         }
     }
 
+    /// Up to `count` tracks after the current one, each once.
+    pub(super) fn next_tracks(&mut self, count: usize) -> Vec<Track> {
+        self.refresh_upcoming();
+        let mut seen: Vec<TrackKey> = self.playing.iter().map(Track::key).collect();
+        let mut tracks = Vec::with_capacity(count);
+        for entry in &self.queue_ui.upcoming {
+            if tracks.len() == count {
+                break;
+            }
+            let index = self.queue_ui.source_indices.get(&entry.key).copied();
+            if !seen.contains(&entry.key)
+                && let Some(track) = self.queue_track(entry.key, index)
+            {
+                seen.push(entry.key);
+                tracks.push(track.clone());
+            }
+        }
+        tracks
+    }
+
     /// What plays next, in the mini player: a click plays a row.
     pub(super) fn mini_queue(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
         const ROW: f32 = 40.0;

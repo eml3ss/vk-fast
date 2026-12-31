@@ -1742,6 +1742,8 @@ pub struct MusicApp {
     /// The page the window opens on ("Page at start" in General).
     start_page: preferences::StartPage,
     start_page_save_failed: bool,
+    mix_style: preferences::MixStyle,
+    mix_style_save_failed: bool,
     /// Recent searches are kept and shown above the popular ones.
     search_history: bool,
     /// VK's popular searches are shown on the empty search page.
@@ -2222,6 +2224,11 @@ impl MusicApp {
         } else {
             prefs.start_page()
         };
+        let mix_style = if cfg!(test) {
+            preferences::MixStyle::default()
+        } else {
+            prefs.mix_style()
+        };
         let saved_mix = if cfg!(test) { None } else { prefs.vk_mix() };
         let search_lists = if cfg!(test) {
             (true, true)
@@ -2460,6 +2467,8 @@ impl MusicApp {
             click_behavior_save_failed: false,
             start_page,
             start_page_save_failed: false,
+            mix_style,
+            mix_style_save_failed: false,
             search_history: search_lists.0,
             popular_searches: search_lists.1,
             search_lists_save_failed: false,
@@ -3150,42 +3159,48 @@ impl MusicApp {
         }
         self.lyrics.reset_player_reveal();
         self.left_panel(ui);
+        // Home may stand on VK Mix's colours: then neither its page nor the toolbar
+        // over it has another background.
+        let mut backdrop = (!self.settings_open
+            && self.page == MusicPage::Home
+            && self.mix_style == preferences::MixStyle::Gradient)
+            .then(|| crate::ui::home_ui::Backdrop::new(ui));
+        let ground = if backdrop.is_some() {
+            Color32::TRANSPARENT
+        } else {
+            theme::background()
+        };
         egui::Panel::top("header")
             .resizable(false)
             .show_separator_line(false)
-            .frame(
-                Frame::new()
-                    .fill(theme::background())
-                    .inner_margin(HEADER_MARGIN),
-            )
+            .frame(Frame::new().fill(ground).inner_margin(HEADER_MARGIN))
             .show(ui, |ui| self.toolbar(ui));
         self.right_panel(ui);
+        if let Some(backdrop) = &mut backdrop {
+            backdrop.end_at(ui.available_rect_before_wrap().right());
+        }
         self.slide_page_beside_left_panel(ui);
         let page = egui::CentralPanel::default()
-            .frame(
-                Frame::new()
-                    .fill(theme::background())
-                    .inner_margin(egui::Margin {
-                        left: 8,
-                        right: 8,
-                        top: if !self.settings_open && matches!(self.page, MusicPage::Search(_)) {
-                            8
-                        } else {
-                            16
-                        },
-                        bottom: if self.settings_open {
-                            SETTINGS_EDGE as i8
-                        } else {
-                            0
-                        },
-                    }),
-            )
+            .frame(Frame::new().fill(ground).inner_margin(egui::Margin {
+                left: 8,
+                right: 8,
+                top: if !self.settings_open && matches!(self.page, MusicPage::Search(_)) {
+                    8
+                } else {
+                    16
+                },
+                bottom: if self.settings_open {
+                    SETTINGS_EDGE as i8
+                } else {
+                    0
+                },
+            }))
             .show(ui, |ui| {
                 ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
                 if self.settings_open {
                     self.settings_content(ui);
                 } else if self.page == MusicPage::Home {
-                    self.home_content(ui);
+                    self.home_content(ui, backdrop.as_ref());
                 } else if matches!(self.page, MusicPage::Explore(_)) {
                     self.explore_content(ui);
                 } else if matches!(self.page, MusicPage::Search(_)) {

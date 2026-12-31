@@ -2,10 +2,13 @@
 //! It never invents VK collections or starts authentication or playback itself.
 use eframe::egui::{self, Align, Color32, Layout, Response, RichText, Sense, Stroke};
 
+mod mix_card;
+
 use crate::{
     covers::cover_art::CoverCache,
     i18n::Language,
     model::{AlbumRef, Track},
+    storage::preferences::MixStyle,
     ui::carousel::carousel,
     ui::cover_play::{self, PlayState, Playback, state_icon},
     ui::detail_ui::heading_with_link,
@@ -34,6 +37,10 @@ pub struct HomeView<'a> {
     /// What the user chose in VK Mix's settings: the first category's
     /// choice, in VK's order (mood, familiarity, language).
     pub mix_choice: Option<&'a str>,
+    pub mix_style: MixStyle,
+    /// For the fan's covers: the mix's current track and what follows it,
+    /// nothing while something else is current.
+    pub mix_tracks: &'a [Track],
     pub collections: &'a [HomeCollection],
     pub catalog: &'a HomeCatalog,
     /// The Home catalog mix that is current, and whether it is audible.
@@ -85,9 +92,11 @@ pub fn show(
     ui: &mut egui::Ui,
     covers: &mut CoverCache,
     view: HomeView<'_>,
+    backdrop: Option<&Backdrop>,
     rows: &mut TrackRows,
 ) -> Option<Action> {
     let mut action = None;
+    let still = ui.cursor().top();
     let scroll = egui::ScrollArea::vertical()
         .id_salt("home-content")
         .auto_shrink([false, false]);
@@ -104,9 +113,18 @@ pub fn show(
     };
     theme::fade_next_scroll_bar();
     theme::scroll_area(ui, scroll, |ui| {
-        // VK Mix's colours keep their white text in a light theme too.
-        action = theme::dark_scene(ui, |ui| hero(ui, &view)).or(action.take());
-        ui.add_space(SECTION_GAP);
+        // The plates' colours keep their white text in a light theme too.
+        let mix = match view.mix_style {
+            MixStyle::Gradient => hero(ui, &view, backdrop, still),
+            MixStyle::Strip => theme::dark_scene(ui, |ui| mix_card::strip(ui, &view)),
+            MixStyle::Fan => theme::dark_scene(ui, |ui| mix_card::fan(ui, covers, &view)),
+            // Among the shortcuts.
+            MixStyle::Card => None,
+        };
+        action = mix.or(action.take());
+        if view.mix_style != MixStyle::Card {
+            ui.add_space(SECTION_GAP);
+        }
         action = shortcuts(ui, covers, &view).or(action.take());
         if let Some(error) = view.error {
             ui.add_space(SECTION_GAP);
@@ -934,161 +952,194 @@ fn cell_width(width: f32, columns: usize) -> f32 {
     ((width - 16.0 * columns.saturating_sub(1) as f32) / columns as f32).max(1.0)
 }
 
-/// VK Mix's banner: a fixed blend of the "For you" mix cover colors (blue,
-/// magenta, cyan, purple), dimmed slightly so white text stays readable.
+/// VK Mix's colours, those of the "For you" mix cover: cyan, blue, purple
+/// and magenta, each next to the one most like it, so that they run into one
+/// another without stripes.
 const MIX_COLORS: [Color32; 4] = [
-    Color32::from_rgb(41, 135, 197),
-    Color32::from_rgb(158, 48, 180),
     Color32::from_rgb(13, 150, 161),
+    Color32::from_rgb(41, 135, 197),
     Color32::from_rgb(144, 51, 175),
+    Color32::from_rgb(158, 48, 180),
 ];
 
-/// One soft patch of colour on the VK Mix card: an ellipse, solid in the
-/// middle and fading to nothing at its rim with no visible edge.
+/// How far below the mix's block its colours reach before they are gone.
+const BACKDROP_TAIL: f32 = 86.0;
+/// How far below the window's top they start: they are hardly there by the
+/// top of the right panel's card, so none of them show above it.
+const BACKDROP_TOP: f32 = 44.0;
+
+/// VK Mix's colours behind the top of Home, from the sidebar to the right
+/// panel: they come in softly from above Home's heading, the first trace of
+/// them behind the toolbar, and fade down into the background. They scroll
+/// away with the page. Their place among the shapes is taken before the
+/// toolbar, the panels and the page are drawn, and filled once the page knows
+/// how far it is scrolled.
+pub struct Backdrop {
+    /// The toolbar and all that is under it.
+    area: egui::Rect,
+    /// Where the page ends and the right panel starts.
+    right: f32,
+    /// Paints all over the area: the scrolled page's own painter would cut
+    /// the colours at the page's edges.
+    painter: egui::Painter,
+    slot: egui::layers::ShapeIdx,
+}
+
+impl Backdrop {
+    /// Takes all that is left of `ui`; the toolbar and the page over it must
+    /// have no background of their own (under the colours there is the
+    /// window's, the same).
+    pub fn new(ui: &egui::Ui) -> Self {
+        let area = ui.available_rect_before_wrap();
+        let painter = ui.painter().with_clip_rect(area);
+        Self {
+            area,
+            right: area.right(),
+            slot: painter.add(egui::Shape::Noop),
+            painter,
+        }
+    }
+
+    /// The right panel starts at `right`: over it the colours go out.
+    pub fn end_at(&mut self, right: f32) {
+        self.right = right;
+    }
+
+    /// Where the colours are for the mix's block at `hero`, which stands at
+    /// `still` until the page is scrolled.
+    fn field(&self, hero: egui::Rect, still: f32) -> egui::Rect {
+        let top = self.area.top() + BACKDROP_TOP + hero.top() - still;
+        egui::Rect::from_x_y_ranges(
+            self.area.x_range(),
+            top..=hero.bottom().max(top) + BACKDROP_TAIL,
+        )
+    }
+
+    fn paint(&self, field: egui::Rect, flow: MixFlow) {
+        let mesh = mix_mesh(field, self.area.top() + BACKDROP_TOP, self.right, flow);
+        self.painter.set(self.slot, egui::Shape::mesh(mesh));
+    }
+}
+
+/// One soft patch of colour: where its middle is and how far it spreads, in
+/// shares of the whole field's width and height.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Blob {
-    center: egui::Pos2,
-    radii: egui::Vec2,
-    /// Turned by this many radians.
-    angle: f32,
+struct Patch {
+    at: egui::Vec2,
+    spread: egui::Vec2,
     color: Color32,
 }
 
-/// The VK Mix card's patches of colour, like a blurred, slowly turning
-/// cover behind a player: four large blurred ellipses, one in each of the
-/// mix's colours, at different heights and of different sizes across the
-/// card `rect`. They may reach past the card: its rounded outline cuts
-/// them. While the mix plays they drift, breathe and turn a little
-/// (`MixFlow`); at rest they stay put.
-fn mix_blobs(rect: egui::Rect, flow: MixFlow) -> Vec<Blob> {
+/// The colours' patches at different heights across the field. While the mix
+/// plays they drift and breathe (`MixFlow`); at rest they stay put.
+fn mix_patches(flow: MixFlow) -> [Patch; 4] {
     use std::f32::consts::TAU;
-    /// Where each blob sits across the card, its colour, how far above
-    /// (−) or below (+) the middle as a share of the card's height, its
-    /// size as a share of the card's width and height, and the phases of
-    /// its motion.
-    struct Place {
-        along: f32,
-        color: usize,
-        lift: f32,
-        size: egui::Vec2,
-        phases: [f32; 4],
-    }
-    const PLACES: [Place; 4] = [
-        Place {
-            along: 0.14,
-            color: 0,
-            lift: -0.16,
-            size: egui::vec2(0.34, 0.9),
-            phases: [0.00, 0.31, 0.62, 0.17],
-        },
-        Place {
-            along: 0.38,
-            color: 1,
-            lift: 0.16,
-            size: egui::vec2(0.28, 0.75),
-            phases: [0.43, 0.77, 0.08, 0.55],
-        },
-        Place {
-            along: 0.62,
-            color: 2,
-            lift: -0.14,
-            size: egui::vec2(0.3, 0.8),
-            phases: [0.21, 0.12, 0.49, 0.83],
-        },
-        Place {
-            along: 0.86,
-            color: 3,
-            lift: 0.14,
-            size: egui::vec2(0.32, 0.95),
-            phases: [0.68, 0.46, 0.27, 0.36],
-        },
+    const PLACES: [egui::Vec2; 4] = [
+        egui::vec2(0.0, 0.15),
+        egui::vec2(0.33, 0.5),
+        egui::vec2(0.67, 0.1),
+        egui::vec2(1.0, 0.45),
     ];
-    let t = flow.played;
-    let wave = |period: f32, phase: f32| flow.blend * (TAU * (t / period + phase)).sin();
-    PLACES
-        .iter()
-        .map(|place| {
-            let [p1, p2, p3, p4] = place.phases;
-            let breath = 1.0 + 0.08 * wave(9.0, p4);
-            Blob {
-                center: egui::pos2(
-                    rect.left() + rect.width() * (place.along + 0.04 * wave(11.0, p1)),
-                    rect.center().y + rect.height() * (place.lift + 0.05 * wave(7.0, p2)),
-                ),
-                radii: egui::vec2(
-                    rect.width() * place.size.x * breath,
-                    rect.height() * place.size.y * breath,
-                ),
-                angle: 0.08 * wave(13.0, p3),
-                color: MIX_COLORS[place.color],
-            }
-        })
-        .collect()
+    /// The phases of each patch's motion.
+    const PHASES: [[f32; 3]; 4] = [
+        [0.00, 0.31, 0.17],
+        [0.43, 0.77, 0.55],
+        [0.21, 0.12, 0.83],
+        [0.68, 0.46, 0.36],
+    ];
+    let wave = |period: f32, phase: f32| flow.blend * (TAU * (flow.played / period + phase)).sin();
+    std::array::from_fn(|index| {
+        let [across, down, breath] = PHASES[index];
+        Patch {
+            at: PLACES[index] + egui::vec2(0.24 * wave(11.0, across), 0.45 * wave(7.0, down)),
+            spread: egui::vec2(0.45, 1.2) * (1.0 + 0.15 * wave(9.0, breath)),
+            color: MIX_COLORS[index],
+        }
+    })
 }
 
-/// How much of a blob covers `point`: all of it through the blob's middle
-/// third, then less along a smootherstep, nothing at its rim and beyond.
-fn blob_cover(blob: &Blob, point: egui::Pos2) -> f32 {
-    if blob.radii.x <= 0.0 || blob.radii.y <= 0.0 {
-        return 0.0;
-    }
-    let (sin, cos) = blob.angle.sin_cos();
-    let offset = point - blob.center;
-    let local = egui::vec2(
-        offset.x * cos + offset.y * sin,
-        -offset.x * sin + offset.y * cos,
-    );
-    let r = egui::vec2(local.x / blob.radii.x, local.y / blob.radii.y).length();
-    let fade = ((r - 0.35) / 0.65).clamp(0.0, 1.0);
-    1.0 - fade * fade * fade * (fade * (fade * 6.0 - 15.0) + 10.0)
-}
-
-/// The VK Mix card's ground where no blob covers it: a deep blue-violet.
-const MIX_GROUND: Color32 = Color32::from_rgb(30, 28, 70);
-
-/// The VK Mix card's colour at `point`: the blobs' colours mixed by how
-/// much each covers it, so where they overlap their colours run into one
-/// another and no blob's outline shows, over the card's ground.
-fn mix_cloud(blobs: &[Blob], point: egui::Pos2) -> Color32 {
+/// The patches' colours at `at`, mixed by how near each one is: there is no
+/// edge anywhere.
+fn mix_color(patches: &[Patch], at: egui::Vec2) -> [f32; 3] {
     let mut weight = 0.0;
     let mut sum = [0.0f32; 3];
-    let mut clear = 1.0;
-    for blob in blobs {
-        let cover = blob_cover(blob, point);
-        if cover <= 0.0 {
-            continue;
+    for patch in patches {
+        let near = (-((at - patch.at) / patch.spread).length_sq()).exp();
+        weight += near;
+        for (total, channel) in sum.iter_mut().zip(patch.color.to_array()) {
+            *total += near * f32::from(channel);
         }
-        let [r, g, b, _] = blob.color.to_array();
-        for (total, channel) in sum.iter_mut().zip([r, g, b]) {
-            *total += cover * f32::from(channel);
-        }
-        weight += cover;
-        clear *= 1.0 - cover;
     }
-    let ground = MIX_GROUND.to_array();
-    let [r, g, b] = std::array::from_fn(|i| {
-        let blobs = if weight > 0.0 { sum[i] / weight } else { 0.0 };
-        (blobs * (1.0 - clear) + f32::from(ground[i]) * clear).round() as u8
-    });
-    Color32::from_rgb(r, g, b)
+    sum.map(|total| total / weight)
 }
 
-/// The VK Mix card's motion: time that counts only while the mix plays,
-/// and how far the motion has taken over. Paused or stopped, the card
-/// holds still where it was; the first second and a half of play eases
+/// The colours over the page's background: whole in the middle of the field,
+/// going out above and below as each other's mirror image. Scrolled, they
+/// still come in as softly from `edge`, by the toolbar's bottom. Right of `right`
+/// they go out over the right panel. Even where they are strongest they leave
+/// the theme's own text easy to read.
+fn mix_mesh(field: egui::Rect, edge: f32, right: f32, flow: MixFlow) -> egui::Mesh {
+    /// This many points between two samples: the colours change slowly.
+    const ACROSS: f32 = 20.0;
+    const DOWN: f32 = 10.0;
+    /// How far over the right panel, narrower than it ever is, they go.
+    const LEAVE: f32 = 150.0;
+    let strongest = if theme::is_light() { 0.4 } else { 0.55 };
+    let ground = theme::background().to_array();
+    let half = field.height() * 0.5;
+    let patches = mix_patches(flow);
+    let columns = (field.width() / ACROSS).ceil().max(1.0) as u32;
+    let rows = (field.height() / DOWN).ceil().max(1.0) as u32;
+    let mut mesh = egui::Mesh::default();
+    for row in 0..=rows {
+        let down = row as f32 / rows as f32;
+        let y = field.top() + field.height() * down;
+        let from_end = (y - edge).min(field.bottom() - y).max(0.0);
+        let strength = strongest * smoothstep((from_end / half).min(1.0));
+        for column in 0..=columns {
+            let at = egui::vec2(column as f32 / columns as f32, down);
+            let color = mix_color(&patches, at);
+            let past = field.left() + field.width() * at.x - right;
+            let strength = strength * (1.0 - smoothstep((past / LEAVE).clamp(0.0, 1.0)));
+            let [r, g, b] = std::array::from_fn(|i| {
+                egui::lerp(f32::from(ground[i])..=color[i], strength).round() as u8
+            });
+            mesh.colored_vertex(field.min + at * field.size(), Color32::from_rgb(r, g, b));
+        }
+    }
+    for row in 0..rows {
+        for column in 0..columns {
+            let a = row * (columns + 1) + column;
+            let b = a + columns + 1;
+            mesh.add_triangle(a, a + 1, b);
+            mesh.add_triangle(a + 1, b, b + 1);
+        }
+    }
+    mesh
+}
+
+/// The motion of VK Mix's colours: time that counts only while the mix plays,
+/// and how far the motion has taken over. Paused or stopped, they
+/// hold still where they were; the first second and a half of play eases
 /// from rest into the motion, so starting the mix never jumps.
 #[derive(Clone, Copy, Default)]
 struct MixFlow {
-    /// The time of the last frame that drew the card.
+    /// The time of the last frame that drew them.
     seen: f64,
     /// Seconds of play so far.
     played: f32,
     /// 0 at rest, 1 once the motion has fully taken over.
     blend: f32,
+    /// How fast the waves go: 0 when they stand, 1 at full speed.
+    speed: f32,
+    /// Seconds the waves have gone, slower ones counted for less.
+    waved: f32,
 }
 
 impl MixFlow {
     const EASE_IN: f32 = 1.5;
+    /// How long the waves take to get going and to come to rest.
+    const WAVES_EASE: f32 = 0.8;
 
     fn advance(ui: &egui::Ui, playing: bool) -> Self {
         let id = egui::Id::new("home-mix-flow");
@@ -1103,11 +1154,56 @@ impl MixFlow {
             flow.played += step;
             flow.blend = (flow.blend + step / Self::EASE_IN).min(1.0);
         }
+        let toward = if playing { step } else { -step };
+        flow.speed = (flow.speed + toward / Self::WAVES_EASE).clamp(0.0, 1.0);
+        flow.waved += step * smoothstep(flow.speed);
         ui.data_mut(|data| data.insert_temp(id, flow));
         Self {
             blend: smoothstep(flow.blend),
             ..flow
         }
+    }
+}
+
+/// The thin lines behind VK Mix's title, the first the tallest: they swing
+/// about the height `middle`, widest in the middle of `across` and still at
+/// its ends.
+fn mix_waves(across: egui::Rangef, middle: f32, waved: f32) -> [Vec<egui::Pos2>; 5] {
+    /// This many points between two points of a line.
+    const STEP: f32 = 6.0;
+    let steps = (across.span() / STEP).ceil().max(1.0) as usize;
+    std::array::from_fn(|line| {
+        let line = line as f32;
+        (0..=steps)
+            .map(|step| {
+                let along = step as f32 / steps as f32;
+                // Counted from the middle, so that it stays the middle.
+                let x = (along - 0.5) * across.span();
+                let long = (36.0 - 5.6 * line) * (x / 100.0 + 0.55 * line + 0.9 * waved).sin();
+                let short = 13.0 * (x / 44.0 + line - 0.7 * waved).sin();
+                let swing = (std::f32::consts::PI * along).sin();
+                egui::pos2(
+                    across.min + across.span() * along,
+                    middle + swing * (long + short),
+                )
+            })
+            .collect()
+    })
+}
+
+fn paint_mix_waves(ui: &egui::Ui, across: egui::Rangef, middle: f32, waved: f32) {
+    let text = ui.visuals().text_color();
+    for (line, points) in mix_waves(across, middle, waved).into_iter().enumerate() {
+        let strength = 0.17 - 0.025 * line as f32;
+        // Each line goes out toward its ends, where they all meet.
+        let stroke = egui::epaint::PathStroke::new_uv(1.5, move |_, at| {
+            let along = ((at.x - across.min) / across.span()).clamp(0.0, 1.0);
+            text.gamma_multiply(strength * (std::f32::consts::PI * along).sin())
+        });
+        ui.painter()
+            .add(egui::Shape::Path(egui::epaint::PathShape::line(
+                points, stroke,
+            )));
     }
 }
 
@@ -1124,35 +1220,47 @@ fn baseline(galley: &egui::Galley) -> f32 {
     })
 }
 
-/// The VK Mix card's height: a little lower than it once was (208), so the
-/// title, the line under it and the buttons fill it without much empty
-/// space.
-const HERO_HEIGHT: f32 = 176.0;
-/// The VK Mix card's gaps as the eye sees them: from the title's baseline to
+/// The height of VK Mix's block: the title, the line under it and the
+/// buttons, with a little air around them.
+const HERO_HEIGHT: f32 = 120.0;
+/// The block's gaps as the eye sees them: from the title's baseline to
 /// the top of the subtitle's small letters, and from its baseline to the buttons.
 const HERO_GAP: f32 = 20.0;
+/// How far above the middle of its own room the block stands: this leaves as
+/// much space between the letters of Home's heading and the title as between
+/// the buttons and the cards below.
+const HERO_LIFT: f32 = 3.5;
 
-fn hero(ui: &mut egui::Ui, view: &HomeView<'_>) -> Option<Action> {
+/// VK Mix over its colours, with no card of its own. `still` is where the
+/// block's top is while the page is not scrolled.
+fn hero(
+    ui: &mut egui::Ui,
+    view: &HomeView<'_>,
+    backdrop: Option<&Backdrop>,
+    still: f32,
+) -> Option<Action> {
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), HERO_HEIGHT),
         Sense::hover(),
     );
-    // A rounded card like the others on the page, filled like a blurred
-    // cover behind a player: soft patches of the mix's colours that run
-    // into one another, cut by the card's outline.
     // The colours stand still with the animation turned off.
     let moving =
         view.mix_playing && crate::ui::animations::on(crate::ui::animations::Kind::MixCard);
     let flow = MixFlow::advance(ui, moving);
-    let blobs = mix_blobs(rect, flow);
-    theme::rounded_field(ui.painter(), rect, 16.0, |point| mix_cloud(&blobs, point));
-    // Repainted only while the mix plays and the card is on screen.
-    if moving && ui.is_rect_visible(rect) {
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_secs_f32(1.0 / 30.0));
+    if let Some(backdrop) = backdrop {
+        let field = backdrop.field(rect, still);
+        if field.intersects(backdrop.area) {
+            backdrop.paint(field, flow);
+            // Repainted only while the mix plays and its colours are seen, and
+            // until the waves come to rest after it.
+            if moving || flow.speed > 0.0 {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f32(1.0 / 30.0));
+            }
+        }
     }
     // The title, the line under it and the buttons: one block in the
-    // middle of the card, each line centred.
+    // middle, each line centred.
     let width = (rect.width() - 48.0).max(1.0);
     let centred = |text: &str, font: egui::FontId, color: Color32| {
         let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, color, width);
@@ -1165,7 +1273,7 @@ fn hero(ui: &mut egui::Ui, view: &HomeView<'_>) -> Option<Action> {
         egui::FontId::new(30.0, theme::semibold()),
         title_color,
     );
-    let subtitle_color = Color32::from_rgba_unmultiplied(255, 255, 255, 215);
+    let subtitle_color = title_color.gamma_multiply(0.84);
     let subtitle = centred(
         view.language.text(
             "Музыкальные рекомендации для вас",
@@ -1190,7 +1298,8 @@ fn hero(ui: &mut egui::Ui, view: &HomeView<'_>) -> Option<Action> {
         + (subtitle_base - subtitle_top)
         + HERO_GAP
         + BUTTONS_HEIGHT;
-    let block_top = rect.center().y - block / 2.0;
+    let block_top = rect.center().y - HERO_LIFT - block / 2.0;
+    paint_mix_waves(ui, rect.x_range(), block_top + block / 2.0, flow.waved);
     let clipped = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     let title_y = block_top - title_top;
     clipped.galley(egui::pos2(rect.center().x, title_y), title, title_color);
@@ -1253,8 +1362,8 @@ fn hero(ui: &mut egui::Ui, view: &HomeView<'_>) -> Option<Action> {
     buttons.style_mut().visuals.widgets.inactive.bg_stroke = Stroke::NONE;
     buttons.style_mut().visuals.widgets.hovered.bg_fill = theme::accent();
     buttons.style_mut().visuals.widgets.hovered.bg_stroke = Stroke::NONE;
-    // Configure sits on a dark veil over the covers: it keeps the light text
-    // that Play may give up for dark text on a bright accent.
+    // Configure sits on a veil over the colours: it keeps the theme's own
+    // text, which Play may give up for another on a bright accent.
     let veil_style = buttons.style().clone();
     theme::on_primary_widgets(buttons.style_mut());
     // While the mix connects: the spinner every other loading place shows.
@@ -1273,39 +1382,62 @@ fn hero(ui: &mut egui::Ui, view: &HomeView<'_>) -> Option<Action> {
     if view.connected {
         buttons.add_space(8.0);
         buttons.set_style(veil_style);
-        buttons.spacing_mut().item_spacing.x = 0.0;
-        let widgets = &mut buttons.style_mut().visuals.widgets;
-        widgets.inactive.bg_fill = Color32::from_black_alpha(72);
-        widgets.hovered.bg_fill = Color32::from_black_alpha(110);
-        widgets.active.bg_fill = Color32::from_black_alpha(140);
-        widgets.active.bg_stroke = Stroke::NONE;
-        if let Some(choice) = view.mix_choice {
-            // One button: the name opens the settings, the cross in the
-            // icon's place takes everything chosen there back.
-            let response = icons::button(&mut buttons, Icon::Close, choice, true);
-            let cross = response.rect.left() + CHOICE_CROSS;
-            let on_cross = |at: Option<egui::Pos2>| at.is_some_and(|at| at.x < cross);
-            if response.clicked() {
-                clicked = Some(if on_cross(response.interact_pointer_pos()) {
-                    Action::ResetMix
-                } else {
-                    Action::ConfigureMix
-                });
-            }
-            let hint = if on_cross(response.hover_pos()) {
-                view.language.text("Сбросить настройки", "Reset settings")
-            } else {
-                configure
-            };
-            response.on_hover_text(hint);
-        } else if icons::button(&mut buttons, Icon::Sliders, configure, true).clicked() {
-            clicked = Some(Action::ConfigureMix);
-        }
+        clicked = configure_button(&mut buttons, view).or(clicked);
     }
     clicked
 }
 
-/// How much of a choice's button on the VK Mix card, from its left edge,
+/// A dark or light veil for the buttons over the mix's colours.
+fn veil(ui: &mut egui::Ui) {
+    ui.spacing_mut().item_spacing.x = 0.0;
+    let widgets = &mut ui.style_mut().visuals.widgets;
+    let veil = |dark: u8, light: u8| {
+        if theme::is_light() {
+            Color32::from_white_alpha(light)
+        } else {
+            Color32::from_black_alpha(dark)
+        }
+    };
+    widgets.inactive.bg_fill = veil(72, 130);
+    widgets.inactive.bg_stroke = Stroke::NONE;
+    widgets.hovered.bg_fill = veil(110, 180);
+    widgets.hovered.bg_stroke = Stroke::NONE;
+    widgets.active.bg_fill = veil(140, 220);
+    widgets.active.bg_stroke = Stroke::NONE;
+}
+
+/// Opens VK Mix's settings. As on VK's site, a choice made there takes the
+/// button's place.
+fn configure_button(ui: &mut egui::Ui, view: &HomeView<'_>) -> Option<Action> {
+    veil(ui);
+    let configure = view.language.text("Настроить", "Configure");
+    let Some(choice) = view.mix_choice else {
+        return icons::button(ui, Icon::Sliders, configure, true)
+            .clicked()
+            .then_some(Action::ConfigureMix);
+    };
+    // One button: the name opens the settings, the cross in the icon's place
+    // takes everything chosen there back.
+    let response = icons::button(ui, Icon::Close, choice, true);
+    let cross = response.rect.left() + CHOICE_CROSS;
+    let on_cross = |at: Option<egui::Pos2>| at.is_some_and(|at| at.x < cross);
+    let action = response.clicked().then(|| {
+        if on_cross(response.interact_pointer_pos()) {
+            Action::ResetMix
+        } else {
+            Action::ConfigureMix
+        }
+    });
+    let hint = if on_cross(response.hover_pos()) {
+        view.language.text("Сбросить настройки", "Reset settings")
+    } else {
+        configure
+    };
+    response.on_hover_text(hint);
+    action
+}
+
+/// How much of a choice's button beside VK Mix's Play, from its left edge,
 /// answers for the cross.
 const CHOICE_CROSS: f32 = 34.0;
 
@@ -1411,36 +1543,88 @@ fn card(ui: &mut egui::Ui, size: egui::Vec2, label: &str, whole: bool) -> (egui:
     )
 }
 
-/// Two lines in the middle of `area`, as the eye sees them: as much space
-/// above the title's capitals as below the subtitle's baseline.
-fn centred_lines(ui: &egui::Ui, area: egui::Rect, title: &str, subtitle: &str) {
+/// The theme's small text.
+const SMALL: f32 = 12.0;
+
+/// A name and quieter lines under it.
+struct Lines {
+    rows: Vec<std::sync::Arc<egui::Galley>>,
+    /// How far under the first row's top its capitals start.
+    capitals: f32,
+    /// From there to the line the last row's letters stand on.
+    height: f32,
+}
+
+impl Lines {
     const GAP: f32 = 3.0;
-    const TITLE: f32 = 16.0;
-    let line = |text: RichText| {
-        egui::WidgetText::from(text).into_galley(
-            ui,
-            Some(egui::TextWrapMode::Truncate),
-            area.width(),
-            egui::TextStyle::Body,
-        )
-    };
-    let title = line(RichText::new(title).size(TITLE).family(theme::semibold()));
-    let subtitle = line(RichText::new(subtitle).small().color(theme::muted()));
-    let capitals = baseline(&title) - TITLE * INTER_CAP_HEIGHT;
-    let below = title.size().y + GAP;
-    let height = below + baseline(&subtitle) - capitals;
-    let top = area.center().y - height * 0.5 - capitals;
-    let painter = ui.painter();
-    painter.galley(
-        egui::pos2(area.left(), top),
+
+    /// `quiet` is the size and the colour of the lines under the name.
+    fn new<T: AsRef<str>>(
+        ui: &egui::Ui,
+        width: f32,
+        name: &str,
+        size: f32,
+        under: &[T],
+        quiet: (f32, Color32),
+    ) -> Self {
+        let line = |text: RichText| {
+            egui::WidgetText::from(text).into_galley(
+                ui,
+                Some(egui::TextWrapMode::Truncate),
+                width.max(0.0),
+                egui::TextStyle::Body,
+            )
+        };
+        let mut rows = vec![line(
+            RichText::new(name).size(size).family(theme::semibold()),
+        )];
+        rows.extend(
+            under
+                .iter()
+                .map(|text| line(RichText::new(text.as_ref()).size(quiet.0).color(quiet.1))),
+        );
+        let capitals = baseline(&rows[0]) - size * INTER_CAP_HEIGHT;
+        let last = rows.len() - 1;
+        let above: f32 = rows[..last]
+            .iter()
+            .map(|row| row.size().y + Self::GAP)
+            .sum();
+        Self {
+            capitals,
+            height: above + baseline(&rows[last]) - capitals,
+            rows,
+        }
+    }
+
+    /// With the name's capitals starting at `at`.
+    fn paint(self, ui: &egui::Ui, at: egui::Pos2) {
+        let mut top = at.y - self.capitals;
+        let color = ui.visuals().text_color();
+        for row in self.rows {
+            let height = row.size().y;
+            ui.painter().galley(egui::pos2(at.x, top), row, color);
+            top += height + Self::GAP;
+        }
+    }
+
+    /// In the middle of `area`, as the eye sees them: as much space above the
+    /// name's capitals as below the last line's baseline.
+    fn centred(self, ui: &egui::Ui, area: egui::Rect) {
+        let top = area.center().y - self.height * 0.5;
+        self.paint(ui, egui::pos2(area.left(), top));
+    }
+}
+
+fn centred_lines(ui: &egui::Ui, area: egui::Rect, title: &str, subtitle: &str) {
+    Lines::new(
+        ui,
+        area.width(),
         title,
-        ui.visuals().text_color(),
-    );
-    painter.galley(
-        egui::pos2(area.left(), top + below),
-        subtitle,
-        theme::muted(),
-    );
+        16.0,
+        &[subtitle],
+        (SMALL, theme::muted()),
+    )
+    .centred(ui, area);
 }
 
 /// The covers at the left of a shortcut, and the space around them.
@@ -1528,27 +1712,31 @@ fn shortcuts(ui: &mut egui::Ui, covers: &mut CoverCache, view: &HomeView<'_>) ->
         });
     }
     let height = SHORTCUT_COVERS + 2.0 * SHORTCUT_PADDING;
-    let count = entries.len();
-    let columns = flow::columns(ui, "home-shortcuts", |room| shortcut_columns(room, count));
-    let stride = height + ui.spacing().item_spacing.y + 8.0;
+    // VK Mix may be the first of them.
+    let mix = usize::from(view.mix_style == MixStyle::Card);
+    let count = mix + entries.len();
+    let style = view.mix_style;
+    let columns = flow::columns(ui, "home-shortcuts", |room| {
+        shortcut_columns(style, room, count)
+    });
+    let gap = ui.spacing().item_spacing.y + 8.0;
+    let place = |index: usize| {
+        columns.rect(|columns, room| {
+            shortcut_place(style, columns, room, count, index, egui::vec2(height, gap))
+        })
+    };
+    let bottom = (0..count).map(|index| place(index).bottom());
     let (area, _) = ui.allocate_exact_size(
-        egui::vec2(
-            ui.available_width(),
-            columns.height(count, None, |_, _| stride, stride - height),
-        ),
+        egui::vec2(ui.available_width(), bottom.fold(0.0, f32::max)),
         Sense::hover(),
     );
     let mut action = None;
+    if mix > 0 {
+        let rect = place(0).translate(area.min.to_vec2());
+        action = theme::dark_scene(ui, |ui| mix_card::card(ui, rect, view));
+    }
     for (index, entry) in entries.iter().enumerate() {
-        let rect = columns.rect(|columns, room| {
-            let (row, column) = flow::Columns::spot(index, columns, None);
-            // A last row with fewer cards is filled by them.
-            let width = cell_width(room, columns.min(count - row as usize * columns));
-            egui::Rect::from_min_size(
-                area.min + egui::vec2(column * (width + 16.0), row * stride),
-                egui::vec2(width, height),
-            )
-        });
+        let rect = place(mix + index).translate(area.min.to_vec2());
         let mut cell = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt(("home-shortcut", index))
@@ -1586,12 +1774,76 @@ fn shortcuts(ui: &mut egui::Ui, covers: &mut CoverCache, view: &HomeView<'_>) ->
     action
 }
 
+/// The space between two shortcuts beside each other.
+const SHORTCUT_GAP: f32 = 16.0;
+/// How much wider than a shortcut VK Mix is in one row with them all.
+const MIX_IN_ROW: f32 = 1.7;
+
 /// All the shortcuts in one row while each is wide enough.
-fn shortcut_columns(width: f32, cards: usize) -> usize {
-    (1..=cards)
-        .rev()
-        .find(|columns| cell_width(width, *columns) >= SHORTCUT_WIDTH)
-        .unwrap_or(1)
+fn shortcut_columns(style: MixStyle, width: f32, cards: usize) -> usize {
+    match style {
+        MixStyle::Card => {
+            let gaps = SHORTCUT_GAP * (cards - 1) as f32;
+            if (width - gaps) / ((cards - 1) as f32 + MIX_IN_ROW) >= SHORTCUT_WIDTH {
+                return cards;
+            }
+            // Not three and a lone fourth.
+            (1..cards)
+                .rev()
+                .filter(|columns| *columns < 3)
+                .find(|columns| cell_width(width, *columns) >= SHORTCUT_WIDTH)
+                .unwrap_or(1)
+        }
+        _ => (1..=cards)
+            .rev()
+            .find(|columns| cell_width(width, *columns) >= SHORTCUT_WIDTH)
+            .unwrap_or(1),
+    }
+}
+
+/// Where the shortcut `index` of `count` is, from the top left of them all.
+/// `size` is a row's height and the gap under it.
+fn shortcut_place(
+    style: MixStyle,
+    columns: usize,
+    room: f32,
+    count: usize,
+    index: usize,
+    size: egui::Vec2,
+) -> egui::Rect {
+    let (height, gap) = (size.x, size.y);
+    let at = |x: f32, y: f32, width: f32, height: f32| {
+        egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(width, height))
+    };
+    // Rows of `columns` in `room`; a last row with fewer cards is filled by
+    // them.
+    let rows = |index: usize, count: usize, columns: usize, room: f32| {
+        let (row, column) = flow::Columns::spot(index, columns, None);
+        let width = cell_width(room, columns.min(count - row as usize * columns));
+        at(
+            column * (width + SHORTCUT_GAP),
+            row * (height + gap),
+            width,
+            height,
+        )
+    };
+    match style {
+        MixStyle::Card if columns == count => {
+            let gaps = SHORTCUT_GAP * (count - 1) as f32;
+            let unit = (room - gaps) / ((count - 1) as f32 + MIX_IN_ROW);
+            if index == 0 {
+                return at(0.0, 0.0, unit * MIX_IN_ROW, height);
+            }
+            let left = unit * MIX_IN_ROW + SHORTCUT_GAP;
+            at(
+                left + (index - 1) as f32 * (unit + SHORTCUT_GAP),
+                0.0,
+                unit,
+                height,
+            )
+        }
+        _ => rows(index, count, columns, room),
+    }
 }
 
 /// The covers of a card that opens a page: under the pointer they darken
@@ -1824,41 +2076,75 @@ mod tests {
     use crate::ui::carousel::{next_stop, previous_stop};
 
     #[test]
-    fn the_mix_cards_patches_of_colour_stay_together_and_fill_the_card() {
+    fn the_mixs_colours_run_smoothly_across_the_page_and_fade_into_its_background() {
+        let ground = theme::background();
+        let apart = |a: Color32, b: Color32| {
+            (0..3)
+                .map(|i| a.to_array()[i].abs_diff(b.to_array()[i]))
+                .max()
+                .unwrap()
+        };
         // A wide window and a narrow one.
-        for rect in [
-            egui::Rect::from_min_size(egui::pos2(260.0, 120.0), egui::vec2(1207.0, HERO_HEIGHT)),
-            egui::Rect::from_min_size(egui::pos2(16.0, 80.0), egui::vec2(560.0, HERO_HEIGHT)),
-        ] {
-            for played in (0..400).map(|step| step as f32 * 0.37) {
-                for blend in [0.0, 0.5, 1.0] {
-                    let flow = MixFlow {
-                        seen: 0.0,
-                        played,
-                        blend,
-                    };
-                    let blobs = mix_blobs(rect, flow);
-                    assert_eq!(blobs.len(), 4);
-                    // Neighbours never drift apart: halfway between them
-                    // the colour stays nearly solid.
-                    for pair in blobs.windows(2) {
-                        let halfway = pair[0].center + (pair[1].center - pair[0].center) / 2.0;
-                        let clear = (1.0 - blob_cover(&pair[0], halfway))
-                            * (1.0 - blob_cover(&pair[1], halfway));
-                        assert!(clear < 0.1, "a gap at {played} s: {pair:?}");
+        for width in [2200.0, 1100.0, 560.0] {
+            let field = egui::Rect::from_min_size(egui::pos2(70.0, 0.0), egui::vec2(width, 288.0));
+            for step in 0..60 {
+                let flow = MixFlow {
+                    seen: 0.0,
+                    played: step as f32 * 0.7,
+                    blend: 1.0,
+                    ..Default::default()
+                };
+                let mesh = mix_mesh(field, 0.0, field.right(), flow);
+                assert!(mesh.is_valid());
+                let columns = mesh
+                    .vertices
+                    .iter()
+                    .take_while(|vertex| vertex.pos.y == field.top())
+                    .count();
+                let rows: Vec<_> = mesh.vertices.chunks(columns).collect();
+                assert_eq!(rows[0][0].pos, field.min);
+                assert_eq!(mesh.vertices.last().unwrap().pos, field.max);
+                // Nothing at the window's top and at the bottom, and colour
+                // from side to side behind Home's heading and the mix's block.
+                let bare = |vertex: &egui::epaint::Vertex| vertex.color == ground;
+                assert!(rows[0].iter().all(bare) && rows.last().unwrap().iter().all(bare));
+                let heading = rows.iter().find(|row| row[0].pos.y > 90.0).unwrap();
+                assert!(
+                    heading
+                        .iter()
+                        .all(|vertex| apart(vertex.color, ground) > 14)
+                );
+                let block = rows.iter().find(|row| row[0].pos.y > 140.0).unwrap();
+                assert!(block.iter().all(|vertex| apart(vertex.color, ground) > 30));
+                // The way out above is the way out below, mirrored.
+                let field_colour = |row: &[egui::epaint::Vertex], column: usize| {
+                    let at = (row[column].pos - field.min) / field.size();
+                    let whole = mix_color(&mix_patches(flow), at);
+                    let ground = ground.to_array();
+                    // The channel farthest from the ground tells best.
+                    let far = |i: &usize| (whole[*i] - f32::from(ground[*i])).abs();
+                    let i = (0..3).max_by(|a, b| far(a).total_cmp(&far(b))).unwrap();
+                    let from = f32::from(ground[i]);
+                    (f32::from(row[column].color.to_array()[i]) - from) / (whole[i] - from)
+                };
+                for (above, below) in rows.iter().zip(rows.iter().rev()) {
+                    for column in [0, columns / 2, columns - 1] {
+                        let (above, below) =
+                            (field_colour(above, column), field_colour(below, column));
+                        assert!((above - below).abs() < 0.02, "{above} and {below}");
                     }
-                    // Across the card's middle band no point is left to
-                    // the bare ground.
-                    for step in 0..=40 {
-                        let point = egui::pos2(
-                            rect.left() + rect.width() * (0.05 + 0.9 * step as f32 / 40.0),
-                            rect.center().y,
+                }
+                for row in &rows {
+                    for pair in row.windows(2) {
+                        assert!(
+                            apart(pair[0].color, pair[1].color) <= 10,
+                            "{width}: a stripe"
                         );
-                        let clear: f32 = blobs
-                            .iter()
-                            .map(|blob| 1.0 - blob_cover(blob, point))
-                            .product();
-                        assert!(clear < 0.5, "a hole at {played} s, {point:?}");
+                    }
+                }
+                for pair in rows.windows(2) {
+                    for (above, below) in pair[0].iter().zip(pair[1]) {
+                        assert!(apart(above.color, below.color) <= 24, "{width}: a step");
                     }
                 }
             }
@@ -1866,39 +2152,126 @@ mod tests {
     }
 
     #[test]
-    fn the_blobs_fade_to_nothing_and_mix_their_colours_where_they_overlap() {
-        let blob = |x: f32, color: Color32| Blob {
-            center: egui::pos2(x, 100.0),
-            radii: egui::vec2(150.0, 80.0),
-            angle: 0.05,
-            color,
-        };
-        let (blue, red) = (Color32::from_rgb(0, 0, 255), Color32::from_rgb(255, 0, 0));
-        let first = blob(200.0, blue);
-        assert_eq!(blob_cover(&first, first.center), 1.0, "solid in the middle");
-        assert_eq!(
-            blob_cover(&first, egui::pos2(200.0, 181.0)),
-            0.0,
-            "nothing past the rim"
-        );
-        // The fade has no step anywhere along a radius.
-        let covers: Vec<f32> = (0..=90)
-            .map(|step| blob_cover(&first, egui::pos2(200.0 + step as f32 * 2.0, 100.0)))
-            .collect();
-        for pair in covers.windows(2) {
-            assert!(pair[0] >= pair[1] && pair[0] - pair[1] < 0.06, "{covers:?}");
-        }
-        let blobs = [first, blob(400.0, red)];
-        // Halfway between the two the colours mix evenly; far from both
-        // the card's ground shows.
-        let middle = mix_cloud(&blobs, egui::pos2(300.0, 100.0));
-        assert!(middle.r().abs_diff(middle.b()) < 16, "{middle:?}");
-        assert_eq!(mix_cloud(&blobs, egui::pos2(900.0, 100.0)), MIX_GROUND);
-        assert_eq!(mix_cloud(&blobs, first.center), blue);
+    fn the_mixs_colours_scroll_away_with_the_page() {
+        let context = egui::Context::default();
+        let mut output = context.run_ui(Default::default(), |ui| {
+            let mut backdrop = Backdrop::new(ui);
+            backdrop.area =
+                egui::Rect::from_min_size(egui::pos2(250.0, 0.0), egui::vec2(900.0, 700.0));
+            let hero =
+                egui::Rect::from_min_size(egui::pos2(258.0, 126.0), egui::vec2(884.0, HERO_HEIGHT));
+            let field = backdrop.field(hero, 126.0);
+            assert_eq!(field.min, backdrop.area.min + egui::vec2(0.0, BACKDROP_TOP));
+            assert_eq!(field.right(), backdrop.area.right());
+            assert_eq!(field.bottom(), hero.bottom() + BACKDROP_TAIL);
+            let scrolled = backdrop.field(hero.translate(egui::vec2(0.0, -80.0)), 126.0);
+            assert_eq!(scrolled, field.translate(egui::vec2(0.0, -80.0)));
+        });
+        output.textures_delta.clear();
     }
 
     #[test]
-    fn the_mix_cards_buttons_stand_exactly_in_the_middle() {
+    fn the_mixs_waves_stand_in_the_middle_of_its_block_and_move_only_while_it_plays() {
+        // They swing about their own middle, by as much above as below: the
+        // tallest by 36 + 13 points.
+        const HEIGHT: f32 = 49.0;
+        let across = egui::Rangef::new(100.0, 1300.0);
+        let mut seen = egui::Rangef::NOTHING;
+        for step in 0..600 {
+            for line in mix_waves(across, 200.0, step as f32 * 0.1) {
+                assert_eq!((line[0].x, line.last().unwrap().x), (100.0, 1300.0));
+                assert!((line[0].y - 200.0).abs() < 0.01);
+                assert!((line.last().unwrap().y - 200.0).abs() < 0.01);
+                for point in line {
+                    seen.min = seen.min.min(point.y);
+                    seen.max = seen.max.max(point.y);
+                }
+            }
+        }
+        assert!(seen.span() <= 2.0 * HEIGHT && seen.span() > HEIGHT);
+        assert!((seen.center() - 200.0).abs() < 2.0, "{seen:?}");
+
+        let context = egui::Context::default();
+        theme::install(&context);
+        let frame = |tick, playing| {
+            let state = PlayState {
+                connected: true,
+                loading: false,
+                playing,
+            };
+            let output = hero_frame(&context, state, Language::Russian, tick, Vec::new()).0;
+            let lines: Vec<Vec<egui::Pos2>> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Path(path) if path.points.len() > 100 => Some(path.points.clone()),
+                    _ => None,
+                })
+                .collect();
+            let bounds = |label: &str| {
+                output.shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        Some(text.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+            };
+            let button = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(rect) if (rect.rect.height() - 36.0).abs() < 0.5 => {
+                        Some(rect.rect)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            let title = bounds("Слушать VK Микс").unwrap();
+            (lines, title, button)
+        };
+        frame(1, false);
+        let (rest, title, button) = frame(2, false);
+        assert_eq!(rest.len(), 5);
+        // On the block: from the title's top to the buttons' bottom, and
+        // from side to side.
+        let middle = (title.top() + button.bottom()) * 0.5;
+        for line in &rest {
+            assert!((line[0].y - middle).abs() < 1.5, "{} {middle}", line[0].y);
+            let center = (line[0].x + line.last().unwrap().x) * 0.5;
+            assert!((center - title.center().x).abs() < 1.0);
+        }
+        let moved = |a: &[Vec<egui::Pos2>], b: &[Vec<egui::Pos2>]| {
+            a.iter()
+                .flatten()
+                .zip(b.iter().flatten())
+                .map(|(a, b)| (a.y - b.y).abs())
+                .fold(0.0, f32::max)
+        };
+        assert_eq!(
+            moved(&frame(3, false).0, &rest),
+            0.0,
+            "still before the mix plays"
+        );
+        // It gets going and comes to rest with no jerk.
+        let mut last = rest;
+        let mut before = 0.0;
+        let mut fastest = 0.0f32;
+        for tick in 4..60 {
+            let now = frame(tick, tick < 30).0;
+            let step = moved(&now, &last);
+            assert!(
+                (step - before).abs() < 1.2,
+                "a jerk at {tick}: {before} to {step}"
+            );
+            fastest = fastest.max(step);
+            (last, before) = (now, step);
+        }
+        assert!(fastest > 2.0, "{fastest}");
+        assert_eq!(before, 0.0, "at rest again");
+    }
+
+    #[test]
+    fn the_mixs_buttons_stand_exactly_in_the_middle() {
         let context = egui::Context::default();
         theme::install(&context);
         let state = PlayState {
@@ -1926,7 +2299,7 @@ mod tests {
             .map(|rect| rect.left())
             .fold(f32::INFINITY, f32::min);
         let right = buttons.iter().map(|rect| rect.right()).fold(0.0, f32::max);
-        // The card spans the whole 740-point frame.
+        // The page spans the whole 740-point frame.
         assert!(
             ((left + right) / 2.0 - 370.0).abs() < 0.5,
             "{left}..{right}"
@@ -1935,7 +2308,7 @@ mod tests {
     }
 
     #[test]
-    fn the_mix_cards_lines_and_buttons_are_equally_far_apart() {
+    fn the_mixs_lines_and_buttons_are_equally_far_apart() {
         let context = egui::Context::default();
         theme::install(&context);
         let state = PlayState {
@@ -1986,11 +2359,11 @@ mod tests {
     }
 
     #[test]
-    fn the_mix_card_moves_only_while_the_mix_plays_and_eases_in() {
+    fn the_colours_move_only_while_the_mix_plays_and_eases_in() {
         let context = egui::Context::default();
         theme::install(&context);
-        // The colours of the cloud, point by point.
-        let card = |output: &egui::FullOutput| -> Vec<Color32> {
+        // The colours, point by point.
+        let colours = |output: &egui::FullOutput| -> Vec<Color32> {
             output
                 .shapes
                 .iter()
@@ -2004,7 +2377,7 @@ mod tests {
                     _ => None,
                 })
                 .max_by_key(Vec::len)
-                .expect("the card")
+                .expect("the colours")
         };
         let state = |playing| PlayState {
             connected: true,
@@ -2012,7 +2385,7 @@ mod tests {
             playing,
         };
         let frame = |tick, playing| {
-            card(
+            colours(
                 &hero_frame(
                     &context,
                     state(playing),
@@ -2039,19 +2412,21 @@ mod tests {
         for tick in 2..6 {
             assert_eq!(frame(tick, false), resting, "still until the mix plays");
         }
-        // The first frame of play is barely off the resting card.
+        // The first frame of play is barely off the resting one.
         let first = frame(6, true);
         assert!(moved(&first, &resting) <= 3, "no jump when the mix starts");
         let mut last = first;
+        let mut farthest = 0;
         for tick in 7..60 {
             let next = frame(tick, true);
             assert_ne!(next, last, "the patches move while it plays");
             let step = moved(&next, &last);
             // Frames here are 0.1 s apart; on screen (30 a second) a third.
             assert!(step <= 24, "and move smoothly: {step} at {tick}");
+            farthest = farthest.max(moved(&next, &resting));
             last = next;
         }
-        assert!(moved(&last, &resting) > 20, "the motion has taken over");
+        assert!(farthest > 5, "the motion has taken over: {farthest}");
         // Paused, it holds where it was.
         let held = frame(60, false);
         for tick in 61..65 {
@@ -2096,6 +2471,8 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
+                let backdrop = Backdrop::new(ui);
+                let still = ui.cursor().top();
                 action = hero(
                     ui,
                     &HomeView {
@@ -2110,6 +2487,8 @@ mod tests {
                         mix_loading: state.loading,
                         mix_playing: state.playing,
                         mix_choice: choice,
+                        mix_style: MixStyle::Gradient,
+                        mix_tracks: &[],
                         collections: &[],
                         catalog: &HomeCatalog::default(),
                         active_mix: None,
@@ -2118,6 +2497,8 @@ mod tests {
                         playback: Playback::default(),
                         error: None,
                     },
+                    Some(&backdrop),
+                    still,
                 );
             },
         );
@@ -2126,7 +2507,7 @@ mod tests {
     }
 
     #[test]
-    fn a_choice_takes_the_place_of_the_configure_button_on_the_mix_card() {
+    fn a_choice_takes_the_place_of_the_configure_button_beside_play() {
         let state = PlayState {
             connected: true,
             loading: false,
@@ -2311,6 +2692,8 @@ mod tests {
                         mix_loading: false,
                         mix_playing: false,
                         mix_choice: None,
+                        mix_style: MixStyle::Gradient,
+                        mix_tracks: &[],
                         collections: std::slice::from_ref(collection),
                         catalog: &HomeCatalog::default(),
                         active_mix: None,
@@ -2319,6 +2702,7 @@ mod tests {
                         playback: Playback::default(),
                         error: None,
                     },
+                    None,
                     &mut Vec::new(),
                 );
             },
@@ -2361,6 +2745,8 @@ mod tests {
                         mix_loading: false,
                         mix_playing: false,
                         mix_choice: None,
+                        mix_style: MixStyle::Gradient,
+                        mix_tracks: &[],
                         collections: &[],
                         catalog,
                         active_mix: catalog.genres.first().map(|tile| &tile.mix),
@@ -2369,6 +2755,7 @@ mod tests {
                         playback: Playback::default(),
                         error: None,
                     },
+                    None,
                     &mut Vec::new(),
                 );
             },
@@ -2442,6 +2829,8 @@ mod tests {
                         mix_loading: false,
                         mix_playing: false,
                         mix_choice: None,
+                        mix_style: MixStyle::Gradient,
+                        mix_tracks: &[],
                         collections: &[],
                         catalog: &catalog,
                         active_mix: None,
@@ -2884,6 +3273,8 @@ mod tests {
                         mix_loading: false,
                         mix_playing: false,
                         mix_choice: None,
+                        mix_style: MixStyle::Gradient,
+                        mix_tracks: &[],
                         collections,
                         catalog: &HomeCatalog::default(),
                         active_mix: None,
@@ -2892,6 +3283,7 @@ mod tests {
                         playback: Playback::default(),
                         error: None,
                     },
+                    None,
                     &mut Vec::new(),
                 );
             },
@@ -2916,6 +3308,8 @@ mod tests {
             mix_loading: false,
             mix_playing: false,
             mix_choice: None,
+            mix_style: MixStyle::Gradient,
+            mix_tracks: &[],
             collections: &[],
             catalog: &catalog,
             active_mix: None,
@@ -2978,6 +3372,8 @@ mod tests {
                             mix_loading: false,
                             mix_playing: false,
                             mix_choice: None,
+                            mix_style: MixStyle::Gradient,
+                            mix_tracks: &[],
                             collections: &collections,
                             catalog: &HomeCatalog::default(),
                             active_mix: None,
@@ -2986,6 +3382,7 @@ mod tests {
                             playback: Playback::default(),
                             error: None,
                         },
+                        None,
                         &mut Vec::new(),
                     );
                 },
@@ -3202,6 +3599,8 @@ mod tests {
                             mix_loading: false,
                             mix_playing: false,
                             mix_choice: None,
+                            mix_style: MixStyle::Gradient,
+                            mix_tracks: &[],
                             collections: &[],
                             catalog: &catalog,
                             active_mix: None,
@@ -3210,6 +3609,7 @@ mod tests {
                             playback: Playback::default(),
                             error: None,
                         },
+                        None,
                         &mut Vec::new(),
                     );
                 },
@@ -3289,7 +3689,11 @@ mod tests {
             (300.0, 3, 1),
             (100.0, 2, 1),
         ] {
-            assert_eq!(shortcut_columns(width, cards), columns, "{width} {cards}");
+            assert_eq!(
+                shortcut_columns(MixStyle::Strip, width, cards),
+                columns,
+                "{width} {cards}"
+            );
         }
     }
 
@@ -3408,6 +3812,8 @@ mod tests {
                                     mix_loading: false,
                                     mix_playing: false,
                                     mix_choice: None,
+                                    mix_style: MixStyle::Gradient,
+                                    mix_tracks: &[],
                                     collections: &[],
                                     catalog: &HomeCatalog::default(),
                                     active_mix: None,

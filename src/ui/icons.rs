@@ -902,12 +902,21 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             ]);
         }
         Icon::Sliders => {
-            line(&[(3.5, 8.0), (13.5, 8.0)]);
-            line(&[(18.5, 8.0), (20.5, 8.0)]);
-            line(&[(16.0, 5.0), (16.0, 11.0)]);
-            line(&[(3.5, 16.0), (5.5, 16.0)]);
-            line(&[(10.5, 16.0), (20.5, 16.0)]);
-            line(&[(8.0, 13.0), (8.0, 19.0)]);
+            // The equalizer's tracks and solid knobs lying down, the same
+            // upside down. Both run along the middle of a row of pixels:
+            // elsewhere they blur.
+            let pixel = 1.0 / painter.pixels_per_point();
+            let middle = (rect.center() / pixel).round() * pixel;
+            let whole = |units: f32| ((units * scale / pixel - 0.5).round() + 0.5) * pixel;
+            for side in [-1.0, 1.0] {
+                let y = middle.y + side * whole(4.5);
+                let end = Vec2::new(8.5 * scale, 0.0);
+                let track = egui::pos2(middle.x, y);
+                // Not a `line_segment`: egui moves those between pixels.
+                rounded_stroke(painter, vec![track - end, track + end], stroke, 0.0);
+                let knob = egui::pos2(middle.x - side * whole(4.0), y);
+                painter.circle_filled(knob, 3.0 * scale, color);
+            }
         }
         Icon::Equalizer => {
             // Solid knobs on full tracks stay readable at sidebar sizes.

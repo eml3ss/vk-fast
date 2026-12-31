@@ -238,3 +238,214 @@ fn a_card_played_in_place_does_not_open_its_page() {
     assert_eq!(app.queue_origin.as_deref(), Some("playlist:42_-24"));
     assert_eq!(app.play_queue.as_ref().map(Vec::len), Some(2));
 }
+
+#[test]
+fn the_mixs_colours_end_just_above_homes_heading_and_at_the_queue() {
+    use crate::app::{
+        right_panel_app::tests::page_rect,
+        tests::{account_ui_frame, account_ui_text_rect, search_test_app},
+    };
+    let ctx = egui::Context::default();
+    let mut app = search_test_app(&ctx);
+    app.page = MusicPage::Home;
+    app.queue_ui.open = true;
+    let size = egui::vec2(1400.0, 800.0);
+    let mut tick = 0;
+    let mut output = egui::FullOutput::default();
+    for _ in 0..40 {
+        output = account_ui_frame(&ctx, &mut app, size, &mut tick, Vec::new());
+    }
+    let page = page_rect(&output);
+    assert!(page.right() < size.x - 200.0, "the queue is open");
+    let (clip, mesh) = output
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Mesh(mesh) => Some((shape.clip_rect, mesh)),
+            _ => None,
+        })
+        .max_by(|a, b| {
+            let area = |mesh: &egui::Mesh| mesh.calc_bounds().area();
+            area(a.1).total_cmp(&area(b.1))
+        })
+        .expect("the colours");
+    // No edge of the page or of the toolbar cuts them.
+    let whole = egui::Rect::from_min_max(
+        egui::pos2(page.left(), page.top()),
+        egui::pos2(size.x, 300.0),
+    );
+    assert!(clip.contains_rect(whole) && mesh.calc_bounds().contains_rect(whole));
+    let ground = theme::background().to_array();
+    let strongest = |within: egui::Rect| {
+        mesh.vertices
+            .iter()
+            .filter(|vertex| within.contains(vertex.pos))
+            .flat_map(|vertex| {
+                let color = vertex.color.to_array();
+                (0..3).map(move |i| color[i].abs_diff(ground[i]))
+            })
+            .max()
+            // No colours reach there.
+            .unwrap_or(0)
+    };
+    let heading = account_ui_text_rect(&output, "Home").unwrap();
+    let band = |top: f32, bottom: f32| {
+        egui::Rect::from_x_y_ranges(page.left()..=page.right(), top..=bottom)
+    };
+    // Behind the heading there is colour; above it, by the middle of the
+    // toolbar, next to none.
+    let heading = page.top() + 16.0..=heading.bottom().max(page.top() + 54.0);
+    assert!(strongest(band(*heading.start(), *heading.end())) > 15);
+    assert!(strongest(band(0.0, page.top() * 0.5)) <= 5);
+    // Nor over the queue's card, which starts 6 points below.
+    let over = egui::Rect::from_min_max(
+        egui::pos2(page.right(), 0.0),
+        egui::pos2(size.x, page.top() + 8.0),
+    );
+    assert!(strongest(over) <= 2);
+    // Right of the queue there is none at all.
+    let beside = egui::Rect::from_min_max(egui::pos2(size.x - 60.0, 0.0), size.to_pos2());
+    assert_eq!(strongest(beside), 0);
+}
+
+#[test]
+fn the_mixs_block_stands_halfway_between_homes_heading_and_the_cards() {
+    use crate::app::tests::{account_ui_frame, account_ui_shapes, search_test_app};
+    let ctx = egui::Context::default();
+    let mut app = search_test_app(&ctx);
+    app.page = MusicPage::Home;
+    let size = egui::vec2(1400.0, 800.0);
+    let mut tick = 0;
+    let mut output = egui::FullOutput::default();
+    for _ in 0..4 {
+        output = account_ui_frame(&ctx, &mut app, size, &mut tick, Vec::new());
+    }
+    let shapes = account_ui_shapes(&output);
+    let text = |label: &str| {
+        shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Text(text) if text.galley.text() == label => {
+                    Some(text.visual_bounding_rect())
+                }
+                _ => None,
+            })
+            .max_by(|a, b| a.left().total_cmp(&b.left()))
+            .unwrap_or_else(|| panic!("Missing {label}"))
+    };
+    // The plate, button or card a text is on.
+    let under = |label: &str| {
+        let text = text(label);
+        shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(rect) if rect.fill.a() > 0 && rect.rect.contains_rect(text) => {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+            .min_by(|a, b| a.area().total_cmp(&b.area()))
+            .unwrap_or_else(|| panic!("Nothing under {label}"))
+    };
+    let title = text("Listen to VK Mix");
+    let above = title.top() - text("Home").bottom();
+    let below = under("My music").top() - under("Configure").bottom();
+    assert!((above - below).abs() <= 0.75, "{above} over, {below} under");
+    assert!((above - 28.0).abs() <= 0.75, "{above}");
+}
+
+#[test]
+fn only_the_gradient_look_of_vk_mix_takes_the_toolbars_background() {
+    use crate::app::tests::{account_ui_frame, account_ui_shapes, search_test_app};
+    let size = egui::vec2(1400.0, 800.0);
+    for style in preferences::MixStyle::ALL {
+        let ctx = egui::Context::default();
+        let mut app = search_test_app(&ctx);
+        app.page = MusicPage::Home;
+        app.mix_style = style;
+        // The mix plays, with more to come.
+        app.library.tracks = page(3, &[1, 2, 3]).items;
+        app.library.exhausted = true;
+        app.playing = Some(app.library.tracks[0].clone());
+        app.mix_active = true;
+        app.synchronize_order();
+        let mut tick = 0;
+        let mut output = egui::FullOutput::default();
+        for _ in 0..4 {
+            output = account_ui_frame(&ctx, &mut app, size, &mut tick, Vec::new());
+        }
+        let shapes = account_ui_shapes(&output);
+        let grounds = shapes
+            .iter()
+            .filter(|shape| {
+                matches!(shape, egui::Shape::Rect(rect)
+                    if rect.fill == theme::background() && rect.rect.width() > 500.0)
+            })
+            .count();
+        let gradient = style == preferences::MixStyle::Gradient;
+        assert_eq!(grounds == 0, gradient, "{style:?}");
+        let texts: Vec<&str> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts.contains(&"Listen to VK Mix"), gradient);
+        assert_eq!(texts.contains(&"VK Mix"), !gradient);
+        assert!(texts.contains(&"Personal music recommendations for you"));
+    }
+}
+
+#[test]
+fn every_look_of_vk_mix_is_in_the_open_list_at_once() {
+    use crate::app::tests::{account_ui_click, account_ui_frame, search_test_app};
+    let ctx = egui::Context::default();
+    let mut app = search_test_app(&ctx);
+    app.settings_open = true;
+    app.settings_section = SettingsSection::Interface;
+    app.settings_query = "vk mix".into();
+    let size = egui::vec2(1120.0, 850.0);
+    let mut tick = 0;
+    let mut show = |app: &mut MusicApp, click: Option<egui::Pos2>| {
+        if let Some(at) = click {
+            account_ui_click(&ctx, app, size, &mut tick, at);
+        }
+        let mut output = egui::FullOutput::default();
+        for _ in 0..4 {
+            output = account_ui_frame(&ctx, app, size, &mut tick, Vec::new());
+        }
+        output
+    };
+    // The last text with this name: the open list is over the closed one.
+    let row = |output: &egui::FullOutput, label: &str| {
+        output
+            .shapes
+            .iter()
+            .rev()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == label => {
+                    Some((text.visual_bounding_rect(), shape.clip_rect))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("Missing {label}"))
+    };
+    let output = show(&mut app, None);
+    let closed = row(&output, "Gradient").0.center();
+    let output = show(&mut app, Some(closed));
+    let rows =
+        ["Gradient", "Strip", "Card in the row", "Fan of covers"].map(|label| row(&output, label));
+    let clip = rows[0].1;
+    for (text, own) in rows {
+        assert_eq!(own, clip);
+        // With the row's own padding, not cut anywhere.
+        assert!(
+            clip.contains_rect(text.expand2(egui::vec2(0.0, 6.0))),
+            "{text:?} {clip:?}"
+        );
+    }
+    let output = show(&mut app, Some(rows[2].0.center()));
+    assert_eq!(app.mix_style, preferences::MixStyle::Card);
+    assert_eq!(row(&output, "Card in the row").0.center().y, closed.y);
+}

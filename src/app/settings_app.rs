@@ -40,6 +40,38 @@ impl MusicApp {
         }
     }
 
+    /// "VK Mix card style": which of its looks the page has.
+    fn mix_style_setting(&mut self, ui: &mut egui::Ui) {
+        use preferences::MixStyle;
+        let language = self.language;
+        let name = |style| match style {
+            MixStyle::Gradient => language.text("Градиент", "Gradient"),
+            MixStyle::Strip => language.text("Строка", "Strip"),
+            MixStyle::Card => language.text("Карточка в ряду", "Card in the row"),
+            MixStyle::Fan => language.text("Веер обложек", "Fan of covers"),
+        };
+        ui.label(language.text("Стиль карточки VK Микса", "VK Mix card style"));
+        let previous = self.mix_style;
+        egui::ComboBox::from_id_salt("settings-mix-style")
+            .width(200.0)
+            // All of them at once, with nothing to scroll.
+            .height(300.0)
+            .selected_text(name(self.mix_style))
+            .show_ui(ui, |ui| {
+                for style in MixStyle::ALL {
+                    ui.selectable_value(&mut self.mix_style, style, name(style));
+                }
+            });
+        if self.mix_style != previous {
+            crate::diagnostics::event("settings", &format!("mix style={:?}", self.mix_style));
+            self.mix_style_save_failed =
+                !cfg!(test) && preferences::save_mix_style(self.mix_style).is_err();
+        }
+        if self.mix_style_save_failed {
+            setting_not_saved(ui, language);
+        }
+    }
+
     pub(super) fn settings_sidebar(&mut self, ui: &mut egui::Ui) {
         let language = self.language;
         let unfold = self.left_motion.unfold;
@@ -534,6 +566,7 @@ impl MusicApp {
             SettingsSection::Appearance => &[Setting::Theme, Setting::Accent],
             SettingsSection::Interface => &[
                 Setting::UiScale,
+                Setting::MixStyle,
                 Setting::SystemTitlebar,
                 Setting::CompactSeek,
                 Setting::DoubleClickPlay,
@@ -848,8 +881,8 @@ impl MusicApp {
                     ui.add_space(4.0);
                     ui.label(
                         RichText::new(t(
-                            "Чёрная тема выключает пиксели фона на OLED-экранах. Полноэкранный текст и карточка VK Микса остаются тёмными в любой теме.",
-                            "The black theme switches background pixels off on OLED screens. Fullscreen lyrics and the VK Mix card stay dark in every theme.",
+                            "Чёрная тема выключает пиксели фона на OLED-экранах. Полноэкранный текст остаётся тёмным в любой теме.",
+                            "The black theme switches background pixels off on OLED screens. Fullscreen lyrics stay dark in every theme.",
                         ))
                         .small()
                         .color(theme::muted()),
@@ -927,6 +960,25 @@ impl MusicApp {
             SettingsSection::Interface => {
                 if query.matches(Setting::UiScale) {
                     self.ui_scale_settings(ui);
+                    if query.matches(Setting::MixStyle)
+                        || query.matches(Setting::SystemTitlebar)
+                        || query.matches(Setting::CompactSeek)
+                        || query.matches(Setting::DoubleClickPlay)
+                        || query.matches(Setting::SearchLists)
+                        || query.matches(Setting::MiddleAutoscroll)
+                        || query.matches(Setting::ExplicitBadge)
+                        || query.matches(Setting::Bitrate)
+                        || query.matches(Setting::DeezerCovers)
+                        || query.matches(Setting::CoverFullscreen)
+                        || query.matches(Setting::FullscreenInWindow)
+                        || query.matches(Setting::HidePlayerInFullscreen)
+                        || query.matches(Setting::TrackButtons)
+                    {
+                        ui.add_space(16.0);
+                    }
+                }
+                if query.matches(Setting::MixStyle) {
+                    self.mix_style_setting(ui);
                     if query.matches(Setting::SystemTitlebar)
                         || query.matches(Setting::CompactSeek)
                         || query.matches(Setting::DoubleClickPlay)

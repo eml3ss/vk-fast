@@ -15,6 +15,7 @@ pub enum Setting {
     Theme,
     Accent,
     UiScale,
+    MixStyle,
     SystemTitlebar,
     CompactSeek,
     DoubleClickPlay,
@@ -95,6 +96,9 @@ impl Query {
         let keywords = match setting {
             Setting::Language => {
                 "общие язык языки интерфейса русский английский перевод локализация general interface language languages russian english translation localization"
+            }
+            Setting::MixStyle => {
+                "интерфейс вк vk микс микса на главной стиль карточки вид карточка градиент строка веер обложек interface vk mix on home style look card gradient strip fan covers"
             }
             Setting::StartPage => {
                 "общие страница при запуске старт стартовая начальная открывать главная поиск моя музыка вкладка general page at start startup launch open home search my music tab"

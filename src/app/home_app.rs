@@ -300,7 +300,7 @@ impl MusicApp {
         ctx.request_repaint();
     }
 
-    pub(super) fn home_content(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn home_content(&mut self, ui: &mut egui::Ui, backdrop: Option<&home_ui::Backdrop>) {
         // As tall as My music's title row, so the two names stand alike.
         ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width(), 38.0),
@@ -351,6 +351,16 @@ impl MusicApp {
             self.album_titles.name_release(playlist);
         }
         let playback = self.cover_playback();
+        // What VK Mix plays, for the fan of covers.
+        let mut mix_tracks = Vec::new();
+        if self.mix_active
+            && self.mix_seed.is_none()
+            && self.mix_style == preferences::MixStyle::Fan
+            && let Some(track) = &self.playing
+        {
+            mix_tracks.push(track.clone());
+            mix_tracks.extend(self.next_tracks(2));
+        }
         let catalog_mix = self.catalog_mix.as_ref();
         let mut track_rows = Vec::new();
         let shows_pause = self.shows_pause();
@@ -369,6 +379,8 @@ impl MusicApp {
                     .mix_request
                     .as_ref()
                     .is_some_and(|request| request.start && request.seed.is_none()),
+                mix_style: self.mix_style,
+                mix_tracks: &mix_tracks,
                 mix_choice: self
                     .mix_tuning
                     .as_ref()
@@ -394,6 +406,7 @@ impl MusicApp {
                 playback,
                 error: error.as_deref(),
             },
+            backdrop,
             &mut track_rows,
         );
         // Friends' playlist tracks take the same context menu as track lists.

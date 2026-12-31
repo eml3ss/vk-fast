@@ -93,7 +93,7 @@ impl Kind {
             ),
             Self::AlbumCover => language.text("Переход к альбому", "Opening an album"),
             Self::Selection => language.text("Переключение пунктов меню", "Switching menu items"),
-            Self::MixCard => language.text("Карточка VK Микса", "VK Mix card"),
+            Self::MixCard => language.text("VK Микс", "VK Mix"),
         }
     }
 
@@ -120,8 +120,8 @@ impl Kind {
                 "The highlight slides smoothly to the item you pick in the sidebar or in settings.",
             ),
             Self::MixCard => language.text(
-                "Цвета карточки на главной движутся, пока играет микс.",
-                "The card's colours on Home move while the mix plays.",
+                "Цвета и волны вверху главной движутся, пока играет микс.",
+                "The colours and waves at the top of Home move while the mix plays.",
             ),
         }
     }
