@@ -840,7 +840,7 @@ impl MusicApp {
             },
         );
         self.search.swipe = swipe;
-        shown.unwrap_or_default()
+        shown
     }
 
     fn render_search_category(

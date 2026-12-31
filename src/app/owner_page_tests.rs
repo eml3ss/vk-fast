@@ -282,10 +282,17 @@ fn owner_tabs_slide_sideways_like_the_search_categories() {
         .unwrap();
     render(&mut app, 0.1, press(tab, true));
     render(&mut app, 0.1, press(tab, false));
-    let output = render(&mut app, 0.05, Vec::new());
+    let output = render(&mut app, 0.08, Vec::new());
     assert!(place(&output, "Playlist 1").unwrap().left() < rest.left());
     assert!(place(&output, &title).unwrap().left() > row.left());
-    let output = render(&mut app, 0.2, Vec::new());
+    let apart = |output: &egui::FullOutput| {
+        place(output, &title).unwrap().left() - place(output, "Playlist 1").unwrap().left()
+    };
+    assert!(apart(&output) > 900.0, "side by side");
+    let output = (0..20)
+        .map(|_| render(&mut app, 0.05, Vec::new()))
+        .last()
+        .unwrap();
     assert!(place(&output, "Playlist 1").is_none());
     assert_eq!(place(&output, &title).unwrap().left(), row.left());
 
@@ -293,18 +300,41 @@ fn owner_tabs_slide_sideways_like_the_search_categories() {
     let tab = place(&output, "All").unwrap().center();
     render(&mut app, 0.1, press(tab, true));
     render(&mut app, 0.1, press(tab, false));
-    let output = render(&mut app, 0.05, Vec::new());
+    let output = render(&mut app, 0.08, Vec::new());
     assert!(place(&output, "Playlist 1").unwrap().left() < rest.left());
-    let output = render(&mut app, 0.2, Vec::new());
+    let output = (0..20)
+        .map(|_| render(&mut app, 0.05, Vec::new()))
+        .last()
+        .unwrap();
     assert_eq!(place(&output, "Playlist 1"), Some(rest));
     let link = place(&output, "Show all").unwrap().center();
     render(&mut app, 0.1, press(link, true));
     render(&mut app, 0.1, press(link, false));
-    let output = render(&mut app, 0.05, Vec::new());
+    let output = render(&mut app, 0.08, Vec::new());
     assert!(place(&output, "Playlist 1").unwrap().left() > rest.left());
-    let output = render(&mut app, 0.2, Vec::new());
+    let output = (0..20)
+        .map(|_| render(&mut app, 0.05, Vec::new()))
+        .last()
+        .unwrap();
     // The long list's scroll bar makes the cards a little smaller here.
     assert_eq!(place(&output, "Playlist 1").unwrap().left(), rest.left());
     assert!(place(&output, &title).is_none());
+    // The tab that comes in takes a click before it stands still.
+    let tab = place(&output, "All").unwrap().center();
+    render(&mut app, 0.1, press(tab, true));
+    render(&mut app, 0.1, press(tab, false));
+    let output = (0..6)
+        .map(|_| render(&mut app, 0.05, Vec::new()))
+        .last()
+        .unwrap();
+    assert!(place(&output, "Playlist 1").unwrap().left() < rest.left());
+    let link = place(&output, "Show all").unwrap().center();
+    render(&mut app, 0.001, press(link, true));
+    render(&mut app, 0.001, press(link, false));
+    let output = (0..20)
+        .map(|_| render(&mut app, 0.05, Vec::new()))
+        .last()
+        .unwrap();
+    assert!(place(&output, "Show all").is_none() && place(&output, &title).is_none());
     assert!(app.playing.is_none() && app.page == source);
 }

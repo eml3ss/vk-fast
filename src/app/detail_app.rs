@@ -1237,8 +1237,7 @@ impl MusicApp {
                     |ui, index| {
                         self.owner_tab(ui, stored.as_ref(), loading, playback, Tab::ALL[index])
                     },
-                )
-                .unwrap_or_default();
+                );
                 if matches!(action, Some(owner_ui::Action::ShowAll)) {
                     swipe.start(tab as usize, Tab::Playlists as usize, now);
                     tab = Tab::Playlists;
