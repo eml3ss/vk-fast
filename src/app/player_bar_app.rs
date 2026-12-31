@@ -7,7 +7,6 @@ impl MusicApp {
         let ctx = ui.ctx().clone();
         ui.spacing_mut().item_spacing.y = 4.0;
         let snapshot = self.playback_snapshot();
-        let resolving = self.playback_pending.is_some();
         let active = self.shows_pause();
         let ready = self.playback_ready()
             && (self.playing.is_some()
@@ -462,7 +461,8 @@ impl MusicApp {
                     } else {
                         t("Воспроизвести", "Play")
                     },
-                    ready && !resolving,
+                    // Also while the link is asked for: the press is kept.
+                    ready,
                     true,
                 );
                 release_pointer_focus(&play);
@@ -755,7 +755,12 @@ impl MusicApp {
                     .max_rect(control_rect)
                     .layout(Layout::left_to_right(Align::Center)),
                 |ui| {
+                    let opacity = ui.opacity();
                     ui.add_enabled_ui(can_seek, |ui| {
+                        // Not dimmed for the moment the link is asked for.
+                        if resolving {
+                            ui.set_opacity(opacity);
+                        }
                         seek_bar::show(
                             ui,
                             &mut progress,
@@ -764,6 +769,7 @@ impl MusicApp {
                                 width: control_rect.width(),
                                 label: t("Позиция воспроизведения", "Playback position"),
                                 loading,
+                                dimmed: !can_seek && !resolving,
                             },
                         )
                     })

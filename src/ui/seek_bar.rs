@@ -16,6 +16,8 @@ pub struct Progress<'a> {
     /// The track is being fetched or buffered and isn't playing yet: a
     /// soft glow sweeps along the bar.
     pub loading: bool,
+    /// There is nothing to seek in; not for the moment a link is asked for.
+    pub dimmed: bool,
 }
 
 /// One sweep of the loading glow, in seconds.
@@ -50,7 +52,7 @@ pub fn show(ui: &mut egui::Ui, position: &mut f64, progress: Progress<'_>) -> Re
         5.0,
         progress.width,
         progress.label,
-        (loading, now - started),
+        (loading, now - started, progress.dimmed),
     )
 }
 
@@ -59,7 +61,16 @@ const WHEEL_POINTS_PER_STEP: f32 = 40.0;
 
 pub fn volume(ui: &mut egui::Ui, value: &mut f32, width: f32, label: &str) -> Response {
     let mut precise = f64::from(*value);
-    let mut response = control(ui, &mut precise, 1.0, 0.05, width, label, (0.0, 0.0));
+    let dimmed = !ui.is_enabled();
+    let mut response = control(
+        ui,
+        &mut precise,
+        1.0,
+        0.05,
+        width,
+        label,
+        (0.0, 0.0, dimmed),
+    );
     if response.changed() {
         *value = precise as f32;
     }
@@ -184,7 +195,7 @@ fn control(
     width: f32,
     label: &str,
     // The loading glow's strength and how long this wait has lasted.
-    (loading, elapsed): (f32, f64),
+    (loading, elapsed, dimmed): (f32, f64, bool),
 ) -> Response {
     let width = if width.is_finite() {
         width.max(KNOB_RADIUS * 2.0 + 1.0)
@@ -298,7 +309,7 @@ fn control(
                 response.rect.contains(local)
             });
     if ui.is_rect_visible(rect) {
-        let opacity = if ui.is_enabled() { 1.0 } else { 0.4 };
+        let opacity = if dimmed { 0.4 } else { 1.0 };
         let painter = ui.painter();
         let feather = 1.0 / ui.ctx().pixels_per_point();
         let remaining = theme::tone(REMAINING).gamma_multiply(opacity);
@@ -579,6 +590,7 @@ mod tests {
                                 width: 200.0,
                                 label: "Seek",
                                 loading: false,
+                                dimmed: !enabled,
                             },
                         ),
                         Kind::Volume => {
@@ -697,6 +709,7 @@ mod tests {
                             width: 200.0,
                             label: "Seek",
                             loading,
+                            dimmed: false,
                         },
                     );
                 },

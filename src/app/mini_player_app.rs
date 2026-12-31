@@ -650,7 +650,6 @@ impl MusicApp {
             self.previous_track(&ctx);
         }
         let active = self.shows_pause();
-        let can_play = ready && self.playback_pending.is_none();
         if at(ui, 3, 38.0, &|ui| {
             icons::compact_button(
                 ui,
@@ -660,7 +659,7 @@ impl MusicApp {
                 } else {
                     t("Воспроизвести", "Play")
                 },
-                can_play,
+                ready,
                 true,
             )
         }) {

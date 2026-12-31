@@ -71,6 +71,7 @@ impl SeekIntentHarness {
                                 width: 240.0,
                                 label: "Synthetic seek",
                                 loading: false,
+                                dimmed: false,
                             },
                         )
                     })
@@ -3373,6 +3374,43 @@ fn playback_resume_play_keeps_the_offset_through_transient_resolution_failure_an
         0,
         "The synthetic player never opens audio"
     );
+}
+
+#[test]
+fn the_player_is_not_greyed_while_a_link_is_asked_for() {
+    let ctx = egui::Context::default();
+    let mut app = account_ui_app(&ctx, Language::English);
+    let track = page(1, &[55]).items.remove(0);
+    let (player, _commands) = Player::test_paused(track.duration, 0.0);
+    app.player = player;
+    app.playing = Some(track);
+    let size = egui::vec2(1100.0, 700.0);
+    let mut tick = 0;
+    // The player's round button and everything as wide as its bar.
+    let mut look = |app: &mut MusicApp| {
+        let mut output = egui::FullOutput::default();
+        for _ in 0..8 {
+            output = account_ui_frame(&ctx, app, size, &mut tick, Vec::new());
+        }
+        let shapes = account_ui_shapes(&output);
+        let circle = shapes.iter().find_map(|shape| match shape {
+            egui::Shape::Circle(circle) if circle.radius == 19.0 => Some(circle.fill),
+            _ => None,
+        });
+        let bar = shapes.iter().find_map(|shape| match shape {
+            egui::Shape::Mesh(mesh)
+                if mesh.calc_bounds().width() > 200.0 && mesh.calc_bounds().height() < 10.0 =>
+            {
+                mesh.vertices.iter().map(|vertex| vertex.color.a()).max()
+            }
+            _ => None,
+        });
+        (circle.expect("Play"), bar.expect("the bar"))
+    };
+    let still = look(&mut app);
+    let (_wait, receiver) = mpsc::sync_channel(1);
+    app.playback_pending = Some(receiver);
+    assert_eq!(look(&mut app), still);
 }
 
 #[test]
