@@ -1898,3 +1898,26 @@ fn changing_interface_language_updates_vk_user_agent_and_invalidates_vk_cached_v
     assert_eq!(crate::vk::tokens::api_lang(), "en");
     assert!(crate::vk::tokens::mobile_user_agent().ends_with("; VK; en)"));
 }
+
+#[test]
+fn about_links_to_the_licenses_beside_its_own() {
+    for (language, label) in [
+        (Language::Russian, "Лицензии компонентов"),
+        (Language::English, "Third-party licenses"),
+    ] {
+        let ctx = egui::Context::default();
+        let mut app = account_ui_app(&ctx, language);
+        app.settings_open = true;
+        app.settings_section = SettingsSection::About;
+        app.settings_query = "gpl".into();
+        let mut tick = 0;
+        let size = egui::vec2(1120.0, 850.0);
+        let mut output = egui::FullOutput::default();
+        for _ in 0..4 {
+            output = account_ui_frame(&ctx, &mut app, size, &mut tick, Vec::new());
+        }
+        let own = account_ui_text_rect(&output, "GPL-3.0-only").unwrap();
+        let link = account_ui_text_rect(&output, label).unwrap();
+        assert!(link.left() > own.right() && (link.center().y - own.center().y).abs() < 1.5);
+    }
+}

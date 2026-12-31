@@ -1533,7 +1533,7 @@ impl MusicApp {
                         ))
                         .color(theme::muted()),
                     );
-                    ui.label(RichText::new("GPL-3.0-only").small().color(theme::muted()));
+                    licenses(ui, language);
                 }
                 #[cfg(any(windows, target_os = "macos", test))]
                 if query.matches(Setting::Updates) {
@@ -1542,4 +1542,38 @@ impl MusicApp {
             }
         }
     }
+}
+
+/// The app's own license and, beside it, a link to those of what it is built
+/// from: their texts stay in the repository.
+fn licenses(ui: &mut egui::Ui, language: Language) {
+    const URL: &str = "https://github.com/eml3ss/vk-fast/blob/main/docs/licensing.md";
+    let label = language.text("Лицензии компонентов", "Third-party licenses");
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let quiet = |text: &str| RichText::new(text).small().color(theme::muted());
+        ui.label(quiet("GPL-3.0-only"));
+        ui.label(quiet("·"));
+        let link = egui::Label::new(RichText::new(label).small().color(theme::accent()))
+            .sense(Sense::click())
+            .selectable(false);
+        let response = ui.add(link);
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Link, ui.is_enabled(), label)
+        });
+        if response.hovered() || response.has_focus() {
+            let line = egui::Stroke::new(1.0, theme::accent());
+            let under = response.rect.bottom();
+            ui.painter().hline(response.rect.x_range(), under, line);
+        }
+        let clicked = response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(language.text("Открыть на GitHub", "Open on GitHub"))
+            .clicked();
+        if clicked {
+            crate::platform::file_manager::in_background(|| {
+                let _ = open::that(URL);
+            });
+        }
+    });
 }

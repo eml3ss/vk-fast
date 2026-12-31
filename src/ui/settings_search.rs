@@ -202,7 +202,7 @@ impl Query {
                 "кеш кэш хранилище занято свободно данные загруженное аудио обложки история прослушиваний cache storage used free status space loaded audio data artwork play history"
             }
             Setting::About => {
-                "о приложении приложение описание версия лицензия about application version license gpl vk fast"
+                "о приложении приложение описание версия лицензия лицензии компонентов библиотек about application version license licenses third-party gpl vk fast"
             }
             #[cfg(any(windows, target_os = "macos", test))]
             Setting::Updates => {
@@ -307,6 +307,7 @@ mod tests {
         assert!(Query::new("одинарный клик").matches(Setting::DoubleClickPlay));
         assert!(!Query::new("double click").matches(Setting::VolumeKeys));
         assert!(Query::new("gpl").matches(Setting::About));
+        assert!(Query::new("лицензии").matches(Setting::About));
         assert!(!Query::new("nonexistent").matches(Setting::Language));
         assert!(Query::new(" \n ").is_empty());
         assert!(Query::new("").matches(Setting::VolumeKeys));

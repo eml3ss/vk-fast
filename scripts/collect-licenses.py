@@ -42,6 +42,13 @@ for package in sorted(metadata["packages"], key=lambda p: (p["name"], p["version
             else:
                 license_texts[digest] = label
                 output += [content, ""]
+# Code copied into src/ is not in Cargo.lock.
+for name, license_id, source, path in [
+    ("fastframe-scroll 0.15.2", "MIT", "https://github.com/crmne/fastframe",
+     "docs/third-party/fastframe-scroll-LICENSE.txt"),
+]:
+    output += ["=" * 72, name, "License: " + license_id, "Source: " + source, "",
+               "--- LICENSE ---", (root / path).read_text(encoding="utf-8"), ""]
 destination = args.output or root / ("target/windows-third-party-licenses.txt" if "windows" in args.target else "target/linux-third-party-licenses.txt")
 destination.parent.mkdir(parents=True, exist_ok=True)
 destination.write_text("\n".join(output), encoding="utf-8")
