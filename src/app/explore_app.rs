@@ -3,6 +3,7 @@
 //! fails leaves the rest of the application as it is. The shortcuts of VK's
 //! «Моя музыка» come from the same catalog and stand on My music.
 mod curators;
+mod saved;
 
 use super::*;
 use crate::{
@@ -61,6 +62,10 @@ pub(super) struct State {
     /// The tabs are being asked again, and the open one after them.
     refresh: bool,
     pages: HashMap<ExploreSource, Loaded>,
+    /// «Обзор» of the last launch, until VK answers.
+    saved: Option<Arc<ExplorePage>>,
+    /// A card of it clicked before that: the names of its block and its own.
+    wanted: Option<(String, String)>,
     tiles: Tiles,
     curators: curators::State,
 }
@@ -222,7 +227,9 @@ impl MusicApp {
                 ctx.request_repaint();
             }
         }
-        for loaded in self.explore.pages.values_mut() {
+        let tab = self.explore_tab();
+        let mut came = None;
+        for (source, loaded) in &mut self.explore.pages {
             let Some(result) = loaded.request.as_ref().and_then(Request::answer) else {
                 continue;
             };
@@ -240,7 +247,13 @@ impl MusicApp {
                         Some(own) if request.more => {
                             Arc::make_mut(own).extend(page);
                         }
-                        own => *own = Some(Arc::new(page)),
+                        own => {
+                            let page = Arc::new(page);
+                            if Some(source) == tab.as_ref() {
+                                came = Some(page.clone());
+                            }
+                            *own = Some(page);
+                        }
                     }
                 }
                 Err(ApiError::Canceled) => {}
@@ -248,11 +261,15 @@ impl MusicApp {
                     lost = Some(error)
                 }
                 Err(error) => {
+                    self.explore.wanted = None;
                     loaded.error = Some(error);
                     loaded.more_failed = request.more;
                 }
             }
             ctx.request_repaint();
+        }
+        if let Some(page) = came {
+            self.explore_tab_came(ctx, &page);
         }
         lost = lost.or(self.poll_library_tiles(ctx));
         lost = lost.or(self.poll_curators(ctx));
@@ -266,6 +283,7 @@ impl MusicApp {
     fn explore_failed(&mut self, error: ApiError) -> Option<ApiError> {
         self.explore.refresh = false;
         self.explore.tiles.wanted = None;
+        self.explore.wanted = None;
         if matches!(
             error,
             ApiError::Expired | ApiError::NoSession | ApiError::WrongAccount
@@ -714,14 +732,14 @@ impl MusicApp {
     ) -> Option<Intent> {
         let language = self.language;
         let loaded = source.and_then(|source| self.explore.pages.get(source));
-        let (page, error, more_failed, loading) = match loaded {
+        let page = self.explore_page(source);
+        let (error, more_failed, loading) = match loaded {
             Some(loaded) => (
-                loaded.page.clone(),
                 loaded.error.clone(),
                 loaded.more_failed,
                 loaded.request.is_some(),
             ),
-            None => (None, self.explore.error.clone(), false, false),
+            None => (self.explore.error.clone(), false, false),
         };
         let failure = |ui: &mut egui::Ui, error: &ApiError| {
             theme::inset_heading(ui, |ui| {
@@ -878,6 +896,7 @@ impl MusicApp {
             Intent::Cards(explore_ui::Action::Open(target)) => match target {
                 ExploreTarget::Track(track) => self.play_linked_track(ctx, track),
                 ExploreTarget::Recommendations => self.open_recommendation_settings(ctx),
+                ExploreTarget::Later(block, card) => self.open_explore_later(ctx, block, card),
                 target => {
                     self.keep_curator_picture(&target);
                     if let Some(page) = self.explore_target_page(&target) {
@@ -897,7 +916,9 @@ impl MusicApp {
             ExploreTarget::Page(link) => MusicPage::Explore(Some(link)),
             ExploreTarget::Library => MusicPage::Library,
             ExploreTarget::Recent => MusicPage::Recent,
-            ExploreTarget::Track(_) | ExploreTarget::Recommendations => return None,
+            ExploreTarget::Track(_) | ExploreTarget::Recommendations | ExploreTarget::Later(..) => {
+                return None;
+            }
         })
     }
 
@@ -907,11 +928,7 @@ impl MusicApp {
             self.toggle_playback(ctx);
             return;
         }
-        let Some(page) = self
-            .explore_source()
-            .and_then(|source| self.explore.pages.get(&source))
-            .and_then(|loaded| loaded.page.clone())
-        else {
+        let Some(page) = self.explore_page(self.explore_source().as_ref()) else {
             return;
         };
         let Some(block) = page.blocks.get(block) else {

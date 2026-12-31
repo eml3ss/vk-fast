@@ -115,7 +115,7 @@ fn a_saved_home_shows_in_the_order_vk_will_answer_with() {
         cards: saved.into(),
         ..Default::default()
     };
-    app.show_saved_screens(42, (Some(home), None, None, None));
+    app.show_saved_screens(42, (Some(home), None, None, None, None));
     assert_eq!(cards(&app), ["-41", "-21", "-24"]);
     lists(&mut app, &ctx, &[NEW_YEAR, FOR_YOU, DISCOVERIES]);
     assert_eq!(cards(&app), ["-41", "-21", "-24"]);

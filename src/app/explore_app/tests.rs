@@ -901,3 +901,138 @@ fn reset_forgets_the_catalog_and_cancels_what_was_asked() {
     assert!(canceled.load(Ordering::Acquire));
     assert!(app.explore.tabs.is_none() && app.explore.pages.is_empty());
 }
+
+/// What the last launch left, as it comes from the disk.
+fn saved(app: &MusicApp, page: &ExplorePage) -> screen_cache::Explore {
+    let text = serde_json::to_string(&app.saved_explore(page)).unwrap();
+    // No keys, no links to audio and none of VK's ids of its sections.
+    for secret in ["synthetic-key", "audio-link", "section-id"] {
+        assert!(!text.contains(secret), "{secret}");
+    }
+    serde_json::from_str(&text).unwrap()
+}
+
+/// «Обзор» with everything in it that must not reach the disk.
+fn private_page() -> ExplorePage {
+    let mut blocks = every_kind();
+    if let ExploreItems::Tracks(tracks) = &mut blocks[1].items {
+        tracks[0].url = Some("https://example.invalid/audio-link".into());
+        tracks[0].album = Some(AlbumRef {
+            access_key: Some("synthetic-key".into()),
+            ..album(5)
+        });
+    }
+    let link = ExploreLink {
+        title: "Inside".into(),
+        source: ExploreSource::Section("section-id".into()),
+    };
+    let leads = card("Leads on", ExploreTarget::Page(link.clone()));
+    blocks[4].items = ExploreItems::Cards(ExploreLook::Chip, vec![leads]);
+    blocks[4].all = Some(link);
+    answer(blocks, Some("section-id"))
+}
+
+#[test]
+fn the_last_explore_stands_from_the_first_frame_and_gives_way_to_vks_answer() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    let mut fresh = private_page();
+    let last = saved(&app, &fresh);
+    // It does not go on: nothing more is asked for here.
+    fresh.next = None;
+    // Just started.
+    app.explore = State::default();
+    app.show_saved_screens(42, (None, None, None, None, Some(last)));
+    let one = tab("One").source;
+    app.explore.tabs = Some(Arc::new(ExploreTabs::synthetic(one.clone())));
+    let (_wait, receiver) = mpsc::sync_channel(1);
+    app.explore.pages.entry(one.clone()).or_default().request = Some(Request {
+        owner: 42,
+        more: false,
+        canceled: Arc::default(),
+        receiver,
+    });
+    let size = egui::vec2(1240.0, 2600.0);
+    let mut frame = 0;
+    // The launch opens on another page.
+    app.page = MusicPage::Recent;
+    settled(&ctx, &mut app, size, &mut frame);
+    app.page = MusicPage::Explore(None);
+    let first = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    assert!(account_ui_text_rect(&first, "Loading…").is_none());
+    assert!(account_ui_text_rect(&first, "Song 4").is_some());
+    let labels = [
+        "Banner 1", "Song 4", "Cover 1", "Round 1", "Leads on", "Pop",
+    ];
+    let places = |output: &egui::FullOutput| {
+        labels.map(|label| account_ui_text_rect(output, label).unwrap_or_else(|| panic!("{label}")))
+    };
+    let before = places(&settled(&ctx, &mut app, size, &mut frame));
+    // Where this one leads only VK knows: it opens with the answer.
+    account_ui_click(&ctx, &mut app, size, &mut frame, before[4].center());
+    assert!(app.page == MusicPage::Explore(None));
+    assert!(app.explore.wanted.is_some());
+    answers(&mut app, &ctx, &one, false, Ok(fresh));
+    assert!(matches!(&app.page, MusicPage::Explore(Some(link)) if link.title == "Inside"));
+    assert!(app.explore.saved.is_none());
+    app.go_back(&ctx);
+    // Nothing moves for it.
+    assert_eq!(places(&settled(&ctx, &mut app, size, &mut frame)), before);
+}
+
+#[test]
+fn a_saved_explore_in_another_language_is_not_shown() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    let last = saved(&app, &private_page());
+    app.language = Language::Russian;
+    app.restore_explore(last.clone());
+    assert!(app.explore.saved.is_none());
+    app.language = Language::English;
+    app.restore_explore(last);
+    assert!(app.explore.saved.is_some());
+    // It is of the tab alone, not of the pages opened from it.
+    app.page = MusicPage::Explore(Some(tab("Two")));
+    assert!(app.explore_page(app.explore_source().as_ref()).is_none());
+}
+
+#[test]
+fn a_page_that_goes_on_shows_it_at_its_end_and_a_refresh_beside_the_title() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    let one = tab("One").source;
+    let page = answer(vec![block("b", tracks(&[5]))], Some("next"));
+    put(&mut app, one.clone(), page);
+    let mut frame = 0;
+    for more in [true, false] {
+        let (_wait, receiver) = mpsc::sync_channel(1);
+        app.explore.pages.get_mut(&one).unwrap().request = Some(Request {
+            owner: 42,
+            more,
+            canceled: Arc::default(),
+            receiver,
+        });
+        let small = |output: &egui::FullOutput| -> Vec<egui::Rect> {
+            account_ui_shapes(output)
+                .into_iter()
+                .filter_map(|shape| match shape {
+                    egui::Shape::Mesh(mesh) => Some(mesh.calc_bounds()),
+                    _ => None,
+                })
+                .filter(|rect| (1.0..20.0).contains(&rect.width()))
+                .collect()
+        };
+        settled(&ctx, &mut app, SIZE, &mut frame);
+        let before = small(&settled(&ctx, &mut app, SIZE, &mut frame));
+        let output = account_ui_frame(&ctx, &mut app, SIZE, &mut frame, Vec::new());
+        let turning: Vec<_> = small(&output)
+            .into_iter()
+            .filter(|rect| !before.contains(rect))
+            .collect();
+        let song = account_ui_text_rect(&output, "Song 5").unwrap();
+        let under = turning.iter().filter(|rect| rect.top() > song.bottom());
+        let above = turning.iter().filter(|rect| rect.bottom() < song.top());
+        let expected = if more { (1, 0) } else { (0, 1) };
+        assert_eq!((under.count(), above.count()), expected);
+    }
+}

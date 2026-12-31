@@ -1,7 +1,7 @@
-//! The last Home and library sidebar, shown at startup before VK answers and
+//! The last Home, Explore and library sidebar, shown at startup before VK answers and
 //! replaced by the fresh pages as soon as they arrive. Only display metadata
-//! is stored: no access keys or audio links, and of tracks only the few a
-//! friend's card shows, as their title, artists, length and cover.
+//! is stored: no access keys or audio links, and of tracks only those a
+//! friend's card and Explore show, as their title, artists, length and cover.
 use std::io;
 
 use serde::{Deserialize, Serialize};
@@ -75,6 +75,8 @@ pub struct FriendTrack {
     pub cover_url: Option<String>,
     #[serde(default)]
     pub explicit: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album: Option<Playlist>,
 }
 /// The most tracks a friend's card shows.
 pub const FRIEND_TRACKS: usize = 3;
@@ -115,6 +117,70 @@ pub struct Playlist {
     pub playlist_id: i64,
     pub title: String,
     pub cover_url: Option<String>,
+}
+
+/// «Обзор» of VK's catalog as it was last answered.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Explore {
+    /// The language its names are in.
+    pub russian: bool,
+    pub blocks: Vec<SavedBlock>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedBlock {
+    pub title: String,
+    pub subtitle: String,
+    /// In full, down the page.
+    pub list: bool,
+    pub items: SavedItems,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SavedItems {
+    Tracks(Vec<FriendTrack>),
+    Cards(Look, Vec<SavedCard>),
+    Mixes(Vec<Tile>),
+    ArtistMixes(Vec<ArtistMix>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Look {
+    Cover,
+    Poster,
+    Banner,
+    Round,
+    Chip,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedCard {
+    pub title: String,
+    pub subtitle: String,
+    pub image_url: Option<String>,
+    pub target: SavedTarget,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SavedTarget {
+    Album(Playlist),
+    Playlist(Playlist),
+    Artist {
+        id: String,
+        name: String,
+    },
+    Owner {
+        id: i64,
+        name: String,
+    },
+    Library,
+    Recent,
+    Recommendations,
+    /// VK's own page: its id is not kept.
+    Later,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -253,6 +319,14 @@ pub fn load_library(account_id: i64) -> io::Result<Option<Library>> {
 
 pub fn save_library(account_id: i64, library: &Library) -> io::Result<()> {
     save(account_id, "sidebar", library)
+}
+
+pub fn load_explore(account_id: i64) -> io::Result<Option<Explore>> {
+    load(account_id, "explore")
+}
+
+pub fn save_explore(account_id: i64, explore: &Explore) -> io::Result<()> {
+    save(account_id, "explore", explore)
 }
 
 #[cfg(test)]

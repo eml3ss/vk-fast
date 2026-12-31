@@ -124,6 +124,9 @@ pub enum ExploreTarget {
     Recent,
     /// «Настроить рекомендации».
     Recommendations,
+    /// A card of the saved page, by its block and its own name: where it leads
+    /// is known once VK answers.
+    Later(String, String),
 }
 
 #[derive(Clone, PartialEq, Eq)]

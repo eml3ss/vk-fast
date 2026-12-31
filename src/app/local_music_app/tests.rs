@@ -313,7 +313,7 @@ fn the_local_files_row_is_in_its_place_from_the_first_frame_of_a_start() {
         Vec::new(),
         Vec::new(),
         None,
-        Some(Box::new((None, Some(library), None, None))),
+        Some(Box::new((None, Some(library), None, None, None))),
     );
     assert!(sender.send(Ok(reply)).is_ok());
     app.poll(&ctx);

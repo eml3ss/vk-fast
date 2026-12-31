@@ -12,6 +12,7 @@ pub(super) type Snapshot = (
     Option<screen_cache::Library>,
     Option<screen_cache::PlaylistDates>,
     Option<screen_cache::AlbumNames>,
+    Option<screen_cache::Explore>,
 );
 
 /// Reads `owner`'s saved screens; off the UI thread.
@@ -21,12 +22,38 @@ pub(super) fn read_saved_screens(owner: i64) -> Snapshot {
         screen_cache::load_library(owner).ok().flatten(),
         screen_cache::load_playlist_dates(owner).ok().flatten(),
         screen_cache::load_album_names(owner).ok().flatten(),
+        screen_cache::load_explore(owner).ok().flatten(),
     )
 }
 
-/// A friend's card track from the snapshot: what it shows, nothing to play
-/// it with; VK's fresh answer replaces it.
-fn friend_track(track: screen_cache::FriendTrack) -> Track {
+/// What a saved screen keeps of a track.
+pub(super) fn saved_track(track: &Track) -> screen_cache::FriendTrack {
+    screen_cache::FriendTrack {
+        owner_id: track.owner_id,
+        id: track.id,
+        title: track.title.clone(),
+        subtitle: track.subtitle.clone(),
+        artist: track.artist.clone(),
+        artists: track
+            .artists
+            .iter()
+            .map(|artist| (artist.id.clone(), artist.name.clone()))
+            .collect(),
+        duration: track.duration,
+        cover_url: track.cover_url.clone(),
+        explicit: track.explicit,
+        album: track.album.as_ref().map(|album| screen_cache::Playlist {
+            owner_id: album.owner_id,
+            playlist_id: album.id,
+            title: album.title.clone(),
+            cover_url: album.cover_url.clone(),
+        }),
+    }
+}
+
+/// A track from the snapshot: what is shown of it and no link; VK's fresh
+/// answer replaces it.
+pub(super) fn friend_track(track: screen_cache::FriendTrack) -> Track {
     Track {
         id: track.id,
         owner_id: track.owner_id,
@@ -41,7 +68,13 @@ fn friend_track(track: screen_cache::FriendTrack) -> Track {
             .into_iter()
             .map(|(id, name)| ArtistRef { id, name })
             .collect(),
-        album: None,
+        album: track.album.map(|album| AlbumRef {
+            id: album.playlist_id,
+            owner_id: album.owner_id,
+            title: album.title,
+            access_key: None,
+            cover_url: album.cover_url,
+        }),
         library_liked: None,
         release_key: None,
         library_source_key: None,
@@ -55,7 +88,7 @@ fn playlist_key(reference: &AlbumRef) -> String {
     format!("{}_{}", reference.owner_id, reference.id)
 }
 
-fn tile(tile: &MixTile) -> Tile {
+pub(super) fn tile(tile: &MixTile) -> Tile {
     let (options, entity_id) = match &tile.mix {
         CatalogMix::Common { options } => (options.clone(), None),
         CatalogMix::Artist { entity_id } => (Vec::new(), Some(entity_id.clone())),
@@ -69,7 +102,7 @@ fn tile(tile: &MixTile) -> Tile {
     }
 }
 
-fn mix_tile(tile: Tile) -> MixTile {
+pub(super) fn mix_tile(tile: Tile) -> MixTile {
     MixTile {
         id: tile.id,
         title: tile.title,
@@ -176,7 +209,7 @@ impl MusicApp {
         let screens = match receiver.try_recv() {
             Ok(snapshot) => snapshot,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => (None, None, None, None),
+            Err(TryRecvError::Disconnected) => Default::default(),
         };
         self.screen_cache = None;
         if self
@@ -190,7 +223,10 @@ impl MusicApp {
     }
 
     /// Cached content fills only what VK has not answered yet.
-    fn apply_screen_cache(&mut self, (home, library, dates, albums): Snapshot) {
+    fn apply_screen_cache(&mut self, (home, library, dates, albums, explore): Snapshot) {
+        if let Some(explore) = explore {
+            self.restore_explore(explore);
+        }
         if let Some(albums) = albums {
             self.album_titles.restore(albums);
         }
@@ -471,21 +507,7 @@ impl MusicApp {
                         .tracks
                         .iter()
                         .take(screen_cache::FRIEND_TRACKS)
-                        .map(|track| screen_cache::FriendTrack {
-                            owner_id: track.owner_id,
-                            id: track.id,
-                            title: track.title.clone(),
-                            subtitle: track.subtitle.clone(),
-                            artist: track.artist.clone(),
-                            artists: track
-                                .artists
-                                .iter()
-                                .map(|artist| (artist.id.clone(), artist.name.clone()))
-                                .collect(),
-                            duration: track.duration,
-                            cover_url: track.cover_url.clone(),
-                            explicit: track.explicit,
-                        })
+                        .map(saved_track)
                         .collect(),
                 })
                 .collect(),
