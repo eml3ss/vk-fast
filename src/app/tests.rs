@@ -2173,6 +2173,10 @@ fn compact_seek_bar_is_centered_and_changes_only_the_timeline_width() {
                     _ => None,
                 })
                 .unwrap();
+            // As far from the player's top as from the bar under it.
+            let top = size.y - 80.0 - 2.0 * f32::from(PLAYER_PADDING_Y);
+            let (above, below) = (play.top() - top, seek.top() - play.bottom());
+            assert!((above - below).abs() <= 1.0, "{above} over, {below} under");
             if let Some(center) = transport_center {
                 assert_eq!(play.center(), center);
             } else {
@@ -2573,9 +2577,9 @@ fn player_transport_stays_centered_with_solid_glyphs_and_separate_metadata_and_v
                         })
                 })
                 .expect("Missing playback position track");
-            let expected_y = (panel.top() + seek_track.center().y) * 0.5;
+            let expected_y = (panel.top() + seek_track.top()) * 0.5;
             assert!(
-                (play.center().y - expected_y).abs() <= 1.0,
+                (play.center().y - expected_y).abs() <= 0.5,
                 "Transport is not halfway between panel and seek bar: {play:?}, {seek_track:?}, {panel:?}"
             );
             let mut triangles: Vec<_> = shapes

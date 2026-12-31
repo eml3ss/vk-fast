@@ -83,8 +83,12 @@ impl MusicApp {
             ui.allocate_exact_size(egui::vec2(ui.available_width(), 80.0), Sense::hover());
         let seek_row = player_seek_rect(body, self.compact_seek_bar, time_slots.width);
         let panel_top = body.top() - f32::from(PLAYER_PADDING_Y);
+        // Halfway between the panel's top and the bar's, on a whole pixel.
+        let bar_top = seek_row.center().y - seek_bar::TRACK_HEIGHT * 0.5;
+        let pixel = ui.pixels_per_point();
+        let middle = ((panel_top + bar_top) * 0.5 * pixel).round() / pixel;
         let row = egui::Rect::from_center_size(
-            egui::pos2(body.center().x, (panel_top + seek_row.center().y) * 0.5),
+            egui::pos2(body.center().x, middle),
             egui::vec2(body.width(), 44.0),
         );
         let transport = egui::Rect::from_center_size(

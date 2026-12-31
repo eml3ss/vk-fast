@@ -5,7 +5,7 @@ use std::f32::consts::FRAC_PI_2;
 use crate::ui::theme;
 
 pub const CONTROL_HEIGHT: f32 = 22.0;
-const TRACK_HEIGHT: f32 = 7.0;
+pub const TRACK_HEIGHT: f32 = 7.0;
 const KNOB_RADIUS: f32 = 8.0;
 const REMAINING: Color32 = Color32::from_rgb(43, 49, 59);
 
