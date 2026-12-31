@@ -557,7 +557,7 @@ struct SearchState {
     category: SearchCategory,
     swipe: tab_swipe::Swipe,
     results_request: Option<SearchRequest<crate::vk::api::SearchResults>>,
-    /// The next page of the artist, album or playlist tab, and the tab whose
+    /// The next page of a tab other than the tracks', and the tab whose
     /// last page failed (it waits for "Retry" instead of asking again).
     more_request: Option<SearchRequest<(crate::vk::api::SearchKind, crate::vk::api::SearchMore)>>,
     more_failed: Option<crate::vk::api::SearchKind>,
@@ -586,6 +586,16 @@ const TYPING_PAUSE: Duration = Duration::from_millis(250);
 /// How long a search's first page counts as fresh for Enter.
 const SEARCH_FRESH: Duration = Duration::from_secs(60);
 
+/// Whether a tab's next page is to be asked for: half a screen before the end.
+/// Tracks found by their lyrics come some twenty at a time whatever VK is asked
+/// for, so once the tab is scrolled they are asked for two screens ahead, still
+/// one page after another.
+fn search_page_due(kind: crate::vk::api::SearchKind, offset: f32, view: f32, height: f32) -> bool {
+    let lyrics = kind == crate::vk::api::SearchKind::Lyrics;
+    let ahead = if lyrics && offset > 0.0 { 2.0 } else { 0.5 };
+    offset + view * (1.0 + ahead) + 116.0 >= height
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum SearchCategory {
     #[default]
@@ -594,6 +604,8 @@ enum SearchCategory {
     Artists,
     Albums,
     Playlists,
+    /// Tracks with the words searched for in their lyrics.
+    Lyrics,
 }
 
 impl SearchCategory {
@@ -603,6 +615,7 @@ impl SearchCategory {
             Self::Artists => Some(crate::vk::api::SearchKind::Artists),
             Self::Albums => Some(crate::vk::api::SearchKind::Albums),
             Self::Playlists => Some(crate::vk::api::SearchKind::Playlists),
+            Self::Lyrics => Some(crate::vk::api::SearchKind::Lyrics),
             Self::All | Self::Tracks => None,
         }
     }

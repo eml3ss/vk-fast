@@ -593,6 +593,7 @@ fn found_cards_glide_beside_the_sliding_panels() {
         app.search.input = "words".into();
         app.search.results_query = "words".into();
         app.search.results = Some(Arc::new(crate::vk::api::SearchResults {
+            lyrics: Vec::new(),
             tracks: dated(1..=8),
             artists: (1..=6).map(singer).collect(),
             artist_images: Default::default(),

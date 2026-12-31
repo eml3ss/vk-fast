@@ -47,6 +47,10 @@ pub enum Action {
     OpenArtist(ArtistRef),
     OpenAlbum(AlbumRef),
     OpenPlaylist(AlbumRef),
+    /// Play a track found by its lyrics.
+    PlayFound((i64, i64)),
+    /// Everything found by the lyrics.
+    AllLyrics,
     /// Remove one search from the history.
     Forget(String),
     ClearHistory,

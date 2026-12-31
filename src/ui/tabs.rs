@@ -3,7 +3,7 @@
 //! clicked, and a grey plate under the one the pointer is on.
 use eframe::egui::{self, Color32, FontId, Sense};
 
-use crate::ui::{nav_pill, theme};
+use crate::ui::{flow, nav_pill, theme};
 
 const HEIGHT: f32 = 32.0;
 /// On each side of a name, and the least there is in a narrow window: the row
@@ -46,8 +46,20 @@ pub fn items<T: Copy + PartialEq>(
         .collect();
     let count = tabs.len().max(1) as f32;
     let text: f32 = names.iter().map(|name| name.size().x).sum();
-    let room = ui.available_width() - text - GAP * (count - 1.0);
-    let padding = (room / (count * 2.0)).clamp(TIGHT, PADDING);
+    let padding = |width: f32| {
+        let room = width - text - GAP * (count - 1.0);
+        (room / (count * 2.0)).clamp(TIGHT, PADDING)
+    };
+    let width = ui.available_width();
+    // Beside a sliding panel the names draw together all the way, not only
+    // once the room has run out.
+    let padding = match flow::slide(ui.ctx()) {
+        Some(slide) => egui::lerp(
+            padding(width + slide.wider)..=padding(width - slide.narrower),
+            slide.share,
+        ),
+        None => padding(width),
+    };
     for (&(tab, name), galley) in tabs.iter().zip(names) {
         let size = egui::vec2(galley.size().x + padding * 2.0, HEIGHT);
         let (rect, response) = ui.allocate_exact_size(size, Sense::click());

@@ -63,6 +63,7 @@ impl MusicApp {
             .to_vec();
         self.search.hints_for = query.into();
         self.search.typed.results = Some(Arc::new(crate::vk::api::SearchResults {
+            lyrics: Vec::new(),
             album_kinds: Default::default(),
             tracks: self
                 .library

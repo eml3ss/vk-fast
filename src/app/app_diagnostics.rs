@@ -412,6 +412,7 @@ fn origin_kind(origin: &str) -> &'static str {
         "library" => "my music",
         "recent" => "recent",
         "search" => "search",
+        "search-lyrics" => "search-lyrics",
         "explore" => "explore",
         "artist" | "artist-name" => "artist",
         "artist-library" => "artist in my music",

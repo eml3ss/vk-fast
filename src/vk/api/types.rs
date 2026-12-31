@@ -120,13 +120,22 @@ pub struct SearchResults {
     pub artist_images: HashMap<String, String>,
     pub albums: Vec<AlbumRef>,
     pub playlists: Vec<UserPlaylist>,
+    /// Tracks with the words searched for in their lyrics.
+    pub lyrics: Vec<LyricsMatch>,
     pub has_more: bool,
     pub next_offset: usize,
-    /// How far the artist, album and playlist tabs have gone through VK's
-    /// "Show all" of this search.
+    /// How far the tabs other than the tracks' have gone through VK's "Show
+    /// all" of this search.
     pub more: SearchMoreState,
     /// Which found albums VK marks as singles or EPs.
     pub album_kinds: HashMap<(i64, i64), crate::vk::artist_releases::Kind>,
+}
+
+/// A track found by its lyrics, and the words around what was searched for.
+#[derive(Clone)]
+pub struct LyricsMatch {
+    pub track: Track,
+    pub text: String,
 }
 
 /// A search tab VK continues past its first results, as its "Show all".
@@ -135,6 +144,7 @@ pub enum SearchKind {
     Artists,
     Albums,
     Playlists,
+    Lyrics,
 }
 
 /// The "Show all" sections of one search, as VK's own search page has
@@ -144,6 +154,7 @@ pub struct SearchSections {
     pub(super) artists: Option<String>,
     pub(super) albums: Option<String>,
     pub(super) playlists: Option<String>,
+    pub(super) lyrics: Option<String>,
 }
 
 impl SearchSections {
@@ -152,6 +163,7 @@ impl SearchSections {
             SearchKind::Artists => self.artists.as_deref(),
             SearchKind::Albums => self.albums.as_deref(),
             SearchKind::Playlists => self.playlists.as_deref(),
+            SearchKind::Lyrics => self.lyrics.as_deref(),
         }
         .filter(|id| !id.is_empty())
     }
@@ -161,6 +173,7 @@ impl SearchSections {
             SearchKind::Artists => &mut self.artists,
             SearchKind::Albums => &mut self.albums,
             SearchKind::Playlists => &mut self.playlists,
+            SearchKind::Lyrics => &mut self.lyrics,
         }
     }
 }
@@ -181,6 +194,7 @@ pub struct SearchMoreState {
     pub artists: SearchCursor,
     pub albums: SearchCursor,
     pub playlists: SearchCursor,
+    pub lyrics: SearchCursor,
 }
 
 impl SearchMoreState {
@@ -189,6 +203,7 @@ impl SearchMoreState {
             SearchKind::Artists => &self.artists,
             SearchKind::Albums => &self.albums,
             SearchKind::Playlists => &self.playlists,
+            SearchKind::Lyrics => &self.lyrics,
         }
     }
 
@@ -197,6 +212,7 @@ impl SearchMoreState {
             SearchKind::Artists => &mut self.artists,
             SearchKind::Albums => &mut self.albums,
             SearchKind::Playlists => &mut self.playlists,
+            SearchKind::Lyrics => &mut self.lyrics,
         }
     }
 }
@@ -209,6 +225,7 @@ pub struct SearchMore {
     pub artist_images: HashMap<String, String>,
     pub albums: Vec<AlbumRef>,
     pub playlists: Vec<UserPlaylist>,
+    pub lyrics: Vec<LyricsMatch>,
     pub album_kinds: HashMap<(i64, i64), crate::vk::artist_releases::Kind>,
     /// Where the section goes on; `None` once VK has no more.
     pub next: Option<String>,
@@ -262,11 +279,22 @@ impl SearchResults {
                 }
                 self.playlists.len() - before
             }
+            SearchKind::Lyrics => {
+                let mut seen: HashSet<_> = self.lyrics.iter().map(|m| m.track.key()).collect();
+                let before = self.lyrics.len();
+                for found in page.lyrics {
+                    if self.lyrics.len() < MAX_SEARCH_TAB && seen.insert(found.track.key()) {
+                        self.lyrics.push(found);
+                    }
+                }
+                self.lyrics.len() - before
+            }
         };
         let full = match kind {
             SearchKind::Artists => self.artists.len(),
             SearchKind::Albums => self.albums.len(),
             SearchKind::Playlists => self.playlists.len(),
+            SearchKind::Lyrics => self.lyrics.len(),
         } >= MAX_SEARCH_TAB;
         // The section's first page repeats what the search showed already:
         // only a later page that adds nothing ends the tab.

@@ -141,6 +141,7 @@ pub(super) fn parse_search_tracks(value: &Value, offset: usize) -> Result<Parsed
             artist_images: HashMap::new(),
             albums: Vec::new(),
             playlists: Vec::new(),
+            lyrics: Vec::new(),
             has_more,
             next_offset,
             more: SearchMoreState::default(),
@@ -282,6 +283,9 @@ pub(super) fn search_block_kind(value: &Value, block: &Value) -> Option<SearchKi
             .filter_map(|id| catalog_link(value, id))
             .any(|link| link["meta"]["content_type"] == "artist")
             .then_some(SearchKind::Artists),
+        "music_audios" => {
+            (block["layout"]["style"] == "found_by_lyrics").then_some(SearchKind::Lyrics)
+        }
         _ => None,
     }
 }
@@ -290,21 +294,22 @@ pub(super) fn search_block_kind(value: &Value, block: &Value) -> Option<SearchKi
 /// whose action opens a section, then the block it heads.
 pub(super) fn parse_search_sections(value: &Value) -> SearchSections {
     let mut sections = SearchSections::default();
-    let blocks = value
-        .pointer("/catalog/sections")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|section| section["blocks"].as_array())
-        .flatten();
     let mut heading: Option<String> = None;
-    for block in blocks {
-        if block["layout"]["name"] == "header" {
+    for block in catalog_blocks(value) {
+        if matches!(
+            block["layout"]["name"].as_str(),
+            Some("header" | "header_compact")
+        ) {
             heading = block["actions"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter(|action| action["action"]["type"] == "open_section")
+                .filter(|action| {
+                    matches!(
+                        action["action"]["type"].as_str(),
+                        Some("open_section" | "switch_section")
+                    )
+                })
                 .find_map(|action| catalog_token(action.get("section_id")));
             continue;
         }
@@ -319,6 +324,74 @@ pub(super) fn parse_search_sections(value: &Value) -> SearchSections {
         }
     }
     sections
+}
+
+type LyricsMatches = (Vec<LyricsMatch>, HashMap<(i64, i64), StreamInfo>);
+
+/// The tracks of `blocks` VK found by their lyrics. The words themselves come
+/// beside the tracks, by the track's id.
+pub(super) fn parse_lyrics_matches<'a>(
+    value: &Value,
+    blocks: impl Iterator<Item = &'a Value>,
+) -> LyricsMatches {
+    let rows = |key: &str| value[key].as_array().into_iter().flatten().take(1000);
+    let texts: HashMap<&str, &Value> = rows("texts")
+        .filter_map(|row| Some((row["id"].as_str()?, &row["text"])))
+        .collect();
+    let audios: HashMap<(i64, i64), &Value> = rows("audios")
+        .filter_map(|row| Some(((number(&row["owner_id"])?, number(&row["id"])?), row)))
+        .collect();
+    let mut found = Vec::new();
+    let mut streams = HashMap::new();
+    for id in blocks
+        .filter(|block| search_block_kind(value, block) == Some(SearchKind::Lyrics))
+        .flat_map(|block| block_ids(block, "audios_ids"))
+    {
+        let mut parts = id.splitn(3, '_').map(str::parse::<i64>);
+        let (Some(Ok(owner)), Some(Ok(audio))) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let key = (owner, audio);
+        let Some(raw) = audios.get(&key) else {
+            continue;
+        };
+        // Without its words it is just another track.
+        let text = texts
+            .get(id)
+            .or_else(|| texts.get(format!("{owner}_{audio}").as_str()))
+            .and_then(|text| words(text));
+        let (Some(text), Ok(mut track)) = (text, parse_track(raw)) else {
+            continue;
+        };
+        track.url = None;
+        if streams.insert(key, stream_info(raw, key)).is_none() {
+            found.push(LyricsMatch { track, text });
+        }
+    }
+    (found, streams)
+}
+
+/// A piece of lyrics on one line.
+fn words(value: &Value) -> Option<String> {
+    let text = value.as_str().filter(|text| text.len() <= 8192)?;
+    let text = html_escape::decode_html_entities(text)
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace("...", "…");
+    (!text.is_empty()).then_some(text)
+}
+
+/// The blocks of a search's catalog.
+fn catalog_blocks(value: &Value) -> impl Iterator<Item = &Value> {
+    value
+        .pointer("/catalog/sections")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|section| section["blocks"].as_array())
+        .flatten()
 }
 
 /// A page of a search tab's "Show all" section.
@@ -522,10 +595,16 @@ impl ApiClient {
         if canceled.load(Ordering::Acquire) {
             return Err(ApiError::Canceled);
         }
-        let (albums, playlists) = thread::scope(|scope| {
+        // VK finds words in lyrics only in its search page's catalog, which
+        // names the "Show all" sections of the tabs as well.
+        let (albums, playlists, catalog) = thread::scope(|scope| {
             let albums = scope.spawn(|| section("audio.searchAlbums", "12", 0));
+            let catalog = scope.spawn(|| {
+                let params = vec![("query", query.into()), ("need_blocks", "1".into())];
+                request(generation, "catalog.getAudioSearch", params)
+            });
             let playlists = section("audio.searchPlaylists", "20", 0);
-            (join(albums), playlists)
+            (join(albums), playlists, join(catalog))
         });
         if let Some((albums, kinds)) = search_section(albums, parse_search_albums)? {
             page.albums = albums;
@@ -540,8 +619,20 @@ impl ApiClient {
                 page.more.playlists = SearchCursor::Done;
             }
         }
+        let mut streams = HashMap::new();
+        if let Some((sections, (lyrics, links))) = search_section(catalog, |catalog| {
+            let lyrics = parse_lyrics_matches(catalog, catalog_blocks(catalog));
+            Ok((parse_search_sections(catalog), lyrics))
+        })? {
+            page.lyrics = lyrics;
+            streams = links;
+            if sections.get(SearchKind::Lyrics).is_none() {
+                page.more.lyrics = SearchCursor::Done;
+            }
+            page.more.sections = Some(sections);
+        }
         // Still the same account and session as when the search began.
-        self.commit_home_streams(owner, generation, HashMap::new(), canceled)?;
+        self.commit_home_streams(owner, generation, streams, canceled)?;
         Ok(page)
     }
 
@@ -607,11 +698,16 @@ impl ApiClient {
         if let Some(cursor) = cursor {
             params.push(("start_from", cursor.into()));
         }
-        let mut page =
-            parse_search_section(&request(generation, "catalog.getSection", params)?, kind)?;
+        let value = request(generation, "catalog.getSection", params)?;
+        let mut page = parse_search_section(&value, kind)?;
         page.sections = sections;
+        let mut streams = HashMap::new();
+        if kind == SearchKind::Lyrics {
+            let blocks = value["section"]["blocks"].as_array().into_iter().flatten();
+            (page.lyrics, streams) = parse_lyrics_matches(&value, blocks);
+        }
         // Still the same account and session as when the search began.
-        self.commit_home_streams(owner, generation, HashMap::new(), canceled)?;
+        self.commit_home_streams(owner, generation, streams, canceled)?;
         Ok(page)
     }
 }

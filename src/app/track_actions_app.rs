@@ -855,7 +855,9 @@ impl MusicApp {
             .chain(&mut self.search.typed.results)
             .chain(self.search.cache.values_mut())
         {
-            for track in &mut Arc::make_mut(result).tracks {
+            let result = Arc::make_mut(result);
+            let found = result.lyrics.iter_mut().map(|found| &mut found.track);
+            for track in result.tracks.iter_mut().chain(found) {
                 update(track);
             }
         }

@@ -80,6 +80,7 @@ fn likes_do_not_spread_to_same_title_versions_or_other_owners_and_survive_reload
         .collect();
     app.playing = Some(source.clone());
     app.search.results = Some(Arc::new(crate::vk::api::SearchResults {
+        lyrics: Vec::new(),
         album_kinds: Default::default(),
         tracks,
         artists: Vec::new(),

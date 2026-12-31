@@ -137,7 +137,7 @@ pub(super) fn origin_page(kind: &str, about: &str) -> Option<MusicPage> {
         })
     };
     match kind {
-        "search" => Some(MusicPage::Search(about.to_owned())),
+        "search" | "search-lyrics" => Some(MusicPage::Search(about.to_owned())),
         "album" => release().map(MusicPage::Album),
         "playlist" | "friend-playlist" | "playlist-mix" => release().map(MusicPage::Playlist),
         "track-album" | "track-mix" => release()
@@ -420,6 +420,7 @@ impl MusicApp {
         let or = |generic: &str| if name.is_empty() { generic } else { name }.to_owned();
         let label = match kind {
             "search" => quoted(t("Поиск", "Search"), about.trim()),
+            "search-lyrics" => quoted(t("Найдено в тексте", "Found in lyrics"), about.trim()),
             "album" | "track-album" => or(t("Альбом", "Album")),
             "playlist" | "friend-playlist" => or(t("Плейлист", "Playlist")),
             "explore" => or(t("Обзор", "Explore")),

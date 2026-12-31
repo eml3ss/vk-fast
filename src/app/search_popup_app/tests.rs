@@ -58,6 +58,7 @@ fn results() -> Arc<crate::vk::api::SearchResults> {
     }
     let artist_names = ["First", "Second", "Third", "Fourth", "Fifth", "Sixth"];
     Arc::new(crate::vk::api::SearchResults {
+        lyrics: Vec::new(),
         album_kinds: Default::default(),
         tracks,
         artists: artist_names

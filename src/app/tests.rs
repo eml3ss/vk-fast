@@ -5379,6 +5379,7 @@ pub(super) fn search_test_playlist(id: i64) -> crate::vk::api::UserPlaylist {
 
 fn search_test_results(ids: &[i64], next_offset: usize) -> crate::vk::api::SearchResults {
     crate::vk::api::SearchResults {
+        lyrics: Vec::new(),
         album_kinds: Default::default(),
         tracks: page(ids.len(), ids).items,
         artists: Vec::new(),
@@ -6460,6 +6461,85 @@ fn search_swipe_is_clipped_to_results_and_does_not_expand_the_page_sideways() {
     }
     assert!(account_ui_text_rect(&output, "Swipe Artist").is_some());
     assert!(account_ui_text_rect(&output, "Swipe row").is_none());
+}
+
+#[test]
+fn tracks_found_by_their_lyrics_show_the_words_and_have_a_tab() {
+    let ctx = egui::Context::default();
+    let mut app = search_test_app(&ctx);
+    app.page = MusicPage::Search("query".into());
+    app.search.input = "query".into();
+    app.search.results_query = "query".into();
+    let mut results = search_test_results(&[1, 2], 100);
+    results.has_more = false;
+    results.lyrics = page(4, &[11, 12, 13, 14])
+        .items
+        .into_iter()
+        .enumerate()
+        .map(|(index, mut track)| {
+            track.title = format!("Found {}", index + 1);
+            let text = format!("words {}…", index + 1);
+            crate::vk::api::LyricsMatch { track, text }
+        })
+        .collect();
+    results.more.lyrics = crate::vk::api::SearchCursor::Done;
+    app.search.results = Some(Arc::new(results));
+    let size = egui::vec2(1040.0, 900.0);
+    let mut frame = 0;
+    let mut output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    for _ in 0..3 {
+        output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    }
+    let place = |output: &egui::FullOutput, text: &str| account_ui_text_rect(output, text);
+    let quote = |number: usize| format!(" · “words {number}…”");
+    // "All": three of them under their heading, before the tracks.
+    let heading = place(&output, "Found in lyrics").unwrap();
+    let title = place(&output, "Found 1").unwrap();
+    let words = place(&output, &quote(1)).unwrap();
+    assert!(heading.bottom() < title.top() && title.bottom() <= words.top());
+    assert!(words.left() > title.left());
+    // As tall as the tracks of any other list.
+    let step = |output: &egui::FullOutput, one: &str, two: &str| {
+        place(output, two).unwrap().top() - place(output, one).unwrap().top()
+    };
+    assert_eq!(step(&output, "Found 1", "Found 2"), 58.0);
+    assert!(place(&output, "Found 3").is_some() && place(&output, "Found 4").is_none());
+    // "Show all" opens the tab with the rest.
+    let all = place(&output, "Show all").unwrap().center();
+    account_ui_click(&ctx, &mut app, size, &mut frame, all);
+    for _ in 0..90 {
+        output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    }
+    assert!(app.search.category == SearchCategory::Lyrics);
+    assert!(place(&output, "Found 4").is_some() && place(&output, &quote(4)).is_some());
+    assert!(place(&output, "Found in lyrics").is_none());
+    // Playing one queues what was found, not the tracks of the search.
+    app.selected = None;
+    let results = app.search.results.clone().unwrap();
+    app.demo = false;
+    app.play_lyrics_match(
+        &ctx,
+        "query",
+        &results.lyrics,
+        results.lyrics[1].track.key(),
+    );
+    let queue = app.play_queue.as_ref().unwrap();
+    assert_eq!(queue.len(), 4);
+    assert_eq!(app.queue_origin.as_deref(), Some("search-lyrics:query"));
+}
+
+#[test]
+fn a_scrolled_lyrics_tab_asks_for_its_next_page_well_ahead() {
+    use crate::vk::api::SearchKind::{Albums, Lyrics};
+    // Twenty-one rows in a view of 700 points: the first page is enough.
+    assert!(!search_page_due(Lyrics, 0.0, 700.0, 1218.0));
+    assert!(search_page_due(Lyrics, 40.0, 700.0, 1218.0));
+    // Two screens are ready below: nothing is asked for.
+    assert!(!search_page_due(Lyrics, 200.0, 700.0, 2436.0));
+    assert!(search_page_due(Lyrics, 300.0, 700.0, 2436.0));
+    // The other tabs bring more at once and wait longer.
+    assert!(!search_page_due(Albums, 300.0, 700.0, 2436.0));
+    assert!(search_page_due(Albums, 1400.0, 700.0, 2436.0));
 }
 
 #[test]

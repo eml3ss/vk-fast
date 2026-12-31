@@ -185,6 +185,10 @@ fn first_search_fetches_playlist_metadata_once_and_keeps_the_library_cursor() {
     let calls = Mutex::new(Vec::new());
     let first=client.search_request(42,"  query  ",0,&canceled,&|_|{},|_,method,params|{
         calls.lock().unwrap().push(method);
+        if method == "catalog.getAudioSearch" {
+            assert!(params.contains(&("query","query".into())));
+            return Ok(lyrics_catalog());
+        }
         assert!(params.contains(&("q","query".into())));
         assert!(params.contains(&("offset","0".into())));
         match method {
@@ -205,9 +209,22 @@ fn first_search_fetches_playlist_metadata_once_and_keeps_the_library_cursor() {
             "audio.search",
             "audio.searchAlbums",
             "audio.searchArtists",
-            "audio.searchPlaylists"
+            "audio.searchPlaylists",
+            "catalog.getAudioSearch"
         ]
     );
+    // The words from the lyrics come with the first page, and the sections
+    // of all the tabs with them.
+    let found: Vec<_> = first
+        .lyrics
+        .iter()
+        .map(|m| (m.track.id, m.text.as_str()))
+        .collect();
+    assert_eq!(found, [(11, "words of a song…"), (12, "more & words…")]);
+    let sections = first.more.sections.as_ref().unwrap();
+    assert_eq!(sections.get(SearchKind::Lyrics), Some("lyrics-section"));
+    assert_eq!(sections.get(SearchKind::Albums), Some("albums-section"));
+    assert_eq!(first.more.lyrics, SearchCursor::Start);
     // What VK found none of is not asked for again; the rest goes on.
     assert_eq!(first.more.artists, SearchCursor::Done);
     assert_eq!(first.more.albums, SearchCursor::Done);
@@ -275,7 +292,14 @@ fn a_search_previews_tracks_and_artists_before_asking_for_albums_and_playlists()
     assert_eq!(first, ["audio.search", "audio.searchArtists"]);
     let mut rest = events[preview_at + 1..].to_vec();
     rest.sort_unstable();
-    assert_eq!(rest, ["audio.searchAlbums", "audio.searchPlaylists"]);
+    assert_eq!(
+        rest,
+        [
+            "audio.searchAlbums",
+            "audio.searchPlaylists",
+            "catalog.getAudioSearch"
+        ]
+    );
     let previews = previews.into_inner().unwrap();
     assert_eq!(previews.len(), 1);
     assert_eq!(previews[0].tracks.len(), 1);
@@ -456,6 +480,67 @@ fn search_catalog() -> Value {
     "playlists": [album(1, 12), album(2, 1), playlist(5)],
     "links": [artist_link("a", "first"),
               {"id": "c", "title": "Curator", "url": "https://vk.ru/curator/music", "meta": {"content_type": "curator"}}]})
+}
+
+/// The catalog of a search with words found in lyrics, as VK's app gets it:
+/// compact headings that switch to a section, and the words beside the tracks.
+fn lyrics_catalog() -> Value {
+    let header = |section: &str| {
+        json!({"data_type": "none", "layout": {"name": "header_compact", "title": "Heading"},
+            "actions": [{"action": {"type": "switch_section"}, "section_id": section, "title": "Show all"}]})
+    };
+    json!({"catalog": {"sections": [
+        {"id": "all", "blocks": [
+            header("tracks-section"),
+            {"data_type": "music_audios", "layout": {"name": "triple_stacked_slider"}, "audios_ids": ["42_1"]},
+            header("albums-section"),
+            {"data_type": "music_playlists", "playlists_ids": ["-2000_1"]},
+            header("lyrics-section"),
+            {"data_type": "music_audios", "layout": {"name": "list", "style": "found_by_lyrics"},
+             "audios_ids": ["42_11", "42_12", "42_11", "42_13", "42_99", "odd"]}]},
+        {"id": "lyrics-section", "title": "Found in lyrics"}]},
+    "playlists": [album(1, 12)],
+    "audios": [track(1), track(11), track(12), track(13)],
+    "texts": [{"id": "42_11", "text": "words\n of a  song..."}, {"id": "42_12", "text": "more &amp; words..."},
+              {"id": "42_13", "text": " "}, {"id": "42_1", "text": "not found by it"}]})
+}
+
+#[test]
+fn tracks_found_by_their_lyrics_page_on_and_are_playable() {
+    let client = ApiClient::synthetic();
+    client.accept_profile(42).unwrap();
+    let canceled = AtomicBool::new(false);
+    let sections = parse_search_sections(&lyrics_catalog());
+    let more = client
+        .search_more_request(
+            42,
+            "query",
+            SearchKind::Lyrics,
+            Some(sections),
+            None,
+            &canceled,
+            |_, method, params| {
+                assert_eq!(method, "catalog.getSection");
+                assert!(params.contains(&("section_id", "lyrics-section".into())));
+                Ok(json!({"section": {"next_from": "page-2", "blocks": [
+                    {"data_type": "music_audios", "layout": {"style": "found_by_lyrics"},
+                     "audios_ids": ["42_11", "42_14_key"]}]},
+                    "audios": [track(11), track(14)],
+                    "texts": [{"id": "42_11", "text": "again"}, {"id": "42_14", "text": "other"}]}))
+            },
+        )
+        .unwrap();
+    assert!(more.lyrics.iter().all(|found| found.track.url.is_none()));
+    assert!(client.state.lock().unwrap().streams.contains_key(&(42, 14)));
+    let blocks = lyrics_catalog();
+    let mut results = SearchResults {
+        lyrics: parse_lyrics_matches(&blocks, catalog_blocks(&blocks)).0,
+        ..SearchResults::default()
+    };
+    assert_eq!(results.extend_with(SearchKind::Lyrics, more), 1);
+    let ids: Vec<_> = results.lyrics.iter().map(|m| m.track.id).collect();
+    assert_eq!(ids, [11, 12, 14]);
+    assert_eq!(results.more.lyrics, SearchCursor::Next("page-2".into()));
 }
 
 #[test]

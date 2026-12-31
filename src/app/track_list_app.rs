@@ -5,6 +5,66 @@ use crate::ui::spinner::Spinner;
 /// How many of an artist's popular tracks show before "Expand".
 pub(super) const POPULAR_SHOWN: usize = 6;
 
+/// The artists' line of a track found by its lyrics: the artists, then the
+/// words it was found by. Both whole where there is room; otherwise long names
+/// leave the words more than half of the line.
+fn quoting_artists(
+    ui: &mut egui::Ui,
+    track: &Track,
+    (language, quote): (Language, &str),
+) -> (Option<ArtistRef>, Option<ArtistRef>) {
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let muted = theme::muted();
+    // Between the artists and the title: what the track was found by.
+    let color = crate::ui::nav_pill::blend(muted, ui.visuals().text_color(), 0.5);
+    let quote = match language {
+        Language::Russian => format!("«{quote}»"),
+        Language::English => format!("“{quote}”"),
+    };
+    let mut words = theme::dotted_line(" · ", &font, muted);
+    words.append(&quote, 0.0, egui::TextFormat::simple(font.clone(), color));
+    let names = if track.artists.is_empty() {
+        track.artist.clone()
+    } else {
+        let names: Vec<_> = track.artists.iter().map(|own| own.name.as_str()).collect();
+        names.join(", ")
+    };
+    let (names, wanted, height) = ui.fonts_mut(|fonts| {
+        let names = fonts.layout_no_wrap(names, font.clone(), muted).size().x;
+        let wanted = fonts.layout_job(words.clone()).size().x;
+        (
+            names.ceil() + 1.0,
+            wanted,
+            fonts.row_height(&font).max(16.0),
+        )
+    });
+    let room = ui.available_width();
+    let line = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(room, height));
+    let split = line.left() + names.min((room - wanted).max(room * 0.4));
+    let mut artists = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(line.with_max_x(split))
+            .layout(Layout::top_down(Align::Min)),
+    );
+    let size = font.size;
+    let clicks = detail_ui::artist_links_clicks(&mut artists, &track.artists, &track.artist, font);
+    let rest = line.with_min_x(split);
+    words.wrap = egui::text::TextWrapping::truncate_at_width(rest.width());
+    let words = ui.painter().layout_job(words);
+    let cut = words.elided;
+    let at = egui::pos2(rest.left(), rest.center().y - words.size().y * 0.5);
+    theme::paint_dotted(ui.painter(), at, words, size, muted);
+    ui.advance_cursor_after_rect(line);
+    if cut {
+        ui.interact(rest, ui.id().with("quote"), Sense::hover())
+            .on_hover_text(quote);
+    }
+    clicks
+}
+
+/// How far below the window My music is already being continued.
+const AHEAD: f32 = 700.0;
+
 impl MusicApp {
     // Reserve the complete list height, but lay out only rows in the viewport.
     // Detail pages share this with search so large playlists do not create
@@ -1302,6 +1362,19 @@ impl MusicApp {
         active: bool,
         show_date: track_sort::Extra,
     ) -> Option<TrackAction> {
+        self.quoting_row(ui, track, index, active, show_date, None)
+    }
+
+    /// The same row, with words from the track's lyrics after its artists.
+    pub(super) fn quoting_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        track: &Track,
+        index: usize,
+        active: bool,
+        show_date: track_sort::Extra,
+        quote: Option<&str>,
+    ) -> Option<TrackAction> {
         let highlighted = self.selected == Some(track.key())
             || self
                 .playing
@@ -1464,6 +1537,9 @@ impl MusicApp {
                             egui::TextStyle::Small.resolve(ui.style()).size,
                         );
                         let (clicked, secondary) = theme::badged_line(ui, badge, |ui| {
+                            if let Some(quote) = quote {
+                                return quoting_artists(ui, track, (self.language, quote));
+                            }
                             detail_ui::artist_links_clicks(
                                 ui,
                                 &track.artists,

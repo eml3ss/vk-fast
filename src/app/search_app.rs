@@ -1,5 +1,8 @@
 use super::*;
-use crate::ui::spinner::Spinner;
+use crate::ui::spinner::{self, Spinner};
+
+/// Tracks found by their lyrics that "All" shows, as many as VK does.
+const LYRICS_SHOWN: usize = 3;
 
 impl MusicApp {
     pub(super) fn spawn_search<T: Send + 'static>(
@@ -418,6 +421,7 @@ impl MusicApp {
                                 artist_images: HashMap::new(),
                                 albums: Vec::new(),
                                 playlists: Vec::new(),
+                                lyrics: Vec::new(),
                                 has_more: false,
                                 next_offset: 0,
                                 more: Default::default(),
@@ -710,6 +714,10 @@ impl MusicApp {
                             SearchCategory::Playlists,
                             language.text("Плейлисты", "Playlists"),
                         ),
+                        (
+                            SearchCategory::Lyrics,
+                            language.text("В тексте", "In lyrics"),
+                        ),
                     ];
                     let open = &mut self.search.category;
                     if crate::ui::tabs::row(ui, "search", open, &tabs) {
@@ -722,6 +730,16 @@ impl MusicApp {
                     }
                     ui.add_space(10.0);
                     (action, track_action) = self.render_search_categories(ui, results);
+                    if action == Some(search_ui::Action::AllLyrics) {
+                        let now = ui.input(|input| input.time);
+                        let from = self.search.category as usize;
+                        self.search.category = SearchCategory::Lyrics;
+                        self.search
+                            .swipe
+                            .start(from, SearchCategory::Lyrics as usize, now);
+                        self.scrolling.stop();
+                        ctx.request_repaint();
+                    }
                 }
                 ui.set_opacity(opacity);
                 page_short = ui.min_rect().height() + 40.0 < ui.clip_rect().height();
@@ -769,13 +787,17 @@ impl MusicApp {
             Some(search_ui::Action::OpenPlaylist(playlist)) => {
                 self.navigate_music(&ctx, MusicPage::Playlist(playlist))
             }
+            Some(search_ui::Action::PlayFound(key)) => {
+                if let Some(results) = &results {
+                    self.play_lyrics_match(&ctx, &query, &results.lyrics, key);
+                }
+            }
             _ => {}
         }
         if let Some(action) = track_action {
             self.handle_track_action(&ctx, action);
         }
-        // Artists, albums and playlists go on like VK's "Show all": the next
-        // page is asked for half a screen before the end of the tab.
+        // The tabs go on like VK's "Show all", before their end is reached.
         if let Some(kind) = self.search.category.kind()
             && let Some(results) = results.as_ref()
             && self.search.results_request.is_none()
@@ -784,8 +806,12 @@ impl MusicApp {
             && *results.more.cursor(kind) != crate::vk::api::SearchCursor::Done
             && !self.search.swipe.active()
             && matches!(&self.page, MusicPage::Search(current) if current == &query)
-            && scroll.state.offset.y + scroll.inner_rect.height() * 1.5 + 116.0
-                >= scroll.content_size.y
+            && search_page_due(
+                kind,
+                scroll.state.offset.y,
+                scroll.inner_rect.height(),
+                scroll.content_size.y,
+            )
         {
             self.start_search_more(&ctx, kind);
         }
@@ -834,7 +860,8 @@ impl MusicApp {
                     1 => SearchCategory::Tracks,
                     2 => SearchCategory::Artists,
                     3 => SearchCategory::Albums,
-                    _ => SearchCategory::Playlists,
+                    4 => SearchCategory::Playlists,
+                    _ => SearchCategory::Lyrics,
                 };
                 self.render_search_category(ui, results, category)
             },
@@ -874,6 +901,24 @@ impl MusicApp {
                     Some(6),
                 )
                 .or(action);
+                if !results.lyrics.is_empty() {
+                    let more = results.lyrics.len() > LYRICS_SHOWN
+                        || results.more.lyrics != crate::vk::api::SearchCursor::Done;
+                    if detail_ui::heading_with_link(
+                        ui,
+                        "search-lyrics-heading",
+                        language.text("Найдено в тексте", "Found in lyrics"),
+                        more.then(|| language.text("Показать все", "Show all")),
+                    ) {
+                        action = Some(search_ui::Action::AllLyrics);
+                    }
+                    ui.add_space(4.0);
+                    let first = &results.lyrics[..results.lyrics.len().min(LYRICS_SHOWN)];
+                    let (played, other) = self.lyrics_match_rows(ui, first);
+                    action = played.or(action);
+                    track_action = other;
+                    ui.add_space(14.0);
+                }
                 if !results.tracks.is_empty() {
                     if !results.artists.is_empty()
                         || !results.albums.is_empty()
@@ -892,10 +937,11 @@ impl MusicApp {
                         )
                     });
                     ui.add_space(4.0);
-                    track_action = self.search_track_rows(ui, &results.tracks);
+                    track_action = self.search_track_rows(ui, &results.tracks).or(track_action);
                 } else if results.artists.is_empty()
                     && results.albums.is_empty()
                     && results.playlists.is_empty()
+                    && results.lyrics.is_empty()
                 {
                     theme::inset_heading(ui, |ui| {
                         ui.label(language.text("Ничего не найдено.", "No results found."))
@@ -953,6 +999,14 @@ impl MusicApp {
                     });
                 }
             }
+            SearchCategory::Lyrics => {
+                (action, track_action) = self.lyrics_match_rows(ui, &results.lyrics);
+                if results.lyrics.is_empty() && !asking {
+                    theme::inset_heading(ui, |ui| {
+                        ui.label(language.text("Ничего не найдено.", "No results found."))
+                    });
+                }
+            }
         }
         (action, track_action)
     }
@@ -968,6 +1022,53 @@ impl MusicApp {
             track_sort::Extra::default(),
             false,
         )
+    }
+
+    /// Tracks found by their lyrics, each with the words found in it.
+    fn lyrics_match_rows(
+        &mut self,
+        ui: &mut egui::Ui,
+        found: &[crate::vk::api::LyricsMatch],
+    ) -> (Option<search_ui::Action>, Option<TrackAction>) {
+        let mut action = None;
+        let active = self.shows_pause();
+        let columns = crate::ui::flow::columns(ui, "search-lyrics-rows", |_| 1);
+        let cell = |_, room: f32| egui::vec2(room, 54.0);
+        let gap = egui::vec2(0.0, 4.0);
+        crate::ui::flow::grid(ui, columns, found.len(), cell, gap, |ui, row| {
+            let extra = track_sort::Extra::default();
+            let found = &found[row];
+            let quote = Some(found.text.as_str());
+            if let Some(intent) = self.quoting_row(ui, &found.track, row, active, extra, quote) {
+                action = Some(intent);
+            }
+        });
+        match action {
+            Some(TrackAction::Play(key)) => (Some(search_ui::Action::PlayFound(key)), None),
+            action => (None, action),
+        }
+    }
+
+    /// Plays what was found by the lyrics from this track on, or pauses and
+    /// resumes it.
+    pub(super) fn play_lyrics_match(
+        &mut self,
+        ctx: &egui::Context,
+        query: &str,
+        found: &[crate::vk::api::LyricsMatch],
+        key: (i64, i64),
+    ) {
+        if self.demo || self.playing.as_ref().is_some_and(|own| own.key() == key) {
+            // The same as in any other list.
+            self.handle_track_action(ctx, TrackAction::Play(key));
+            return;
+        }
+        self.unavailable_playback.clear();
+        self.leave_mix();
+        let tracks = found.iter().map(|found| found.track.clone()).collect();
+        self.replace_play_queue_from(Some(tracks), format!("search-lyrics:{query}"));
+        self.play_order.select_source(key);
+        self.play_track(ctx, key);
     }
 
     /// `--search` with a query.
