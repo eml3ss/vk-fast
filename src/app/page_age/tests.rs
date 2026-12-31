@@ -182,3 +182,88 @@ fn pages_start_at_their_top_with_no_row_of_buttons() {
     let kicker = account_ui_text_rect(&output, "ALBUM").unwrap();
     assert!(kicker.top() - app.page_rect.top() < 50.0, "{kicker:?}");
 }
+
+/// The spinners of this frame: small meshes of one colour that turn.
+fn spinners(
+    ctx: &egui::Context,
+    app: &mut MusicApp,
+    frame: &mut u32,
+) -> (egui::FullOutput, Vec<egui::Rect>) {
+    let small = |output: &egui::FullOutput| -> Vec<egui::Rect> {
+        account_ui_shapes(output)
+            .into_iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Mesh(mesh) => Some(mesh.calc_bounds()),
+                _ => None,
+            })
+            .filter(|rect| rect.width() > 1.0 && rect.width() < 20.0 && rect.height() < 20.0)
+            .collect()
+    };
+    let before = small(&account_ui_frame(ctx, app, SIZE, frame, Vec::new()));
+    let output = account_ui_frame(ctx, app, SIZE, frame, Vec::new());
+    let turning = small(&output)
+        .into_iter()
+        .filter(|rect| !before.contains(rect))
+        .collect();
+    (output, turning)
+}
+
+/// My music with this many tracks and more of them in VK.
+fn my_music(ctx: &egui::Context, tracks: i64) -> MusicApp {
+    let mut app = crate::app::tests::search_test_app(ctx);
+    let ids: Vec<i64> = (1..=tracks).collect();
+    app.library.tracks = crate::app::tests::page(ids.len(), &ids).items;
+    app.library.total = Some(705);
+    app.page = MusicPage::Library;
+    app
+}
+
+#[test]
+fn a_page_read_again_tells_it_after_its_title_only_when_that_takes_long() {
+    let ctx = egui::Context::default();
+    let mut app = my_music(&ctx, 40);
+    let mut frame = 0;
+    settled(&ctx, &mut app, &mut frame);
+    let (_wait, receiver) = mpsc::channel();
+    app.pending = Some(receiver);
+    let (output, none) = spinners(&ctx, &mut app, &mut frame);
+    let number = account_ui_text_rect(&output, "705").unwrap();
+    assert!(none.is_empty(), "a quick answer is not told: {none:?}");
+    for _ in 0..8 {
+        spinners(&ctx, &mut app, &mut frame);
+    }
+    // In place of the number, which is what VK is asked for.
+    let (_, shown) = spinners(&ctx, &mut app, &mut frame);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    let place = shown[0];
+    assert!(place.left() >= number.left() - 1.0 && place.right() <= number.left() + 17.0);
+    assert!((place.center().y - number.center().y).abs() < 9.0);
+    app.pending = None;
+    for _ in 0..3 {
+        spinners(&ctx, &mut app, &mut frame);
+    }
+    let (output, none) = spinners(&ctx, &mut app, &mut frame);
+    assert!(none.is_empty(), "{none:?}");
+    assert_eq!(account_ui_text_rect(&output, "705"), Some(number));
+}
+
+#[test]
+fn my_music_goes_on_at_the_end_of_its_list_and_keeps_its_number() {
+    let ctx = egui::Context::default();
+    let mut app = my_music(&ctx, 6);
+    let (_wait, receiver) = mpsc::channel();
+    app.pending = Some(receiver);
+    app.library_continues = true;
+    let mut frame = 0;
+    for _ in 0..8 {
+        spinners(&ctx, &mut app, &mut frame);
+    }
+    let (output, shown) = spinners(&ctx, &mut app, &mut frame);
+    assert!(account_ui_text_rect(&output, "705").is_some());
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    // Under the last row, in the middle of the page.
+    let title = app.library.tracks[5].title.clone();
+    let last = account_ui_text_rect(&output, &title).unwrap();
+    assert!(shown[0].top() > last.bottom(), "{last:?} {shown:?}");
+    assert!(shown[0].left() > last.right() && shown[0].right() < SIZE.x - 200.0);
+}

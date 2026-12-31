@@ -72,6 +72,58 @@ impl Spinner {
     }
 }
 
+/// How long a page may be read again before its title tells it, in seconds,
+/// and how long the sign takes to come up.
+const PATIENCE: f64 = 0.5;
+const FADE: f32 = 0.15;
+
+/// How visible the sign of a page being read again is: a quick answer is not
+/// told at all, so nothing blinks beside the title.
+pub fn late(ui: &Ui, salt: &'static str, busy: bool) -> f32 {
+    let id = egui::Id::new(("spinner-late", salt));
+    let now = ui.input(|input| input.time);
+    let waited = ui.data_mut(|data| {
+        if !busy {
+            data.remove::<f64>(id);
+            return 0.0;
+        }
+        let since = data.get_temp_mut_or(id, now);
+        // A window made anew counts its time from zero again.
+        *since = since.min(now);
+        now - *since
+    });
+    let due = busy && waited >= PATIENCE;
+    if busy && !due {
+        let left = std::time::Duration::from_secs_f64(PATIENCE - waited);
+        ui.ctx().request_repaint_after(left);
+    }
+    ui.ctx().animate_bool_with_time(id, due, FADE)
+}
+
+/// That sign: a small one after the title, or in place of the number there.
+/// `at` is its left side on the middle of that line of text, set in `font`. It
+/// stands level with the small letters it follows, not with the capital.
+pub fn beside_title(ui: &Ui, at: egui::Pos2, font: egui::FontId, shown: f32) {
+    if shown > 0.0 {
+        let letter = ui
+            .painter()
+            .layout_no_wrap("x".to_owned(), font, Color32::PLACEHOLDER);
+        let lower = letter.mesh_bounds.center().y - letter.size().y * 0.5;
+        let place = Rect::from_center_size(at + egui::vec2(8.0, lower), egui::Vec2::splat(16.0));
+        let color = crate::ui::theme::muted().gamma_multiply(shown);
+        Spinner::new().size(16.0).color(color).paint_at(ui, place);
+    }
+}
+
+/// The room at the end of a list for what is on its way there.
+pub const END_HEIGHT: f32 = 56.0;
+
+/// The spinner in that room, where the next rows will be.
+pub fn at_end(ui: &Ui, room: Rect) {
+    let place = Rect::from_center_size(room.center(), egui::Vec2::splat(SIZE));
+    Spinner::new().paint_at(ui, place);
+}
+
 impl egui::Widget for Spinner {
     fn ui(self, ui: &mut Ui) -> Response {
         let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(self.size), Sense::hover());
@@ -187,6 +239,35 @@ mod tests {
         assert!(later != first, "it moves");
         assert!(frame(11.0, false).is_none());
         assert!(frame(17.9, true).expect("a ring") == first);
+    }
+
+    #[test]
+    fn beside_a_title_it_is_level_with_the_small_letters() {
+        use crate::ui::theme;
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        for size in [15.0, 26.0] {
+            let font = egui::FontId::new(size, theme::semibold());
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let text = egui::RichText::new("ая").font(font.clone());
+                let title = ui.add(egui::Label::new(text).selectable(false));
+                let after = title.rect.right_center() + egui::vec2(8.0, 0.0);
+                beside_title(ui, after, font.clone(), 1.0);
+            });
+            output.textures_delta.clear();
+            let shapes = || output.shapes.iter().map(|shape| &shape.shape);
+            let letters = shapes()
+                .find_map(|shape| match shape {
+                    egui::Shape::Text(text) => {
+                        Some(text.galley.mesh_bounds.translate(text.pos.to_vec2()))
+                    }
+                    _ => None,
+                })
+                .expect("the title");
+            let (ring, _) = shapes().find_map(painted_ring).expect("a ring");
+            let off = ring.y - letters.center().y;
+            assert!(off.abs() <= 0.5, "{size}: {off}");
+        }
     }
 
     #[test]

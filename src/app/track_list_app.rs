@@ -1,6 +1,6 @@
 use super::*;
 use crate::platform::file_manager;
-use crate::ui::spinner::Spinner;
+use crate::ui::spinner::{self, Spinner};
 
 /// How many of an artist's popular tracks show before "Expand".
 pub(super) const POPULAR_SHOWN: usize = 6;
@@ -514,6 +514,17 @@ impl MusicApp {
             }
             _ => t("Моя музыка", "My music").to_owned(),
         };
+        // What stands here is being read again; its first time and the pages
+        // it goes on with are told in the list.
+        let refreshed = !self.view_tracks().is_empty()
+            && match &self.page {
+                MusicPage::Library | MusicPage::ArtistLibrary(_) => {
+                    self.pending.is_some() && !self.library_continues
+                }
+                MusicPage::ArtistPopular(_) => self.artist_popular_request.is_some(),
+                _ => false,
+            };
+        let late = spinner::late(ui, "tracks", refreshed);
         ui.horizontal(|ui| {
             let title_width =
                 (ui.available_width() - if is_library { 46.0 } else { 0.0 }).max(80.0);
@@ -554,10 +565,11 @@ impl MusicApp {
                             .truncate()
                             .selectable(false),
                         );
+                        let center_y = response.rect.center().y
+                            + heading_galley.mesh_bounds.center().y
+                            - heading_galley.size().y * 0.5;
+                        let mut after = response.rect.right_center() + egui::vec2(8.0, 0.0);
                         if let Some(number) = number {
-                            let center_y = response.rect.center().y
-                                + heading_galley.mesh_bounds.center().y
-                                - heading_galley.size().y * 0.5;
                             let (rect, label) = ui.allocate_exact_size(
                                 egui::vec2(number.size().x, 36.0),
                                 Sense::hover(),
@@ -571,8 +583,15 @@ impl MusicApp {
                             });
                             let pos =
                                 egui::pos2(rect.left(), center_y - number.mesh_bounds.center().y);
-                            ui.painter().galley(pos, number, theme::muted());
+                            // Its new value is on the way: the spinner takes
+                            // its place until then.
+                            let color = theme::muted().gamma_multiply(1.0 - late);
+                            ui.painter()
+                                .galley_with_override_text_color(pos, number, color);
+                            after.x = rect.left();
                         }
+                        let font = egui::FontId::new(26.0, theme::semibold());
+                        spinner::beside_title(ui, after, font, late);
                         response
                     })
                     .on_hover_text(&heading);
@@ -944,6 +963,10 @@ impl MusicApp {
         let mut track_action = None;
         let mut metadata_keys = Vec::new();
         let reorder = is_library && self.library_reorderable();
+        let more = is_library
+            && !visible.is_empty()
+            && ((self.pending.is_some() && self.library_continues)
+                || (tail_mode && self.library_tail_request.is_some()));
         let mut moves = std::mem::take(&mut self.row_moves);
         let scroll = ui
             .scope(|ui| {
@@ -972,6 +995,7 @@ impl MusicApp {
                     lead,
                     row_height,
                     visible.len(),
+                    more,
                     |ui, range, lead_rect| {
                         let stride = row_height + ui.spacing().item_spacing.y;
                         let origin_y = ui.max_rect().top() - range.start as f32 * stride;
@@ -1071,8 +1095,9 @@ impl MusicApp {
                 return;
             }
         }
-        let near_bottom = scroll.state.offset.y + scroll.inner_rect.height() + row_height * 2.0
-            >= scroll.content_size.y;
+        // Early enough for the end not to be seen before its next rows come.
+        let near_bottom =
+            scroll.state.offset.y + scroll.inner_rect.height() + AHEAD >= scroll.content_size.y;
         // A search in My music looks through all of it: the rest loads page
         // after page while it is typed, as scrolling to the end would.
         let wants_more = near_bottom || (filtering && is_library);
@@ -1106,15 +1131,6 @@ impl MusicApp {
                 ctx.data_mut(|data| data.insert_temp(pagination_id, current));
                 self.load_page(&ctx, false);
             }
-        }
-        if self.pending.is_some() || (artist_popular && self.artist_popular_request.is_some()) {
-            ui.put(
-                egui::Rect::from_center_size(
-                    scroll.inner_rect.right_bottom() - egui::vec2(14.0, 14.0),
-                    egui::vec2(16.0, 16.0),
-                ),
-                Spinner::new().size(16.0),
-            );
         }
     }
 

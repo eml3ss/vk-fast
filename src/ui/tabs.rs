@@ -14,6 +14,11 @@ const GAP: f32 = 4.0;
 /// How long the plate takes to show or go, in seconds.
 const FADE: f32 = 0.12;
 
+/// What the names are set in.
+pub fn font() -> FontId {
+    FontId::new(15.0, theme::semibold())
+}
+
 /// The tabs in a row of their own.
 /// Returns whether another one was opened.
 pub fn row<T: Copy + PartialEq>(
@@ -39,9 +44,8 @@ pub fn items<T: Copy + PartialEq>(
     let names: Vec<_> = tabs
         .iter()
         .map(|(_, name)| {
-            let font = FontId::new(15.0, theme::semibold());
             ui.painter()
-                .layout_no_wrap((*name).to_owned(), font, Color32::PLACEHOLDER)
+                .layout_no_wrap((*name).to_owned(), font(), Color32::PLACEHOLDER)
         })
         .collect();
     let count = tabs.len().max(1) as f32;

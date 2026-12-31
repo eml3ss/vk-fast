@@ -1909,6 +1909,8 @@ pub struct MusicApp {
     library_tail: Vec<Track>,
     library_tail_start: Option<usize>,
     library_tail_request: Option<(i64, LibraryTailReceiver)>,
+    /// What `pending` asks for goes on My music rather than reads it again.
+    library_continues: bool,
     /// Added to a row's index for its "#": the list's first real position.
     row_number_offset: usize,
     /// The longest number the open list's rows show, when the rows are not
@@ -2560,6 +2562,7 @@ impl MusicApp {
             library_tail: Vec::new(),
             library_tail_start: None,
             library_tail_request: None,
+            library_continues: false,
             row_number_offset: 0,
             row_number_count: 0,
             broadcast: prefs.broadcast(),

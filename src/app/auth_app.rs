@@ -427,6 +427,7 @@ impl MusicApp {
     fn follow_job(&mut self, job: RunningJob) {
         self.workers.push(job.worker);
         self.pending = Some(job.reply);
+        self.library_continues = false;
     }
 
     pub fn restore_session(&mut self, ctx: &egui::Context) {
@@ -715,6 +716,7 @@ impl MusicApp {
             };
             page.map(|page| Reply::Audio(page, refresh, refreshed))
         });
+        self.library_continues = !refresh;
     }
 
     pub(super) fn poll(&mut self, ctx: &egui::Context) {

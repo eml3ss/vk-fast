@@ -8,7 +8,11 @@ mod saved;
 use super::*;
 use crate::{
     storage::screen_cache,
-    ui::{appear, explore_ui, flow::Motion, spinner::Spinner},
+    ui::{
+        appear, explore_ui,
+        flow::Motion,
+        spinner::{self, Spinner},
+    },
     vk::api::{
         ExploreCard, ExploreItems, ExploreLink, ExplorePage, ExploreSource, ExploreTabs,
         ExploreTarget, LibraryList,
@@ -654,7 +658,7 @@ impl MusicApp {
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     ui.set_min_height(38.0);
-                    theme::inset_heading(ui, |ui| {
+                    let title = theme::inset_heading(ui, |ui| {
                         ui.add(
                             egui::Label::new(
                                 RichText::new(&title).size(26.0).family(theme::semibold()),
@@ -663,6 +667,12 @@ impl MusicApp {
                             .selectable(false),
                         )
                     });
+                    let source = self.explore_source();
+                    let busy =
+                        self.explore_page(source.as_ref()).is_some() && self.explore_loading();
+                    let after = title.rect.right_center() + egui::vec2(8.0, 0.0);
+                    let font = egui::FontId::new(26.0, theme::semibold());
+                    spinner::beside_title(ui, after, font, spinner::late(ui, "explore", busy));
                 },
             );
             ui.add_space(8.0);
@@ -706,17 +716,6 @@ impl MusicApp {
             }
         })
         .inner;
-        // Like Home: a small spinner in the corner while what is shown is
-        // being asked for again.
-        let shown = self
-            .explore_source()
-            .and_then(|source| self.explore.pages.get(&source))
-            .is_some_and(|loaded| loaded.page.is_some());
-        if shown && self.explore_loading() {
-            let corner = ui.clip_rect().right_bottom() - egui::vec2(14.0, 14.0);
-            let place = egui::Rect::from_center_size(corner, egui::vec2(16.0, 16.0));
-            Spinner::new().size(16.0).paint_at(ui, place);
-        }
         if let Some(intent) = intent {
             self.explore_intent(&ctx, intent);
         }
@@ -741,6 +740,9 @@ impl MusicApp {
             ),
             None => (self.explore.error.clone(), false, false),
         };
+        let goes_on = loaded
+            .and_then(|loaded| loaded.request.as_ref())
+            .is_some_and(|asked| asked.more);
         let failure = |ui: &mut egui::Ui, error: &ApiError| {
             theme::inset_heading(ui, |ui| {
                 ui.add(
@@ -830,15 +832,14 @@ impl MusicApp {
         if let Some(error) = error.as_ref().filter(|_| more_failed) {
             ui.add_space(explore_ui::HEADING_GAP);
             intent = failure(ui, error).or(intent);
-        } else if page.next.is_some() {
-            let size = egui::vec2(ui.available_width(), 56.0);
-            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-            if loading {
-                let place = egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(20.0));
-                Spinner::new().size(20.0).paint_at(ui, place);
-            } else if rect.top() < ui.clip_rect().bottom() + AHEAD {
-                intent = intent.or(Some(Intent::More));
-            }
+        } else if goes_on {
+            let size = egui::vec2(ui.available_width(), spinner::END_HEIGHT);
+            let (room, _) = ui.allocate_exact_size(size, Sense::hover());
+            spinner::at_end(ui, room);
+        } else if page.next.is_some()
+            && ui.next_widget_position().y < ui.clip_rect().bottom() + AHEAD
+        {
+            intent = intent.or(Some(Intent::More));
         }
         ui.add_space(16.0);
         intent

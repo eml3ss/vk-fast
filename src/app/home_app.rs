@@ -1,5 +1,5 @@
 use super::*;
-use crate::ui::spinner::Spinner;
+use crate::ui::spinner;
 
 #[cfg(test)]
 mod tests;
@@ -307,7 +307,7 @@ impl MusicApp {
             Layout::left_to_right(Align::Center),
             |ui| {
                 ui.set_min_height(38.0);
-                theme::inset_heading(ui, |ui| {
+                let title = theme::inset_heading(ui, |ui| {
                     ui.add(
                         egui::Label::new(
                             RichText::new(self.language.text("Главная", "Home"))
@@ -317,6 +317,15 @@ impl MusicApp {
                         .selectable(false),
                     )
                 });
+                // Any of its blocks: VK's picks, the rows of the catalog or
+                // the tiles of My music.
+                let busy = !self.home_sources.is_empty()
+                    && (self.home_request.is_some()
+                        || self.catalog_request.is_some()
+                        || self.pending.is_some());
+                let after = title.rect.right_center() + egui::vec2(8.0, 0.0);
+                let font = egui::FontId::new(26.0, theme::semibold());
+                spinner::beside_title(ui, after, font, spinner::late(ui, "home", busy));
             },
         );
         ui.add_space(8.0);
@@ -396,18 +405,6 @@ impl MusicApp {
         }
         if let Some(intent) = track_action {
             self.handle_track_action(&ui.ctx().clone(), intent);
-        }
-        // Like My music: a small spinner in the corner while any Home block
-        // (VK's picks, the catalog rows or the library tiles) is loading.
-        if self.home_request.is_some() || self.catalog_request.is_some() || self.pending.is_some() {
-            let area = ui.clip_rect();
-            Spinner::new().size(16.0).paint_at(
-                ui,
-                egui::Rect::from_center_size(
-                    area.right_bottom() - egui::vec2(14.0, 14.0),
-                    egui::vec2(16.0, 16.0),
-                ),
-            );
         }
         let ctx = ui.ctx().clone();
         match action {

@@ -586,6 +586,7 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         library_tail: Vec::new(),
         library_tail_start: None,
         library_tail_request: None,
+        library_continues: false,
         row_number_offset: 0,
         row_number_count: 0,
         broadcast: false,
