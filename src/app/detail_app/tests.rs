@@ -406,6 +406,7 @@ fn rows_of_an_order_are_drawn_exactly_like_a_sorted_copy() {
     let extra = Extra {
         album: true,
         date: true,
+        header: true,
     };
     let play = egui::pos2(500.0, 300.0);
     let run = |sorted: bool| {

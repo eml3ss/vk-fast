@@ -542,6 +542,29 @@ pub fn check_row(ui: &mut egui::Ui, value: &mut bool, label: &str) -> egui::Resp
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// A menu's row with `label` and a smaller check box at its end; the whole
+/// row is one click target.
+pub fn check_item(ui: &mut egui::Ui, value: &mut bool, label: &str) -> egui::Response {
+    const SIZE: f32 = 18.0;
+    let (rect, mut response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), egui::Sense::click());
+    toggle_check(&mut response, value, ui.is_enabled(), label);
+    if response.hovered() || response.has_focus() {
+        ui.painter().rect_filled(rect, 6.0, selected());
+    }
+    let color = ui.visuals().text_color();
+    let font = TextStyle::Body.resolve(ui.style());
+    let text = ui.painter().layout_no_wrap(label.to_owned(), font, color);
+    let at = egui::pos2(rect.left() + 12.0, rect.center().y - text.size().y * 0.5);
+    ui.painter().galley(at, text, color);
+    let square = egui::Rect::from_center_size(
+        egui::pos2(rect.right() - 8.0 - SIZE * 0.5, rect.center().y),
+        egui::Vec2::splat(SIZE),
+    );
+    paint_check(ui, square, &response, *value);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 const CHECK_SIZE: f32 = 22.0;
 /// Where a `check_row` label starts, from the row's left edge.
 pub const CHECK_LABEL_INSET: f32 = CHECK_SIZE + 12.0;
@@ -592,10 +615,11 @@ fn paint_check(ui: &egui::Ui, rect: egui::Rect, response: &egui::Response, value
     let on = if hovered { accent() } else { primary() };
     let fill = lerp_color(off, on, progress);
     let painter = &opaque_painter(ui);
-    painter.rect_filled(rect, 7.0, fill);
+    let scale = rect.width() / CHECK_SIZE;
+    painter.rect_filled(rect, 7.0 * scale, fill);
     if progress > 0.0 {
         // The check is drawn along its path as the box turns on.
-        let point = |x: f32, y: f32| rect.min + egui::vec2(x, y) * CHECK_SIZE;
+        let point = |x: f32, y: f32| rect.min + egui::vec2(x, y) * rect.width();
         let path = [point(0.27, 0.52), point(0.43, 0.67), point(0.74, 0.35)];
         let first = path[0].distance(path[1]);
         let second = path[1].distance(path[2]);
@@ -610,14 +634,14 @@ fn paint_check(ui: &egui::Ui, rect: egui::Rect, response: &egui::Response, value
         let color = on_fill(on, Color32::WHITE);
         painter.add(egui::Shape::line(
             points.clone(),
-            egui::Stroke::new(2.2, color),
+            egui::Stroke::new(2.2 * scale, color),
         ));
         // Round ends and joint: the line's own caps are square.
         for point in points {
-            painter.circle_filled(point, 1.1, color);
+            painter.circle_filled(point, 1.1 * scale, color);
         }
     }
-    fade_disabled(ui, painter, rect, 7.0);
+    fade_disabled(ui, painter, rect, 7.0 * scale);
 }
 
 fn lerp_color(from: Color32, to: Color32, t: f32) -> Color32 {

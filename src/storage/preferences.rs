@@ -337,18 +337,25 @@ fn deserialize_cache_limit<'de, D: serde::Deserializer<'de>>(
 
 /// Widths dragged in a track list's column header, as shares of the room
 /// for title, album and date, so they keep their proportions in any window.
-/// `None` keeps a column's own width.
+/// `None` keeps a column's own width. The columns hidden from the header's
+/// menu are here too.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
 pub struct TrackColumns {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub album: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub date: Option<f32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_album: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_date: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_duration: bool,
 }
 
 impl TrackColumns {
     pub fn is_default(&self) -> bool {
-        self.album.is_none() && self.date.is_none()
+        *self == Self::default()
     }
 
     /// Shares outside (0, 1) or not numbers read as unset.
@@ -359,6 +366,7 @@ impl TrackColumns {
         Self {
             album: share(self.album),
             date: share(self.date),
+            ..self
         }
     }
 }
@@ -1895,7 +1903,8 @@ mod tests {
         }
         let columns = TrackColumns {
             album: Some(0.3),
-            date: None,
+            hide_date: true,
+            ..Default::default()
         };
         update_at(&path, |preferences| preferences.track_columns = columns).unwrap();
         assert_eq!(

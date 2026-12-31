@@ -913,6 +913,7 @@ impl MusicApp {
                 // An album page would repeat its own title on every row.
                 album: artist.is_none() && matches!(self.page, MusicPage::Playlist(_)),
                 date: artist.is_none() && self.show_date_column(),
+                header: true,
             };
             // No "Shuffle" line over the tracks: the header has the button.
             let list = stored
@@ -936,7 +937,7 @@ impl MusicApp {
                     sort,
                     show_date,
                     index_width,
-                    download_app::controls_width(self.list_buttons(ui.available_width())),
+                    self.list_buttons(ui.available_width()),
                 ) {
                     self.set_sort(column);
                     rows = list.and_then(|list| self.page_rows(list));
@@ -1337,9 +1338,10 @@ impl MusicApp {
             track_sort::Extra {
                 album: true,
                 date: false,
+                header: true,
             },
             index_width,
-            download_app::controls_width(self.list_buttons(ui.available_width())),
+            self.list_buttons(ui.available_width()),
         ) {
             self.set_sort(column);
             ui.ctx().request_repaint();
@@ -1357,6 +1359,7 @@ impl MusicApp {
             track_sort::Extra {
                 album: true,
                 date: false,
+                header: true,
             },
             false,
         );

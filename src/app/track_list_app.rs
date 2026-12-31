@@ -878,6 +878,7 @@ impl MusicApp {
         let show_date = track_sort::Extra {
             album: true,
             date: self.show_date_column(),
+            header: true,
         };
         let mut shuffle = false;
         let index_width = track_index_width(ui, self.view_tracks().len());
@@ -890,7 +891,7 @@ impl MusicApp {
                 sort,
                 show_date,
                 index_width,
-                download_app::controls_width(self.list_buttons(width)),
+                self.list_buttons(width),
             ) {
                 self.set_sort(column);
                 ui.ctx().request_repaint();
@@ -1496,7 +1497,7 @@ impl MusicApp {
                 );
                 let columns = show_date.flow(
                     ui.ctx(),
-                    ui.available_width() - download_app::controls_width(buttons),
+                    ui.available_width() - show_date.controls_width(ui.ctx(), buttons),
                 );
                 let width = columns.title;
                 ui.allocate_ui_with_layout(
@@ -1636,10 +1637,20 @@ impl MusicApp {
                         action = chosen;
                     }
                 }
-                ui.add(
-                    egui::Label::new(RichText::new(track.duration_label()).color(theme::muted()))
-                        .selectable(false),
-                );
+                let shown = show_date.duration_shown(ui.ctx());
+                let label = track.duration_label();
+                if shown >= 1.0 {
+                    let label = RichText::new(label).color(theme::muted());
+                    ui.add(egui::Label::new(label).selectable(false));
+                } else if shown > 0.0 {
+                    // On its way past the row's edge: it takes no room.
+                    let font = egui::TextStyle::Body.resolve(ui.style());
+                    let at = egui::pos2(ui.cursor().left(), rect.center().y);
+                    let color = theme::muted().gamma_multiply(shown);
+                    ui.painter()
+                        .with_clip_rect(ui.clip_rect().intersect(rect))
+                        .text(at, egui::Align2::LEFT_CENTER, label, font, color);
+                }
             },
         );
         if let Some(intent) = self.track_popup(ui, &response, rect, track, menu_target) {

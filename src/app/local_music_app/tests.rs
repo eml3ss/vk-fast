@@ -637,6 +637,7 @@ fn liked_local_track_keeps_heart_and_duration_aligned_with_vk_tracks() {
         let extra = track_sort::Extra {
             album: true,
             date: true,
+            header: true,
         };
         let mut output = ctx.run_ui(
             egui::RawInput {

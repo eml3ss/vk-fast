@@ -1006,6 +1006,7 @@ impl MusicApp {
                 let show_date = track_sort::Extra {
                     album: true,
                     date: tracks.iter().any(|track| track.added.is_some()),
+                    header: true,
                 };
                 let list = track_sort::PageList::Local(&tracks);
                 let mut rows = self.page_rows(list);
@@ -1021,7 +1022,7 @@ impl MusicApp {
                         sort,
                         show_date,
                         index_width,
-                        download_app::controls_width(self.list_buttons(ui.available_width())),
+                        self.list_buttons(ui.available_width()),
                     ) {
                         self.set_sort(column);
                         rows = self.page_rows(list);

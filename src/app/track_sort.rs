@@ -145,11 +145,21 @@ const TITLE_MIN: f32 = 200.0;
 const ALBUM_MIN: f32 = 140.0;
 const GAP: f32 = 6.0;
 
+/// What a row keeps on the right for its duration.
+const DURATION_ROOM: f32 = 54.0;
+/// While a column hidden or shown from the header's menu is on its way, the
+/// list counts as another one this much wider: only a change of the room
+/// starts a move (`flow::settle_at`).
+const CHOICE: f32 = 100_000.0;
+
 /// The optional columns a list offers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Extra {
     pub album: bool,
     pub date: bool,
+    /// The list has a header, whose menu hides its columns. Any other list
+    /// always shows its durations: there they could not be brought back.
+    pub header: bool,
 }
 
 /// Column widths of one row; header and rows share them.
@@ -182,7 +192,46 @@ pub(super) fn choose(columns: TrackColumns) {
     CHOSEN.with(|chosen| chosen.set(columns));
 }
 
+/// Remembers the columns for the next run.
+fn save(columns: TrackColumns) {
+    if !cfg!(test) {
+        let _ = std::thread::Builder::new()
+            .name("save-track-columns".into())
+            .spawn(move || crate::storage::preferences::save_track_columns(columns));
+    }
+}
+
+/// Whether the header's menu has hidden this column.
+pub(super) fn hidden(column: Column) -> bool {
+    let chosen = chosen();
+    match column {
+        Column::Album => chosen.hide_album,
+        Column::Added => chosen.hide_date,
+        Column::Duration => chosen.hide_duration,
+        Column::Original | Column::Title => false,
+    }
+}
+
 impl Extra {
+    /// How much of the durations shows: it goes and comes smoothly.
+    pub(super) fn duration_shown(self, ctx: &egui::Context) -> f32 {
+        if !self.header {
+            return 1.0;
+        }
+        let shown = f32::from(u8::from(!chosen().hide_duration));
+        let id = egui::Id::new("track-duration-column");
+        crate::ui::flow::settle_at(ctx, id, shown * CHOICE, shown)
+    }
+
+    /// The width a row keeps on the right for `buttons` and the duration.
+    pub(super) fn controls_width(
+        self,
+        ctx: &egui::Context,
+        buttons: crate::ui::track_buttons::Set,
+    ) -> f32 {
+        download_app::controls_width(buttons) - DURATION_ROOM * (1.0 - self.duration_shown(ctx))
+    }
+
     /// Fits the columns into `rest`, the width for title, album and date.
     /// A narrow list drops the date first, then the album.
     #[cfg(test)]
@@ -200,20 +249,25 @@ impl Extra {
                 + if album { GAP + ALBUM_MIN } else { 0.0 }
                 + if date { GAP + date_least } else { 0.0 }
         };
-        let mut date = self.date;
-        let mut album = self.album;
+        let mut date = self.date && !chosen.hide_date;
+        let mut album = self.album && !chosen.hide_album;
         if date && rest < need(album, true) {
             date = false;
         }
         if album && rest < need(true, date) {
             album = false;
         }
-        Extra { album, date }.widths(rest, chosen)
+        Self {
+            album,
+            date,
+            ..self
+        }
+        .widths(rest, chosen)
     }
 
     /// The widths with exactly these columns shown.
     fn widths(self, rest: f32, chosen: TrackColumns) -> Columns {
-        let Self { album, date } = self;
+        let Self { album, date, .. } = self;
         let date_wanted = chosen
             .date
             .map_or(DATE_WIDTH, |share| (share * rest).max(DATE_MIN));
@@ -272,12 +326,13 @@ impl Extra {
             }
             Some((drawn, _, album, date)) if drawn == frame => (album, date),
             _ => {
-                let settle = |key: &str, column: Option<f32>| {
+                let settle = |key: &str, column: Option<f32>, hidden: bool| {
                     let shown = f32::from(u8::from(column.is_some()));
-                    crate::ui::flow::settle_at(ctx, id.with(key), rest, shown)
+                    let room = if hidden { rest + CHOICE } else { rest };
+                    crate::ui::flow::settle_at(ctx, id.with(key), room, shown)
                 };
-                let album = settle("album", fitted.album);
-                let date = settle("date", fitted.date);
+                let album = settle("album", fitted.album, chosen.hide_album);
+                let date = settle("date", fitted.date, chosen.hide_date);
                 ctx.data_mut(|data| data.insert_temp(id, (frame, rest, album, date)));
                 (album, date)
             }
@@ -291,7 +346,14 @@ impl Extra {
 
     /// The widths with `album` and `date` shown in part.
     fn between(self, rest: f32, chosen: TrackColumns, album: f32, date: f32) -> Columns {
-        let widths = |album: bool, date: bool| Extra { album, date }.widths(rest, chosen);
+        let widths = |album: bool, date: bool| {
+            let shown = Self {
+                album,
+                date,
+                ..self
+            };
+            shown.widths(rest, chosen)
+        };
         Columns::mixed([
             (album * date, widths(true, true)),
             (album * (1.0 - date), widths(true, false)),
@@ -471,9 +533,9 @@ pub(super) fn header(
     sort: Sort,
     extra: Extra,
     index_width: f32,
-    // What the rows keep on the right for their buttons and duration.
-    controls: f32,
+    buttons: crate::ui::track_buttons::Set,
 ) -> Option<Column> {
+    let controls = extra.controls_width(ui.ctx(), buttons);
     columns_header(ui, language, Some(sort), extra, index_width, controls)
 }
 
@@ -574,12 +636,18 @@ fn columns_header(
     sort: Option<Sort>,
     extra: Extra,
     index_width: f32,
+    // What the rows keep on the right for their buttons and duration.
     controls: f32,
 ) -> Option<Column> {
     let sortable = sort.is_some();
     let sort = sort.unwrap_or_default();
     // As wide as the rows: a list's own scroll bar lies over them.
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), Sense::hover());
+    let sense = if sortable {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, mut bar) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), sense);
     // The same insets as a track row: 4 px, then index, cover and title.
     let inner = rect.shrink2(egui::vec2(ROW_INSET, 0.0));
     let title_left = inner.left() + index_width + 6.0;
@@ -675,6 +743,8 @@ fn columns_header(
         if response.clicked() {
             clicked = Some(column);
         }
+        // A right click anywhere on the header opens its menu.
+        bar = bar.union(response);
     };
     let t = |ru, en| language.text(ru, en);
     let mid = |left: f32, width: f32| {
@@ -726,15 +796,19 @@ fn columns_header(
             t("Сортировать по дате добавления", "Sort by date added"),
         );
     }
+    let duration = extra.duration_shown(ui.ctx());
+    if duration > 0.0 {
+        ui.set_opacity(opacity * duration);
+        cell(
+            ui,
+            Column::Duration,
+            mid(inner.right() - 80.0, 80.0),
+            None,
+            egui::Align2::RIGHT_CENTER,
+            t("Сортировать по длительности", "Sort by duration"),
+        );
+    }
     ui.set_opacity(opacity);
-    cell(
-        ui,
-        Column::Duration,
-        mid(inner.right() - 80.0, 80.0),
-        None,
-        egui::Align2::RIGHT_CENTER,
-        t("Сортировать по длительности", "Sort by duration"),
-    );
     // The divider stands as far before a column's label as TITLE stands
     // after "#".
     let hash = ui
@@ -758,7 +832,45 @@ fn columns_header(
         egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color),
     );
     ui.add_space(4.0);
+    if sortable {
+        columns_menu(&bar, language, extra);
+    }
     clicked
+}
+
+/// The header's own menu: which of the columns this list offers are shown. It
+/// stays open while they are chosen, and holds for every list.
+fn columns_menu(bar: &egui::Response, language: Language, extra: Extra) {
+    egui::Popup::context_menu(bar)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_width(210.0);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let before = chosen();
+            let mut after = before;
+            for (offered, hide, ru, en) in [
+                (extra.album, &mut after.hide_album, "Альбом", "Album"),
+                (
+                    extra.date,
+                    &mut after.hide_date,
+                    "Дата добавления",
+                    "Date added",
+                ),
+                (true, &mut after.hide_duration, "Длительность", "Duration"),
+            ] {
+                if offered {
+                    let mut shown = !*hide;
+                    theme::check_item(ui, &mut shown, language.text(ru, en));
+                    *hide = !shown;
+                }
+            }
+            if after != before {
+                choose(after);
+                save(after);
+                crate::diagnostics::event("ui", "track columns chosen");
+                ui.ctx().request_repaint();
+            }
+        });
 }
 
 /// Handles on the borders between Title, Album and Date added: dragging one
@@ -779,7 +891,7 @@ fn resize_handles(
     }
     let before = chosen();
     let mut after = before;
-    let mut save = false;
+    let mut done = false;
     let mut border =
         |ui: &mut egui::Ui, x: f32, which: u8, shown: f32, drag: &dyn Fn(f32) -> TrackColumns| {
             // The divider (and its grab zone) stands as far before the
@@ -811,8 +923,12 @@ fn resize_handles(
                 egui::Stroke::new(width, color.gamma_multiply(shown)),
             );
             if response.double_clicked() {
-                after = TrackColumns::default();
-                save = true;
+                after = TrackColumns {
+                    album: None,
+                    date: None,
+                    ..before
+                };
+                done = true;
             } else if response.dragged() && response.drag_delta().x != 0.0 {
                 // Refit, so a border pushed too far stops where the columns do;
                 // a column this list does not show keeps its saved width.
@@ -825,10 +941,11 @@ fn resize_handles(
                 after = TrackColumns {
                     album: refit(wanted.album, fitted.album),
                     date: refit(wanted.date, fitted.date),
+                    ..before
                 };
             }
             if response.drag_stopped() {
-                save = true;
+                done = true;
             }
         };
     if let Some(album) = columns.album {
@@ -856,6 +973,7 @@ fn resize_handles(
                     .map(|album| (album + date - width) / rest)
                     .or(before.album),
                 date: Some(width / rest),
+                ..before
             }
         });
     }
@@ -863,20 +981,16 @@ fn resize_handles(
         choose(after);
         ui.ctx().request_repaint();
     }
-    if save {
+    if done {
         crate::diagnostics::event(
             "ui",
-            if after.is_default() {
+            if after.album.is_none() && after.date.is_none() {
                 "track columns reset"
             } else {
                 "track columns resized"
             },
         );
-        if !cfg!(test) {
-            let _ = std::thread::Builder::new()
-                .name("save-track-columns".into())
-                .spawn(move || crate::storage::preferences::save_track_columns(after));
-        }
+        save(after);
     }
 }
 
@@ -1011,6 +1125,7 @@ mod tests {
         let both = Extra {
             album: true,
             date: true,
+            header: true,
         };
         let sum = |columns: Columns| {
             let column = |width: Option<f32>| width.map_or(0.0, |width| GAP + width);
@@ -1062,11 +1177,13 @@ mod tests {
     #[test]
     fn dragging_a_header_border_moves_only_that_border_and_a_double_click_resets() {
         const INDEX: f32 = 30.0;
-        const CONTROLS: f32 = 100.0;
+        const BUTTONS: crate::ui::track_buttons::Set = crate::ui::track_buttons::Set::PLAYER;
+        let controls = download_app::controls_width(BUTTONS);
         let ctx = egui::Context::default();
         let both = Extra {
             album: true,
             date: true,
+            header: true,
         };
         let place = std::cell::Cell::new((0.0, 0.0));
         let frame = |events: Vec<egui::Event>| {
@@ -1081,14 +1198,7 @@ mod tests {
                 },
                 |ui| {
                     place.set((ui.max_rect().left(), ui.available_width()));
-                    header(
-                        ui,
-                        Language::English,
-                        Sort::default(),
-                        both,
-                        INDEX,
-                        CONTROLS,
-                    );
+                    header(ui, Language::English, Sort::default(), both, INDEX, BUTTONS);
                 },
             );
             output.textures_delta.clear();
@@ -1096,7 +1206,7 @@ mod tests {
         frame(Vec::new());
         // The header's own arithmetic: a 4 px inset, then index and cover.
         let (origin, width) = place.get();
-        let rest = width - 8.0 - INDEX - 6.0 - 40.0 - 6.0 - CONTROLS;
+        let rest = width - 8.0 - INDEX - 6.0 - 40.0 - 6.0 - controls;
         let left = origin + 4.0 + INDEX + 6.0;
         // Each divider (and its grab zone) stands this far before its
         // column's label: as far as TITLE after "#".
@@ -1177,6 +1287,7 @@ mod tests {
         let both = Extra {
             album: true,
             date: true,
+            header: true,
         };
         let wide = both.fit(800.0);
         assert!(wide.date == Some(DATE_WIDTH) && wide.album.is_some());
@@ -1192,6 +1303,7 @@ mod tests {
         let dated = Extra {
             album: false,
             date: true,
+            header: true,
         }
         .fit(TITLE_MIN + GAP + DATE_WIDTH);
         assert!(dated.date.is_some());
@@ -1234,7 +1346,96 @@ mod tests {
 #[cfg(test)]
 mod layout_tests {
     use super::*;
-    use crate::app::tests::{account_ui_frame, account_ui_text_rect, page, search_test_app};
+    use crate::app::tests::{
+        account_ui_click, account_ui_frame, account_ui_text_rect, page, search_test_app,
+    };
+
+    #[test]
+    fn a_right_click_on_the_header_hides_and_shows_columns_smoothly() {
+        let ctx = egui::Context::default();
+        let mut app = search_test_app(&ctx);
+        let mut tracks = page(3, &[1, 2, 3]).items;
+        for track in &mut tracks {
+            track.owner_id = 42;
+            track.duration = 245;
+            track.added = Some(1_660_000_000);
+        }
+        app.library.tracks = tracks;
+        app.library.exhausted = true;
+        app.page = MusicPage::Library;
+        app.set_sort(Column::Duration);
+        assert!(app.current_sort().active());
+        let size = egui::vec2(1400.0, 760.0);
+        let mut tick = 0;
+        let mut frames = |app: &mut MusicApp, count: usize| {
+            let mut output = egui::FullOutput::default();
+            for _ in 0..count {
+                output = account_ui_frame(&ctx, app, size, &mut tick, Vec::new());
+            }
+            output
+        };
+        let place = account_ui_text_rect;
+        let output = frames(&mut app, 4);
+        let album = place(&output, "ALBUM").unwrap();
+        let date = place(&output, "DATE ADDED").unwrap();
+        assert!(place(&output, "4:05").is_some());
+        let mut tick = 100;
+        for pressed in [true, false] {
+            let events = vec![
+                egui::Event::PointerMoved(album.center()),
+                egui::Event::PointerButton {
+                    pos: album.center(),
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ];
+            account_ui_frame(&ctx, &mut app, size, &mut tick, events);
+        }
+        let mut choose = |app: &mut MusicApp, name: &str| {
+            let mut output = egui::FullOutput::default();
+            for _ in 0..3 {
+                output = account_ui_frame(&ctx, app, size, &mut tick, Vec::new());
+            }
+            // The menu stays open from one choice to the next.
+            assert!(account_ui_text_rect(&output, "Date added").is_some());
+            let row = account_ui_text_rect(&output, name).unwrap().center();
+            account_ui_click(&ctx, app, size, &mut tick, row);
+            let first = account_ui_frame(&ctx, app, size, &mut tick, Vec::new());
+            for _ in 0..40 {
+                output = account_ui_frame(&ctx, app, size, &mut tick, Vec::new());
+            }
+            (first, output)
+        };
+        let (moving, output) = choose(&mut app, "Album");
+        assert!(place(&moving, "ALBUM").is_some(), "it goes gradually");
+        assert!(place(&output, "ALBUM").is_none());
+        assert_eq!(
+            place(&output, "DATE ADDED").map(|now| now.left()),
+            Some(date.left())
+        );
+        // Without the durations, the date moves into their room, and the list
+        // is not sorted by what it does not show.
+        let (_, output) = choose(&mut app, "Duration");
+        assert!(place(&output, "4:05").is_none());
+        assert!(place(&output, "DATE ADDED").unwrap().left() > date.left() + 40.0);
+        assert!(!app.current_sort().active());
+        assert!(chosen().hide_album && chosen().hide_duration && !chosen().hide_date);
+        // Back again, everything stands where it stood.
+        choose(&mut app, "Duration");
+        let (_, output) = choose(&mut app, "Album");
+        assert_eq!(place(&output, "ALBUM"), Some(album));
+        assert_eq!(place(&output, "DATE ADDED"), Some(date));
+        assert!(app.current_sort().active() && place(&output, "4:05").is_some());
+        assert!(chosen().is_default());
+        // A list without a header keeps its durations.
+        super::choose(TrackColumns {
+            hide_duration: true,
+            ..Default::default()
+        });
+        assert_eq!(Extra::default().duration_shown(&ctx), 1.0);
+        super::choose(TrackColumns::default());
+    }
 
     #[test]
     fn album_column_lines_up_with_rows_and_narrow_windows_drop_date_then_album() {

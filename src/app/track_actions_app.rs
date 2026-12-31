@@ -152,6 +152,9 @@ impl MusicApp {
         self.track_sorts
             .get(&self.view_queue_origin())
             .copied()
+            // By a hidden column there would be nothing to tell it by, nor to
+            // turn it off with.
+            .filter(|sort| !track_sort::hidden(sort.column))
             .unwrap_or_default()
     }
 
