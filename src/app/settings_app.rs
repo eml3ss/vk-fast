@@ -550,6 +550,31 @@ impl MusicApp {
         }
     }
 
+    /// The switch that tells VK what is listened to.
+    fn share_listening_settings(&mut self, ui: &mut egui::Ui) {
+        let language = self.language;
+        let t = |ru, en| language.text(ru, en);
+        let label = t(
+            "Учитывать прослушивания в рекомендациях VK",
+            "Use my listening for VK recommendations",
+        );
+        if theme::switch(ui, &mut self.share_listening, label).changed() {
+            self.share_listening_save_failed =
+                !cfg!(test) && preferences::save_share_listening(self.share_listening).is_err();
+        }
+        ui.label(
+            RichText::new(t(
+                "VK узнаёт, какие треки вы слушаете и пропускаете. Локальная музыка не учитывается.",
+                "VK is told which tracks you play and skip. Local music does not count.",
+            ))
+            .small()
+            .color(theme::muted()),
+        );
+        if self.share_listening_save_failed {
+            setting_not_saved(ui, language);
+        }
+    }
+
     fn settings_section_matches(section: SettingsSection, query: &SettingsQuery) -> bool {
         let fields: &[Setting] = match section {
             SettingsSection::General => &[
@@ -559,6 +584,7 @@ impl MusicApp {
                 Setting::LinkHandler,
                 Setting::DiscordRpc,
                 Setting::Broadcast,
+                Setting::ShareListening,
                 Setting::Logging,
                 Setting::DownloadFolder,
                 Setting::LocalMusic,
@@ -661,6 +687,7 @@ impl MusicApp {
                         || query.matches(Setting::LinkHandler)
                         || query.matches(Setting::DiscordRpc)
                         || query.matches(Setting::Broadcast)
+                        || query.matches(Setting::ShareListening)
                         || query.matches(Setting::Logging)
                         || query.matches(Setting::DownloadFolder)
                         || query.matches(Setting::LocalMusic)
@@ -674,6 +701,7 @@ impl MusicApp {
                         || query.matches(Setting::LinkHandler)
                         || query.matches(Setting::DiscordRpc)
                         || query.matches(Setting::Broadcast)
+                        || query.matches(Setting::ShareListening)
                         || query.matches(Setting::Logging)
                         || query.matches(Setting::DownloadFolder)
                         || query.matches(Setting::LocalMusic)
@@ -718,6 +746,7 @@ impl MusicApp {
                     if query.matches(Setting::LinkHandler)
                         || query.matches(Setting::DiscordRpc)
                         || query.matches(Setting::Broadcast)
+                        || query.matches(Setting::ShareListening)
                         || query.matches(Setting::Logging)
                         || query.matches(Setting::DownloadFolder)
                         || query.matches(Setting::LocalMusic)
@@ -729,6 +758,7 @@ impl MusicApp {
                     self.link_handler_settings(ui, &ctx);
                     if query.matches(Setting::DiscordRpc)
                         || query.matches(Setting::Broadcast)
+                        || query.matches(Setting::ShareListening)
                         || query.matches(Setting::Logging)
                         || query.matches(Setting::DownloadFolder)
                         || query.matches(Setting::LocalMusic)
@@ -759,6 +789,7 @@ impl MusicApp {
                         );
                     }
                     if query.matches(Setting::Broadcast)
+                        || query.matches(Setting::ShareListening)
                         || query.matches(Setting::Logging)
                         || query.matches(Setting::DownloadFolder)
                         || query.matches(Setting::LocalMusic)
@@ -768,6 +799,16 @@ impl MusicApp {
                 }
                 if query.matches(Setting::Broadcast) {
                     self.broadcast_settings(ui);
+                    if query.matches(Setting::ShareListening)
+                        || query.matches(Setting::Logging)
+                        || query.matches(Setting::DownloadFolder)
+                        || query.matches(Setting::LocalMusic)
+                    {
+                        ui.add_space(16.0);
+                    }
+                }
+                if query.matches(Setting::ShareListening) {
+                    self.share_listening_settings(ui);
                     if query.matches(Setting::Logging)
                         || query.matches(Setting::DownloadFolder)
                         || query.matches(Setting::LocalMusic)

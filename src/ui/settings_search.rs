@@ -35,6 +35,7 @@ pub enum Setting {
     Crossfade,
     Normalization,
     Broadcast,
+    ShareListening,
     Lyrics,
     Equalizer,
     Animations,
@@ -168,6 +169,9 @@ impl Query {
             }
             Setting::Broadcast => {
                 "общие транслировать трансляция статус страница моя аудиозаписи музыка друзья general broadcast status page profile now playing friends"
+            }
+            Setting::ShareListening => {
+                "общие учитывать прослушивания рекомендации вк vk микс статистика слушаю скип пропуск отправлять general listening history recommendations share send statistics skip"
             }
             Setting::Lyrics => {
                 "воспроизведение текст тексты песни слова синхронизация мусиксматч музиксматч playback lyrics musixmatch vk genius lrclib лрклиб netease нетиз 163 sources fallback synced источники источник запасные запасной резервный таймкоды"

@@ -209,6 +209,9 @@ struct Preferences {
     /// Off unless turned on: it takes Ctrl + volume keys from the system.
     #[serde(deserialize_with = "deserialize_off")]
     volume_keys: bool,
+    /// Off unless the user turns it on: VK is told what is listened to.
+    #[serde(deserialize_with = "deserialize_off")]
+    share_listening: bool,
     /// Off unless the user turns it on: it changes the account's page.
     #[serde(deserialize_with = "deserialize_off")]
     broadcast: bool,
@@ -275,6 +278,7 @@ impl Default for Preferences {
             animations: crate::ui::animations::Settings::default(),
             track_columns: TrackColumns::default(),
             volume_keys: false,
+            share_listening: false,
             broadcast: false,
             link_browser: String::new(),
             extra: serde_json::Map::new(),
@@ -1299,6 +1303,10 @@ impl Snapshot {
         self.prefs.mini_player_on_top
     }
 
+    pub fn share_listening(&self) -> bool {
+        self.prefs.share_listening
+    }
+
     pub fn broadcast(&self) -> bool {
         self.prefs.broadcast
     }
@@ -1569,6 +1577,12 @@ pub fn save_mini_player_controls(stay: bool) -> io::Result<()> {
 pub fn save_mini_player_on_top(on_top: bool) -> io::Result<()> {
     update_at(&preferences_path()?, |preferences| {
         preferences.mini_player_on_top = on_top
+    })
+}
+
+pub fn save_share_listening(enabled: bool) -> io::Result<()> {
+    update_at(&preferences_path()?, |preferences| {
+        preferences.share_listening = enabled
     })
 }
 
@@ -3260,6 +3274,7 @@ mod tests {
                 "deezer_covers": false,
                 "volume_keys": true,
                 "broadcast": true,
+                "share_listening": true,
                 "middle_autoscroll": true,
                 "auto_updates": false
             }"#,
@@ -3291,6 +3306,7 @@ mod tests {
         assert!(!custom.deezer_covers());
         assert!(custom.volume_keys());
         assert!(custom.broadcast());
+        assert!(custom.share_listening());
         assert!(custom.middle_autoscroll());
         assert!(!custom.auto_updates());
     }

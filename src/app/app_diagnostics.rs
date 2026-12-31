@@ -323,7 +323,7 @@ impl MusicApp {
             (
                 "settings values",
                 format!(
-                    "language={:?} theme={} accent={} tray={} discord={} broadcast={} \
+                    "language={:?} theme={} accent={} tray={} discord={} broadcast={} listening={} \
                      titlebar={} compact_seek={} double_click={} \
                      search_history={} popular_searches={} autoscroll={} explicit={} bitrate={} found_covers={} backdrop={} volume_keys={} mix_after_queue={} \
                      equalizer={}:{} crossfade={}",
@@ -339,6 +339,7 @@ impl MusicApp {
                     self.minimize_to_tray,
                     self.discord_rpc_enabled,
                     self.broadcast,
+                    self.share_listening,
                     self.system_titlebar,
                     self.compact_seek_bar,
                     self.double_click_to_play,

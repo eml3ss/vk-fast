@@ -25,6 +25,7 @@ pub(super) enum Ask {
 
 impl MusicApp {
     pub(super) fn stop_playback(&mut self) {
+        self.listening_position();
         let ctx = self.ui_context.clone();
         self.set_lyrics_fullscreen(&ctx, false);
         self.lyrics.clear_track();
@@ -302,6 +303,7 @@ impl MusicApp {
         let keys = self.playback_keys();
         self.play_order.sync(&keys, Some(key));
         self.play_order.record_played(key);
+        self.listening_changes();
         self.quality_switch = None;
         self.quality_stand_in = false;
         if let Some(cancel) = self.playback_cancel.take() {
@@ -831,6 +833,7 @@ impl MusicApp {
             return;
         };
         if let Some(key) = self.step_back(current) {
+            self.listening_hint(crate::vk::api::Reason::Previous);
             self.play_track(ctx, key);
         }
     }
@@ -1142,6 +1145,7 @@ impl MusicApp {
         if self.unavailable_playback.halted() {
             return;
         }
+        self.listening_hint(crate::vk::api::Reason::Next);
         if self.unavailable_playback.active() {
             self.continue_unavailable_recovery(ctx);
             return;
@@ -1296,6 +1300,9 @@ impl MusicApp {
                         self.playing_format = Some(resolved.cache_key.format);
                         self.quality_stand_in = resolved.stand_in;
                         let position = self.resume_position.take().unwrap_or(0.0);
+                        if position == 0.0 {
+                            self.listening_starts();
+                        }
                         let start_paused = std::mem::take(&mut self.pause_after_resolve);
                         if !start_paused && position == 0.0 && self.crossfading() {
                             crate::diagnostics::event(

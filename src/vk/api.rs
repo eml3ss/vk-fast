@@ -35,6 +35,7 @@ mod explore;
 mod hold;
 mod home_catalog;
 mod library;
+mod listening;
 mod mix;
 mod owner_page;
 mod parse;
@@ -56,6 +57,7 @@ pub use explore::{
 pub use hold::*;
 pub use home_catalog::MixTile;
 pub use home_catalog::{ArtistMix, CatalogMix, FriendPlaylist, HomeCatalog, order_collections};
+pub use listening::{ListeningEvent, Reason};
 pub use owner_page::{OwnerClosed, OwnerPage};
 pub use playlist_follow::PlaylistFollowChange;
 pub use playlist_manage::{

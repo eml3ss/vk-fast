@@ -192,7 +192,8 @@ fn logging_is_an_opt_in_general_switch_and_search_does_not_touch_music_or_other_
         app.settings_open = true;
         app.settings_section = SettingsSection::General;
         app.search.input = "keep the music query".into();
-        let size = egui::vec2(1120.0, 950.0);
+        // Tall enough for the whole section.
+        let size = egui::vec2(1120.0, 1050.0);
         let mut tick = 0;
         let logging = language.text("Включить логи", "Enable logging");
         let folder = language.text("Открыть папку логов", "Open logs folder");

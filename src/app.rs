@@ -47,6 +47,7 @@ mod library_membership_tests;
 mod links_app;
 #[cfg(test)]
 mod list_search_tests;
+mod listening_app;
 mod local_music_app;
 mod lyrics_app;
 mod mini_player_app;
@@ -1918,6 +1919,10 @@ pub struct MusicApp {
     /// The longest number the open list's rows show, when the rows are not
     /// the view's own tracks (a release in a discography).
     row_number_count: usize,
+    /// Tell VK what is listened to, for its recommendations.
+    share_listening: bool,
+    share_listening_save_failed: bool,
+    listening: listening_app::State,
     broadcast: bool,
     broadcast_save_failed: bool,
     /// The status last sent and when: a track that starts again (a retry,
@@ -2574,6 +2579,9 @@ impl MusicApp {
             library_continues: false,
             row_number_offset: 0,
             row_number_count: 0,
+            share_listening: prefs.share_listening(),
+            share_listening_save_failed: false,
+            listening: Default::default(),
             broadcast: prefs.broadcast(),
             broadcast_save_failed: false,
             broadcast_sent: None,
@@ -3573,6 +3581,7 @@ impl MusicApp {
         self.poll_library_save(ctx);
         self.poll_recent_save(ctx);
         self.poll_playback(ctx);
+        self.poll_listening(ctx);
         let snapshot = self.player.snapshot();
         let failure = match snapshot.state {
             PlaybackState::Failed(error) => Some(error),
@@ -3765,6 +3774,7 @@ fn read_only_worker(name: Option<&str>) -> bool {
                 | "vk-qr-login"
                 | "vk-window-focus"
                 | "vk-broadcast"
+                | "vk-listening"
                 | "vk-screen-cache"
                 | "vk-library-tail"
                 | "vk-album-titles"
