@@ -95,13 +95,15 @@ pub fn button(
     );
     painter.circle_filled(center, radius, fill);
     let glyph = radius * 0.95;
-    state_icon(
-        ui,
-        id.with("play-pause"),
-        egui::Rect::from_center_size(center, egui::Vec2::splat(glyph)),
-        state,
-        theme::on_fill(fill, Color32::WHITE),
-    );
+    let glyph = egui::Rect::from_center_size(center, egui::Vec2::splat(glyph));
+    let id = id.with("play-pause");
+    let color = theme::on_fill(fill, Color32::WHITE);
+    if state == PlayState::Pending {
+        state_icon(ui, id, glyph, state, color);
+    } else {
+        let pause = state == PlayState::Playing;
+        icons::play_pause_in_circle(ui.painter(), id, glyph, pause, color);
+    }
     if response.has_focus() {
         ui.painter().circle_stroke(
             center,

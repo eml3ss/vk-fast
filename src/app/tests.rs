@@ -1773,12 +1773,12 @@ fn shuffle_and_loop_buttons_change_modes_without_interrupting_the_current_track(
     let play = account_ui_shapes(&output)
         .into_iter()
         .find_map(|shape| match shape {
-            egui::Shape::Rect(rect)
-                if rect.fill == theme::primary()
-                    && rect.rect.width() == 38.0
-                    && rect.rect.bottom() > size.y - 100.0 =>
+            egui::Shape::Circle(circle)
+                if circle.fill == theme::primary()
+                    && circle.radius == 19.0
+                    && circle.center.y > size.y - 100.0 =>
             {
-                Some(rect.rect.center())
+                Some(circle.center)
             }
             _ => None,
         })
@@ -2163,12 +2163,15 @@ fn compact_seek_bar_is_centered_and_changes_only_the_timeline_width() {
             let play = account_ui_shapes(&output)
                 .into_iter()
                 .find_map(|shape| match shape {
-                    egui::Shape::Rect(rect)
-                        if rect.fill == theme::primary()
-                            && (rect.rect.width() - 38.0).abs() < 0.5
-                            && rect.rect.bottom() > size.y - 100.0 =>
+                    egui::Shape::Circle(circle)
+                        if circle.fill == theme::primary()
+                            && (circle.radius - 19.0).abs() < 0.25
+                            && circle.center.y > size.y - 100.0 =>
                     {
-                        Some(rect.rect)
+                        Some(egui::Rect::from_center_size(
+                            circle.center,
+                            egui::Vec2::splat(38.0),
+                        ))
                     }
                     _ => None,
                 })
@@ -2550,13 +2553,15 @@ fn player_transport_stays_centered_with_solid_glyphs_and_separate_metadata_and_v
             let play = shapes
                 .iter()
                 .find_map(|shape| match shape {
-                    egui::Shape::Rect(rect)
-                        if rect.fill == theme::primary()
-                            && (rect.rect.width() - 38.0).abs() <= 0.5
-                            && (rect.rect.height() - 38.0).abs() <= 0.5
-                            && panel.contains_rect(rect.rect) =>
+                    egui::Shape::Circle(circle)
+                        if circle.fill == theme::primary()
+                            && (circle.radius - 19.0).abs() <= 0.25
+                            && panel.contains_rect(shape.visual_bounding_rect()) =>
                     {
-                        Some(rect.rect)
+                        Some(egui::Rect::from_center_size(
+                            circle.center,
+                            egui::Vec2::splat(circle.radius * 2.0),
+                        ))
                     }
                     _ => None,
                 })

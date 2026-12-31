@@ -1213,7 +1213,19 @@ pub fn compact_button(
         } else {
             visuals.bg_fill
         };
-        if !matches!(icon, Icon::Previous | Icon::Next)
+        let morph = primary && matches!(icon, Icon::Play | Icon::Pause);
+        if morph {
+            // Only the circle grows: Play and Pause stand on whole pixels and
+            // would tremble on the way.
+            let grown = ui.ctx().animate_bool_with_time_and_easing(
+                response.id.with("grown"),
+                response.hovered() || response.is_pointer_button_down_on(),
+                PLAY_GROWTH_SECONDS,
+                egui::emath::easing::cubic_out,
+            );
+            let radius = rect.width() * 0.5 + PLAY_GROWTH * grown;
+            ui.painter().circle_filled(rect.center(), radius, fill);
+        } else if !matches!(icon, Icon::Previous | Icon::Next)
             || response.hovered()
             || response.has_focus()
             || response.is_pointer_button_down_on()
@@ -1227,26 +1239,14 @@ pub fn compact_button(
         } else {
             9.0
         };
-        let morph = primary && matches!(icon, Icon::Play | Icon::Pause);
-        // Play/Pause stands out on its circle: white or black by theme,
-        // turned over where the accent's fill would swallow it.
         let color = if primary {
-            // A light icon is softened at rest and pure under the
-            // pointer: the hover shows as it brightening on its circle.
-            // A dark one is always pure: mixed with a bright circle it
-            // looked washed out, as if the circle showed through it.
-            let pure = crate::ui::palette::current().play_icon_on(fill);
-            if pure.intensity() < 0.5 || response.hovered() || response.is_pointer_button_down_on()
-            {
-                pure
-            } else {
-                egui::lerp(egui::Rgba::from(pure)..=egui::Rgba::from(fill), 0.35).into()
-            }
+            let lit = response.hovered() || response.is_pointer_button_down_on();
+            play_color(fill, lit)
         } else {
             visuals.fg_stroke.color
         };
         if morph {
-            play_pause(
+            play_pause_in_circle(
                 ui.painter(),
                 response.id.with("play-pause-morph"),
                 rect.shrink(PAUSE_INSET),
@@ -1273,9 +1273,68 @@ pub fn compact_button(
     .inner
 }
 
+/// The player's Play and Pause at any size, its middle at `center`, without
+/// the circle growing under the pointer. `busy` shows the spinner instead.
+pub fn play_circle(
+    ui: &mut egui::Ui,
+    center: egui::Pos2,
+    size: f32,
+    pause: bool,
+    busy: bool,
+    label: &str,
+) -> Response {
+    let rect = Rect::from_center_size(center, Vec2::splat(size));
+    let response = ui.interact(rect, ui.id().with("play-circle"), Sense::click());
+    let fill = crate::ui::theme::primary();
+    ui.painter().circle_filled(rect.center(), size * 0.5, fill);
+    // On whole points, as in the player: the signs' edges stay sharp.
+    let sign = rect.shrink((PAUSE_INSET * size / 38.0).round());
+    let lit = response.hovered() || response.is_pointer_button_down_on();
+    let color = play_color(fill, lit);
+    if busy {
+        Spinner::new().color(color).paint_at(ui, sign.shrink(2.0));
+    } else {
+        let id = response.id.with("play-pause-morph");
+        play_pause_in_circle(ui.painter(), id, sign, pause, color);
+    }
+    if response.has_focus() {
+        ui.painter().circle_stroke(
+            rect.center(),
+            size * 0.5 + 2.0,
+            Stroke::new(1.5, crate::ui::theme::accent()),
+        );
+    }
+    if response.clicked() {
+        // A click leaves no focus ring behind.
+        response.surrender_focus();
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+    });
+    response.on_hover_text(label)
+}
+
+/// Play and Pause on their circle: white or black by theme, turned over where
+/// the accent's fill would swallow them. A light sign is softened at rest and
+/// pure under the pointer: the hover shows as it brightening on its circle. A
+/// dark one is always pure: mixed with a bright circle it looked washed out,
+/// as if the circle showed through it.
+fn play_color(fill: Color32, lit: bool) -> Color32 {
+    let pure = crate::ui::palette::current().play_icon_on(fill);
+    if pure.intensity() < 0.5 || lit {
+        pure
+    } else {
+        egui::lerp(egui::Rgba::from(pure)..=egui::Rgba::from(fill), 0.35).into()
+    }
+}
+
 /// Where Play and Pause sit in the player's 38-point circle.
 const PLAY_INSET: f32 = 5.0;
 const PAUSE_INSET: f32 = 7.0;
+/// How much wider that circle is on each side under the pointer, in points,
+/// and how long it takes to grow, in seconds.
+const PLAY_GROWTH: f32 = 2.5;
+const PLAY_GROWTH_SECONDS: f32 = 0.2;
 /// How long Play takes to become Pause and back, in seconds.
 const PLAY_PAUSE_MORPH: f32 = 0.22;
 /// Points along each corner of the morphing shapes.
@@ -1288,14 +1347,12 @@ fn play_box(pause: Rect) -> Rect {
     pause.expand(pause.width() / 12.0)
 }
 
-/// Play or Pause, without the morph, at the sizes [`play_pause`] uses:
-/// `rect` is Pause's box, Play's is a little larger.
-pub fn paint_play_pause_icon(painter: &egui::Painter, rect: Rect, pause: bool, color: Color32) {
-    if pause {
-        paint(painter, rect, Icon::Pause, color);
-    } else {
-        paint(painter, play_box(rect), Icon::Play, color);
-    }
+/// The same in a circle, with as much space before the flat side as after
+/// the tip. The tip is rounded, so with the box in the middle Play stands
+/// half a point to the right in the player.
+fn play_box_in_circle(pause: Rect) -> Rect {
+    let play = play_box(pause);
+    play.translate(Vec2::new(-play.width() / 50.0, 0.0))
 }
 
 /// Play or Pause in `rect` (Pause's box; Play's is a little larger, see
@@ -1303,11 +1360,34 @@ pub fn paint_play_pause_icon(painter: &egui::Painter, rect: Rect, pause: bool, c
 /// `id`, as the player's button does. A place not drawn in the previous
 /// frame (scrolled away, hidden) shows its state without a morph.
 pub fn play_pause(painter: &egui::Painter, id: egui::Id, rect: Rect, pause: bool, color: Color32) {
+    play_pause_at(painter, id, rect, play_box(rect), pause, color);
+}
+
+/// The same in the middle of a round button.
+pub fn play_pause_in_circle(
+    painter: &egui::Painter,
+    id: egui::Id,
+    rect: Rect,
+    pause: bool,
+    color: Color32,
+) {
+    let play = play_box_in_circle(rect);
+    play_pause_at(painter, id, rect, play, pause, color);
+}
+
+fn play_pause_at(
+    painter: &egui::Painter,
+    id: egui::Id,
+    rect: Rect,
+    play: Rect,
+    pause: bool,
+    color: Color32,
+) {
     let position = play_pause_position(painter.ctx(), id, pause);
     if position > 0.0 && position < 1.0 {
         paint_morph(
             painter,
-            play_box(rect),
+            play,
             rect,
             egui::emath::easing::cubic_in_out(position),
             color,
@@ -1315,7 +1395,11 @@ pub fn play_pause(painter: &egui::Painter, id: egui::Id, rect: Rect, pause: bool
     } else {
         // At rest, the icon it stands at: the frame of a press has not
         // moved yet and still shows the old one.
-        paint_play_pause_icon(painter, rect, position >= 1.0, color);
+        if position >= 1.0 {
+            paint(painter, rect, Icon::Pause, color);
+        } else {
+            paint(painter, play, Icon::Play, color);
+        }
     }
 }
 
@@ -2255,6 +2339,27 @@ mod tests {
     }
 
     #[test]
+    fn play_in_a_circle_has_as_much_space_at_its_left_as_at_its_right() {
+        for size in [28.0, 38.0, 44.0] {
+            let circle = Rect::from_center_size(egui::pos2(40.0, 40.0), Vec2::splat(size));
+            let pause = circle.shrink((PAUSE_INSET * size / 38.0_f32).round());
+            let play = play_box_in_circle(pause);
+            let [left, right] = play_pause_shapes(play, pause, 0.0, 1.0);
+            let shape = Rect::from_points(&left).union(Rect::from_points(&right));
+            let (before, after) = (shape.left() - circle.left(), circle.right() - shape.right());
+            assert!(
+                (before - after).abs() < 0.15,
+                "{size}: {before} and {after}"
+            );
+            assert!((shape.center().y - circle.center().y).abs() < 0.01);
+            if size == 38.0 {
+                // On whole pixels in the player.
+                assert!((before - 12.0).abs() < 0.1, "{before}");
+            }
+        }
+    }
+
+    #[test]
     fn a_place_not_drawn_last_frame_shows_its_state_without_a_morph() {
         let context = egui::Context::default();
         let id = egui::Id::new("synthetic-row");
@@ -2320,6 +2425,49 @@ mod tests {
         // And back: still Pause on the press.
         assert_eq!(bars(3.0, Icon::Play), 2);
         assert_eq!(bars(4.0, Icon::Play), 0);
+    }
+
+    #[test]
+    fn the_play_circle_grows_smoothly_under_the_pointer_and_back() {
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut circle = |pointer: egui::Pos2| {
+            time += 1.0 / 60.0;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    events: vec![egui::Event::PointerMoved(pointer)],
+                    ..Default::default()
+                },
+                |ui| {
+                    let rect = Rect::from_min_size(egui::pos2(20.0, 20.0), Vec2::splat(38.0));
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                        compact_button(ui, Icon::Pause, "synthetic", true, true);
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            let circle = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Circle(circle) => Some((circle.center, circle.radius)),
+                _ => None,
+            });
+            let (centre, radius) = circle.expect("the circle");
+            assert_eq!(centre, egui::pos2(39.0, 39.0));
+            radius
+        };
+        let (away, over) = (egui::pos2(200.0, 200.0), egui::pos2(39.0, 39.0));
+        circle(away);
+        assert_eq!(circle(away), 19.0);
+        for (pointer, end) in [(over, 19.0 + PLAY_GROWTH), (away, 19.0)] {
+            let mut last = circle(pointer);
+            for _ in 0..20 {
+                let next = circle(pointer);
+                assert!((next - last).abs() < 0.8, "{last} -> {next}");
+                assert!((end - next).abs() <= (end - last).abs());
+                last = next;
+            }
+            assert_eq!(last, end);
+        }
     }
 
     #[test]
