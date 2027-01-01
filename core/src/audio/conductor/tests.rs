@@ -273,3 +273,27 @@ fn previous_starts_over_first_and_repeat_one_gives_way_to_a_press() {
     window.conductor.clear();
     assert!(window.id().is_none() && window.conductor.upcoming().is_empty());
 }
+
+#[test]
+fn the_track_before_is_known_ahead_and_a_swipe_goes_to_it_at_any_time() {
+    let window = Window::new();
+    let before = || window.conductor.before().map(|track| track.id);
+    assert_eq!(before(), None);
+    window.conductor.play(list(&[1, 2, 3]), Some(1), false);
+    window.starts(2);
+    assert_eq!(before(), Some(1));
+    window.says(PlaybackState::Playing, 90.0);
+    window.conductor.back();
+    window.starts(1);
+    assert_eq!(before(), None, "the first of the list");
+    window.says(PlaybackState::Playing, 90.0);
+    window.conductor.back();
+    assert_eq!(window.id(), Some(1));
+    assert!(window.commands.names().contains(&"seek"));
+    // What it says is what a press does, with repeat one too.
+    window.conductor.set_repeat(RepeatMode::One);
+    assert_eq!(before(), Some(3));
+    assert_eq!(window.conductor.now().repeat, RepeatMode::One);
+    window.conductor.back();
+    window.starts(3);
+}

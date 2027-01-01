@@ -394,20 +394,32 @@ impl Conductor {
         self.act(|inner, shared| {
             if inner.position() > START_OVER {
                 inner.seek(0.0);
-                return;
-            }
-            let Some(current) = inner.sync() else { return };
-            let repeated = inner.leave_repeat_one();
-            match inner.order.advance_previous(current, !inner.more) {
-                Some(key) => inner.start(shared, key, 0.0, false, false),
-                None => {
-                    if repeated {
-                        inner.order.set_repeat(RepeatMode::One);
-                    }
-                    inner.seek(0.0);
-                }
+            } else {
+                inner.go_back(shared);
             }
         });
+    }
+
+    /// Plays the track before this one, however long this one has played: a
+    /// swipe to the cover [`before`](Self::before) showed.
+    pub fn back(&self) {
+        self.act(|inner, shared| inner.go_back(shared));
+    }
+
+    /// The track [`back`](Self::back) would play. Changes nothing.
+    pub fn before(&self) -> Option<Track> {
+        let inner = self.shared.lock();
+        let current = inner.current.as_ref()?.key();
+        let key = if inner.order.repeat() == RepeatMode::One {
+            // A press turns it into repeating the list, which has one before
+            // the first too.
+            let mut order = inner.order.clone();
+            order.set_repeat(RepeatMode::All);
+            order.previous(current, !inner.more)
+        } else {
+            inner.order.previous(current, !inner.more)
+        }?;
+        inner.tracks.get(&key).cloned()
     }
 
     pub fn seek(&self, position: f64) {
@@ -767,6 +779,21 @@ impl Inner {
             self.order.set_repeat(RepeatMode::All);
         }
         repeated
+    }
+
+    /// Plays the track before the current one, or this one from its start when
+    /// there is none.
+    fn go_back(&mut self, shared: &Arc<Shared>) {
+        let Some(current) = self.sync() else { return };
+        let repeated = self.leave_repeat_one();
+        if let Some(key) = self.order.advance_previous(current, !self.more) {
+            self.start(shared, key, 0.0, false, false);
+            return;
+        }
+        if repeated {
+            self.order.set_repeat(RepeatMode::One);
+        }
+        self.seek(0.0);
     }
 
     /// On to the next track. `end`: the current one is over.
