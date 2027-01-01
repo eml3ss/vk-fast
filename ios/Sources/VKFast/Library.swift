@@ -22,7 +22,7 @@ final class LibraryController: UITableViewController, UISearchResultsUpdating {
     private static let orderKey = "library-order"
 
     private let header = LibraryHeader()
-    private let barTitle = BarTitle(large: true)
+    private var flying: FlyingTitle?
     private var veil: TopVeil?
     private let search = UISearchController(searchResultsController: nil)
     private lazy var state = StateView { [weak self] in self?.load() }
@@ -43,10 +43,13 @@ final class LibraryController: UITableViewController, UISearchResultsUpdating {
     override func viewDidLoad() {
         super.viewDidLoad()
         title = say("Библиотека", "Library")
-        barTitle.set(say("Библиотека", "Library"))
-        navigationItem.titleView = barTitle
-        veil = TopVeil(over: tableView)
+        // Said by the title on the page.
+        navigationItem.titleView = UIView()
         navigationItem.rightBarButtonItem = accountButton()
+        veil = TopVeil(over: tableView)
+        flying = FlyingTitle(
+            say("Библиотека", "Library"), over: tableView,
+            beside: navigationItem.rightBarButtonItem?.customView)
         view.backgroundColor = .systemBackground
         tableView.register(SongCell.self, forCellReuseIdentifier: "song")
         tableView.rowHeight = SongCell.height
@@ -100,14 +103,16 @@ final class LibraryController: UITableViewController, UISearchResultsUpdating {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         fit(header)
+        flying?.lay()
         if let footer = tableView.tableFooterView, footer.frame.width != tableView.bounds.width {
             footer.frame.size.width = tableView.bounds.width
             tableView.tableFooterView = footer
         }
     }
 
-    override func scrollViewDidScroll(_ scroll: UIScrollView) {
-        barTitle.show(scroll.contentOffset.y + scroll.adjustedContentInset.top)
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        flying?.lay()
     }
 
     // MARK: Loading
@@ -230,6 +235,8 @@ final class LibraryController: UITableViewController, UISearchResultsUpdating {
     func updateSearchResults(for search: UISearchController) {
         // Only the songs are searched: the rest would push them down.
         let wanted: UIView? = search.isActive ? nil : header
+        // The field takes the place of the title.
+        flying?.isHidden = search.isActive
         if tableView.tableHeaderView !== wanted { tableView.tableHeaderView = wanted }
         fill()
     }

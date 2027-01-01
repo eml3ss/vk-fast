@@ -63,100 +63,99 @@ final class Glass: UIVisualEffectView {
     required init?(coder: NSCoder) { fatalError() }
 }
 
-/// The title in the bar. A `large` one stands at the left, level with the photo
-/// of the account, and flies to the middle, growing small, as the page goes up.
-/// Another one is not there until then.
+/// The small title of a page that names itself further down: it comes as the
+/// page goes up under the bar.
 final class BarTitle: UIView {
-    private static let small: CGFloat = 17
-    private static let full: CGFloat = 30
-
     /// In a view of its own: the bar fades its title view itself as pages
     /// change.
     private let label = UILabel()
-    private let large: Bool
-    private var gone: CGFloat = 0
-    /// The left end and the middle of the bar, seen from here.
-    private var ends: (left: CGFloat, middle: CGFloat)?
 
-    init(large: Bool = false) {
-        self.large = large
+    init() {
         super.init(frame: .zero)
-        label.font = .systemFont(
-            ofSize: large ? Self.full : Self.small, weight: large ? .bold : .semibold)
-        label.alpha = large ? 1 : 0
+        label.font = .systemFont(ofSize: 17, weight: .semibold)
+        label.alpha = 0
         label.accessibilityTraits = .header
-        if large {
-            addSubview(label)
-        } else {
-            add(label)
-            label.fill(self)
-        }
+        add(label)
+        label.fill(self)
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    /// All the room there is beside the buttons.
-    override var intrinsicContentSize: CGSize {
-        large
-            ? CGSize(width: UIView.layoutFittingExpandedSize.width, height: 44)
-            : label.intrinsicContentSize
-    }
+    func set(_ new: String) { label.text = new }
 
-    func set(_ new: String) {
-        label.text = new
-        invalidateIntrinsicContentSize()
-        setNeedsLayout()
-    }
-
-    /// `way`: how far the page has gone up; a small one shows `from` there on.
-    func show(_ way: CGFloat, from start: CGFloat = 8) {
-        guard large else {
-            label.alpha = ((way - start) / 28).clamped(0...1)
-            return
-        }
-        let part = (way / 52).clamped(0...1)
-        let new = part * part * (3 - 2 * part)
-        guard new != gone else { return }
-        gone = new
-        place()
-    }
-
-    override var bounds: CGRect {
-        didSet { if bounds.width != oldValue.width { ends = nil } }
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        if large { place() }
-    }
-
-    private func place() {
-        // Measured once for a width: while pages change the bar moves it.
-        if ends == nil {
-            var above = superview
-            while let view = above, !(view is UINavigationBar) { above = view.superview }
-            guard let bar = above, bar.bounds.width > 0 else { return }
-            ends = (
-                convert(CGPoint(x: Look.margin, y: 0), from: bar).x,
-                convert(CGPoint(x: bar.bounds.midX, y: 0), from: bar).x
-            )
-        }
-        guard let ends else { return }
-        let size = label.intrinsicContentSize
-        let scale = 1 + (Self.small / Self.full - 1) * gone
-        label.bounds = CGRect(origin: .zero, size: size)
-        let left = ends.left + size.width / 2
-        label.center = CGPoint(x: left + (ends.middle - left) * gone, y: bounds.midY)
-        label.transform = .init(scaleX: scale, y: scale)
+    /// `way`: how far the page has gone up; it shows `from` there on.
+    func show(_ way: CGFloat, from start: CGFloat) {
+        label.alpha = ((way - start) / 28).clamped(0...1)
     }
 }
 
-/// A light blur under the whole bar, for its title to read over the page, with
-/// no edge where it ends. The system's own reaches no lower than the clock.
+extension UIScrollView {
+    /// Under the clock: where the bar's row of buttons begins.
+    fileprivate var clock: CGFloat {
+        window?.safeAreaInsets.top ?? max(0, adjustedContentInset.top - 44)
+    }
+}
+
+/// The title of a tab: large at the left, level with the photo of the account,
+/// it flies to the middle of the bar, growing small, as the page goes up. It
+/// lies on the page under the clear bar: the bar itself has no such title.
+final class FlyingTitle: UILabel {
+    private static let small: CGFloat = 17
+    private static let full: CGFloat = 30
+
+    private weak var scroll: UIScrollView?
+    /// The photo it stands level with.
+    private weak var photo: UIView?
+    /// The middle of the photo on the screen, once it is there.
+    private var level: CGFloat?
+    private var watching: NSKeyValueObservation?
+
+    init(_ text: String, over scroll: UIScrollView, beside photo: UIView?) {
+        self.scroll = scroll
+        self.photo = photo
+        super.init(frame: .zero)
+        self.text = text
+        font = .systemFont(ofSize: Self.full, weight: .bold)
+        textColor = .label
+        layer.zPosition = 101
+        accessibilityTraits = .header
+        bounds.size = intrinsicContentSize
+        scroll.addSubview(self)
+        watching = scroll.observe(\.contentOffset) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.lay() }
+        }
+        lay()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// Also when the page is laid out: the photo may have come only now.
+    func lay() {
+        guard let scroll, scroll.bounds.width > 0 else { return }
+        if let photo, let window = photo.window, window === scroll.window {
+            let middle = photo.convert(
+                CGPoint(x: photo.bounds.midX, y: photo.bounds.midY), to: window)
+            // Only in its own place: the bar moves it as pages change.
+            if (scroll.clock...scroll.clock + 60).contains(middle.y) { level = middle.y }
+        }
+        let way = scroll.contentOffset.y + scroll.adjustedContentInset.top
+        let part = (way / 52).clamped(0...1)
+        let gone = part * part * (3 - 2 * part)
+        let scale = 1 + (Self.small / Self.full - 1) * gone
+        let left = Look.margin + bounds.width / 2
+        transform = .init(scaleX: scale, y: scale)
+        center = CGPoint(
+            x: left + (scroll.bounds.width / 2 - left) * gone,
+            y: scroll.contentOffset.y + (level ?? scroll.clock + 22))
+    }
+}
+
+/// Hardly a blur under the row of the title, for it to read over the page:
+/// strongest at the clock and gone below the title.
 final class TopVeil: UIView {
     /// How far the page goes up before it comes.
     var start: CGFloat = 0
-    private let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
+    private let blur = FaintBlur()
     private let ground = UIView()
     private let shapes = [FadeDown(), FadeDown()]
     private var watching: NSKeyValueObservation?
@@ -166,7 +165,7 @@ final class TopVeil: UIView {
         isUserInteractionEnabled = false
         layer.zPosition = 100
         ground.backgroundColor = .systemBackground
-        ground.alpha = 0.45
+        ground.alpha = 0.6
         for (view, shape) in zip([blur, ground], shapes) {
             addSubview(view)
             view.mask = shape
@@ -182,11 +181,12 @@ final class TopVeil: UIView {
     required init?(coder: NSCoder) { fatalError() }
 
     private func lay(in scroll: UIScrollView) {
-        let inset = scroll.adjustedContentInset.top
-        let strength = ((scroll.contentOffset.y + inset - start) / 24).clamped(0...1)
+        let way = scroll.contentOffset.y + scroll.adjustedContentInset.top
+        let strength = ((way - start) / 24).clamped(0...1)
         isHidden = strength == 0
         guard strength > 0 else { return }
-        let size = CGSize(width: scroll.bounds.width, height: inset + 18)
+        // The row of the title, whatever else the bar holds under it.
+        let size = CGSize(width: scroll.bounds.width, height: scroll.clock + 52)
         frame = CGRect(origin: CGPoint(x: 0, y: scroll.contentOffset.y), size: size)
         for (view, shape) in zip([blur, ground], shapes) {
             view.frame = CGRect(origin: .zero, size: size)
@@ -194,6 +194,50 @@ final class TopVeil: UIView {
             // Fainter itself, a blur would stop being one.
             shape.alpha = strength
         }
+    }
+}
+
+/// The system has no weak blur: this one is stopped on its way to a whole one.
+private final class FaintBlur: UIVisualEffectView {
+    private static let part: CGFloat = 0.16
+    private var way: UIViewPropertyAnimator?
+
+    init() {
+        super.init(effect: nil)
+        // In the background the system finishes what was stopped.
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(begin),
+            name: UIApplication.willEnterForegroundNotification, object: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func willMove(toWindow new: UIWindow?) {
+        super.willMove(toWindow: new)
+        // One let go while it is stopped would end the application.
+        if new == nil { end() }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        begin()
+    }
+
+    @objc private func begin() {
+        end()
+        guard window != nil else { return }
+        let way = UIViewPropertyAnimator(duration: 1, curve: .linear) { [weak self] in
+            self?.effect = UIBlurEffect(style: .regular)
+        }
+        way.pausesOnCompletion = true
+        way.fractionComplete = Self.part
+        self.way = way
+    }
+
+    private func end() {
+        way?.stopAnimation(true)
+        way = nil
+        effect = nil
     }
 }
 
@@ -205,7 +249,7 @@ private final class FadeDown: UIView {
         super.init(frame: frame)
         guard let layer = layer as? CAGradientLayer else { return }
         let steps = (0...10).map { CGFloat($0) / 10 }
-        layer.locations = [0] + steps.map { NSNumber(value: 0.62 + 0.38 * $0) }
+        layer.locations = [0] + steps.map { NSNumber(value: 0.6 + 0.4 * $0) }
         layer.colors =
             [UIColor.black.cgColor]
             + steps.map { step in

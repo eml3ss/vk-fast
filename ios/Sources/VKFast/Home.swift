@@ -24,14 +24,14 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
         id: "library", title: say("Моя музыка", "My music"), subtitle: "", coverUrl: nil)
     private lazy var list = UICollectionView(frame: .zero, collectionViewLayout: layout())
     private lazy var items = source()
-    private let barTitle = BarTitle(large: true)
+    private var flying: FlyingTitle?
     private var veil: TopVeil?
 
     override func viewDidLoad() {
         super.viewDidLoad()
         title = say("Главная", "Home")
-        barTitle.set(say("Главная", "Home"))
-        navigationItem.titleView = barTitle
+        // Said by the title on the page.
+        navigationItem.titleView = UIView()
         navigationItem.rightBarButtonItem = accountButton()
         view.backgroundColor = .systemBackground
         list.backgroundColor = .clear
@@ -44,6 +44,9 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
         list.fill(view)
         setContentScrollView(list)
         veil = TopVeil(over: list)
+        flying = FlyingTitle(
+            say("Главная", "Home"), over: list,
+            beside: navigationItem.rightBarButtonItem?.customView)
         NotificationCenter.default.addObserver(
             self, selector: #selector(showPlayback), name: .playbackChanged, object: nil)
         NotificationCenter.default.addObserver(
@@ -51,6 +54,16 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
             name: UIApplication.willEnterForegroundNotification, object: nil)
         fill()
         load()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        flying?.lay()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        flying?.lay()
     }
 
     // MARK: Loading
@@ -297,10 +310,6 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
             stops ? .continuousGroupLeadingBoundary : .continuous
         section.boundarySupplementaryItems = [SectionHeader.item()]
         return section
-    }
-
-    func scrollViewDidScroll(_ scroll: UIScrollView) {
-        barTitle.show(scroll.contentOffset.y + scroll.adjustedContentInset.top)
     }
 
     // MARK: Playing
