@@ -4,10 +4,8 @@ import UIKit
 /// The pages under the system's glass bar, with the mini player in it. The
 /// other tabs come with their pages.
 final class MainTabs: UITabBarController {
-    private let mini = MiniPlayer()
+    let mini = MiniPlayer()
     private lazy var accessory = UITabAccessory(contentView: mini)
-    /// Made before it is asked for: building it would hold up its opening.
-    private var nextPlayer: PlayerController?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -17,7 +15,6 @@ final class MainTabs: UITabBarController {
         home.tabBarItem = UITabBarItem(
             title: say("Главная", "Home"), image: UIImage(systemName: "house.fill"), tag: 0)
         viewControllers = [home]
-        mini.open = { [weak self] in self?.openPlayer() }
         NotificationCenter.default.addObserver(
             self, selector: #selector(showPlayback), name: .playbackChanged, object: nil)
         showPlayback()
@@ -29,38 +26,7 @@ final class MainTabs: UITabBarController {
         let wanted = now.song == nil ? nil : accessory
         if bottomAccessory !== wanted {
             setBottomAccessory(wanted, animated: viewIfLoaded?.window != nil)
-            if wanted != nil { preparePlayer() }
         }
-    }
-
-    private func openPlayer() {
-        guard presentedViewController == nil, Store.shared.now.song != nil else { return }
-        let player = nextPlayer ?? makePlayer()
-        nextPlayer = nil
-        FullRate.shared.hold(for: 1)
-        present(player, animated: true)
-    }
-
-    /// Once nothing moves on the screen.
-    private func preparePlayer() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-            guard let self, nextPlayer == nil, presentedViewController == nil else { return }
-            nextPlayer = makePlayer()
-            nextPlayer?.loadViewIfNeeded()
-        }
-    }
-
-    private func makePlayer() -> PlayerController {
-        let player = PlayerController()
-        player.modalPresentationStyle = .fullScreen
-        // Grows out of the mini player and is pulled back into it.
-        let options = UIViewController.Transition.ZoomOptions()
-        options.interactiveDismissShouldBegin = { [weak player] swipe in
-            player?.takes(swipe) ?? swipe.willBegin
-        }
-        player.preferredTransition = .zoom(options: options) { [weak self] _ in self?.mini }
-        player.closed = { [weak self] in self?.preparePlayer() }
-        return player
     }
 }
 
@@ -68,6 +34,9 @@ final class MainTabs: UITabBarController {
 /// swipe aside turns the track.
 final class MiniPlayer: UIView, UIGestureRecognizerDelegate {
     var open: (() -> Void)?
+    /// A finger takes the player up out of it.
+    var pulled: ((Pull) -> Void)?
+    var coverPlace: CGRect { cover.convert(cover.bounds, to: self) }
 
     private let moving = UIView()
     private let cover = Picture(side: 34, radius: 8)
@@ -97,7 +66,10 @@ final class MiniPlayer: UIView, UIGestureRecognizerDelegate {
         forward.configuration?.image = UIImage(systemName: "forward.fill")
         forward.accessibilityLabel = say("Следующий трек", "Next track")
         button.addAction(
-            UIAction { _ in Store.shared.toggle() }, for: .primaryActionTriggered)
+            UIAction { _ in
+                buzz(.medium)
+                Store.shared.toggle()
+            }, for: .primaryActionTriggered)
         forward.addAction(
             UIAction { [weak self] _ in self?.turn(forward: true) }, for: .primaryActionTriggered)
         let text = UIStackView(arrangedSubviews: [name, artist])
@@ -219,11 +191,7 @@ final class MiniPlayer: UIView, UIGestureRecognizerDelegate {
         case .began:
             let way = pan.way(in: self)
             aside = abs(way.dx) > abs(way.dy)
-            if !aside {
-                pan.isEnabled = false
-                pan.isEnabled = true
-                open?()
-            }
+            if !aside { pulled?(Pull(pan)) }
         case .changed where aside:
             FullRate.shared.hold(for: 0.3)
             moving.transform = .init(translationX: moved.x, y: 0)
@@ -233,7 +201,7 @@ final class MiniPlayer: UIView, UIGestureRecognizerDelegate {
             let sameWay = moved.x * speed.x >= 0
             far && sameWay ? turn(forward: moved.x < 0) : settle()
         case .cancelled where aside: settle()
-        default: break
+        default: if !aside { pulled?(Pull(pan)) }
         }
     }
 
@@ -254,7 +222,7 @@ final class MiniPlayer: UIView, UIGestureRecognizerDelegate {
         guard !turning else { return forward ? core.next() : core.playBefore() }
         turning = true
         let way: CGFloat = forward ? -1 : 1
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        buzz(.medium)
         FullRate.shared.hold(for: 0.6)
         UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseIn]) {
             self.moving.transform = .init(translationX: way * self.bounds.width * 0.6, y: 0)

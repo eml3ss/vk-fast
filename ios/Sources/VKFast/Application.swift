@@ -56,7 +56,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             case .locked(let text): LaunchController(problem: text)
             case .signedOut(let text): UINavigationController(
                 rootViewController: SignInController(notice: text))
-            case .signedIn: MainTabs()
+            case .signedIn: Shell()
             }
         window.rootViewController?.dismiss(animated: false)
         window.rootViewController = next

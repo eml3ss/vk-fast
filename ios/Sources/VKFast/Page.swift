@@ -337,9 +337,10 @@ final class SongCell: UITableViewCell {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    /// Without a menu it is a row of the queue.
-    func show(_ song: Song, menu: UIMenu? = nil) {
-        id = menu == nil ? "" : song.id
+    /// Without a menu it is a row of the queue, where only the first is
+    /// `marked` as playing.
+    func show(_ song: Song, menu: UIMenu? = nil, marked: Bool = false) {
+        id = menu != nil || marked ? song.id : ""
         more.menu = menu
         more.isHidden = menu == nil
         cover.show(song.coverUrl)

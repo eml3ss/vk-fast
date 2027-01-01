@@ -3,12 +3,30 @@ import AVKit
 import UIKit
 
 /// The full player: the covers to turn by hand, the seek bar and glass
-/// buttons over a blurred copy of the cover. Pulled down, it goes back into
-/// the mini player (the system's zoom transition).
+/// buttons over a blurred copy of the cover. `Shell` opens and closes it.
 final class PlayerController: UIViewController {
-    var closed: (() -> Void)?
+    var close: (() -> Void)?
+    var pulled: ((Pull) -> Void)?
+    /// The screen's own: those of the view change while it is on its way.
+    var insets = UIEdgeInsets.zero {
+        didSet {
+            guard insets != oldValue else { return }
+            for (edge, inset) in zip(
+                edges, [insets.top, insets.left, -insets.bottom, -insets.right])
+            { edge.constant = inset }
+        }
+    }
+    /// The ground over everything, from 0 to 1. Glass that fades itself
+    /// would stop being glass.
+    var curtain: CGFloat = 0 { didSet { front.alpha = curtain } }
+    var coversAlpha: CGFloat = 1 { didSet { covers.alpha = coversAlpha } }
+    /// The playing cover, in the view.
+    var coverPlace: CGRect { covers.convert(covers.coverPlace, to: view) }
 
     private let behind = Picture(softly: 60)
+    private let front = UIView()
+    private let frontPicture = Picture(softly: 60)
+    private var edges: [NSLayoutConstraint] = []
     private let covers = CoverPager()
     private let name = UILabel()
     private let artist = UILabel()
@@ -25,10 +43,6 @@ final class PlayerController: UIViewController {
     private var ticking: CADisplayLink?
     private var seeking = false
     private let pull = UIPanGestureRecognizer()
-    /// Where the finger came down.
-    private var touched = CGPoint.zero
-    /// The system's own swipe has this touch.
-    private var pulledAlready = false
     private var visible = false
     private var shown: String?
 
@@ -41,7 +55,7 @@ final class PlayerController: UIViewController {
         build()
         NotificationCenter.default.addObserver(
             self, selector: #selector(playbackChanged), name: .playbackChanged, object: nil)
-        pull.addTarget(self, action: #selector(pulled))
+        pull.addTarget(self, action: #selector(panned))
         pull.delegate = self
         view.addGestureRecognizer(pull)
         showNow()
@@ -52,8 +66,9 @@ final class PlayerController: UIViewController {
     private func build() {
         let shade = UIView()
         shade.backgroundColor = .black.withAlphaComponent(0.6)
-        let close = round("chevron.down", 17, say("Закрыть", "Close")) { [weak self] in
-            self?.dismiss(animated: true)
+        let chevron = round("chevron.down", 17, say("Закрыть", "Close")) { [weak self] in
+            buzz(.light)
+            self?.close?()
         }
         let route = Glass(style: .clear, interactive: true)
         let picker = AVRoutePickerView()
@@ -69,7 +84,7 @@ final class PlayerController: UIViewController {
         text.axis = .vertical
         text.spacing = 2
         setUp(like, "heart", 19, say("Нравится", "Like")) { [weak self] in
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            buzz(.light)
             Store.shared.toggleLike(over: self)
         }
 
@@ -95,15 +110,20 @@ final class PlayerController: UIViewController {
         }
 
         setUp(back, "backward.fill", 24, say("Предыдущий трек", "Previous track")) { [weak self] in
+            buzz(.medium)
             self?.covers.pressed(forward: false)
             Store.shared.core.previous()
         }
         setUp(forward, "forward.fill", 24, say("Следующий трек", "Next track")) { [weak self] in
+            buzz(.medium)
             self?.covers.pressed(forward: true)
             Store.shared.core.next()
         }
         play.addAction(
-            UIAction { _ in Store.shared.toggle() }, for: .primaryActionTriggered)
+            UIAction { _ in
+                buzz(.medium)
+                Store.shared.toggle()
+            }, for: .primaryActionTriggered)
         setUp(shuffle, "shuffle", 16, say("Перемешать", "Shuffle")) {
             Store.shared.core.setShuffle(on: !Store.shared.now.shuffle)
         }
@@ -122,9 +142,26 @@ final class PlayerController: UIViewController {
         // Glass in one container melts together where it comes close.
         let transport = container([back, play, forward], spacing: 26)
         let tools = container([shuffle, again, route, queue], spacing: 14)
-        view.add(behind, shade, covers, close, text, like, seek, passed, left, transport, tools)
+        view.add(behind, shade, covers, chevron, text, like, seek, passed, left, transport, tools)
         for under in [behind, shade] { under.fill(view) }
-        let safe = view.safeAreaLayoutGuide
+        let frontShade = UIView()
+        frontShade.backgroundColor = shade.backgroundColor
+        front.isUserInteractionEnabled = false
+        front.alpha = curtain
+        front.add(frontPicture, frontShade)
+        view.add(front)
+        front.backgroundColor = .black
+        for over in [frontPicture, frontShade] { over.fill(front) }
+        front.fill(view)
+        let safe = UILayoutGuide()
+        view.addLayoutGuide(safe)
+        edges = [
+            safe.topAnchor.constraint(equalTo: view.topAnchor, constant: insets.top),
+            safe.leftAnchor.constraint(equalTo: view.leftAnchor, constant: insets.left),
+            safe.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -insets.bottom),
+            safe.rightAnchor.constraint(equalTo: view.rightAnchor, constant: -insets.right),
+        ]
+        NSLayoutConstraint.activate(edges)
         let margin: CGFloat = 26
         // What is left over goes around the cover.
         let above = UILayoutGuide()
@@ -135,9 +172,9 @@ final class PlayerController: UIViewController {
             equalTo: view.widthAnchor, constant: -2 * margin)
         wide.priority = .defaultHigh
         NSLayoutConstraint.activate([
-            close.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 18),
-            close.topAnchor.constraint(equalTo: safe.topAnchor, constant: 4),
-            above.topAnchor.constraint(equalTo: close.bottomAnchor),
+            chevron.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 18),
+            chevron.topAnchor.constraint(equalTo: safe.topAnchor, constant: 4),
+            above.topAnchor.constraint(equalTo: chevron.bottomAnchor),
             above.bottomAnchor.constraint(equalTo: covers.topAnchor),
             above.heightAnchor.constraint(greaterThanOrEqualToConstant: 8),
             covers.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -166,7 +203,7 @@ final class PlayerController: UIViewController {
             tools.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -10),
         ])
         for (control, side) in [
-            (close as UIView, 44.0), (like, 46), (back, 64), (play, 84), (forward, 64), (shuffle, 48),
+            (chevron as UIView, 44.0), (like, 46), (back, 64), (play, 84), (forward, 64), (shuffle, 48),
             (again, 48), (route, 48), (queue, 48),
         ] {
             control.widthAnchor.constraint(equalToConstant: side).isActive = true
@@ -219,7 +256,7 @@ final class PlayerController: UIViewController {
     private func showNow() {
         let now = Store.shared.now
         guard let song = now.song else {
-            if presentingViewController != nil { dismiss(animated: true) }
+            if visible { close?() }
             return
         }
         let texts = (song.title, now.error ?? song.artist)
@@ -235,6 +272,7 @@ final class PlayerController: UIViewController {
         }
         shown = song.id
         behind.show(song.coverUrl)
+        frontPicture.show(song.coverUrl)
         let plays = now.status == .playing || now.status == .loading
         play.sign = now.status == .playing ? .pause : now.status == .loading ? .loading : .play
         like.configuration?.image = UIImage(systemName: song.liked ? "heart.fill" : "heart")
@@ -276,7 +314,7 @@ final class PlayerController: UIViewController {
 
     /// The bar moves a few times a second, and only while it can be seen.
     private func tick(_ on: Bool) {
-        let wanted = on && viewIfLoaded?.window != nil
+        let wanted = on && visible
         if wanted, ticking == nil {
             let link = CADisplayLink(target: Ticker(self), selector: #selector(Ticker.tick))
             link.preferredFrameRateRange = .init(minimum: 4, maximum: 10, preferred: 8)
@@ -295,57 +333,27 @@ final class PlayerController: UIViewController {
         @MainActor @objc func tick() { player?.showPosition() }
     }
 
-    override func viewWillAppear(_ animated: Bool) {
-        super.viewWillAppear(animated)
+    /// It is about to be seen.
+    func rise() {
+        guard !visible else { return }
         showNow()
         visible = true
+        covers.seen = true
+        tick(Store.shared.now.status == .playing)
     }
 
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        showNow()
-    }
-
-    override func viewWillDisappear(_ animated: Bool) {
-        super.viewWillDisappear(animated)
-        FullRate.shared.hold(for: 1)
-    }
-
-    override func viewDidDisappear(_ animated: Bool) {
-        super.viewDidDisappear(animated)
+    func gone() {
         visible = false
+        covers.seen = false
         tick(false)
-        closed?()
     }
 
-    // MARK: Swipe down
-
-    /// Whether the system's swipe closes the player. It asks by the speed of
-    /// one moment, which a slow or a slightly slanted finger fails: the whole
-    /// way from the first touch tells better.
-    func takes(_ swipe: UIViewController.Transition.ZoomOptions.InteractionContext) -> Bool {
-        guard !seek.isTracking else { return false }
-        var way = CGVector(
-            dx: swipe.location.x - touched.x, dy: swipe.location.y - touched.y)
-        if hypot(way.dx, way.dy) < 4 { way = swipe.velocity }
-        pulledAlready = way == .zero ? swipe.willBegin : way.isDown
-        return pulledAlready
+    override func accessibilityPerformEscape() -> Bool {
+        close?()
+        return true
     }
 
-    /// A swipe down the system did not take still closes the player.
-    @objc private func pulled() {
-        switch pull.state {
-        case .ended:
-            let moved = pull.translation(in: view).y
-            let speed = pull.velocity(in: view).y
-            guard !pulledAlready, !isBeingDismissed, !isBeingPresented,
-                presentedViewController == nil,
-                (moved > 90 && speed > -50) || (moved > 24 && speed > 500)
-            else { return }
-            dismiss(animated: true)
-        default: break
-        }
-    }
+    @objc private func panned() { pulled?(Pull(pull)) }
 
     private func openQueue() {
         let sheet = UINavigationController(rootViewController: QueueController())
@@ -359,21 +367,12 @@ extension PlayerController: UIGestureRecognizerDelegate {
     func gestureRecognizer(
         _ gesture: UIGestureRecognizer, shouldReceive touch: UITouch
     ) -> Bool {
-        if pull.numberOfTouches == 0 {
-            touched = touch.location(in: view)
-            pulledAlready = false
-        }
-        return touch.view?.isDescendant(of: seek) != true
+        touch.view?.isDescendant(of: seek) != true
     }
 
     func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
         pull.way(in: view).isDown
     }
-
-    func gestureRecognizer(
-        _ gesture: UIGestureRecognizer,
-        shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
-    ) -> Bool { true }
 }
 
 extension UIPanGestureRecognizer {
@@ -393,8 +392,16 @@ extension CGVector {
 
 /// The playing track's cover between its neighbours, turned with a finger
 /// either way. While paused it is smaller, and the neighbours show.
-private final class CoverPager: UIView, UIGestureRecognizerDelegate {
+final class CoverPager: UIView, UIGestureRecognizerDelegate {
     var turned: ((_ forward: Bool) -> Void)?
+    /// Unseen, the covers change at once.
+    var seen = false
+    /// Where the playing one stands at rest.
+    var coverPlace: CGRect {
+        let side = rest.side
+        return CGRect(
+            x: bounds.midX - side / 2, y: bounds.midY - side / 2, width: side, height: side)
+    }
 
     /// How the covers stand: their side, the way from one to the next, and
     /// how far the middle one is from its place.
@@ -405,11 +412,12 @@ private final class CoverPager: UIView, UIGestureRecognizerDelegate {
     }
 
     private static let gap: CGFloat = 14
-    private static let cover: CGFloat = 400
+    static let cover: CGFloat = 400
+    static let radius: CGFloat = 22
     private static let middle = 2
     /// Two on either side of the playing one: the outer ones are still on
     /// their way out when tracks are turned quickly.
-    private var pictures = (0..<5).map { _ in Picture(side: cover, radius: 22) }
+    private var pictures = (0..<5).map { _ in Picture(side: cover, radius: radius) }
     private var songs = [Song?](repeating: nil, count: 5)
     private var around: (before: Song?, after: Song?)
     private var playing = true
@@ -449,9 +457,10 @@ private final class CoverPager: UIView, UIGestureRecognizerDelegate {
         stand = new
         for (index, picture) in pictures.enumerated() {
             picture.bounds.size = CGSize(width: new.side, height: new.side)
-            picture.center = CGPoint(
-                x: bounds.midX + CGFloat(index - Self.middle) * new.step + new.shift,
-                y: bounds.midY)
+            let aside = CGFloat(index - Self.middle) * new.step + new.shift
+            picture.center = CGPoint(x: bounds.midX + aside, y: bounds.midY)
+            // The one that plays is the brightest.
+            picture.alpha = 1 - 0.4 * (abs(aside) / max(new.step, 1)).clamped(0...1)
         }
     }
 
@@ -485,7 +494,7 @@ private final class CoverPager: UIView, UIGestureRecognizerDelegate {
         stop()
         let goal = rest
         guard goal != stand else { return land() }
-        guard window != nil else {
+        guard seen else {
             place(goal)
             return land()
         }
@@ -526,7 +535,7 @@ private final class CoverPager: UIView, UIGestureRecognizerDelegate {
         let turns = now != playing
         playing = now
         let old = songs[Self.middle]
-        if let old, old.id != song.id, window != nil {
+        if let old, old.id != song.id, seen {
             // However the track came, its cover comes the way it lies.
             let goesBack =
                 songs[Self.middle - 1]?.id == song.id
@@ -593,7 +602,7 @@ private final class CoverPager: UIView, UIGestureRecognizerDelegate {
                 return settle(speed: speed)
             }
             let forward = shift < 0
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            buzz(.medium)
             roll(forward: forward, speed: speed)
             // What lies behind it is known once the track has changed.
             put(nil, at: Self.middle + (forward ? 1 : -1))
@@ -611,13 +620,18 @@ private final class CoverPager: UIView, UIGestureRecognizerDelegate {
     }
 }
 
-/// What plays next.
+/// What plays, and what plays next.
 private final class QueueController: UITableViewController {
+    private var playing: Song?
     private var coming: [Upcoming] = []
+
+    init() { super.init(style: .grouped) }
+
+    required init?(coder: NSCoder) { fatalError() }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = say("Далее", "Up next")
+        title = say("Очередь", "Queue")
         // The sheet's own glass is the ground.
         view.backgroundColor = .clear
         tableView.register(SongCell.self, forCellReuseIdentifier: "song")
@@ -629,35 +643,54 @@ private final class QueueController: UITableViewController {
     }
 
     @objc private func showNow() {
-        let new = Store.shared.core.upcoming(limit: 200)
-        guard new != coming || coming.isEmpty else { return }
-        coming = new
-        tableView.reloadData()
-        var empty: UIContentUnavailableConfiguration?
-        if coming.isEmpty {
-            empty = .empty()
-            empty?.text = say("Дальше пусто", "Nothing is next")
+        let now = Store.shared.now.song
+        let new = Store.shared.core.upcoming(limit: 5000)
+        if now?.id == playing?.id, new == coming {
+            for cell in tableView.visibleCells { (cell as? SongCell)?.showPlayback() }
+            return
         }
-        contentUnavailableConfiguration = empty
+        (playing, coming) = (now, new)
+        tableView.reloadData()
     }
 
-    override func tableView(_ table: UITableView, numberOfRowsInSection: Int) -> Int { coming.count }
+    override func numberOfSections(in table: UITableView) -> Int { 2 }
+
+    override func tableView(_ table: UITableView, numberOfRowsInSection section: Int) -> Int {
+        section == 0 ? (playing == nil ? 0 : 1) : coming.count
+    }
+
+    override func tableView(_ table: UITableView, titleForHeaderInSection section: Int) -> String? {
+        if section == 0 { return playing == nil ? nil : say("Сейчас играет", "Now playing") }
+        // A mix goes on without an end: there is no number to tell.
+        if coming.isEmpty { return say("Дальше пусто", "Nothing is next") }
+        let next = say("Далее", "Up next")
+        return Store.shared.now.endless ? next : "\(next) · \(coming.count)"
+    }
 
     override func tableView(_ table: UITableView, cellForRowAt place: IndexPath) -> UITableViewCell {
         let cell = table.dequeueReusableCell(withIdentifier: "song", for: place) as! SongCell
-        cell.show(coming[place.row].song)
+        if place.section == 0, let playing {
+            cell.show(playing, marked: true)
+        } else {
+            cell.show(coming[place.row].song)
+        }
         return cell
     }
 
     override func tableView(_ table: UITableView, didSelectRowAt place: IndexPath) {
         table.deselectRow(at: place, animated: true)
-        Store.shared.core.jump(index: UInt32(place.row))
+        buzz(.medium)
+        if place.section == 0 {
+            Store.shared.toggle()
+        } else {
+            Store.shared.core.jump(index: UInt32(place.row))
+        }
     }
 
     override func tableView(
         _ table: UITableView, trailingSwipeActionsConfigurationForRowAt place: IndexPath
     ) -> UISwipeActionsConfiguration? {
-        guard let added = coming[place.row].added else { return nil }
+        guard place.section == 1, let added = coming[place.row].added else { return nil }
         let remove = UIContextualAction(
             style: .destructive, title: say("Убрать", "Remove")
         ) { _, _, done in

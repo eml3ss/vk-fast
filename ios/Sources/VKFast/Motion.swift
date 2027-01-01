@@ -26,6 +26,11 @@ final class FullRate: NSObject {
     }
 }
 
+@MainActor
+func buzz(_ style: UIImpactFeedbackGenerator.FeedbackStyle) {
+    UIImpactFeedbackGenerator(style: style).impactOccurred()
+}
+
 /// Over the cover of the song that plays: a small wave, drawn together into
 /// dots while paused. Core Animation moves it, the app sleeps.
 final class PlayingVeil: UIView {
