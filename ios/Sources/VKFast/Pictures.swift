@@ -189,6 +189,29 @@ extension UIImage {
     }
 }
 
+/// Dark at the foot of a cover, for the glass play button to show on any.
+final class FootShade: UIView {
+    override class var layerClass: AnyClass { CAGradientLayer.self }
+
+    /// Enough steps for an even S-curve.
+    private static let steps = (0...10).map { CGFloat($0) / 10 }
+
+    /// Over the picture, and cut to its shape by it.
+    init(on picture: Picture) {
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+        picture.add(self)
+        fill(picture)
+        guard let layer = layer as? CAGradientLayer else { return }
+        layer.locations = Self.steps.map { NSNumber(value: 0.45 + 0.55 * $0) }
+        layer.colors = Self.steps.map { step in
+            UIColor.black.withAlphaComponent(0.6 * step * step * (3 - 2 * step)).cgColor
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+}
+
 /// The cover's colour behind the top of its page, gone where the songs begin.
 final class CoverGlow: UIView {
     override class var layerClass: AnyClass { CAGradientLayer.self }

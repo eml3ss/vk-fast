@@ -561,6 +561,7 @@ final class CoverCell: UICollectionViewCell, PlaybackCell {
         about.textColor = .secondaryLabel
         about.numberOfLines = 2
         contentView.add(cover, name, about, button)
+        _ = FootShade(on: cover)
         button.addAction(UIAction { [weak self] _ in self?.play?() }, for: .primaryActionTriggered)
         NSLayoutConstraint.activate([
             cover.topAnchor.constraint(equalTo: contentView.topAnchor),
@@ -621,6 +622,7 @@ private final class CollectionCell: UICollectionViewCell, PlaybackCell {
         about.textColor = .white.withAlphaComponent(0.9)
         button.addAction(UIAction { [weak self] _ in self?.play?() }, for: .primaryActionTriggered)
         contentView.add(picture, shade, name, about, button)
+        _ = FootShade(on: picture)
         picture.fill(contentView)
         shade.fill(contentView)
         NSLayoutConstraint.activate([
@@ -697,6 +699,7 @@ private final class ArtistCell: UICollectionViewCell, PlaybackCell {
         about.textColor = .secondaryLabel
         for label in [name, about] { label.textAlignment = .center }
         contentView.add(photo, button, name, about)
+        _ = FootShade(on: photo)
         button.addAction(UIAction { [weak self] _ in self?.play?() }, for: .primaryActionTriggered)
         NSLayoutConstraint.activate([
             photo.topAnchor.constraint(equalTo: contentView.topAnchor),
@@ -769,6 +772,7 @@ private final class FriendCell: UICollectionViewCell, PlaybackCell {
         contentView.add(picture, matches, name, owner, button, songs)
         picture.add(veil)
         veil.fill(picture)
+        _ = FootShade(on: picture)
         NSLayoutConstraint.activate([
             picture.topAnchor.constraint(equalTo: contentView.topAnchor),
             picture.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
