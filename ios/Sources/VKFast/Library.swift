@@ -411,8 +411,8 @@ private final class LibraryHeader: UIView {
 
     private let count = UILabel()
     private let tiles = Shelf.allCases.map(ShelfTile.init)
-    private let all = UIButton(configuration: .glass())
-    private let offline = UIButton(configuration: .glass())
+    private let all = Pill(clear: false)
+    private let offline = Pill(clear: false)
 
     init() {
         super.init(frame: .zero)
@@ -488,7 +488,7 @@ private final class LibraryHeader: UIView {
                 lessThanOrEqualTo: buttons.leadingAnchor, constant: -8),
             chips.topAnchor.constraint(equalTo: buttons.bottomAnchor, constant: 12),
             chips.leadingAnchor.constraint(equalTo: name.leadingAnchor),
-            chips.heightAnchor.constraint(equalToConstant: 36),
+            chips.heightAnchor.constraint(equalToConstant: Pill.height),
             foot,
         ])
         show(count: nil, ready: false)

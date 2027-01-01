@@ -63,25 +63,62 @@ final class Glass: UIVisualEffectView {
     required init?(coder: NSCoder) { fatalError() }
 }
 
-extension UIButton {
+/// A small glass button exactly as long as its words: left to itself the
+/// system makes one much longer.
+final class Pill: UIButton {
+    static let height: CGFloat = 34
+    private static let side: CGFloat = 13
+    private static let gap: CGFloat = 5
+    private static let font = UIFont.rounded(14.5, .medium, style: .subheadline)
+    private static let sign = UIImage.SymbolConfiguration(pointSize: 12.5, weight: .semibold)
+
+    private var room: CGFloat = 0
+
+    /// `clear`: over a photo, with white words.
+    convenience init(clear: Bool) {
+        self.init(configuration: clear ? .clearGlass() : .glass())
+        if clear { configuration?.baseForegroundColor = .white }
+        for axis in [NSLayoutConstraint.Axis.horizontal, .vertical] {
+            setContentHuggingPriority(.required, for: axis)
+            setContentCompressionResistancePriority(.required, for: axis)
+        }
+    }
+
+    override var intrinsicContentSize: CGSize { CGSize(width: room, height: Self.height) }
+
     /// One of a row to choose from.
     func show(chip title: String, on: Bool) {
         var look: UIButton.Configuration = on ? .prominentGlass() : .glass()
-        look.title = title
-        look.cornerStyle = .capsule
-        look.contentInsets = .init(top: 0, leading: 15, bottom: 0, trailing: 15)
         look.baseForegroundColor = on ? .white : .label
+        configuration = look
+        accessibilityTraits = on ? [.button, .selected] : .button
+        show(title, nil)
+    }
+
+    func show(_ title: String, _ symbol: String?, waits: Bool = false) {
+        let image = symbol.flatMap { UIImage(systemName: $0, withConfiguration: Self.sign) }
+        var look = configuration ?? .glass()
+        look.title = title
+        look.image = waits ? nil : image
+        look.showsActivityIndicator = waits
+        look.cornerStyle = .capsule
+        look.imagePadding = Self.gap
+        look.contentInsets = .init(top: 0, leading: 0, bottom: 0, trailing: 0)
+        look.titleLineBreakMode = .byTruncatingTail
         look.titleTextAttributesTransformer = .init { old in
             var new = old
-            new.font = .rounded(15, .medium, style: .subheadline)
+            new.font = Self.font
             return new
         }
         configuration = look
-        accessibilityTraits = on ? [.button, .selected] : .button
+        let words = (title as NSString).size(withAttributes: [.font: Self.font]).width
+        let sign = waits ? 20 : image?.size.width ?? 0
+        room = (words + (sign > 0 ? sign + Self.gap : 0) + 2 * Self.side).rounded(.up) + 1
+        invalidateIntrinsicContentSize()
     }
 }
 
-/// The small title of a page that names itself further down: it comes as the
+/// The small title of a page that names/// The small title of a page that names itself further down: it comes as the
 /// page goes up under the bar.
 final class BarTitle: UIView {
     /// In a view of its own: the bar fades its title view itself as pages

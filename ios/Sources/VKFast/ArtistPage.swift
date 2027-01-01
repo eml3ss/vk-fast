@@ -555,10 +555,10 @@ private final class ArtistHeadCell: UICollectionViewCell, PlaybackCell {
 
     private let name = UILabel()
     private let button = PlayButton(points: 21, accent: true)
-    private let followChip = UIButton(configuration: .clearGlass())
-    private let shuffleChip = UIButton(configuration: .clearGlass())
-    private let mixChip = UIButton(configuration: .clearGlass())
-    private let shareChip = UIButton(configuration: .clearGlass())
+    private let followChip = Pill(clear: true)
+    private let shuffleChip = Pill(clear: true)
+    private let mixChip = Pill(clear: true)
+    private let shareChip = Pill(clear: true)
     private var page = ""
     private var mixId: String?
 
@@ -592,23 +592,8 @@ private final class ArtistHeadCell: UICollectionViewCell, PlaybackCell {
             UIAction { [weak self] _ in
                 if let self { self.share?(self.shareChip) }
             }, for: .primaryActionTriggered)
-        for chip in [followChip, shuffleChip, mixChip, shareChip] {
-            chip.configuration?.cornerStyle = .capsule
-            chip.configuration?.baseForegroundColor = .white
-            chip.configuration?.imagePadding = 6
-            chip.configuration?.contentInsets = .init(top: 0, leading: 14, bottom: 0, trailing: 14)
-            chip.configuration?.preferredSymbolConfigurationForImage = .init(
-                pointSize: 13, weight: .semibold)
-            chip.configuration?.titleTextAttributesTransformer = .init { old in
-                var new = old
-                new.font = .rounded(15, .medium, style: .subheadline)
-                return new
-            }
-        }
-        shuffleChip.configuration?.title = say("Перемешать", "Shuffle")
-        shuffleChip.configuration?.image = UIImage(systemName: "shuffle")
-        shareChip.configuration?.title = say("Поделиться", "Share")
-        shareChip.configuration?.image = UIImage(systemName: "square.and.arrow.up")
+        shuffleChip.show(say("Перемешать", "Shuffle"), "shuffle")
+        shareChip.show(say("Поделиться", "Share"), "square.and.arrow.up")
         let chips = UIStackView(arrangedSubviews: [followChip, shuffleChip, mixChip, shareChip])
         chips.spacing = 8
         let strip = Strip()
@@ -621,7 +606,7 @@ private final class ArtistHeadCell: UICollectionViewCell, PlaybackCell {
             strip.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
             strip.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
             strip.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -16),
-            strip.heightAnchor.constraint(equalToConstant: 38),
+            strip.heightAnchor.constraint(equalToConstant: Pill.height),
             chips.topAnchor.constraint(equalTo: strip.contentLayoutGuide.topAnchor),
             chips.bottomAnchor.constraint(equalTo: strip.contentLayoutGuide.bottomAnchor),
             chips.leadingAnchor.constraint(
@@ -656,10 +641,9 @@ private final class ArtistHeadCell: UICollectionViewCell, PlaybackCell {
         mixChip.isHidden = mix == nil
         shareChip.isHidden = !link
         followChip.isHidden = followed == nil
-        followChip.configuration?.title =
-            followed == true ? say("Вы подписаны", "Following") : say("Подписаться", "Follow")
-        followChip.configuration?.image = UIImage(
-            systemName: followed == true ? "checkmark" : "plus")
+        followChip.show(
+            followed == true ? say("Вы подписаны", "Following") : say("Подписаться", "Follow"),
+            followed == true ? "checkmark" : "plus")
         showPlayback()
     }
 
@@ -667,15 +651,11 @@ private final class ArtistHeadCell: UICollectionViewCell, PlaybackCell {
         button.follow(page)
         guard let mixId else { return }
         let sign = PlayButton.sign(of: mixId)
-        mixChip.configuration?.showsActivityIndicator = sign == .loading
-        mixChip.configuration?.title =
+        mixChip.show(
             sign == .pause
-            ? say("Пауза", "Pause") : say("Микс по исполнителю", "Mix by artist")
-        mixChip.configuration?.image =
-            sign == .loading
-            ? nil
-            : UIImage(
-                systemName: sign == .pause ? "pause.fill" : "dot.radiowaves.left.and.right")
+                ? say("Пауза", "Pause") : say("Микс по исполнителю", "Mix by artist"),
+            sign == .pause ? "pause.fill" : "dot.radiowaves.left.and.right",
+            waits: sign == .loading)
     }
 }
 

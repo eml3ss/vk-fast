@@ -354,6 +354,9 @@ final class SongFace: UIView {
     private let veil = PlayingVeil(tall: 20)
     private let name = UILabel()
     private let artist = UILabel()
+    /// Words of the song it was found by, after the artists.
+    private let quote = UILabel()
+    private var beforeQuote: NSLayoutConstraint?
     private let time = UILabel()
     private let more = UIButton(configuration: .plain())
     private let explicit = UIImageView(image: UIImage(systemName: "e.square.fill"))
@@ -370,7 +373,15 @@ final class SongFace: UIView {
         time.textColor = .secondaryLabel
         explicit.tintColor = .tertiaryLabel
         explicit.preferredSymbolConfiguration = .init(pointSize: 11)
-        let second = UIStackView(arrangedSubviews: [explicit, artist])
+        quote.font = artist.font
+        // Between the artists and the title: what the song was found by.
+        quote.textColor = .label.withAlphaComponent(0.78)
+        // Both whole where there is room; otherwise long names leave the words
+        // more than half of the line.
+        artist.setContentHuggingPriority(.init(748), for: .horizontal)
+        artist.setContentCompressionResistancePriority(.init(730), for: .horizontal)
+        quote.setContentCompressionResistancePriority(.init(740), for: .horizontal)
+        let second = UIStackView(arrangedSubviews: [explicit, artist, quote])
         second.spacing = 4
         second.alignment = .center
         for view in [time, explicit] {
@@ -388,6 +399,12 @@ final class SongFace: UIView {
         tail.alignment = .center
         tail.spacing = 2
         add(cover, name, second, tail)
+        let room = UILayoutGuide()
+        addLayoutGuide(room)
+        let least = artist.widthAnchor.constraint(
+            greaterThanOrEqualTo: room.widthAnchor, multiplier: 0.4)
+        least.priority = .init(745)
+        beforeQuote = least
         NSLayoutConstraint.activate([
             cover.leadingAnchor.constraint(
                 equalTo: leadingAnchor, constant: margin),
@@ -402,6 +419,8 @@ final class SongFace: UIView {
             second.topAnchor.constraint(equalTo: centerYAnchor, constant: 3),
             second.trailingAnchor.constraint(
                 lessThanOrEqualTo: tail.leadingAnchor, constant: -10),
+            room.leadingAnchor.constraint(equalTo: name.leadingAnchor),
+            room.trailingAnchor.constraint(equalTo: tail.leadingAnchor, constant: -10),
             more.widthAnchor.constraint(equalToConstant: 38),
             more.heightAnchor.constraint(equalToConstant: 44),
             // The dots end level with the cards, not their touch area.
@@ -415,12 +434,20 @@ final class SongFace: UIView {
 
     /// `more`: what the three dots do. What waits in the queue is not `playable`: the same song again there
     /// is not the one that plays.
-    func show(_ song: Song, playable: Bool = true, more act: @escaping () -> Void) {
+    /// `quote`: the words it was found by.
+    func show(
+        _ song: Song, playable: Bool = true, quote words: String? = nil,
+        more act: @escaping () -> Void
+    ) {
         id = playable ? song.id : ""
         self.act = act
         cover.show(song.coverUrl)
         name.text = song.title
         artist.text = song.artist
+        let line = words?.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        quote.text = line.map { say("· «\($0)»", "· “\($0)”") }
+        quote.isHidden = line == nil
+        beforeQuote?.isActive = line != nil
         time.text = Look.time(Double(song.seconds))
         explicit.isHidden = !song.explicit
         strength = song.unavailable ? 0.4 : 1

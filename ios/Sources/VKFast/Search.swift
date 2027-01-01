@@ -336,9 +336,9 @@ final class SearchController: UIViewController, UICollectionViewDelegate,
                 Store.shared.showActions(.page(id: page, song: song.id), over: self)
             }
         }
-        let words = UICollectionView.CellRegistration<WordsCell, FoundWords> {
+        let words = UICollectionView.CellRegistration<SongTile, FoundWords> {
             [weak self] cell, _, found in
-            cell.show(found) { [weak self] in
+            cell.face.show(found.song, quote: found.text) { [weak self] in
                 guard let self, let page = self.found?.wordsPage else { return }
                 Store.shared.showActions(.page(id: page, song: found.song.id), over: self)
             }
@@ -420,15 +420,14 @@ final class SearchController: UIViewController, UICollectionViewDelegate,
             return HomeController.row(width: PersonCell.side, height: PersonCell.side + 32)
         case .albums, .playlists:
             return HomeController.row(width: CoverCell.side, height: CoverCell.side + 62)
-        case .lyrics: return lines(height: WordsCell.height, side: Look.margin, named: true)
+        case .lyrics: return lines(height: SongCell.height, side: Look.margin, named: true)
         }
     }
 
     /// All of a kind, one after another.
     private static func all(of kind: FoundKind, width: CGFloat) -> NSCollectionLayoutSection {
         switch kind {
-        case .songs: lines(height: SongCell.height, side: Look.margin)
-        case .lyrics: lines(height: WordsCell.height, side: Look.margin)
+        case .songs, .lyrics: lines(height: SongCell.height, side: Look.margin)
         case .artists: grid(width: width, side: PersonCell.side - 10, under: 32)
         case .albums, .playlists: grid(width: width, side: CoverCell.side - 10, under: 62)
         }
@@ -543,11 +542,11 @@ final class SearchController: UIViewController, UICollectionViewDelegate,
 private final class ChipsCell: UICollectionViewCell {
     var choose: ((FoundKind?) -> Void)?
 
-    private let chips: [(kind: FoundKind?, title: String, button: UIButton)] = [
+    private let chips: [(kind: FoundKind?, title: String, button: Pill)] = [
         (nil, say("Всё", "All")), (.songs, say("Треки", "Tracks")),
         (.artists, say("Исполнители", "Artists")), (.albums, say("Альбомы", "Albums")),
         (.playlists, say("Плейлисты", "Playlists")), (.lyrics, say("В тексте", "In lyrics")),
-    ].map { ($0.0, $0.1, UIButton(configuration: .glass())) }
+    ].map { ($0.0, $0.1, Pill(clear: false)) }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -568,7 +567,7 @@ private final class ChipsCell: UICollectionViewCell {
             strip.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
             strip.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
             strip.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-            strip.heightAnchor.constraint(equalToConstant: 36),
+            strip.heightAnchor.constraint(equalToConstant: Pill.height),
             row.topAnchor.constraint(equalTo: strip.contentLayoutGuide.topAnchor),
             row.bottomAnchor.constraint(equalTo: strip.contentLayoutGuide.bottomAnchor),
             row.leadingAnchor.constraint(
@@ -638,42 +637,4 @@ private final class QueryCell: UICollectionViewCell {
         self.remove = remove
         cross.isHidden = remove == nil
     }
-}
-
-/// A song found by its words, with the words.
-private final class WordsCell: UICollectionViewCell, PlaybackCell {
-    static let height = SongCell.height + 42
-
-    private let face = SongFace(margin: 0)
-    private let words = UILabel()
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        words.font = .rounded(13.5, .regular, style: .footnote)
-        words.textColor = .secondaryLabel
-        words.numberOfLines = 2
-        contentView.add(face, words)
-        NSLayoutConstraint.activate([
-            face.topAnchor.constraint(equalTo: contentView.topAnchor),
-            face.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            face.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            face.heightAnchor.constraint(equalToConstant: SongCell.height),
-            words.topAnchor.constraint(equalTo: face.bottomAnchor),
-            words.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 62),
-            words.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-        ])
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override var isHighlighted: Bool {
-        didSet { contentView.alpha = isHighlighted ? 0.5 : 1 }
-    }
-
-    func show(_ found: FoundWords, more: @escaping () -> Void) {
-        face.show(found.song, more: more)
-        words.text = found.text
-    }
-
-    func showPlayback() { face.showPlayback() }
 }
