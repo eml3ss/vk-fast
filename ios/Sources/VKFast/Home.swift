@@ -5,7 +5,7 @@ import UIKit
 /// genre and mood, friends' playlists and the editors' picks.
 final class HomeController: UIViewController, UICollectionViewDelegate {
     private enum Section: Hashable {
-        case mix, collections, artists, genres, moods, friends, editorial
+        case mix, shortcuts, collections, artists, genres, moods, friends, editorial
     }
 
     private enum Item: Hashable {
@@ -19,7 +19,9 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
     private var home: Home?
     private var loading = false
     private var loaded = Date.distantPast
-    private let glow = GlowView(strength: 0.3)
+    /// The listener's own music, known by its name until VK counts it.
+    private var library = Card(
+        id: "library", title: say("Моя музыка", "My music"), subtitle: "", coverUrl: nil)
     private lazy var list = UICollectionView(frame: .zero, collectionViewLayout: layout())
     private lazy var items = source()
 
@@ -35,19 +37,11 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
         let refresh = UIRefreshControl()
         refresh.addAction(UIAction { [weak self] _ in self?.load() }, for: .valueChanged)
         list.refreshControl = refresh
-        view.add(glow, list)
+        view.add(list)
         list.fill(view)
-        NSLayoutConstraint.activate([
-            glow.topAnchor.constraint(equalTo: view.topAnchor),
-            glow.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            glow.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            glow.heightAnchor.constraint(equalTo: view.heightAnchor, multiplier: 0.6),
-        ])
         setContentScrollView(list)
-        for name in [Notification.Name.playbackChanged] {
-            NotificationCenter.default.addObserver(
-                self, selector: #selector(showPlayback), name: name, object: nil)
-        }
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(showPlayback), name: .playbackChanged, object: nil)
         NotificationCenter.default.addObserver(
             self, selector: #selector(comeBack),
             name: UIApplication.willEnterForegroundNotification, object: nil)
@@ -55,12 +49,23 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
         load()
     }
 
+    /// The listener's photo.
     private func accountButton() -> UIBarButtonItem {
-        let button = UIBarButtonItem(
-            image: UIImage(systemName: "person.crop.circle"), style: .plain, target: nil,
-            action: nil)
+        let button = UIButton(type: .custom)
+        button.setImage(
+            UIImage(
+                systemName: "person.crop.circle.fill",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 30)), for: .normal)
+        button.tintColor = .secondaryLabel
+        button.clipsToBounds = true
+        button.layer.cornerRadius = 18
+        button.imageView?.contentMode = .scaleAspectFill
         button.accessibilityLabel = say("Аккаунт", "Account")
-        guard case .signedIn(let account) = Store.shared.account else { return button }
+        button.widthAnchor.constraint(equalToConstant: 36).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        let item = UIBarButtonItem(customView: button)
+        guard case .signedIn(let account) = Store.shared.account else { return item }
+        button.showsMenuAsPrimaryAction = true
         button.menu = UIMenu(
             title: account.name,
             children: [
@@ -70,7 +75,14 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
                     attributes: .destructive
                 ) { [weak self] _ in self?.askToSignOut() }
             ])
-        return button
+        if let address = account.avatarUrl {
+            Task { [weak button] in
+                if let photo = await Pictures.shared.load(address, side: 36) {
+                    button?.setImage(photo, for: .normal)
+                }
+            }
+        }
+        return item
     }
 
     private func askToSignOut() {
@@ -96,6 +108,13 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
         guard !loading else { return }
         loading = true
         Task { [weak self] in
+            // Home does without the count if VK does not give it.
+            if let card = try? await Store.shared.core.libraryCard() {
+                self?.library = card
+                self?.fill()
+            }
+        }
+        Task { [weak self] in
             let result: Result<Home, Error>
             do { result = .success(try await Store.shared.core.home()) } catch {
                 result = .failure(error)
@@ -120,10 +139,16 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
         }
     }
 
-    private func fill(problem: String? = nil) {
+    private var problem: String?
+
+    private func fill(problem new: String? = nil) {
+        problem = new ?? (home == nil && !loading ? problem : nil)
         var shown = NSDiffableDataSourceSnapshot<Section, Item>()
         shown.appendSections([.mix])
         shown.appendItems([.mix])
+        shown.appendSections([.shortcuts])
+        shown.appendItems(
+            ([library] + (home?.recent.map { [$0] } ?? [])).map { .card(.shortcuts, $0) })
         func add(_ section: Section, _ items: [Item]) {
             guard !items.isEmpty else { return }
             shown.appendSections([section])
@@ -132,8 +157,7 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
             shown.appendItems(items.filter { seen.insert($0).inserted })
         }
         if let home {
-            let recent = home.recent.map { [$0] } ?? []
-            add(.collections, (recent + home.collections).map { .card(.collections, $0) })
+            add(.collections, home.collections.map { .card(.collections, $0) })
             add(.artists, home.artistMixes.map { .artist($0) })
             add(.genres, home.genres.map { .tile($0) })
             add(.moods, home.moods.map { .tile($0) })
@@ -141,13 +165,15 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
             add(.editorial, home.editorial.map { .card(.editorial, $0) })
         }
         items.apply(shown, animatingDifferences: false)
+        // The group of shortcuts is as wide as there are of them.
+        list.collectionViewLayout.invalidateLayout()
         showState(problem)
         showPlayback()
     }
 
     private lazy var state = StateView { [weak self] in
-        self?.fill()
         self?.load()
+        self?.fill()
     }
 
     /// A wheel or the reason below the mix while there is nothing else.
@@ -160,7 +186,7 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
             view.add(state)
             NSLayoutConstraint.activate([
                 state.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-                state.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: 150),
+                state.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: 120),
                 state.widthAnchor.constraint(equalTo: view.widthAnchor, constant: -64),
             ])
         }
@@ -172,6 +198,10 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
     private func source() -> UICollectionViewDiffableDataSource<Section, Item> {
         let mix = UICollectionView.CellRegistration<MixCell, Void> { [weak self] cell, _, _ in
             cell.play = { Store.shared.play(.own, over: self) }
+            cell.setUp = { self?.openMixSetup() }
+        }
+        let shortcut = UICollectionView.CellRegistration<ShortcutCell, Card> { cell, _, card in
+            cell.show(card)
         }
         let card = UICollectionView.CellRegistration<CoverCell, Card> { [weak self] cell, _, card in
             cell.show(card) { Store.shared.play(.page(card.id), over: self) }
@@ -182,8 +212,9 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
                 Store.shared.play(.page(friend.card.id), over: self)
             }
         }
-        let artist = UICollectionView.CellRegistration<ArtistCell, ArtistTile> { cell, _, tile in
-            cell.show(tile)
+        let artist = UICollectionView.CellRegistration<ArtistCell, ArtistTile> {
+            [weak self] cell, _, tile in
+            cell.show(tile) { Store.shared.play(.mix(tile.id), over: self) }
         }
         let tile = UICollectionView.CellRegistration<TileCell, Tile> { cell, _, tile in
             cell.show(tile)
@@ -193,6 +224,8 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
             switch item {
             case .mix:
                 list.dequeueConfiguredReusableCell(using: mix, for: place, item: ())
+            case .card(.shortcuts, let item):
+                list.dequeueConfiguredReusableCell(using: shortcut, for: place, item: item)
             case .card(_, let item):
                 list.dequeueConfiguredReusableCell(using: card, for: place, item: item)
             case .friend(let item):
@@ -203,19 +236,13 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
                 list.dequeueConfiguredReusableCell(using: tile, for: place, item: item)
             }
         }
-        let header = UICollectionView.SupplementaryRegistration<UICollectionViewListCell>(
+        let header = UICollectionView.SupplementaryRegistration<SectionHeader>(
             elementKind: UICollectionView.elementKindSectionHeader
-        ) { [weak self] cell, _, place in
+        ) { [weak self] header, _, place in
             guard let self, let section = self.items.sectionIdentifier(for: place.section) else {
                 return
             }
-            var content = UIListContentConfiguration.extraProminentInsetGroupedHeader()
-            content.text = self.name(of: section)
-            content.textProperties.font = .rounded(21, .bold, style: .title3)
-            content.textProperties.color = .label
-            content.directionalLayoutMargins = .init(top: 10, leading: 0, bottom: 8, trailing: 0)
-            cell.contentConfiguration = content
-            cell.backgroundConfiguration = .clear()
+            header.show(self.name(of: section))
         }
         source.supplementaryViewProvider = { list, _, place in
             list.dequeueConfiguredReusableSupplementary(using: header, for: place)
@@ -225,7 +252,7 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
 
     private func name(of section: Section) -> String {
         switch section {
-        case .mix: ""
+        case .mix, .shortcuts: ""
         case .collections: say("Подборки для вас", "Made for you")
         case .artists: say("Микс по исполнителям", "Artist mixes")
         case .genres: say("Жанры", "Genres")
@@ -238,53 +265,64 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
     }
 
     private func layout() -> UICollectionViewLayout {
-        let settings = UICollectionViewCompositionalLayoutConfiguration()
-        settings.interSectionSpacing = 14
-        return UICollectionViewCompositionalLayout(
-            sectionProvider: { [weak self] index, _ in
-                guard let self, let section = self.items.sectionIdentifier(for: index) else {
-                    return nil
-                }
-                switch section {
-                case .mix:
-                    return Self.row(
-                        width: .fractionalWidth(1), height: .absolute(210), scrolls: false)
-                case .collections, .editorial, .friends:
-                    return Self.row(width: .absolute(158), height: .estimated(206))
-                case .artists:
-                    return Self.row(width: .absolute(236), height: .absolute(150))
-                case .genres, .moods:
-                    return Self.row(width: .absolute(172), height: .absolute(84), rows: 2)
-                }
-            }, configuration: settings)
+        UICollectionViewCompositionalLayout { [weak self] index, _ in
+            guard let self, let section = self.items.sectionIdentifier(for: index) else {
+                return nil
+            }
+            switch section {
+            case .mix:
+                return Self.fixed(count: 1, height: 184, top: 4)
+            case .shortcuts:
+                let count = self.items.snapshot().numberOfItems(inSection: .shortcuts)
+                return Self.fixed(count: count, height: 64, top: 10)
+            case .collections, .editorial, .friends:
+                return Self.row(width: CoverCell.side, height: CoverCell.side + 62)
+            case .artists:
+                return Self.row(width: ArtistCell.side, height: ArtistCell.side + 46)
+            case .genres, .moods:
+                return Self.row(width: 200, height: 54, rows: 2)
+            }
+        }
     }
 
-    private static func row(
-        width: NSCollectionLayoutDimension, height: NSCollectionLayoutDimension,
-        rows: Int = 1, scrolls: Bool = true
-    ) -> NSCollectionLayoutSection {
+    /// A few cards that share the width.
+    private static func fixed(count: Int, height: CGFloat, top: CGFloat)
+        -> NSCollectionLayoutSection
+    {
         let item = NSCollectionLayoutItem(
-            layoutSize: .init(widthDimension: .fractionalWidth(1), heightDimension: height))
+            layoutSize: .init(
+                widthDimension: .fractionalWidth(1), heightDimension: .fractionalHeight(1)))
+        let group = NSCollectionLayoutGroup.horizontal(
+            layoutSize: .init(
+                widthDimension: .fractionalWidth(1), heightDimension: .absolute(height)),
+            repeatingSubitem: item, count: max(count, 1))
+        group.interItemSpacing = .fixed(10)
+        let section = NSCollectionLayoutSection(group: group)
+        section.contentInsets = .init(
+            top: top, leading: Look.margin, bottom: 0, trailing: Look.margin)
+        return section
+    }
+
+    /// A named row that scrolls aside and stops at its cards.
+    private static func row(width: CGFloat, height: CGFloat, rows: Int = 1)
+        -> NSCollectionLayoutSection
+    {
+        let gap: CGFloat = 12
+        let item = NSCollectionLayoutItem(
+            layoutSize: .init(
+                widthDimension: .fractionalWidth(1), heightDimension: .absolute(height)))
+        let whole = height * CGFloat(rows) + gap * CGFloat(rows - 1)
         let group = NSCollectionLayoutGroup.vertical(
             layoutSize: .init(
-                widthDimension: width,
-                heightDimension: rows > 1
-                    ? .absolute(height.dimension * CGFloat(rows) + 12 * CGFloat(rows - 1)) : height),
+                widthDimension: .absolute(width), heightDimension: .absolute(whole)),
             subitems: Array(repeating: item, count: rows))
-        group.interItemSpacing = .fixed(12)
+        group.interItemSpacing = .fixed(gap)
         let section = NSCollectionLayoutSection(group: group)
-        section.interGroupSpacing = 12
+        section.interGroupSpacing = gap
         section.contentInsets = .init(
             top: 0, leading: Look.margin, bottom: 0, trailing: Look.margin)
-        if scrolls {
-            section.orthogonalScrollingBehavior = .continuous
-            section.boundarySupplementaryItems = [
-                .init(
-                    layoutSize: .init(
-                        widthDimension: .fractionalWidth(1), heightDimension: .estimated(44)),
-                    elementKind: UICollectionView.elementKindSectionHeader, alignment: .top)
-            ]
-        }
+        section.orthogonalScrollingBehavior = .continuousGroupLeadingBoundary
+        section.boundarySupplementaryItems = [SectionHeader.item()]
         return section
     }
 
@@ -312,11 +350,22 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
         }
     }
 
+    private func openMixSetup() {
+        let sheet = UINavigationController(rootViewController: MixSetupController(over: self))
+        sheet.sheetPresentationController?.detents = [.medium(), .large()]
+        sheet.sheetPresentationController?.prefersGrabberVisible = true
+        present(sheet, animated: true)
+    }
+
     private func open(_ card: Card, from place: IndexPath) {
         let page = PageController(card: card)
         // The cover grows into the page, and goes back into its place.
         page.preferredTransition = .zoom { [weak self] _ in
-            (self?.list.cellForItem(at: place) as? CoverCell)?.cover
+            switch self?.list.cellForItem(at: place) {
+            case let cell as CoverCell: cell.cover
+            case let cell as ShortcutCell: cell.cover
+            default: nil
+            }
         }
         navigationController?.pushViewController(page, animated: true)
     }
@@ -358,55 +407,144 @@ protocol PlaybackCell {
     func showPlayback()
 }
 
-/// The listener's own mix, over moving colours.
+/// The listener's own mix, over colours that move while it plays.
 private final class MixCell: UICollectionViewCell, PlaybackCell {
-    private let glow = GlowView(strength: 0.95)
-    private let button = PlayButton(points: 26)
+    private let glow = GlowView()
+    private let listen = UIButton(configuration: .clearGlass())
+    private let choose = UIButton(configuration: .clearGlass())
     var play: (() -> Void)?
+    var setUp: (() -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         contentView.backgroundColor = UIColor(red: 0.1, green: 0.16, blue: 0.42, alpha: 1)
         contentView.clipsToBounds = true
-        contentView.cornerConfiguration = .corners(radius: 30)
+        contentView.cornerConfiguration = .corners(radius: 28)
         contentView.overrideUserInterfaceStyle = .dark
         let name = UILabel()
         name.text = say("VK Микс", "VK Mix")
-        name.font = .rounded(30, .bold, style: .title1)
+        name.font = .rounded(28, .bold, style: .title1)
         name.textColor = .white
         let about = UILabel()
-        about.text = say("Музыка под ваш вкус, без конца", "Endless music to your taste")
-        about.font = .preferredFont(forTextStyle: .subheadline)
+        about.text = say("Музыкальные рекомендации для вас", "Music recommendations for you")
+        about.font = .rounded(14.5, .regular, style: .subheadline)
         about.textColor = .white.withAlphaComponent(0.8)
-        about.numberOfLines = 2
-        let text = UIStackView(arrangedSubviews: [name, about])
-        text.axis = .vertical
-        text.spacing = 2
-        contentView.add(glow, text, button)
+        for button in [listen, choose] {
+            button.configuration?.cornerStyle = .capsule
+            button.configuration?.baseForegroundColor = .white
+            button.configuration?.imagePadding = 7
+            button.configuration?.contentInsets = .init(top: 0, leading: 12, bottom: 0, trailing: 12)
+            button.configuration?.titleLineBreakMode = .byTruncatingTail
+            button.configuration?.preferredSymbolConfigurationForImage = .init(
+                pointSize: 14, weight: .semibold)
+            button.configuration?.titleTextAttributesTransformer = .init { old in
+                var new = old
+                new.font = UIFont.rounded(15.5, .semibold, style: .subheadline)
+                return new
+            }
+        }
+        listen.addAction(UIAction { [weak self] _ in self?.play?() }, for: .primaryActionTriggered)
+        choose.addAction(UIAction { [weak self] _ in self?.setUp?() }, for: .primaryActionTriggered)
+        let buttons = UIStackView(arrangedSubviews: [listen, choose])
+        buttons.distribution = .fillEqually
+        buttons.spacing = 10
+        contentView.add(glow, name, about, buttons)
         glow.fill(contentView)
-        button.addAction(UIAction { [weak self] _ in self?.play?() }, for: .primaryActionTriggered)
         NSLayoutConstraint.activate([
-            text.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 22),
-            text.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -20),
-            text.trailingAnchor.constraint(equalTo: button.leadingAnchor, constant: -12),
-            button.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
-            button.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -20),
-            button.widthAnchor.constraint(equalToConstant: 68),
-            button.heightAnchor.constraint(equalToConstant: 68),
+            name.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 20),
+            name.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
+            name.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
+            about.topAnchor.constraint(equalTo: name.bottomAnchor, constant: 2),
+            about.leadingAnchor.constraint(equalTo: name.leadingAnchor),
+            about.trailingAnchor.constraint(equalTo: name.trailingAnchor),
+            buttons.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
+            buttons.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
+            buttons.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -16),
+            buttons.heightAnchor.constraint(equalToConstant: 46),
         ])
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     func showPlayback() {
-        button.follow(Source.own.id)
-        glow.moves = button.sign == .pause
+        let sign = PlayButton.sign(of: Source.own.id)
+        listen.configuration?.showsActivityIndicator = sign == .loading
+        listen.configuration?.image =
+            sign == .loading
+            ? nil : UIImage(systemName: sign == .pause ? "pause.fill" : "play.fill")
+        listen.configuration?.title =
+            sign == .pause ? say("Пауза", "Pause") : say("Слушать", "Listen")
+        // What was chosen stands in place of the offer to choose.
+        choose.configuration?.title =
+            Store.shared.mixPicks.first?.title ?? say("Настроить", "Set up")
+        choose.configuration?.image = UIImage(systemName: "slider.horizontal.3")
+        glow.moves = sign == .pause
+    }
+}
+
+/// The listener's own music, or what was played lately.
+private final class ShortcutCell: UICollectionViewCell, PlaybackCell {
+    let cover = Picture(side: 48, radius: 10)
+    private let name = UILabel()
+    private let about = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        // Glass that plays with the touch itself may keep it from the card.
+        let glass = Glass()
+        glass.cornerConfiguration = .corners(radius: 18)
+        name.font = .rounded(14.5, .semibold, style: .subheadline)
+        about.font = .rounded(12.5, .regular, style: .footnote)
+        about.textColor = .secondaryLabel
+        let text = UIStackView(arrangedSubviews: [name, about])
+        text.axis = .vertical
+        text.spacing = 1
+        contentView.add(glass)
+        glass.fill(contentView)
+        glass.contentView.add(cover, text)
+        NSLayoutConstraint.activate([
+            cover.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 8),
+            cover.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            cover.widthAnchor.constraint(equalToConstant: 48),
+            cover.heightAnchor.constraint(equalToConstant: 48),
+            text.leadingAnchor.constraint(equalTo: cover.trailingAnchor, constant: 10),
+            text.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -10),
+            text.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isHighlighted: Bool {
+        didSet {
+            UIView.animate(withDuration: 0.18, delay: 0, options: [.allowUserInteraction]) {
+                self.contentView.transform =
+                    self.isHighlighted ? .init(scaleX: 0.96, y: 0.96) : .identity
+            }
+        }
+    }
+
+    private var id = ""
+
+    func show(_ card: Card) {
+        id = card.id
+        cover.show(card.coverUrl)
+        name.text = card.title
+        about.text = card.subtitle
+        about.isHidden = card.subtitle.isEmpty
+        showPlayback()
+    }
+
+    func showPlayback() {
+        name.textColor = Store.shared.now.from == id ? Look.accent : .label
     }
 }
 
 /// A playlist: its cover with a glass button, and its name.
 final class CoverCell: UICollectionViewCell, PlaybackCell {
-    let cover = Picture(side: 158, radius: 16)
+    static let side: CGFloat = 172
+
+    let cover = Picture(side: side, radius: 16)
     private let name = UILabel()
     private let about = UILabel()
     private let button = PlayButton(points: 15)
@@ -422,7 +560,7 @@ final class CoverCell: UICollectionViewCell, PlaybackCell {
         name.numberOfLines = 1
         about.font = .rounded(12.5, .regular, style: .footnote)
         about.textColor = .secondaryLabel
-        about.numberOfLines = 1
+        about.numberOfLines = 2
         matches.font = .rounded(12.5, .semibold, style: .footnote)
         matches.textColor = .white
         let match = UIStackView(arrangedSubviews: [friend, matches])
@@ -438,8 +576,8 @@ final class CoverCell: UICollectionViewCell, PlaybackCell {
             cover.heightAnchor.constraint(equalTo: cover.widthAnchor),
             button.trailingAnchor.constraint(equalTo: cover.trailingAnchor, constant: -8),
             button.bottomAnchor.constraint(equalTo: cover.bottomAnchor, constant: -8),
-            button.widthAnchor.constraint(equalToConstant: 42),
-            button.heightAnchor.constraint(equalToConstant: 42),
+            button.widthAnchor.constraint(equalToConstant: 44),
+            button.heightAnchor.constraint(equalToConstant: 44),
             badge.leadingAnchor.constraint(equalTo: cover.leadingAnchor, constant: 8),
             badge.topAnchor.constraint(equalTo: cover.topAnchor, constant: 8),
             match.leadingAnchor.constraint(equalTo: badge.contentView.leadingAnchor, constant: 3),
@@ -450,13 +588,11 @@ final class CoverCell: UICollectionViewCell, PlaybackCell {
             friend.widthAnchor.constraint(equalToConstant: 26),
             friend.heightAnchor.constraint(equalToConstant: 26),
             name.topAnchor.constraint(equalTo: cover.bottomAnchor, constant: 8),
-            name.leadingAnchor.constraint(equalTo: cover.leadingAnchor, constant: 2),
+            name.leadingAnchor.constraint(equalTo: cover.leadingAnchor, constant: 0),
             name.trailingAnchor.constraint(equalTo: cover.trailingAnchor),
             about.topAnchor.constraint(equalTo: name.bottomAnchor, constant: 1),
             about.leadingAnchor.constraint(equalTo: name.leadingAnchor),
             about.trailingAnchor.constraint(equalTo: name.trailingAnchor),
-            about.bottomAnchor.constraint(
-                lessThanOrEqualTo: contentView.bottomAnchor, constant: -2),
         ])
     }
 
@@ -477,85 +613,84 @@ final class CoverCell: UICollectionViewCell, PlaybackCell {
     func showPlayback() { button.follow(id) }
 }
 
-/// A mix by an artist: the photo with a strip of glass over its foot.
+/// A mix by an artist: a round photo with a glass button.
 private final class ArtistCell: UICollectionViewCell, PlaybackCell {
-    private let photo = Picture(side: 236, radius: 24)
-    private let strip = Glass(style: .clear)
+    static let side: CGFloat = 136
+
+    private let photo = Picture(side: side, radius: side / 2)
+    private let button = PlayButton(points: 15)
     private let name = UILabel()
-    private let sign = UIImageView()
+    private let about = UILabel()
     private var id = ""
+    private var play: (() -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        name.font = .rounded(15, .semibold, style: .subheadline)
-        name.textColor = .white
-        sign.tintColor = .white
-        sign.contentMode = .center
-        sign.preferredSymbolConfiguration = .init(pointSize: 14, weight: .semibold)
-        name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        contentView.add(photo, strip)
-        photo.fill(contentView)
-        strip.overrideUserInterfaceStyle = .dark
-        strip.contentView.add(name, sign)
+        name.font = .rounded(14.5, .semibold, style: .subheadline)
+        about.font = .rounded(12.5, .regular, style: .footnote)
+        about.textColor = .secondaryLabel
+        for label in [name, about] { label.textAlignment = .center }
+        contentView.add(photo, button, name, about)
+        button.addAction(UIAction { [weak self] _ in self?.play?() }, for: .primaryActionTriggered)
         NSLayoutConstraint.activate([
-            strip.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 8),
-            strip.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -8),
-            strip.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -8),
-            strip.heightAnchor.constraint(equalToConstant: 42),
-            name.leadingAnchor.constraint(equalTo: strip.contentView.leadingAnchor, constant: 16),
-            name.centerYAnchor.constraint(equalTo: strip.contentView.centerYAnchor),
-            name.trailingAnchor.constraint(lessThanOrEqualTo: sign.leadingAnchor, constant: -8),
-            sign.trailingAnchor.constraint(
-                equalTo: strip.contentView.trailingAnchor, constant: -14),
-            sign.centerYAnchor.constraint(equalTo: strip.contentView.centerYAnchor),
+            photo.topAnchor.constraint(equalTo: contentView.topAnchor),
+            photo.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            photo.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            photo.heightAnchor.constraint(equalTo: photo.widthAnchor),
+            button.trailingAnchor.constraint(equalTo: photo.trailingAnchor),
+            button.bottomAnchor.constraint(equalTo: photo.bottomAnchor),
+            button.widthAnchor.constraint(equalToConstant: 42),
+            button.heightAnchor.constraint(equalToConstant: 42),
+            name.topAnchor.constraint(equalTo: photo.bottomAnchor, constant: 8),
+            name.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            name.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            about.topAnchor.constraint(equalTo: name.bottomAnchor, constant: 1),
+            about.leadingAnchor.constraint(equalTo: name.leadingAnchor),
+            about.trailingAnchor.constraint(equalTo: name.trailingAnchor),
         ])
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func show(_ tile: ArtistTile) {
+    func show(_ tile: ArtistTile, play: @escaping () -> Void) {
         id = tile.id
+        self.play = play
         name.text = tile.title
+        about.text = tile.subtitle
         photo.show(tile.photoUrl)
         showPlayback()
     }
 
-    func showPlayback() { sign.follow(id) }
+    func showPlayback() { button.follow(id) }
 }
 
-/// A genre or a mood over VK's own picture.
+/// A genre or a mood: VK's own picture, shaded under the name.
 private final class TileCell: UICollectionViewCell, PlaybackCell {
-    private let picture = Picture(side: 172, radius: 18)
+    private let picture = Picture(side: 200, radius: 14)
+    private let shade = ShadeView()
     private let name = UILabel()
-    private let plate = Glass(style: .clear)
     private let sign = UIImageView()
     private var id = ""
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        name.font = .rounded(15, .bold, style: .subheadline)
+        name.font = .rounded(14.5, .semibold, style: .subheadline)
         name.textColor = .white
-        name.numberOfLines = 2
-        name.layer.shadowOpacity = 0.35
-        name.layer.shadowRadius = 4
-        name.layer.shadowOffset = .zero
         sign.tintColor = .white
         sign.contentMode = .center
-        sign.preferredSymbolConfiguration = .init(pointSize: 12, weight: .semibold)
-        contentView.add(picture, name, plate)
+        sign.preferredSymbolConfiguration = .init(pointSize: 13, weight: .semibold)
+        contentView.add(picture, sign, name)
         picture.fill(contentView)
-        plate.overrideUserInterfaceStyle = .dark
-        plate.contentView.add(sign)
-        sign.fill(plate.contentView)
+        picture.add(shade)
+        shade.fill(picture)
         NSLayoutConstraint.activate([
-            name.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 12),
-            name.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 10),
+            sign.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 12),
+            sign.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            sign.widthAnchor.constraint(equalToConstant: 20),
+            name.leadingAnchor.constraint(equalTo: sign.trailingAnchor, constant: 8),
+            name.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
             name.trailingAnchor.constraint(
-                lessThanOrEqualTo: contentView.trailingAnchor, constant: -44),
-            plate.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 10),
-            plate.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -9),
-            plate.widthAnchor.constraint(equalToConstant: 28),
-            plate.heightAnchor.constraint(equalToConstant: 28),
+                lessThanOrEqualTo: contentView.trailingAnchor, constant: -12),
         ])
     }
 
@@ -568,10 +703,23 @@ private final class TileCell: UICollectionViewCell, PlaybackCell {
         showPlayback()
     }
 
-    func showPlayback() {
-        sign.follow(id)
-        plate.isHidden = Store.shared.now.from != id && Store.shared.starting != id
+    func showPlayback() { sign.follow(id) }
+}
+
+/// Darkens the left of a picture, for white words to read on any.
+private final class ShadeView: UIView {
+    override class var layerClass: AnyClass { CAGradientLayer.self }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        guard let layer = layer as? CAGradientLayer else { return }
+        layer.startPoint = CGPoint(x: 0, y: 0.5)
+        layer.endPoint = CGPoint(x: 1, y: 0.5)
+        layer.colors = [0.6, 0.45, 0].map { UIColor.black.withAlphaComponent($0).cgColor }
+        layer.locations = [0, 0.45, 0.85]
     }
+
+    required init?(coder: NSCoder) { fatalError() }
 }
 
 extension UIImageView {

@@ -10,6 +10,7 @@
 
 mod account;
 mod home;
+mod mix_setup;
 mod player;
 mod sign_in;
 
@@ -93,6 +94,8 @@ fn language(code: &str) -> Language {
 pub trait Events: Send + Sync {
     /// `VkFast::now` says something else, except for the position moving on.
     fn playback_changed(&self);
+    /// An opened page has more songs, or all of them: `VkFast::page`.
+    fn page_changed(&self, id: String);
     /// VK ended the sign-in.
     fn signed_out(&self, text: String);
 }

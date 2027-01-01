@@ -1,33 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import UIKit
 
-/// Soft patches of colour for the glass to bend. They drift by Core
+/// The colours of the VK Mix card. They drift while it plays, by Core
 /// Animation alone: the application itself does nothing meanwhile.
 final class GlowView: UIView {
     private let patches: [CAGradientLayer]
     private let places: [(CGPoint, CGFloat)]
 
-    /// `places`: the middle of each patch and its size, in parts of the view.
-    init(
-        colors: [UIColor] = [
+    init() {
+        let colors = [
             Look.accent, UIColor(red: 0.55, green: 0.36, blue: 0.95, alpha: 1),
             UIColor(red: 0.16, green: 0.72, blue: 0.86, alpha: 1),
-        ],
-        places: [(CGPoint, CGFloat)] = [
+        ]
+        // The middle of each patch and its size, in parts of the card.
+        places = [
             (CGPoint(x: 0.1, y: 0.05), 1.3), (CGPoint(x: 0.95, y: 0.2), 1.1),
             (CGPoint(x: 0.35, y: 0.95), 1.2),
-        ],
-        strength: CGFloat = 0.45
-    ) {
-        self.places = places
+        ]
         patches = colors.map { color in
             let patch = CAGradientLayer()
             patch.type = .radial
             patch.startPoint = CGPoint(x: 0.5, y: 0.5)
             patch.endPoint = CGPoint(x: 1, y: 1)
-            patch.colors = [1, 0.55, 0.16, 0].map {
-                color.withAlphaComponent(strength * $0).cgColor
-            }
+            patch.colors = [0.95, 0.52, 0.15, 0].map { color.withAlphaComponent($0).cgColor }
             patch.locations = [0, 0.35, 0.7, 1]
             return patch
         }

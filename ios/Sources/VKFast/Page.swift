@@ -5,6 +5,7 @@ import UIKit
 final class PageController: UITableViewController {
     private let card: Card
     private var songs: [Song] = []
+    private var followed: Bool?
     private let header: PageHeader
 
     init(card: Card) {
@@ -21,7 +22,7 @@ final class PageController: UITableViewController {
         view.backgroundColor = .systemBackground
         tableView.register(SongCell.self, forCellReuseIdentifier: "song")
         tableView.rowHeight = SongCell.height
-        tableView.separatorInset = .init(top: 0, left: Look.margin + 62, bottom: 0, right: 0)
+        tableView.separatorStyle = .none
         header.play.addAction(
             UIAction { [weak self] _ in
                 guard let self else { return }
@@ -32,8 +33,12 @@ final class PageController: UITableViewController {
                 guard let self else { return }
                 Store.shared.shuffle(page: self.card.id, over: self)
             }, for: .primaryActionTriggered)
+        header.follow.addAction(
+            UIAction { [weak self] _ in self?.toggleFollow() }, for: .primaryActionTriggered)
         tableView.tableHeaderView = header
         tableView.tableFooterView = UIView()
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(pageChanged), name: .pageChanged, object: nil)
         NotificationCenter.default.addObserver(
             self, selector: #selector(showPlayback), name: .playbackChanged, object: nil)
         load()
@@ -60,10 +65,8 @@ final class PageController: UITableViewController {
             do {
                 let page = try await Store.shared.core.openPage(id: id)
                 guard let self else { return }
-                self.songs = page.songs
-                self.header.show(page)
-                self.tableView.reloadData()
-                self.view.setNeedsLayout()
+                self.show(page)
+                if page.canFollow { self.loadFollowed() }
             } catch {
                 guard let self else { return }
                 if case Failure.SignedOut = error {
@@ -74,6 +77,46 @@ final class PageController: UITableViewController {
             }
             self?.header.wheel.stopAnimating()
             self?.showPlayback()
+        }
+    }
+
+    private func show(_ page: Page) {
+        songs = page.songs
+        header.show(page)
+        tableView.reloadData()
+        view.setNeedsLayout()
+    }
+
+    /// More songs came, or one of them was liked.
+    @objc private func pageChanged(_ note: Notification) {
+        guard note.object as? String == card.id, let page = Store.shared.core.page(id: card.id)
+        else { return }
+        show(page)
+        showPlayback()
+    }
+
+    private func loadFollowed() {
+        Task { [weak self, id = card.id] in
+            // Without the answer there is no heart to press.
+            let followed = try? await Store.shared.core.pageFollowed(id: id)
+            self?.followed = followed
+            self?.header.show(followed: followed)
+        }
+    }
+
+    private func toggleFollow() {
+        guard let old = followed else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        followed = !old
+        header.show(followed: !old)
+        header.follow.isUserInteractionEnabled = false
+        Task { [weak self, id = card.id] in
+            do { try await Store.shared.core.followPage(id: id, follow: !old) } catch {
+                self?.followed = old
+                self?.header.show(followed: old)
+                Store.shared.report(error, over: self)
+            }
+            self?.header.follow.isUserInteractionEnabled = true
         }
     }
 
@@ -97,7 +140,8 @@ final class PageController: UITableViewController {
 
     override func tableView(_ table: UITableView, cellForRowAt place: IndexPath) -> UITableViewCell {
         let cell = table.dequeueReusableCell(withIdentifier: "song", for: place) as! SongCell
-        cell.show(songs[place.row])
+        let song = songs[place.row]
+        cell.show(song, menu: Store.shared.menu(for: song, at: place.row, of: card.id, over: self))
         return cell
     }
 
@@ -114,13 +158,15 @@ final class PageController: UITableViewController {
     }
 }
 
-/// The cover over a blurred copy of itself, the names and the buttons.
+/// The cover, the names and the buttons.
 private final class PageHeader: UIView {
     let play = UIButton(configuration: .prominentGlass())
     let shuffle = UIButton(configuration: .glass())
     let wheel = UIActivityIndicatorView(style: .medium)
     private let cover = Picture(side: 220, radius: 18)
-    private let behind = Picture(side: 60, radius: 0)
+    /// Adds the page to the listener's music.
+    let follow = UIButton(configuration: .glass())
+    private let details = UILabel()
     private let name = UILabel()
     private let about = UILabel()
 
@@ -129,7 +175,9 @@ private final class PageHeader: UIView {
         name.font = .rounded(20, .bold, style: .title3)
         about.font = .rounded(15, .regular, style: .subheadline)
         about.textColor = .secondaryLabel
-        for label in [name, about] {
+        details.font = .rounded(12.75, .regular, style: .footnote)
+        details.textColor = .tertiaryLabel
+        for label in [name, about, details] {
             label.textAlignment = .center
             label.numberOfLines = 2
         }
@@ -143,26 +191,22 @@ private final class PageHeader: UIView {
             button.configuration?.titleLineBreakMode = .byTruncatingTail
             button.isEnabled = false
         }
-        let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
-        let fade = FadeView()
-        let buttons = UIStackView(arrangedSubviews: [play, shuffle])
-        buttons.distribution = .fillEqually
+        follow.configuration?.cornerStyle = .capsule
+        follow.configuration?.contentInsets = .zero
+        follow.configuration?.preferredSymbolConfigurationForImage = .init(
+            pointSize: 17, weight: .semibold)
+        show(followed: nil)
+        let pair = UIStackView(arrangedSubviews: [play, shuffle])
+        pair.distribution = .fillEqually
+        pair.spacing = 10
+        let buttons = UIStackView(arrangedSubviews: [pair, follow])
         buttons.spacing = 10
-        add(behind, blur, fade, cover, name, about, buttons, wheel)
+        add(cover, name, about, details, buttons, wheel)
         let width = cover.widthAnchor.constraint(equalTo: widthAnchor, multiplier: 0.52)
         width.priority = .defaultHigh
         let foot = buttons.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -14)
         foot.priority = .defaultHigh
         NSLayoutConstraint.activate([
-            // Goes on above the list, under the glass of the bar.
-            behind.topAnchor.constraint(equalTo: topAnchor, constant: -400),
-            behind.leadingAnchor.constraint(equalTo: leadingAnchor),
-            behind.trailingAnchor.constraint(equalTo: trailingAnchor),
-            behind.bottomAnchor.constraint(equalTo: bottomAnchor),
-            fade.topAnchor.constraint(equalTo: topAnchor),
-            fade.leadingAnchor.constraint(equalTo: leadingAnchor),
-            fade.trailingAnchor.constraint(equalTo: trailingAnchor),
-            fade.bottomAnchor.constraint(equalTo: bottomAnchor),
             width,
             cover.widthAnchor.constraint(lessThanOrEqualToConstant: 230),
             cover.heightAnchor.constraint(equalTo: cover.widthAnchor),
@@ -174,15 +218,18 @@ private final class PageHeader: UIView {
             about.topAnchor.constraint(equalTo: name.bottomAnchor, constant: 2),
             about.leadingAnchor.constraint(equalTo: name.leadingAnchor),
             about.trailingAnchor.constraint(equalTo: name.trailingAnchor),
-            buttons.topAnchor.constraint(equalTo: about.bottomAnchor, constant: 14),
+            details.topAnchor.constraint(equalTo: about.bottomAnchor, constant: 4),
+            details.leadingAnchor.constraint(equalTo: name.leadingAnchor),
+            details.trailingAnchor.constraint(equalTo: name.trailingAnchor),
+            follow.widthAnchor.constraint(equalToConstant: 46),
+            buttons.topAnchor.constraint(equalTo: details.bottomAnchor, constant: 16),
             buttons.leadingAnchor.constraint(equalTo: name.leadingAnchor),
             buttons.trailingAnchor.constraint(equalTo: name.trailingAnchor),
-            buttons.heightAnchor.constraint(equalToConstant: 44),
+            buttons.heightAnchor.constraint(equalToConstant: 46),
             foot,
             wheel.centerXAnchor.constraint(equalTo: centerXAnchor),
             wheel.topAnchor.constraint(equalTo: bottomAnchor, constant: 30),
         ])
-        blur.fill(behind)
         show(title: card.title, about: card.subtitle, cover: card.coverUrl)
     }
 
@@ -190,15 +237,25 @@ private final class PageHeader: UIView {
 
     func show(_ page: Page) {
         show(title: page.title, about: page.subtitle, cover: page.coverUrl)
+        details.text = page.details
+    }
+
+    /// A full heart: it is in the listener's music. Unknown, there is none.
+    func show(followed: Bool?) {
+        follow.isHidden = followed == nil
+        let full = followed == true
+        follow.configuration?.image = UIImage(systemName: full ? "heart.fill" : "heart")
+        follow.configuration?.baseForegroundColor = full ? .systemPink : .label
+        follow.accessibilityLabel =
+            full
+            ? say("Убрать из моей музыки", "Remove from my music")
+            : say("В мою музыку", "Add to my music")
     }
 
     private func show(title: String, about text: String, cover address: String?) {
         name.text = title
         about.text = text
-        if let address {
-            cover.show(address)
-            behind.show(address)
-        }
+        if let address { cover.show(address) }
     }
 
     func follow(_ id: String, ready: Bool) {
@@ -214,29 +271,6 @@ private final class PageHeader: UIView {
     }
 }
 
-/// From nothing to the page's own colour.
-private final class FadeView: UIView {
-    override class var layerClass: AnyClass { CAGradientLayer.self }
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        isUserInteractionEnabled = false
-        paint()
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: FadeView, _) in
-            view.paint()
-        }
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    private func paint() {
-        let ground = UIColor.systemBackground.resolvedColor(with: traitCollection)
-        (layer as? CAGradientLayer)?.colors = [
-            ground.withAlphaComponent(0).cgColor, ground.cgColor,
-        ]
-    }
-}
-
 /// A track in a list.
 final class SongCell: UITableViewCell {
     static let height: CGFloat = 59
@@ -247,6 +281,7 @@ final class SongCell: UITableViewCell {
     private let name = UILabel()
     private let artist = UILabel()
     private let time = UILabel()
+    private let more = UIButton(configuration: .plain())
     private let explicit = UIImageView(image: UIImage(systemName: "e.square.fill"))
     private var id = ""
 
@@ -274,7 +309,15 @@ final class SongCell: UITableViewCell {
         veil.fill(cover)
         veil.add(sign)
         sign.fill(veil)
-        contentView.add(cover, name, second, time)
+        more.configuration?.image = UIImage(systemName: "ellipsis")
+        more.configuration?.baseForegroundColor = .secondaryLabel
+        more.configuration?.contentInsets = .zero
+        more.showsMenuAsPrimaryAction = true
+        more.accessibilityLabel = say("Ещё", "More")
+        let tail = UIStackView(arrangedSubviews: [time, more])
+        tail.alignment = .center
+        tail.spacing = 2
+        contentView.add(cover, name, second, tail)
         NSLayoutConstraint.activate([
             cover.leadingAnchor.constraint(
                 equalTo: contentView.leadingAnchor, constant: Look.margin),
@@ -284,21 +327,27 @@ final class SongCell: UITableViewCell {
             name.leadingAnchor.constraint(equalTo: cover.trailingAnchor, constant: 12),
             name.bottomAnchor.constraint(equalTo: contentView.centerYAnchor, constant: 1),
             name.trailingAnchor.constraint(
-                lessThanOrEqualTo: time.leadingAnchor, constant: -10),
+                lessThanOrEqualTo: tail.leadingAnchor, constant: -10),
             second.leadingAnchor.constraint(equalTo: name.leadingAnchor),
             second.topAnchor.constraint(equalTo: contentView.centerYAnchor, constant: 3),
             second.trailingAnchor.constraint(
-                lessThanOrEqualTo: time.leadingAnchor, constant: -10),
-            time.trailingAnchor.constraint(
-                equalTo: contentView.trailingAnchor, constant: -Look.margin),
-            time.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+                lessThanOrEqualTo: tail.leadingAnchor, constant: -10),
+            more.widthAnchor.constraint(equalToConstant: 38),
+            more.heightAnchor.constraint(equalToConstant: 44),
+            // The dots end level with the cards, not their touch area.
+            tail.trailingAnchor.constraint(
+                equalTo: contentView.trailingAnchor, constant: -Look.margin + 10),
+            tail.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
         ])
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func show(_ song: Song, following: Bool = true) {
-        id = following ? song.id : ""
+    /// Without a menu it is a row of the queue.
+    func show(_ song: Song, menu: UIMenu? = nil) {
+        id = menu == nil ? "" : song.id
+        more.menu = menu
+        more.isHidden = menu == nil
         cover.show(song.coverUrl)
         name.text = song.title
         artist.text = song.artist

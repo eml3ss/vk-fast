@@ -1,15 +1,28 @@
 //! VK's Home, and the playlists its cards open.
-use std::collections::HashMap;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, atomic::Ordering},
+    thread,
+};
 
 use vk_fast_core::{
+    i18n::Language,
     model::{AlbumRef, Track},
-    vk::api::{
-        AlbumPage, ArtistMix, CatalogMix, ExploreItems, ExploreTarget, HomeCatalog, HomeCollection,
-        MixTile,
+    vk::{
+        api::{
+            AlbumPage, ApiError, ArtistMix, CatalogMix, ExploreItems, ExploreTarget, HomeCatalog,
+            HomeCollection, MixTile,
+        },
+        tokens,
     },
 };
 
-use crate::{Failure, VkFast, account::lock, player::Song, say};
+use crate::{
+    Events, Failure, VkFast,
+    account::{Signed, lock},
+    player::Song,
+    say,
+};
 
 /// A playlist or an album on a card.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -64,7 +77,13 @@ pub struct Page {
     pub title: String,
     pub subtitle: String,
     pub cover_url: Option<String>,
+    /// How many songs, how long, how often played.
+    pub details: String,
     pub songs: Vec<Song>,
+    /// The rest is still being loaded: `Events::page_changed` tells when.
+    pub more: bool,
+    /// It can be added to the listener's music: someone else's.
+    pub can_follow: bool,
 }
 
 /// What the ids given to the screens stand for. Access keys stay here.
@@ -72,8 +91,24 @@ pub struct Page {
 pub(crate) struct Kept {
     playlists: HashMap<String, AlbumRef>,
     mixes: HashMap<String, CatalogMix>,
-    /// The tracks of the opened pages, to play from any of them.
-    pages: HashMap<String, Vec<Track>>,
+    /// The opened pages, to play from any of their tracks.
+    pages: HashMap<String, Opened>,
+}
+
+/// The id of the listener's own music.
+pub(crate) const LIBRARY: &str = "library";
+/// Songs of it asked for at once.
+const BATCH: usize = 100;
+
+#[derive(Clone, Default)]
+pub(crate) struct Opened {
+    title: String,
+    subtitle: String,
+    cover_url: Option<String>,
+    plays: Option<u64>,
+    can_follow: bool,
+    pub tracks: Vec<Track>,
+    pub more: bool,
 }
 
 /// Opened pages remembered at once.
@@ -88,15 +123,35 @@ impl Kept {
         self.playlists.get(id).cloned()
     }
 
-    pub fn page(&self, id: &str) -> Option<Vec<Track>> {
-        self.pages.get(id).cloned()
+    pub fn page(&self, id: &str) -> Option<&Opened> {
+        self.pages.get(id)
     }
 
-    pub fn keep_page(&mut self, id: &str, tracks: Vec<Track>) {
+    pub fn track(&self, id: &str, index: u32) -> Option<Track> {
+        self.pages.get(id)?.tracks.get(index as usize).cloned()
+    }
+
+    pub fn keep_page(&mut self, id: &str, page: Opened) {
         if self.pages.len() >= PAGES && !self.pages.contains_key(id) {
-            self.pages.clear();
+            // The listener's own music takes the longest to load.
+            self.pages.retain(|id, _| id == LIBRARY);
         }
-        self.pages.insert(id.to_owned(), tracks);
+        self.pages.insert(id.to_owned(), page);
+    }
+
+    /// Adds the next songs of a page; the new ones come back.
+    fn grow(&mut self, id: &str, tracks: Vec<Track>, more: bool) -> Vec<Track> {
+        let Some(page) = self.pages.get_mut(id) else {
+            return Vec::new();
+        };
+        let mut known: HashSet<_> = page.tracks.iter().map(Track::key).collect();
+        let new: Vec<_> = tracks
+            .into_iter()
+            .filter(|track| known.insert(track.key()))
+            .collect();
+        page.tracks.extend(new.iter().cloned());
+        page.more = more;
+        new
     }
 
     fn card(&mut self, playlist: AlbumRef, subtitle: String) -> Card {
@@ -221,6 +276,165 @@ fn page_subtitle(page: &AlbumPage) -> String {
     }
 }
 
+/// "1 трек, 2 трека, 5 треков".
+fn count(language: Language, number: u64, russian: [&str; 3], english: [&str; 2]) -> String {
+    let form = match (number % 10, number % 100) {
+        (1, rest) if rest != 11 => 0,
+        (2..=4, rest) if !(12..=14).contains(&rest) => 1,
+        _ => 2,
+    };
+    let english = english[usize::from(number != 1)];
+    match language {
+        Language::Russian => format!("{number} {}", russian[form]),
+        Language::English => format!("{number} {english}"),
+    }
+}
+
+fn songs_count(number: usize) -> String {
+    count(
+        tokens::language(),
+        number as u64,
+        ["трек", "трека", "треков"],
+        ["track", "tracks"],
+    )
+}
+
+/// "950", "12 тыс.", "3,4 млн": how VK's own application shortens plays.
+fn short(language: Language, number: u64) -> String {
+    let (unit, name) = match number {
+        0..=999 => return number.to_string(),
+        1_000..=999_999 => (1_000, language.text(" тыс.", "K")),
+        1_000_000..=999_999_999 => (1_000_000, language.text(" млн", "M")),
+        _ => (1_000_000_000, language.text(" млрд", "B")),
+    };
+    let (whole, tenth) = (number / unit, number % unit * 10 / unit);
+    if whole >= 10 || tenth == 0 {
+        format!("{whole}{name}")
+    } else {
+        format!("{whole}{}{tenth}{name}", language.text(",", "."))
+    }
+}
+
+fn length(language: Language, seconds: u64) -> String {
+    let (hours, minutes) = (seconds / 3600, (seconds / 60 % 60).max(1));
+    let (hour, minute) = (language.text("ч", "h"), language.text("мин", "min"));
+    if hours > 0 {
+        format!("{hours} {hour} {} {minute}", seconds / 60 % 60)
+    } else {
+        format!("{minutes} {minute}")
+    }
+}
+
+impl Signed {
+    fn shown(&self, id: &str, page: &Opened) -> Page {
+        let language = tokens::language();
+        let mut details = Vec::new();
+        if !page.more && !page.tracks.is_empty() {
+            details.push(songs_count(page.tracks.len()));
+            let seconds = page.tracks.iter().map(|track| u64::from(track.duration));
+            details.push(length(language, seconds.sum()));
+        }
+        if let Some(plays) = page.plays.filter(|plays| *plays > 0) {
+            let times = language.text("прослушиваний", "plays");
+            details.push(format!("{} {times}", short(language, plays)));
+        }
+        Page {
+            id: id.to_owned(),
+            title: page.title.clone(),
+            subtitle: page.subtitle.clone(),
+            cover_url: page.cover_url.clone(),
+            details: details.join(" · "),
+            songs: page.tracks.iter().map(|track| self.song(track)).collect(),
+            more: page.more,
+            can_follow: page.can_follow,
+        }
+    }
+
+    /// Loads a page: of the listener's own music only the first songs, while
+    /// the rest comes from a thread of its own.
+    pub fn load_page(self: &Arc<Self>, id: &str, events: &Arc<dyn Events>) -> Result<(), ApiError> {
+        if id == LIBRARY {
+            return self.load_library(events);
+        }
+        let playlist = lock(&self.home).playlist(id).ok_or(ApiError::NoAlbum)?;
+        let page =
+            self.ask(|client, owner, canceled| client.album_page(owner, &playlist, canceled))?;
+        let opened = Opened {
+            subtitle: page_subtitle(&page),
+            title: if page.album.title.is_empty() {
+                playlist.title
+            } else {
+                page.album.title
+            },
+            cover_url: page.album.cover_url.or(playlist.cover_url),
+            plays: page.stats.plays,
+            can_follow: playlist.owner_id != self.owner,
+            tracks: page.tracks,
+            more: false,
+        };
+        lock(&self.home).keep_page(id, opened);
+        Ok(())
+    }
+
+    fn load_library(self: &Arc<Self>, events: &Arc<dyn Events>) -> Result<(), ApiError> {
+        if self.library_loading.load(Ordering::Acquire) {
+            // What is here already goes on growing.
+            return Ok(());
+        }
+        let (first, more) = self.library_batch(0)?;
+        let loaded = first.len();
+        let opened = Opened {
+            title: say("Моя музыка", "My music"),
+            cover_url: first.iter().find_map(|track| track.cover_url.clone()),
+            tracks: first,
+            more,
+            ..Opened::default()
+        };
+        lock(&self.home).keep_page(LIBRARY, opened);
+        if !more || self.library_loading.swap(true, Ordering::AcqRel) {
+            return Ok(());
+        }
+        let (signed, events) = (Arc::downgrade(self), events.clone());
+        let started = thread::Builder::new()
+            .name("vk-library".into())
+            .spawn(move || {
+                let mut offset = loaded;
+                // Signing out ends it.
+                while let Some(signed) = signed.upgrade() {
+                    let (tracks, more) = signed.library_batch(offset).unwrap_or_default();
+                    offset += tracks.len();
+                    let more = more && !tracks.is_empty();
+                    let new = lock(&signed.home).grow(LIBRARY, tracks, more);
+                    signed.grow_list(LIBRARY, new, more);
+                    if !more {
+                        signed.library_loading.store(false, Ordering::Release);
+                    }
+                    events.page_changed(LIBRARY.into());
+                    if !more {
+                        break;
+                    }
+                }
+            });
+        if started.is_err() {
+            self.library_loading.store(false, Ordering::Release);
+            lock(&self.home).grow(LIBRARY, Vec::new(), false);
+        }
+        Ok(())
+    }
+
+    /// The listener's own songs from `offset`, and whether there are more.
+    fn library_batch(&self, offset: usize) -> Result<(Vec<Track>, bool), ApiError> {
+        let page = self.ask(|client, owner, _| client.page_batch(owner, offset, BATCH))?;
+        let end = offset + page.items.len();
+        let more = match (page.exhausted, page.count) {
+            (Some(exhausted), _) => !exhausted,
+            (None, Some(count)) => end < count,
+            (None, None) => page.items.len() == BATCH,
+        };
+        Ok((page.items, more))
+    }
+}
+
 #[uniffi::export]
 impl VkFast {
     pub async fn home(&self) -> Result<Home, Failure> {
@@ -241,22 +455,61 @@ impl VkFast {
         .await
     }
 
-    /// Opens the playlist or the album of a card.
-    pub async fn open_page(&self, id: String) -> Result<Page, Failure> {
-        self.with_account("vk-page", move |signed| {
-            let (playlist, page) = signed.load_page(&id)?;
-            let songs = page.tracks.iter().map(|track| signed.song(track)).collect();
-            Ok(Page {
-                id,
-                title: if page.album.title.is_empty() {
-                    playlist.title
-                } else {
-                    page.album.title.clone()
-                },
-                subtitle: page_subtitle(&page),
-                cover_url: page.album.cover_url.clone().or(playlist.cover_url),
-                songs,
+    /// The card of the listener's own music.
+    pub async fn library_card(&self) -> Result<Card, Failure> {
+        self.with_account("vk-library-card", |signed| {
+            let page = signed.ask(|client, owner, _| client.page_batch(owner, 0, 1))?;
+            Ok(Card {
+                id: LIBRARY.into(),
+                title: say("Моя музыка", "My music"),
+                subtitle: page.count.map(songs_count).unwrap_or_default(),
+                cover_url: page.items.into_iter().find_map(|track| track.cover_url),
             })
+        })
+        .await
+    }
+
+    /// Opens the page of a card.
+    pub async fn open_page(&self, id: String) -> Result<Page, Failure> {
+        let events = self.events.clone();
+        self.with_account("vk-page", move |signed| {
+            signed.load_page(&id, &events)?;
+            let home = lock(&signed.home);
+            let page = home.page(&id).ok_or(ApiError::NoAlbum)?;
+            Ok(signed.shown(&id, page))
+        })
+        .await
+    }
+
+    /// An opened page as it is now.
+    pub fn page(&self, id: String) -> Option<Page> {
+        let signed = self.signed()?;
+        let home = lock(&signed.home);
+        home.page(&id).map(|page| signed.shown(&id, page))
+    }
+
+    /// Whether the page's playlist or album is in the listener's music.
+    pub async fn page_followed(&self, id: String) -> Result<bool, Failure> {
+        self.with_account("vk-followed", move |signed| {
+            let playlist = lock(&signed.home).playlist(&id).ok_or(ApiError::NoAlbum)?;
+            if let Some(followed) = signed.client.playlist_followed(signed.owner, &playlist) {
+                return Ok(followed);
+            }
+            // VK's list of them tells it about every page at once.
+            signed.ask(|client, owner, canceled| client.playlists(owner, canceled))?;
+            let followed = signed.client.playlist_followed(signed.owner, &playlist);
+            Ok(followed.unwrap_or(false))
+        })
+        .await
+    }
+
+    pub async fn follow_page(&self, id: String, follow: bool) -> Result<(), Failure> {
+        self.with_account("vk-follow", move |signed| {
+            let playlist = lock(&signed.home).playlist(&id).ok_or(ApiError::NoAlbum)?;
+            signed.ask(|client, owner, canceled| {
+                client.set_playlist_follow(owner, &playlist, follow, canceled)
+            })?;
+            Ok(())
         })
         .await
     }

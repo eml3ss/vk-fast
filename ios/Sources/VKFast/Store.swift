@@ -4,6 +4,8 @@ import UIKit
 extension Notification.Name {
     /// `Store.now` says something else.
     static let playbackChanged = Notification.Name("playbackChanged")
+    /// An opened page has more songs; its id is the object.
+    static let pageChanged = Notification.Name("pageChanged")
     static let accountChanged = Notification.Name("accountChanged")
 }
 
@@ -46,7 +48,7 @@ final class Store {
         Task {
             do {
                 if let found = try await core.restore() {
-                    account = .signedIn(found)
+                    signedIn(found)
                 } else {
                     account = .signedOut(nil)
                 }
@@ -58,10 +60,52 @@ final class Store {
         }
     }
 
-    func signedIn(_ found: Account) { account = .signedIn(found) }
+    func signedIn(_ found: Account) {
+        account = .signedIn(found)
+        if let saved = UserDefaults.standard.dictionary(forKey: mixKey(found)),
+            let picks = saved["picks"] as? [[String]]
+        {
+            take(
+                mixId: saved["mix"] as? String ?? "",
+                picks.filter { $0.count == 3 }.map {
+                    MixPick(category: $0[0], option: $0[1], title: $0[2])
+                })
+        }
+    }
+
+    // MARK: The listener's own mix
+
+    /// What was chosen for it, in VK's words.
+    private(set) var mixPicks: [MixPick] = []
+
+    private func mixKey(_ account: Account) -> String { "mix-\(account.id)" }
+
+    private func take(mixId: String, _ picks: [MixPick]) {
+        mixPicks = picks
+        core.setMixChoices(mixId: mixId, picks: picks)
+        NotificationCenter.default.post(name: .playbackChanged, object: nil)
+    }
+
+    /// Keeps the choices, and starts a playing mix over with them.
+    func tuneMix(mixId: String, _ picks: [MixPick], over controller: UIViewController?) {
+        guard case .signedIn(let account) = account else { return }
+        let plays = now.from == Source.own.id && now.status == .playing
+        take(mixId: mixId, picks)
+        if picks.isEmpty {
+            UserDefaults.standard.removeObject(forKey: mixKey(account))
+        } else {
+            UserDefaults.standard.set(
+                ["mix": mixId, "picks": picks.map { [$0.category, $0.option, $0.title] }],
+                forKey: mixKey(account))
+        }
+        if plays {
+            start(Source.own.id, over: controller) { try await $0.playMix(id: Source.own.id) }
+        }
+    }
 
     func signOut(because text: String? = nil) {
         core.signOut()
+        mixPicks = []
         refresh()
         account = .signedOut(text)
     }
@@ -135,6 +179,40 @@ final class Store {
     }
 }
 
+extension Store {
+    /// What can be done with a song of an opened page.
+    func menu(for song: Song, at index: Int, of page: String, over controller: UIViewController?)
+        -> UIMenu
+    {
+        let place = UInt32(index)
+        return UIMenu(children: [
+            UIAction(
+                title: say("Играть следующим", "Play next"),
+                image: UIImage(systemName: "text.line.first.and.arrowtriangle.forward"),
+                attributes: song.unavailable ? .disabled : []
+            ) { _ in self.core.playNext(id: page, index: place) },
+            UIAction(
+                title: say("В конец очереди", "Add to queue"),
+                image: UIImage(systemName: "text.line.last.and.arrowtriangle.forward"),
+                attributes: song.unavailable ? .disabled : []
+            ) { _ in self.core.playLast(id: page, index: place) },
+            UIAction(
+                title: song.liked
+                    ? say("Убрать из моей музыки", "Remove from my music")
+                    : say("В мою музыку", "Add to my music"),
+                image: UIImage(systemName: song.liked ? "heart.slash" : "heart")
+            ) { [weak controller] _ in
+                Task {
+                    do {
+                        try await self.core.toggleLikeOn(id: page, index: place)
+                        NotificationCenter.default.post(name: .pageChanged, object: page)
+                    } catch { self.report(error, over: controller) }
+                }
+            },
+        ])
+    }
+}
+
 /// What a card plays.
 enum Source {
     case mix(String)
@@ -163,6 +241,12 @@ extension Error {
 private final class Hearing: Events {
     func playbackChanged() {
         DispatchQueue.main.async { Store.shared.refresh() }
+    }
+
+    func pageChanged(id: String) {
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: .pageChanged, object: id)
+        }
     }
 
     func signedOut(text: String) {

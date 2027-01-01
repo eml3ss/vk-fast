@@ -436,7 +436,7 @@ private final class QueueController: UITableViewController {
 
     override func tableView(_ table: UITableView, cellForRowAt place: IndexPath) -> UITableViewCell {
         let cell = table.dequeueReusableCell(withIdentifier: "song", for: place) as! SongCell
-        cell.show(coming[place.row].song, following: false)
+        cell.show(coming[place.row].song)
         return cell
     }
 

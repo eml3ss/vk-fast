@@ -6,7 +6,6 @@ import UIKit
 /// is typed goes to the Rust side and is forgotten here.
 final class SignInController: UIViewController, UITextFieldDelegate {
     private let notice: String?
-    private let glow = GlowView()
     private let login = UITextField()
     private let password = UITextField()
     private let enter = UIButton(configuration: .prominentGlass())
@@ -69,8 +68,7 @@ final class SignInController: UIViewController, UITextFieldDelegate {
         stack.spacing = 12
         stack.setCustomSpacing(32, after: name)
         stack.setCustomSpacing(20, after: stack.arrangedSubviews[2])
-        view.add(glow, stack)
-        glow.fill(view)
+        view.add(stack)
         let centred = stack.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerYAnchor)
         centred.priority = .defaultHigh
         let wide = stack.widthAnchor.constraint(equalToConstant: 420)

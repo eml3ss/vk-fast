@@ -10,7 +10,7 @@ use vk_fast_core::{
     diagnostics,
     model::Profile,
     vk::{
-        api::{ApiClient, ApiError},
+        api::{ApiClient, ApiError, MixTuning},
         music_session_store as store,
         tokens::{self, TokenSession},
     },
@@ -43,6 +43,10 @@ pub(crate) struct Signed {
     pub home: Mutex<home::Kept>,
     pub playing: Mutex<player::Playing>,
     pub likes: Mutex<player::Likes>,
+    /// What the listener chose for their own mix.
+    pub tuning: Mutex<Option<MixTuning>>,
+    /// The rest of the listener's own music is on its way.
+    pub library_loading: AtomicBool,
     /// One check of the account at a time.
     checking: Mutex<()>,
 }
@@ -88,6 +92,8 @@ impl Signed {
             home: Mutex::default(),
             playing: Mutex::default(),
             likes: Mutex::default(),
+            tuning: Mutex::default(),
+            library_loading: AtomicBool::new(false),
             checking: Mutex::default(),
         });
         player::keep_going(Arc::downgrade(&signed), changes, events);

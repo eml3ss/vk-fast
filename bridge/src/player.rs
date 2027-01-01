@@ -17,9 +17,9 @@ use vk_fast_core::{
         playback::PlaybackState,
     },
     diagnostics,
-    model::{AlbumRef, Track},
+    model::Track,
     vk::{
-        api::{AlbumPage, ApiClient, ApiError, CatalogMix, MixPage},
+        api::{ApiClient, ApiError, CatalogMix, MixPage, MixTuning},
         tokens,
     },
 };
@@ -91,8 +91,12 @@ pub struct Upcoming {
 
 #[derive(Clone)]
 enum MixSource {
-    Own,
-    Catalog { mix: CatalogMix, session: u64 },
+    /// With what the listener chose for it.
+    Own(Option<MixTuning>),
+    Catalog {
+        mix: CatalogMix,
+        session: u64,
+    },
 }
 
 impl MixSource {
@@ -103,7 +107,8 @@ impl MixSource {
         canceled: &AtomicBool,
     ) -> Result<MixPage, ApiError> {
         match self {
-            Self::Own => client.vk_mix(owner, canceled),
+            Self::Own(Some(tuning)) => client.vk_mix_tuned(owner, tuning, canceled),
+            Self::Own(None) => client.vk_mix(owner, canceled),
             Self::Catalog { mix, session } => client.catalog_mix(owner, mix, *session, canceled),
         }
     }
@@ -157,12 +162,12 @@ impl Signed {
         }
     }
 
-    pub fn load_page(&self, id: &str) -> Result<(AlbumRef, AlbumPage), ApiError> {
-        let playlist = lock(&self.home).playlist(id).ok_or(ApiError::NoAlbum)?;
-        let page =
-            self.ask(|client, owner, canceled| client.album_page(owner, &playlist, canceled))?;
-        lock(&self.home).keep_page(id, page.tracks.clone());
-        Ok((playlist, page))
+    /// More songs of a page that plays go to its end.
+    pub fn grow_list(&self, id: &str, tracks: Vec<Track>, more: bool) {
+        let playing = lock(&self.playing);
+        if playing.from == id {
+            self.conductor.extend(tracks, more);
+        }
     }
 
     /// Counts a list about to be loaded: a later one makes it late.
@@ -179,15 +184,15 @@ impl Signed {
         from: &str,
         tracks: Vec<Track>,
         start: Option<usize>,
-        mix: Option<(MixSource, bool)>,
+        mix: Option<MixSource>,
+        more: bool,
     ) {
         let mut playing = lock(&self.playing);
         if playing.number != number {
             return;
         }
         playing.from = from.to_owned();
-        let more = mix.as_ref().is_some_and(|(_, more)| *more);
-        playing.mix = mix.map(|(source, _)| Mix {
+        playing.mix = mix.map(|source| Mix {
             source,
             known: tracks.iter().map(Track::key).collect(),
         });
@@ -285,7 +290,7 @@ fn pause(attempt: u32) -> Duration {
 }
 
 /// The random 13-digit number VK's player gives a mix.
-fn mix_session() -> u64 {
+pub(crate) fn mix_session() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(1_000_000_000_000, |time| time.as_millis() as u64)
@@ -349,7 +354,7 @@ impl VkFast {
     pub async fn play_mix(&self, id: String) -> Result<(), Failure> {
         self.with_account("vk-mix-start", move |signed| {
             let source = if id == OWN_MIX {
-                MixSource::Own
+                MixSource::Own(lock(&signed.tuning).clone())
             } else {
                 MixSource::Catalog {
                     mix: lock(&signed.home).mix(&id).ok_or(ApiError::NoStream)?,
@@ -362,13 +367,7 @@ impl VkFast {
             if page.tracks.is_empty() {
                 return Err(ApiError::NoStream);
             }
-            signed.play_list(
-                number,
-                &id,
-                page.tracks,
-                None,
-                Some((source, page.has_more)),
-            );
+            signed.play_list(number, &id, page.tracks, None, Some(source), page.has_more);
             Ok(())
         })
         .await
@@ -376,18 +375,19 @@ impl VkFast {
 
     /// Plays a playlist or an album without opening it.
     pub async fn play_page(&self, id: String, shuffle: bool) -> Result<(), Failure> {
+        let events = self.events.clone();
         self.with_account("vk-page-start", move |signed| {
             let number = signed.claim();
-            let opened = lock(&signed.home).page(&id);
-            let tracks = match opened {
-                Some(tracks) => tracks,
-                None => signed.load_page(&id)?.1.tracks,
-            };
-            if tracks.is_empty() {
-                return Err(ApiError::NoStream);
+            if lock(&signed.home).page(&id).is_none() {
+                signed.load_page(&id, &events)?;
             }
+            let (tracks, more) = lock(&signed.home)
+                .page(&id)
+                .filter(|page| !page.tracks.is_empty())
+                .map(|page| (page.tracks.clone(), page.more))
+                .ok_or(ApiError::NoStream)?;
             signed.conductor.set_shuffle(shuffle);
-            signed.play_list(number, &id, tracks, None, None);
+            signed.play_list(number, &id, tracks, None, None, more);
             Ok(())
         })
         .await
@@ -396,11 +396,27 @@ impl VkFast {
     /// Plays an opened page from its track at `index`.
     pub fn play_from(&self, id: String, index: u32) {
         let Some(signed) = self.signed() else { return };
-        let opened = lock(&signed.home).page(&id);
-        if let Some(tracks) = opened {
+        let opened = lock(&signed.home)
+            .page(&id)
+            .map(|page| (page.tracks.clone(), page.more));
+        if let Some((tracks, more)) = opened {
             let number = signed.claim();
-            signed.play_list(number, &id, tracks, Some(index as usize), None);
+            signed.play_list(number, &id, tracks, Some(index as usize), None, more);
         }
+    }
+
+    /// Plays the song at `index` of an opened page after the playing one.
+    pub fn play_next(&self, id: String, index: u32) {
+        self.on_song(&id, index, |signed, track| {
+            signed.conductor.play_next(track)
+        });
+    }
+
+    /// Plays the song at `index` of an opened page after everything else.
+    pub fn play_last(&self, id: String, index: u32) {
+        self.on_song(&id, index, |signed, track| {
+            signed.conductor.play_last(track)
+        });
     }
 
     pub fn toggle(&self) {
@@ -478,6 +494,23 @@ impl VkFast {
         else {
             return Ok(());
         };
+        self.like(track).await
+    }
+
+    /// The same for the song at `index` of an opened page.
+    pub async fn toggle_like_on(&self, id: String, index: u32) -> Result<(), Failure> {
+        let track = self
+            .signed()
+            .and_then(|signed| lock(&signed.home).track(&id, index));
+        match track {
+            Some(track) => self.like(track).await,
+            None => Ok(()),
+        }
+    }
+}
+
+impl VkFast {
+    async fn like(&self, track: Track) -> Result<(), Failure> {
         let events = self.events.clone();
         self.with_account("vk-like", move |signed| {
             static BUSY: AtomicBool = AtomicBool::new(false);
@@ -526,6 +559,15 @@ impl Signed {
 }
 
 impl VkFast {
+    fn on_song(&self, id: &str, index: u32, act: impl FnOnce(&Signed, Track)) {
+        self.on_player(|signed| {
+            let track = lock(&signed.home).track(id, index);
+            if let Some(track) = track {
+                act(signed, track);
+            }
+        });
+    }
+
     fn on_player(&self, act: impl FnOnce(&Signed)) {
         if let Some(signed) = self.signed() {
             act(&signed);

@@ -57,8 +57,30 @@ fn a_genre_and_a_mood_with_one_id_are_two_mixes() {
 fn only_so_many_opened_pages_are_kept() {
     let mut kept = Kept::default();
     for id in 0..=PAGES {
-        kept.keep_page(&id.to_string(), Vec::new());
+        kept.keep_page(&id.to_string(), Opened::default());
     }
     assert!(kept.pages.len() <= PAGES);
     assert!(kept.page(&PAGES.to_string()).is_some());
+}
+
+#[test]
+fn numbers_read_as_people_say_them() {
+    let ru = Language::Russian;
+    let songs = |number| count(ru, number, ["трек", "трека", "треков"], ["track", "tracks"]);
+    let said = [1, 2, 5, 11, 12, 21, 104].map(songs);
+    let right = [
+        "1 трек",
+        "2 трека",
+        "5 треков",
+        "11 треков",
+        "12 треков",
+        "21 трек",
+        "104 трека",
+    ];
+    assert_eq!(said, right);
+    let plays = [950, 1_200, 48_300, 3_400_000].map(|number| short(ru, number));
+    assert_eq!(plays, ["950", "1,2 тыс.", "48 тыс.", "3,4 млн"]);
+    let lengths = [20, 2_460, 7_500].map(|seconds| length(ru, seconds));
+    assert_eq!(lengths, ["1 мин", "41 мин", "2 ч 5 мин"]);
+    assert_eq!(short(Language::English, 1_200), "1.2K");
 }

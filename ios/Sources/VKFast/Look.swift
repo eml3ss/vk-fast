@@ -5,7 +5,8 @@ import UIKit
 enum Look {
     /// VK Fast's blue.
     static let accent = UIColor(red: 0.27, green: 0.53, blue: 0.95, alpha: 1)
-    static let margin: CGFloat = 20
+    /// That of the system's large titles.
+    static let margin: CGFloat = 16
 
     static func time(_ seconds: Double) -> String {
         let whole = Int(max(0, seconds.isFinite ? seconds : 0))
@@ -86,19 +87,19 @@ final class PlayButton: UIButton {
     }
 
     /// Shows the state of the card that plays `id`.
-    @MainActor
     func follow(_ id: String) {
+        let new = Self.sign(of: id)
+        if sign != new { sign = new }
+    }
+
+    static func sign(of id: String) -> Sign {
         let store = Store.shared
-        if store.starting == id {
-            sign = .loading
-        } else if store.starting == nil, store.now.from == id {
-            switch store.now.status {
-            case .playing: sign = .pause
-            case .loading: sign = .loading
-            case .nothing, .paused, .failed: sign = .play
-            }
-        } else {
-            sign = .play
+        if let starting = store.starting { return starting == id ? .loading : .play }
+        guard store.now.from == id else { return .play }
+        return switch store.now.status {
+        case .playing: .pause
+        case .loading: .loading
+        case .nothing, .paused, .failed: .play
         }
     }
 }
