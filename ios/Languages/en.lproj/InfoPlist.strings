@@ -1,0 +1,3 @@
+/* The words themselves are in the code, side by side (`say`): this folder
+   tells iOS and LiveContainer that the application speaks the language. */
+"CFBundleDisplayName" = "VK Fast Swift";

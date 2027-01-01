@@ -11,8 +11,9 @@ extension Notification.Name {
     static let accountChanged = Notification.Name("accountChanged")
 }
 
-/// The interface is Russian for a Russian phone and English for any other.
-let isRussian = Locale.preferredLanguages.first?.hasPrefix("ru") ?? false
+/// The interface is Russian for a Russian phone and English for any other,
+/// unless another language is chosen for the application itself.
+let isRussian = Bundle.main.preferredLocalizations.first?.hasPrefix("ru") ?? false
 
 func say(_ russian: String, _ english: String) -> String { isRussian ? russian : english }
 

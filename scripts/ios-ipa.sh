@@ -31,6 +31,8 @@ rm -rf "$out/Payload" "$out/ipa.zip"
 mkdir -p "$out/Payload"
 cp -R ios/xtool/VKFast.app "$app"
 cp "$icon/Assets.car" "$icon"/AppIcon*.png "$app/"
+# The languages to choose from: LiveContainer goes by these folders.
+cp -R ios/Languages/*.lproj "$app/"
 python3 -I - "$app/Info.plist" "$version" "$build" <<'PY'
 import plistlib, sys
 path, version, build = sys.argv[1:]
