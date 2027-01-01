@@ -29,12 +29,12 @@ fn the_pill_names_the_usual_bitrate_and_a_lossless_sound_by_its_codec() {
     ] {
         let kbps = Some(kbps);
         let sound = Sound { codec, kbps, ..MP3 };
-        assert_eq!(label(&sound).as_deref(), Some(expected));
+        assert_eq!(sound.label().as_deref(), Some(expected));
     }
     // Known from the first packet; a lossy one is measured first.
     let kbps = None;
-    assert_eq!(label(&Sound { kbps, ..FLAC }).as_deref(), Some("FLAC"));
-    assert_eq!(label(&Sound { kbps, ..MP3 }), None);
+    assert_eq!(Sound { kbps, ..FLAC }.label().as_deref(), Some("FLAC"));
+    assert_eq!(Sound { kbps, ..MP3 }.label(), None);
 }
 
 #[test]

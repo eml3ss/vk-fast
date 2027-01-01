@@ -8,6 +8,7 @@ use vk_fast_core::{
         conductor::{Conductor, Library},
         play_order::TrackKey,
         playback::Player,
+        pulse::Pulse,
     },
     diagnostics,
     model::{Profile, Track},
@@ -52,6 +53,7 @@ pub(crate) struct Signed {
     pub recent: Mutex<Option<Vec<Track>>>,
     pub playing: Mutex<player::Playing>,
     pub likes: Mutex<player::Likes>,
+    pub pulse: Mutex<Pulse>,
     /// The artists' pages on their way, to stop those that are left.
     pub artists_loading: Mutex<HashMap<String, Arc<AtomicBool>>>,
     /// Stops the search that is on its way.
@@ -112,6 +114,7 @@ impl Signed {
             recent: Mutex::default(),
             playing: Mutex::default(),
             likes: Mutex::default(),
+            pulse: Mutex::default(),
             artists_loading: Mutex::default(),
             searching: Mutex::default(),
             kept_place: Mutex::default(),

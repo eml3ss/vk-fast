@@ -111,7 +111,28 @@ impl Sound {
     pub fn lossless(&self) -> bool {
         matches!(self.codec, "FLAC" | "ALAC" | "PCM")
     }
+
+    /// About how good the sound is, "320 MP3": the usual bitrate nearest to
+    /// the measured one, and the codec. A lossless one needs no number.
+    pub fn label(&self) -> Option<String> {
+        if self.lossless() {
+            return Some(self.codec.to_owned());
+        }
+        let kbps = self.kbps?;
+        let usual = USUAL_KBPS
+            .into_iter()
+            .min_by_key(|usual| usual.abs_diff(kbps))
+            // A file of the user's own may have any other.
+            .filter(|usual| usual.abs_diff(kbps) * 8 <= *usual)
+            .unwrap_or(kbps);
+        Some(format!("{usual} {}", self.codec))
+    }
 }
+
+/// The bitrates MP3 comes in, as people know them; AAC is named by the same.
+const USUAL_KBPS: [u32; 14] = [
+    32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
+];
 
 /// A stream's [`Sound`], shared so the player can read it while the decoder
 /// runs.

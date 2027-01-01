@@ -45,7 +45,7 @@ impl MusicApp {
                 self.show_bitrate && self.playing.as_ref().map(Track::key) == Some(track.key())
             })
             .and_then(|track| crate::audio::playback::sound(self.cache_key(track)?));
-        let bitrate_label = sound.as_ref().and_then(sound_info_app::label);
+        let bitrate_label = sound.as_ref().and_then(|sound| sound.label());
         let sound_route = sound.and_then(|_| self.sound_output.route());
         let mut sound_looked_at = false;
         let has_track = track.is_some();

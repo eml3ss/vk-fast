@@ -28,7 +28,7 @@ final class PlayerController: UIViewController {
     var coverPlace: CGRect { queueOpen ? head.layoutFrame : largePlace }
     var coverRadius: CGFloat { queueOpen ? Self.smallRadius : CoverPager.radius }
 
-    private let behind = Picture(softly: 60)
+    private let ground = LiveGround()
     private let front = UIView()
     private let frontPicture = Picture(softly: 60)
     private var edges: [NSLayoutConstraint] = []
@@ -56,6 +56,7 @@ final class PlayerController: UIViewController {
     private let seek = UISlider()
     private let passed = UILabel()
     private let left = UILabel()
+    private let quality = QualityMark()
     private let back = UIButton(configuration: .plain())
     private let play = PlayButton(points: 32)
     private let forward = UIButton(configuration: .plain())
@@ -99,8 +100,6 @@ final class PlayerController: UIViewController {
     // MARK: Layout
 
     private func build() {
-        let shade = UIView()
-        shade.backgroundColor = .black.withAlphaComponent(0.6)
         let chevron = round("chevron.down", 17, say("Закрыть", "Close")) { [weak self] in
             buzz(.light)
             self?.close?()
@@ -201,8 +200,8 @@ final class PlayerController: UIViewController {
         }
         queue.configuration?.cornerStyle = .fixed
         queue.configuration?.background.cornerRadius = 13
-        view.add(behind, shade, covers, pane, chevron, from, more, text, like, seek, passed, left, transport, tools)
-        for under in [behind, shade] { under.fill(view) }
+        view.add(ground, covers, pane, chevron, from, more, text, like, seek, passed, quality, left, transport, tools)
+        ground.fill(view)
         small.isHidden = true
         small.isUserInteractionEnabled = true
         small.addGestureRecognizer(
@@ -214,7 +213,7 @@ final class PlayerController: UIViewController {
         // At its start the list leaves a swipe down to the player.
         pane.table.panGestureRecognizer.require(toFail: pull)
         let frontShade = UIView()
-        frontShade.backgroundColor = shade.backgroundColor
+        frontShade.backgroundColor = .black.withAlphaComponent(LiveGround.shade)
         front.isUserInteractionEnabled = false
         front.alpha = curtain
         front.add(frontPicture, frontShade)
@@ -297,6 +296,8 @@ final class PlayerController: UIViewController {
             passed.leadingAnchor.constraint(equalTo: seek.leadingAnchor),
             left.topAnchor.constraint(equalTo: passed.topAnchor),
             left.trailingAnchor.constraint(equalTo: seek.trailingAnchor),
+            quality.centerXAnchor.constraint(equalTo: seek.centerXAnchor),
+            quality.centerYAnchor.constraint(equalTo: passed.centerYAnchor),
             transport.topAnchor.constraint(equalTo: passed.bottomAnchor, constant: 16),
             transport.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: edge),
             transport.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -edge),
@@ -364,7 +365,8 @@ final class PlayerController: UIViewController {
         if shown != song.id, !small.isHidden { change(small, to: song.coverUrl) }
         shown = song.id
         pane.show()
-        behind.show(song.coverUrl)
+        ground.show(song.coverUrl)
+        ground.plays = now.status == .playing
         frontPicture.show(song.coverUrl)
         let plays = now.status == .playing || now.status == .loading
         play.sign = now.status == .playing ? .pause : now.status == .loading ? .loading : .play
@@ -403,6 +405,8 @@ final class PlayerController: UIViewController {
     }
 
     private func showPosition() {
+        // Measured as it plays: nobody tells when it is known.
+        quality.show(Store.shared.core.quality(), animated: visible)
         guard !seeking else { return }
         let position = Store.shared.core.now().position
         seek.value = Float(position)
@@ -443,12 +447,14 @@ final class PlayerController: UIViewController {
         showNow()
         visible = true
         covers.seen = true
+        ground.seen = true
         tick(Store.shared.now.status == .playing)
     }
 
     func gone() {
         visible = false
         covers.seen = false
+        ground.seen = false
         tick(false)
         // It opens with the cover again.
         showQueue(false, animated: false)

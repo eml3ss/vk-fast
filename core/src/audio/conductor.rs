@@ -24,8 +24,10 @@ use crate::{
         equalizer::Gains,
         find::{self, Wanted},
         local_music,
+        media_decoder::Sound,
         play_order::{PlaybackOrder, RepeatMode, TrackKey},
-        playback::{Link, PlaybackError, PlaybackState, Player},
+        playback::{self, Link, PlaybackError, PlaybackState, Player},
+        pulse::Levels,
         quality::{self, Format},
     },
     model::Track,
@@ -214,6 +216,8 @@ struct Inner {
     /// Looked for now.
     search: Option<Search>,
     ahead: Option<Ahead>,
+    /// The track that was given to the player last, as it is kept.
+    sounding: Option<CacheKey>,
     /// The last number given to a search.
     number: u64,
     /// How many times a track was started.
@@ -268,6 +272,7 @@ impl Conductor {
                 current: None,
                 search: None,
                 ahead: None,
+                sounding: None,
                 number: 0,
                 starts: 0,
                 from: None,
@@ -595,6 +600,21 @@ impl Conductor {
         }
     }
 
+    /// What the current track sounds like; `None` until its decoder knows.
+    pub fn sound(&self) -> Option<Sound> {
+        let inner = self.shared.lock();
+        let current = inner.current.as_ref()?.key();
+        let key = inner.sounding?;
+        ((key.owner_id, key.track_id) == current)
+            .then(|| playback::sound(key))
+            .flatten()
+    }
+
+    /// See [`Player::levels`].
+    pub fn levels(&self, ago: f64) -> Option<Levels> {
+        self.shared.lock().player.levels(ago)
+    }
+
     /// Does `what` and lets the thread look at what came of it.
     fn act<R>(&self, what: impl FnOnce(&mut Inner, &Arc<Shared>) -> R) -> R {
         let mut inner = self.shared.lock();
@@ -882,6 +902,7 @@ impl Inner {
         let Some(position) = self.from.take() else {
             return;
         };
+        self.sounding = Some(key);
         self.player.play_cached(key, link, position);
     }
 

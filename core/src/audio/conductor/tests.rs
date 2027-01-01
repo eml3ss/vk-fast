@@ -369,3 +369,24 @@ fn what_was_left_goes_on_in_a_later_session() {
     assert_eq!((ids(&left.tracks), left.at), (vec![1, 2, 11, 3], 2));
     assert!(left.added.is_empty());
 }
+
+#[test]
+fn the_sound_is_told_of_the_current_track_alone() {
+    let window = Window::new();
+    window.conductor.play(list(&[901, 902]), Some(0), false);
+    assert_eq!(window.conductor.sound(), None, "not found yet");
+    window.starts(901);
+    let sound = Sound {
+        codec: "MP3",
+        kbps: Some(318),
+        rate: 44_100,
+        bits: None,
+        channels: 2,
+    };
+    let key = window.conductor.shared.lock().sounding.unwrap();
+    crate::audio::playback::heard_for_test(key, sound);
+    let label = || window.conductor.sound()?.label();
+    assert_eq!(label().as_deref(), Some("320 MP3"));
+    window.conductor.next();
+    assert_eq!(label(), None);
+}

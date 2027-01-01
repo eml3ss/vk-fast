@@ -86,6 +86,15 @@ pub struct Now {
     pub endless: bool,
 }
 
+/// How the music moves, from 0 to 1.
+#[derive(Clone, Copy, Debug, Default, PartialEq, uniffi::Record)]
+pub struct Beat {
+    /// Jumps with every blow of the bass and sinks after it.
+    pub bass: f32,
+    /// Follows how loud the music is, slowly.
+    pub loud: f32,
+}
+
 /// A track that comes next.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct Upcoming {
@@ -561,6 +570,27 @@ impl VkFast {
                 group: next.group.map(|group| group as u8),
             })
             .collect()
+    }
+
+    /// For every frame of a picture that moves with the music: `passed`
+    /// seconds after the last one. `late`: how long the sound is on its way
+    /// from the application to the ear.
+    pub fn beat(&self, passed: f64, late: f64) -> Beat {
+        let Some(signed) = self.signed() else {
+            return Beat::default();
+        };
+        let levels = signed.conductor.levels(late);
+        let beat = lock(&signed.pulse).step(levels, passed as f32);
+        Beat {
+            bass: beat.bass,
+            loud: beat.loud,
+        }
+    }
+
+    /// The quality the playing song sounds in, such as "320 MP3"; none until
+    /// it has been measured.
+    pub fn quality(&self) -> Option<String> {
+        self.signed()?.conductor.sound()?.label()
     }
 
     /// What a swipe back plays: the track before the playing one.

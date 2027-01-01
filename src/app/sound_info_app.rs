@@ -14,27 +14,6 @@ const MAX_WIDTH: f32 = 320.0;
 /// How long the device is taken for the same while it is looked at.
 const ROUTE_AGE: Duration = Duration::from_secs(2);
 
-/// The bitrates MP3 comes in, as people know them; AAC is named by the same.
-const USUAL_KBPS: [u32; 14] = [
-    32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
-];
-
-/// About how good the sound is: the usual bitrate nearest to the measured
-/// one, and the codec. A lossless one needs no number.
-pub(super) fn label(sound: &Sound) -> Option<String> {
-    if sound.lossless() {
-        return Some(sound.codec.to_owned());
-    }
-    let kbps = sound.kbps?;
-    let usual = USUAL_KBPS
-        .into_iter()
-        .min_by_key(|usual| usual.abs_diff(kbps))
-        // A file of the user's own may have any other.
-        .filter(|usual| usual.abs_diff(kbps) * 8 <= *usual)
-        .unwrap_or(kbps);
-    Some(format!("{usual} {}", sound.codec))
-}
-
 /// The device the sound goes to: asked in the background, and only while the
 /// details are looked at.
 pub(super) struct Output {

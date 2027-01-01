@@ -5,6 +5,7 @@ use crate::{
     audio::audio_cache::{AudioCache, CacheKey, CachePin, MediaStore},
     audio::audio_output::{self, CHANNELS, OutputStream, SAMPLE_RATE},
     audio::media_decoder::{Heard, Sound},
+    audio::pulse::Levels,
     i18n::Language,
 };
 use std::{
@@ -12,7 +13,7 @@ use std::{
     io::Read,
     mem::size_of,
     sync::{
-        Arc, Condvar, Mutex, OnceLock,
+        Arc, Condvar, Mutex, OnceLock, Weak,
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
@@ -44,6 +45,8 @@ const BUFFER_SECONDS: usize = 15;
 /// Longest crossfade: the fading track plays out of its decoded buffer.
 pub const MAX_CROSSFADE_SECONDS: f32 = 12.0;
 const HISTORY_SECONDS: usize = 15;
+/// How much of the sound [`Player::levels`] weighs: two waves of a low bass.
+const LEVELS_SECONDS: f64 = 0.045;
 const MAX_PCM_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -141,6 +144,8 @@ struct Control {
     paused: Arc<AtomicBool>,
     /// Called when a track ends or fails (`Player::on_end`).
     ended: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// The audio that plays, for `Player::levels`.
+    heard: Mutex<Weak<Pcm>>,
     /// How many times the controller looked at its track.
     #[cfg(any(test, feature = "testing"))]
     looks: AtomicU64,
@@ -508,6 +513,12 @@ impl Player {
         s.volume = f32::from_bits(self.volume.load(Ordering::Relaxed));
         s
     }
+    /// What has just been given to the device, or `ago` seconds before: the
+    /// device may take its time to sound it. `None` while nothing plays. Not
+    /// for the audio callback.
+    pub fn levels(&self, ago: f64) -> Option<Levels> {
+        self.control.heard.lock().ok()?.upgrade()?.levels(ago)
+    }
 }
 impl Drop for Player {
     fn drop(&mut self) {
@@ -830,6 +841,33 @@ impl Pcm {
     }
     fn is_paused(&self) -> bool {
         self.paused.load(Ordering::Acquire) || self.control_paused.load(Ordering::Acquire)
+    }
+
+    /// See `Player::levels`.
+    fn levels(&self, ago: f64) -> Option<Levels> {
+        if self.is_paused()
+            || self.canceled.load(Ordering::Acquire)
+            || !self.started.load(Ordering::Acquire)
+        {
+            return None;
+        }
+        let read = self.cursor.load(Ordering::Acquire) & PCM_FRAME_MASK;
+        let ago = (ago.clamp(0.0, 1.0) * f64::from(self.sample_rate)) as u64;
+        let end = read.saturating_sub(ago);
+        let length = (f64::from(self.sample_rate) * LEVELS_SECONDS) as u64;
+        // What was played stays in the window for a while.
+        let start = self.start_frame.load(Ordering::Acquire);
+        let start = end.saturating_sub(length).max(start);
+        let frames = (self.capacity / self.channels) as u64;
+        let mixed = (start..end).map(|at| {
+            let slot = (at % frames) as usize * self.channels;
+            let sum: f32 = self.samples[slot..slot + self.channels]
+                .iter()
+                .map(|sample| f32::from_bits(sample.load(Ordering::Relaxed)))
+                .sum();
+            sum / self.channels as f32
+        });
+        Levels::of(mixed, self.sample_rate)
     }
 
     fn is_primed(&self) -> bool {
@@ -2671,6 +2709,11 @@ fn controller(
             crate::diagnostics::event("playback", "preload dropped: no output");
             ready = None;
         }
+        if let Ok(mut heard) = control.heard.lock()
+            && !std::ptr::eq(heard.as_ptr(), Arc::as_ptr(&r.pcm))
+        {
+            *heard = Arc::downgrade(&r.pcm);
+        }
         let (position, buffered_until, buffered) = r.progress();
         if r.output_recoveries > 0 && position > r.recovered_at + 1.0 {
             // It plays: the next loss is another one.
@@ -3036,6 +3079,30 @@ mod tests {
         assert_eq!(output, [0.1, -0.05, 0.025, -0.025]);
         assert_eq!(read_frame(&p), 2);
         assert_eq!(p.underruns.load(Ordering::Relaxed), 0);
+    }
+    #[test]
+    fn the_levels_are_of_what_has_just_played() {
+        let p = Pcm::new(2, 1_000, Arc::new(AtomicU32::new(0.1_f32.to_bits())), false);
+        let bytes = |value: f32, frames: usize| {
+            vec![value; frames * 2]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect::<Vec<_>>()
+        };
+        for value in [0.5, 0.0] {
+            assert!(push_pcm(&bytes(value, 500), &p, &AtomicBool::new(false)));
+        }
+        assert_eq!(p.levels(0.0), None, "nothing has played");
+        let mut output = [0.0; 1_000];
+        render(&mut output, &p);
+        // As loud as the track, whatever the volume.
+        assert!((p.levels(0.0).unwrap().whole - 0.5).abs() < 0.001);
+        render(&mut output, &p);
+        assert_eq!(p.levels(0.0).unwrap().whole, 0.0);
+        // The device is half a second behind.
+        assert!((p.levels(0.5).unwrap().whole - 0.5).abs() < 0.001);
+        p.paused.store(true, Ordering::Relaxed);
+        assert_eq!(p.levels(0.0), None);
     }
     #[test]
     fn startup_and_rebuffer_wait_for_half_a_second_but_short_eof_plays_immediately() {

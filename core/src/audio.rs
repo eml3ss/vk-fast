@@ -12,4 +12,5 @@ pub mod media_decoder;
 pub mod play_order;
 pub mod playback;
 pub mod playback_resume;
+pub mod pulse;
 pub mod quality;
