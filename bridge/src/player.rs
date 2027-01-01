@@ -105,7 +105,13 @@ pub(crate) enum MixSource {
         mix: CatalogMix,
         session: u64,
     },
+    /// By a track, and then by one it brought: VK gives only so many for
+    /// each. The last of these is the one asked about.
+    Track(Vec<TrackKey>),
 }
+
+/// Tracks one mix is led by, one after another.
+const SEEDS: usize = 32;
 
 impl MixSource {
     fn batch(
@@ -118,6 +124,27 @@ impl MixSource {
             Self::Own(Some(tuning)) => client.vk_mix_tuned(owner, tuning, canceled),
             Self::Own(None) => client.vk_mix(owner, canceled),
             Self::Catalog { mix, session } => client.catalog_mix(owner, mix, *session, canceled),
+            Self::Track(seeds) => {
+                let seed = *seeds.last().ok_or(ApiError::NoStream)?;
+                client.track_mix(owner, seed, canceled)
+            }
+        }
+    }
+
+    /// Goes on by the newest of `tracks` that has not led the mix yet.
+    fn lead_on(&mut self, tracks: impl DoubleEndedIterator<Item = TrackKey>) -> bool {
+        let Self::Track(seeds) = self else {
+            return false;
+        };
+        let next = tracks
+            .rev()
+            .find(|key| key.0 != 0 && key.1 > 0 && !seeds.contains(key));
+        match next {
+            Some(next) if seeds.len() < SEEDS => {
+                seeds.push(next);
+                true
+            }
+            _ => false,
         }
     }
 }
@@ -143,6 +170,8 @@ pub(crate) struct Likes {
     changed: HashMap<TrackKey, bool>,
     /// The copies VK made in the listener's music.
     copies: HashMap<TrackKey, TrackKey>,
+    /// What VK was told here to keep out of its mixes.
+    pub disliked: HashSet<TrackKey>,
 }
 
 pub(crate) fn song_id((owner, id): TrackKey) -> String {
@@ -225,6 +254,17 @@ impl Signed {
         self.conductor.play(tracks, start, more);
     }
 
+    pub fn start_mix(&self, id: &str, source: MixSource) -> Result<(), ApiError> {
+        let number = self.claim();
+        let page = self.ask(|client, owner, canceled| source.batch(client, owner, canceled))?;
+        if page.tracks.is_empty() {
+            return Err(ApiError::NoStream);
+        }
+        let more = page.has_more || matches!(source, MixSource::Track(_));
+        self.play_list(number, id, page.tracks, None, Some(source), more);
+        Ok(())
+    }
+
     /// Brings the next tracks of a playing mix when few are left. `Err`: ask
     /// again later.
     fn continue_mix(&self) -> Result<(), ApiError> {
@@ -253,13 +293,19 @@ impl Signed {
             .filter(|track| mix.known.insert(track.key()))
             .collect();
         diagnostics::event("mix", &format!("continuation new={}", tracks.len()));
-        if tracks.is_empty() && page.has_more {
+        let more = page.has_more || {
+            let next = self.conductor.upcoming();
+            let waiting = now.track.iter().chain(next.iter().map(|next| &next.track));
+            let keys: Vec<_> = waiting.chain(&tracks).map(Track::key).collect();
+            mix.source.lead_on(keys.into_iter())
+        };
+        if tracks.is_empty() && more {
             return Err(ApiError::Pagination);
         }
-        if !page.has_more {
+        if !more {
             playing.mix = None;
         }
-        self.conductor.extend(tracks, page.has_more);
+        self.conductor.extend(tracks, more);
         Ok(())
     }
 }
@@ -393,14 +439,7 @@ impl VkFast {
                     session: mix_session(),
                 }
             };
-            let number = signed.claim();
-            let page =
-                signed.ask(|client, owner, canceled| source.batch(client, owner, canceled))?;
-            if page.tracks.is_empty() {
-                return Err(ApiError::NoStream);
-            }
-            signed.play_list(number, &id, page.tracks, None, Some(source), page.has_more);
-            Ok(())
+            signed.start_mix(&id, source)
         })
         .await
     }
@@ -426,20 +465,6 @@ impl VkFast {
             let number = signed.claim();
             signed.play_list(number, &id, tracks, Some(index as usize), None, more);
         }
-    }
-
-    /// Plays the song at `index` of an opened page after the playing one.
-    pub fn play_next(&self, id: String, index: u32) {
-        self.on_song(&id, index, |signed, track| {
-            signed.conductor.play_next(track)
-        });
-    }
-
-    /// Plays the song at `index` of an opened page after everything else.
-    pub fn play_last(&self, id: String, index: u32) {
-        self.on_song(&id, index, |signed, track| {
-            signed.conductor.play_last(track)
-        });
     }
 
     pub fn toggle(&self) {
@@ -518,29 +543,6 @@ impl VkFast {
         self.on_player(|signed| signed.conductor.remove(added));
     }
 
-    /// Plays the track at `index` of `upcoming`, or the playing one again,
-    /// right after the playing one.
-    pub fn queue_next(&self, index: Option<u32>) {
-        self.on_queued(index, |signed, track| signed.conductor.play_next(track));
-    }
-
-    /// The same after everything else.
-    pub fn queue_last(&self, index: Option<u32>) {
-        self.on_queued(index, |signed, track| signed.conductor.play_last(track));
-    }
-
-    /// Adds the track at `index` of `upcoming` to the listener's music, or
-    /// takes it out.
-    pub async fn toggle_like_queued(&self, index: u32) -> Result<(), Failure> {
-        let track = self
-            .signed()
-            .and_then(|signed| signed.conductor.upcoming().into_iter().nth(index as usize));
-        match track {
-            Some(next) => self.like(next.track).await,
-            None => Ok(()),
-        }
-    }
-
     /// Adds the playing track to the listener's music, or takes it out.
     pub async fn toggle_like(&self) -> Result<(), Failure> {
         let Some(track) = self
@@ -551,21 +553,10 @@ impl VkFast {
         };
         self.like(track).await
     }
-
-    /// The same for the song at `index` of an opened page.
-    pub async fn toggle_like_on(&self, id: String, index: u32) -> Result<(), Failure> {
-        let track = self
-            .signed()
-            .and_then(|signed| lock(&signed.home).track(&id, index));
-        match track {
-            Some(track) => self.like(track).await,
-            None => Ok(()),
-        }
-    }
 }
 
 impl VkFast {
-    async fn like(&self, track: Track) -> Result<(), Failure> {
+    pub(crate) async fn like(&self, track: Track) -> Result<(), Failure> {
         let events = self.events.clone();
         self.with_account("vk-like", move |signed| {
             static BUSY: AtomicBool = AtomicBool::new(false);
@@ -675,35 +666,7 @@ impl VkFast {
         .await
     }
 
-    fn on_song(&self, id: &str, index: u32, act: impl FnOnce(&Signed, Track)) {
-        self.on_player(|signed| {
-            let track = lock(&signed.home).track(id, index);
-            if let Some(track) = track {
-                act(signed, track);
-            }
-        });
-    }
-
-    /// One added by hand moves, one of the list plays once more.
-    fn on_queued(&self, index: Option<u32>, act: impl FnOnce(&Signed, Track)) {
-        self.on_player(|signed| {
-            let track = match index {
-                None => signed.conductor.now().track,
-                Some(index) => {
-                    let next = signed.conductor.upcoming().into_iter().nth(index as usize);
-                    if let Some(added) = next.as_ref().and_then(|next| next.added) {
-                        signed.conductor.remove(added);
-                    }
-                    next.map(|next| next.track)
-                }
-            };
-            if let Some(track) = track {
-                act(signed, track);
-            }
-        });
-    }
-
-    fn on_player(&self, act: impl FnOnce(&Signed)) {
+    pub(crate) fn on_player(&self, act: impl FnOnce(&Signed)) {
         if let Some(signed) = self.signed() {
             act(&signed);
         }

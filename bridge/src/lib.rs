@@ -15,6 +15,7 @@ mod mix_setup;
 mod player;
 mod settings;
 mod sign_in;
+mod song;
 
 pub use account::VkFast;
 

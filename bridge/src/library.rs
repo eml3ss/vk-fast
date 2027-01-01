@@ -35,6 +35,7 @@ impl Kept {
     /// The listener's playlists and albums, each in VK's order.
     pub fn take_playlists(&mut self, playlists: Vec<UserPlaylist>) -> (Vec<Card>, Vec<Card>) {
         let (mut lists, mut albums) = (Vec::new(), Vec::new());
+        self.editable.clear();
         for playlist in playlists {
             let album = playlist.kind == CollectionKind::Album;
             // VK may give someone else's playlist the listener's own id.
@@ -44,7 +45,11 @@ impl Kept {
                 (_, Some(number)) => songs_count(number),
                 _ => playlist.byline,
             };
+            let own = playlist.can_add_tracks && !album;
             let card = self.card(playlist.album, about);
+            if own {
+                self.editable.push(card.clone());
+            }
             if saved {
                 self.saved.insert(card.id.clone());
             }
@@ -250,6 +255,7 @@ mod tests {
         assert!(kept.saved.contains("playlist:7_2") && kept.saved.contains("playlist:7_3"));
         assert_eq!(albums[0].subtitle, "Someone");
         assert_ne!(lists[0].subtitle, "Someone");
+        assert_eq!(ids(&kept.editable), ["playlist:7_1"]);
     }
 
     #[test]

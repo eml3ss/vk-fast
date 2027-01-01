@@ -44,7 +44,7 @@ with open(path, "wb") as file:
     plistlib.dump(info, file)
 PY
 rcodesign sign "$app" >/dev/null 2>&1
-ipa="$downloads/VK-Fast-Swift-$version.ipa"
+ipa="$downloads/VK-Fast-$version.ipa"
 rm -f "$ipa"
 (cd "$out" && zip -qry ipa.zip Payload)
 mv "$out/ipa.zip" "$ipa"

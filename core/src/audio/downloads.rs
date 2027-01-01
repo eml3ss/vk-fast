@@ -2,7 +2,15 @@
 //! the user picks another, a file name from the track, and our own tag with
 //! the title, artists, album and cover in place of whatever tag VK's file
 //! came with (often only its encoder's name).
-use crate::audio::media_decoder::PackedFlac;
+use crate::{
+    audio::{
+        audio_cache::{AudioCache, CacheKey, MediaStore},
+        find::{self, Wanted},
+        media_decoder::{self, Cancellation, PackedFlac},
+        quality::{Format, Quality},
+    },
+    vk::api::{ApiClient, ApiError, AudioLink},
+};
 use std::{
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -153,6 +161,122 @@ pub fn file_name(artist: &str, title: &str, extension: &str) -> String {
         stem
     };
     format!("{stem}.{extension}")
+}
+
+/// A track to save as a file.
+pub struct Save<'a> {
+    pub cache: Option<&'a AudioCache>,
+    /// The track's file in the cache, whatever its format.
+    pub key: CacheKey,
+    pub quality: Quality,
+    pub client: Option<&'a ApiClient>,
+    /// A link the track came with, for when VK gives none.
+    pub own_url: Option<String>,
+    pub dir: &'a Path,
+    pub artist: &'a str,
+    pub title: &'a str,
+    pub album: Option<&'a str>,
+}
+
+impl Save<'_> {
+    /// Saves the track into the folder; `stop` gives up on the way. `cover`
+    /// is asked for once the sound is here. Call on a worker thread.
+    pub fn run(
+        self,
+        cover: impl FnOnce() -> Option<Vec<u8>>,
+        stop: &Cancellation,
+    ) -> io::Result<PathBuf> {
+        let Self {
+            cache,
+            key,
+            quality,
+            client,
+            own_url,
+            dir,
+            artist,
+            title,
+            album,
+        } = self;
+        let track = (key.owner_id, key.track_id);
+        let reachable = client
+            .is_some_and(ApiClient::verified)
+            .then_some(())
+            .ok_or(ApiError::Unverified);
+        let wanted = Wanted::to_save(quality);
+        let (key, link) = find::find(cache, key, wanted, reachable, || {
+            let asked =
+                client.map(|client| client.resolve_to_save(track, quality, stop.flag(), false));
+            match (asked, own_url) {
+                (Some(Ok(link)), _) => Ok(link),
+                (_, Some(url)) => Ok(AudioLink {
+                    url,
+                    format: Format::Mp3,
+                    twin: None,
+                }),
+                _ => Err(ApiError::NoStream),
+            }
+        })
+        .map_err(|_| io::Error::other("No stream"))?;
+        let store = |key| cache.cloned().map(|cache| MediaStore::new(cache, key));
+        let url = link.url;
+        std::fs::create_dir_all(dir)?;
+        let mut audio = tempfile::NamedTempFile::new_in(dir)?;
+        let mut fetch = |url: Option<&str>, key: CacheKey| {
+            let file = audio.as_file_mut();
+            file.set_len(0)?;
+            file.rewind()?;
+            media_decoder::save_whole(url, store(key), stop, file)
+        };
+        let mut extension = match fetch(url.as_deref(), key) {
+            Err(_) if url.is_some() && !stop.is_canceled() => {
+                // The link may be old, as for a track that does not play.
+                let fresh = client
+                    .and_then(|client| {
+                        client
+                            .resolve_to_save(track, quality, stop.flag(), true)
+                            .ok()
+                    })
+                    .ok_or_else(|| io::Error::other("No stream"))?;
+                fetch(Some(&fresh.url), key.in_format(fresh.format))?
+            }
+            other => other?,
+        };
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        let source = audio.as_file_mut();
+        source.rewind()?;
+        // MP3 and AAC get our tag in place of VK's (which names only the
+        // encoder), a FLAC becomes a file of its own with it, and another
+        // M4A keeps its own atoms.
+        let mut tags = Tags {
+            title,
+            artist,
+            album,
+            cover: None,
+        };
+        let picture;
+        let (start, end) = if matches!(extension, "mp3" | "aac") {
+            let range = audio_range(source)?;
+            picture = cover();
+            tags.cover = picture.as_deref();
+            file.write_all(&id3(&tags))?;
+            range
+        } else if let Ok(copy) = source.try_clone()
+            && let Ok(Some(packed)) = PackedFlac::open(copy)
+        {
+            extension = "flac";
+            let mut out = io::BufWriter::new(file.as_file_mut());
+            picture = cover();
+            tags.cover = picture.as_deref();
+            flac(packed, &tags, &mut out).and_then(|()| out.flush())?;
+            (0, 0)
+        } else {
+            (0, source.seek(SeekFrom::End(0))?)
+        };
+        source.seek(SeekFrom::Start(start))?;
+        io::copy(&mut (&mut *source).take(end - start), file.as_file_mut())?;
+        file.as_file_mut().sync_all()?;
+        place(file, dir, &file_name(artist, title, extension))
+    }
 }
 
 /// Moves the finished `file` into `dir` as `name`, as "name (2)" and so on

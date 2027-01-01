@@ -3,7 +3,7 @@ import UIKit
 
 /// A playlist or an album.
 final class PageController: UITableViewController {
-    private let card: Card
+    let card: Card
     private var songs: [Song] = []
     private var followed: Bool?
     private let header: PageHeader
@@ -135,7 +135,9 @@ final class PageController: UITableViewController {
     override func tableView(_ table: UITableView, cellForRowAt place: IndexPath) -> UITableViewCell {
         let cell = table.dequeueReusableCell(withIdentifier: "song", for: place) as! SongCell
         let song = songs[place.row]
-        cell.show(song, menu: Store.shared.menu(for: song, at: place.row, of: card.id, over: self))
+        cell.show(song) { [weak self, id = card.id] in
+            Store.shared.showActions(.page(id: id, song: song.id), over: self)
+        }
         return cell
     }
 
@@ -277,6 +279,7 @@ final class SongCell: UITableViewCell {
     private let more = UIButton(configuration: .plain())
     private let explicit = UIImageView(image: UIImage(systemName: "e.square.fill"))
     private var id = ""
+    private var act: (() -> Void)?
 
     override init(style: CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -300,7 +303,7 @@ final class SongCell: UITableViewCell {
         more.configuration?.image = UIImage(systemName: "ellipsis")
         more.configuration?.baseForegroundColor = .secondaryLabel
         more.configuration?.contentInsets = .zero
-        more.showsMenuAsPrimaryAction = true
+        more.addAction(UIAction { [weak self] _ in self?.act?() }, for: .primaryActionTriggered)
         more.accessibilityLabel = say("Ещё", "More")
         let tail = UIStackView(arrangedSubviews: [time, more])
         tail.alignment = .center
@@ -331,11 +334,11 @@ final class SongCell: UITableViewCell {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    /// What waits in the queue is not `playable`: the same song again there
+    /// `more`: what the three dots do. What waits in the queue is not `playable`: the same song again there
     /// is not the one that plays.
-    func show(_ song: Song, menu: UIMenu, playable: Bool = true) {
+    func show(_ song: Song, playable: Bool = true, more act: @escaping () -> Void) {
         id = playable ? song.id : ""
-        more.menu = menu
+        self.act = act
         cover.show(song.coverUrl)
         name.text = song.title
         artist.text = song.artist

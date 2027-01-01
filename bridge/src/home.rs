@@ -22,7 +22,7 @@ use crate::{
     Events, Failure, VkFast,
     account::{Signed, lock},
     library::RECENT,
-    player::Song,
+    player::{Song, song_id},
     say,
 };
 
@@ -96,6 +96,8 @@ pub(crate) struct Kept {
     playlists: HashMap<String, AlbumRef>,
     /// The ids of someone else's playlists in the listener's music.
     pub saved: HashSet<String>,
+    /// The playlists the listener may change, as VK says.
+    pub editable: Vec<Card>,
     pub artists: HashMap<String, FollowedArtist>,
     mixes: HashMap<String, CatalogMix>,
     /// What the cards of the mixes say.
@@ -157,8 +159,22 @@ impl Kept {
         self.pages.get(id)
     }
 
-    pub fn track(&self, id: &str, index: u32) -> Option<Track> {
-        self.pages.get(id)?.tracks.get(index as usize).cloned()
+    pub fn track(&self, id: &str, song: &str) -> Option<Track> {
+        let tracks = &self.pages.get(id)?.tracks;
+        let track = tracks.iter().find(|track| song_id(track.key()) == song);
+        track.cloned()
+    }
+
+    /// Takes a song out of an opened page.
+    pub fn drop_track(&mut self, id: &str, key: TrackKey) {
+        if let Some(page) = self.pages.get_mut(id) {
+            page.tracks.retain(|track| track.key() != key);
+        }
+    }
+
+    /// Names a mix that has no card.
+    pub fn name(&mut self, id: &str, title: String) {
+        self.titles.insert(id.to_owned(), title);
     }
 
     pub fn keep_page(&mut self, id: &str, page: Opened) {
@@ -204,6 +220,15 @@ impl Kept {
             title: playlist.title.clone(),
             subtitle,
             cover_url: playlist.cover_url.clone(),
+        };
+        // One met without its key does not take away the key known.
+        let known = self.playlists.get(&id);
+        let access_key = playlist
+            .access_key
+            .or_else(|| known.and_then(|known| known.access_key.clone()));
+        let playlist = AlbumRef {
+            access_key,
+            ..playlist
         };
         self.playlists.insert(id, playlist);
         card
@@ -421,14 +446,18 @@ impl Signed {
         }
         let artist = lock(&self.home).artists.get(id).cloned();
         if let Some(followed) = artist {
-            let tracks = self.ask(|client, owner, canceled| {
-                client.artist_tracks(owner, &followed.artist, canceled)
+            let page = self.ask(|client, owner, canceled| {
+                client.artist_start(owner, &followed.artist, canceled)
             })?;
             let opened = Opened {
-                title: followed.artist.name,
+                title: if page.artist.name.is_empty() {
+                    followed.artist.name
+                } else {
+                    page.artist.name
+                },
                 subtitle: say("Популярные треки", "Popular tracks"),
-                cover_url: followed.image_url,
-                tracks,
+                cover_url: followed.image_url.or(page.image_url),
+                tracks: page.tracks,
                 ..Opened::default()
             };
             lock(&self.home).keep_page(id, opened);

@@ -96,15 +96,9 @@ final class PlayerController: UIViewController {
         let route = AVRoutePickerView()
         route.tintColor = .white
         route.activeTintColor = Look.accent
-        setUp(more, "ellipsis", 17, say("Ещё", "More")) {}
-        more.showsMenuAsPrimaryAction = true
-        // Made when it is opened: the song may have changed since.
-        more.menu = UIMenu(children: [
-            UIDeferredMenuElement.uncached { [weak self] done in
-                guard let song = Store.shared.now.song else { return done([]) }
-                done(Store.shared.menu(for: song, queued: nil, added: nil, over: self).children)
-            }
-        ])
+        setUp(more, "ellipsis", 17, say("Ещё", "More")) { [weak self] in
+            Store.shared.showActions(.playing, over: self)
+        }
         source.text = say("Играет из", "Playing from")
         source.font = .rounded(12, .regular, style: .caption1)
         source.textColor = .white.withAlphaComponent(0.6)
@@ -114,8 +108,7 @@ final class PlayerController: UIViewController {
         from.alignment = .center
         from.spacing = 1
 
-        name.font = .rounded(22, .bold, style: .title2)
-        artist.font = .rounded(17, .regular, style: .body)
+        setNames(small: false)
         artist.textColor = .white.withAlphaComponent(0.7)
         explicit.tintColor = .white.withAlphaComponent(0.6)
         explicit.preferredSymbolConfiguration = .init(pointSize: 15, weight: .medium)
@@ -463,6 +456,12 @@ final class PlayerController: UIViewController {
         ) { picture.show(address) }
     }
 
+    /// Beside the small cover they are as the rows under them, a little larger.
+    private func setNames(small: Bool) {
+        name.font = .rounded(small ? 17 : 22, .bold, style: small ? .headline : .title2)
+        artist.font = .rounded(small ? 14 : 17, .regular, style: small ? .subheadline : .body)
+    }
+
     private func showQueue(_ open: Bool, animated: Bool = true) {
         guard open != queueOpen else { return }
         // Turned round on its way, it goes on from where it is.
@@ -484,6 +483,15 @@ final class PlayerController: UIViewController {
             if pane.isHidden { pane.transform = .init(translationX: 0, y: 36) }
             pane.isHidden = false
         }
+        if animated {
+            for label in [name, artist] {
+                UIView.transition(
+                    with: label, duration: 0.25,
+                    options: [.transitionCrossDissolve, .allowUserInteraction],
+                    animations: {})
+            }
+        }
+        setNames(small: open)
         NSLayoutConstraint.deactivate(open ? underCover : besideCover)
         NSLayoutConstraint.activate(open ? besideCover : underCover)
         let move = {

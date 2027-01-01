@@ -144,20 +144,6 @@ fn a_mix_waits_longer_after_every_failure() {
 }
 
 #[test]
-fn a_song_of_a_page_can_be_put_next_or_last() {
-    let (app, signed) = app();
-    lock(&signed.home).keep_page("page", page(1..=4));
-    lock(&signed.home).keep_page("other", page(8..=9));
-    app.play_from("page".into(), 1);
-    app.play_next("other".into(), 0);
-    app.play_last("other".into(), 1);
-    app.play_next("other".into(), 7);
-    let next = app.upcoming(10);
-    let ids: Vec<_> = next.iter().map(|next| next.song.id.as_str()).collect();
-    assert_eq!(ids, ["5_8", "5_3", "5_4", "5_9"]);
-}
-
-#[test]
 fn a_playing_page_goes_on_with_the_songs_that_come_later() {
     let (app, signed) = app();
     let number = signed.claim();
@@ -192,16 +178,15 @@ fn a_song_on_a_card_plays_with_the_rest_of_its_playlist() {
 }
 
 #[test]
-fn a_queued_song_added_by_hand_moves_and_one_of_the_list_plays_twice() {
-    let (app, signed) = app();
-    lock(&signed.home).keep_page("page", page(1..=3));
-    app.play_from("page".into(), 0);
-    let ids = || {
-        let next = app.upcoming(9).into_iter().map(|next| next.song.id);
-        next.collect::<Vec<_>>()
+fn a_mix_by_a_song_goes_on_by_the_newest_it_brought() {
+    let mut mix = MixSource::Track(vec![(5, 1)]);
+    let brought = [(5, 2), (5, 3), (5, 1)];
+    assert!(mix.lead_on(brought.into_iter()));
+    assert!(mix.lead_on(brought.into_iter()));
+    assert!(!mix.lead_on(brought.into_iter()), "all of them have led it");
+    let MixSource::Track(seeds) = mix else {
+        unreachable!("still by a song");
     };
-    app.queue_next(Some(1));
-    assert_eq!(ids(), ["5_3", "5_2", "5_3"]);
-    app.queue_last(Some(0));
-    assert_eq!(ids().len(), 3, "the added one moved");
+    assert_eq!(seeds, [(5, 1), (5, 3), (5, 2)]);
+    assert!(!MixSource::Own(None).lead_on(brought.into_iter()));
 }

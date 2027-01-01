@@ -276,7 +276,9 @@ final class LibraryController: UITableViewController, UISearchResultsUpdating {
         let cell = table.dequeueReusableCell(withIdentifier: "song", for: place) as! SongCell
         let index = rows[place.row]
         let song = songs[index]
-        cell.show(song, menu: Store.shared.menu(for: song, at: index, of: Self.id, over: self))
+        cell.show(song) { [weak self] in
+            Store.shared.showActions(.page(id: Self.id, song: song.id), over: self)
+        }
         return cell
     }
 

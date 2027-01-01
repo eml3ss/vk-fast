@@ -619,8 +619,19 @@ impl ApiClient {
         reference: &ArtistRef,
         canceled: &AtomicBool,
     ) -> Result<Vec<Track>, ApiError> {
+        self.artist_start(expected_owner, reference, canceled)
+            .map(|page| page.tracks)
+    }
+
+    /// The same with the artist's name and picture.
+    pub fn artist_start(
+        &self,
+        expected_owner: i64,
+        reference: &ArtistRef,
+        canceled: &AtomicBool,
+    ) -> Result<ArtistPage, ApiError> {
         self.artist_top(expected_owner, reference, canceled)
-            .map(|(_, _, page)| page.tracks)
+            .map(|(_, _, page)| page)
     }
 
     /// The first response of an artist's page, raw and read.

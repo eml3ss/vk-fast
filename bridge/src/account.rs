@@ -1,4 +1,5 @@
 //! The application's one object and whoever is signed in to it.
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak, atomic::AtomicBool, mpsc};
 
 use vk_fast_core::{
@@ -50,6 +51,8 @@ pub(crate) struct Signed {
     pub recent: Mutex<Option<Vec<Track>>>,
     pub playing: Mutex<player::Playing>,
     pub likes: Mutex<player::Likes>,
+    /// The tracks whose menus were opened last.
+    pub held: Mutex<HashMap<String, Track>>,
     /// What the listener chose for their own mix.
     pub tuning: Mutex<Option<MixTuning>>,
     /// The rest of the listener's own music is on its way.
@@ -102,6 +105,7 @@ impl Signed {
             recent: Mutex::default(),
             playing: Mutex::default(),
             likes: Mutex::default(),
+            held: Mutex::default(),
             tuning: Mutex::default(),
             library_loading: AtomicBool::new(false),
             checking: Mutex::default(),

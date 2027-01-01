@@ -89,7 +89,11 @@ final class QueuePane: UIView, UITableViewDelegate {
             [weak self] table, place, key in
             let cell = table.dequeueReusableCell(withIdentifier: "song", for: place) as! SongCell
             if let self, let index = self.places[key] {
-                cell.show(self.coming[index].song, menu: self.menu(key), playable: false)
+                cell.show(self.coming[index].song, playable: false) { [weak self] in
+                    // The rows move up as the music goes on.
+                    guard let self, let index = self.places[key] else { return }
+                    Store.shared.showActions(.coming(index: UInt32(index)), over: self.host)
+                }
             }
             return cell
         }
@@ -100,20 +104,6 @@ final class QueuePane: UIView, UITableViewDelegate {
             self?.show(animated: false, anyway: true)
         }
         return source
-    }
-
-    /// Made when it is opened: the rows move up as the music goes on.
-    private func menu(_ key: String) -> UIMenu {
-        UIMenu(children: [
-            UIDeferredMenuElement.uncached { [weak self] done in
-                guard let self, let index = self.places[key] else { return done([]) }
-                let next = self.coming[index]
-                done(
-                    Store.shared.menu(
-                        for: next.song, queued: index, added: next.added, over: self.host
-                    ).children)
-            }
-        ])
     }
 
     /// `anyway`: the rows may not stand as the queue does.

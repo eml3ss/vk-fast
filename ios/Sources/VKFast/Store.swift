@@ -196,6 +196,11 @@ final class Store {
         start(id, over: controller) { try await $0.playPage(id: id, shuffle: true) }
     }
 
+    /// VK's mix by a song whose menu was opened.
+    func playMix(by song: String, over controller: UIViewController?) {
+        start("track-mix:\(song)", over: controller) { try await $0.playSongMix(song: song) }
+    }
+
     private func start(
         _ id: String, over controller: UIViewController?,
         _ load: @escaping (VkFast) async throws -> Void
@@ -219,81 +224,6 @@ final class Store {
         Task { [weak controller] in
             do { try await core.toggleLike() } catch { report(error, over: controller) }
         }
-    }
-}
-
-extension Store {
-    /// What can be done with a song of an opened page.
-    func menu(for song: Song, at index: Int, of page: String, over controller: UIViewController?)
-        -> UIMenu
-    {
-        let place = UInt32(index)
-        return UIMenu(children: [
-            UIAction(
-                title: say("Играть следующим", "Play next"),
-                image: UIImage(systemName: "text.line.first.and.arrowtriangle.forward"),
-                attributes: song.unavailable ? .disabled : []
-            ) { _ in self.core.playNext(id: page, index: place) },
-            UIAction(
-                title: say("В конец очереди", "Add to queue"),
-                image: UIImage(systemName: "text.line.last.and.arrowtriangle.forward"),
-                attributes: song.unavailable ? .disabled : []
-            ) { _ in self.core.playLast(id: page, index: place) },
-            UIAction(
-                title: song.liked
-                    ? say("Убрать из библиотеки", "Remove from library")
-                    : say("В библиотеку", "Add to library"),
-                image: UIImage(systemName: song.liked ? "heart.slash" : "heart")
-            ) { [weak controller] _ in
-                Task {
-                    do {
-                        try await self.core.toggleLikeOn(id: page, index: place)
-                        NotificationCenter.default.post(name: .pageChanged, object: page)
-                    } catch { self.report(error, over: controller) }
-                }
-            },
-        ])
-    }
-}
-
-extension Store {
-    /// The same for a song of the queue: the playing one without an `index`.
-    func menu(
-        for song: Song, queued index: Int?, added: UInt64?, over controller: UIViewController?
-    ) -> UIMenu {
-        let place = index.map(UInt32.init)
-        var actions = [
-            UIAction(
-                title: index == nil
-                    ? say("Сыграть ещё раз", "Play again") : say("Играть следующим", "Play next"),
-                image: UIImage(systemName: "text.line.first.and.arrowtriangle.forward")
-            ) { _ in self.core.queueNext(index: place) },
-            UIAction(
-                title: say("В конец очереди", "Add to queue"),
-                image: UIImage(systemName: "text.line.last.and.arrowtriangle.forward")
-            ) { _ in self.core.queueLast(index: place) },
-            UIAction(
-                title: song.liked
-                    ? say("Убрать из библиотеки", "Remove from library")
-                    : say("В библиотеку", "Add to library"),
-                image: UIImage(systemName: song.liked ? "heart.slash" : "heart")
-            ) { [weak controller] _ in
-                guard let place else { return self.toggleLike(over: controller) }
-                Task {
-                    do { try await self.core.toggleLikeQueued(index: place) } catch {
-                        self.report(error, over: controller)
-                    }
-                }
-            },
-        ]
-        if let added {
-            actions.append(
-                UIAction(
-                    title: say("Убрать из очереди", "Remove from queue"),
-                    image: UIImage(systemName: "minus.circle"), attributes: .destructive
-                ) { _ in self.core.removeUpcoming(added: added) })
-        }
-        return UIMenu(children: actions)
     }
 }
 

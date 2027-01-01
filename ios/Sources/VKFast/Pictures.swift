@@ -60,6 +60,15 @@ final class Pictures {
         return image
     }
 
+    /// The picture's own file.
+    func whole(_ address: String) async -> Data? {
+        guard let url = URL(string: address), url.scheme == "https",
+            let (data, answer) = try? await session.data(from: url),
+            (answer as? HTTPURLResponse)?.statusCode == 200
+        else { return nil }
+        return data
+    }
+
     nonisolated private static let painter = CIContext(options: [.cacheIntermediates: false])
 
     nonisolated private static func blurred(_ image: UIImage) -> UIImage? {
