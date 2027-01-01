@@ -63,11 +63,10 @@ final class ArtistController: UIViewController, UICollectionViewDelegate, CardSc
         list.fill(view)
         setContentScrollView(list)
         // Behind the cells, and it moves with them.
-        for part in [photo, shade] {
-            part.isUserInteractionEnabled = false
-            part.layer.zPosition = -1
-            list.insertSubview(part, at: 0)
-        }
+        photo.isUserInteractionEnabled = false
+        photo.layer.zPosition = -1
+        photo.addSubview(shade)
+        list.insertSubview(photo, at: 0)
         photo.show(card.coverUrl)
         let center = NotificationCenter.default
         center.addObserver(
@@ -380,7 +379,7 @@ final class ArtistController: UIViewController, UICollectionViewDelegate, CardSc
             x: 0, y: -inset - pulled, width: list.bounds.width, height: inset + head + pulled)
         if photo.frame != place {
             photo.frame = place
-            shade.frame = place
+            shade.frame = photo.bounds
         }
     }
 
@@ -541,15 +540,20 @@ final class ReleasesController: UICollectionViewController {
     }
 }
 
-/// Dark at the foot of the photo, for the white name to read on any.
+/// Dark at the foot of the photo, for the white name and the buttons to read on
+/// any, and a little under the clock.
 private final class PhotoShade: UIView {
     override class var layerClass: AnyClass { CAGradientLayer.self }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         guard let layer = layer as? CAGradientLayer else { return }
-        layer.colors = [0, 0.25, 0.65].map { UIColor.black.withAlphaComponent($0).cgColor }
-        layer.locations = [0.4, 0.68, 1]
+        let steps: [(place: Double, dark: CGFloat)] = [
+            (0, 0.5), (0.12, 0.3), (0.24, 0), (0.36, 0), (0.48, 0.14), (0.6, 0.42), (0.72, 0.68),
+            (0.84, 0.82), (1, 0.9),
+        ]
+        layer.colors = steps.map { UIColor.black.withAlphaComponent($0.dark).cgColor }
+        layer.locations = steps.map { NSNumber(value: $0.place) }
     }
 
     required init?(coder: NSCoder) { fatalError() }
