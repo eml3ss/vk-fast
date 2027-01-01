@@ -36,6 +36,18 @@ final class PlayerController: UIViewController {
     private let name = UILabel()
     private let artist = UILabel()
     private let explicit = UIImageView(image: UIImage(systemName: "e.square"))
+    /// The artist's name leads to a page.
+    private let way = UIImageView(image: UIImage(systemName: "chevron.right"))
+    private lazy var titleRow = WayRow([name, explicit], spacing: 7) { [weak self] in
+        guard let menu = Store.shared.core.songActions(place: .playing) else { return }
+        buzz(.light)
+        Store.shared.openAlbum(of: menu.song.id, over: self)
+    }
+    private lazy var artistRow = WayRow([artist, way], spacing: 5) { [weak self] in
+        guard let menu = Store.shared.core.songActions(place: .playing) else { return }
+        buzz(.light)
+        Store.shared.open(oneOf: menu.artists, over: self)
+    }
     /// What it plays from.
     private let source = UILabel()
     private let sourceName = UILabel()
@@ -114,10 +126,12 @@ final class PlayerController: UIViewController {
         explicit.preferredSymbolConfiguration = .init(pointSize: 15, weight: .medium)
         explicit.setContentCompressionResistancePriority(.required, for: .horizontal)
         explicit.setContentHuggingPriority(.required, for: .horizontal)
-        let title = UIStackView(arrangedSubviews: [name, explicit])
-        title.spacing = 7
-        title.alignment = .center
-        let text = UIStackView(arrangedSubviews: [title, artist])
+        way.tintColor = .white.withAlphaComponent(0.5)
+        way.setContentCompressionResistancePriority(.required, for: .horizontal)
+        way.setContentHuggingPriority(.required, for: .horizontal)
+        titleRow.accessibilityHint = say("Открывает альбом", "Opens the album")
+        artistRow.accessibilityHint = say("Открывает исполнителя", "Opens the artist")
+        let text = UIStackView(arrangedSubviews: [titleRow, artistRow])
         text.alignment = .leading
         text.axis = .vertical
         text.spacing = 2
@@ -362,6 +376,11 @@ final class PlayerController: UIViewController {
             button.alpha = now.endless ? 0.3 : 1
         }
         explicit.isHidden = !song.explicit
+        titleRow.accessibilityLabel = song.title
+        artistRow.accessibilityLabel = texts.1
+        // In place of the artist it may say what has gone wrong.
+        artistRow.isEnabled = now.error == nil && !song.artist.isEmpty
+        way.isHidden = !artistRow.isEnabled
         sourceName.text = now.fromTitle
         source.superview?.isHidden = now.fromTitle.isEmpty
         shuffle.configuration?.baseForegroundColor = now.shuffle ? Look.accent : .white
@@ -460,6 +479,7 @@ final class PlayerController: UIViewController {
     private func setNames(small: Bool) {
         name.font = .rounded(small ? 17 : 22, .bold, style: small ? .headline : .title2)
         artist.font = .rounded(small ? 14 : 17, .regular, style: small ? .subheadline : .body)
+        way.preferredSymbolConfiguration = .init(pointSize: small ? 10 : 12, weight: .semibold)
     }
 
     private func showQueue(_ open: Bool, animated: Bool = true) {
@@ -542,6 +562,33 @@ final class PlayerController: UIViewController {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         if queueOpen, switching == nil { small.frame = head.layoutFrame }
+    }
+}
+
+/// A line of words that leads somewhere.
+private final class WayRow: UIControl {
+    init(_ views: [UIView], spacing: CGFloat, act: @escaping () -> Void) {
+        super.init(frame: .zero)
+        let row = UIStackView(arrangedSubviews: views)
+        row.spacing = spacing
+        row.alignment = .center
+        row.isUserInteractionEnabled = false
+        add(row)
+        row.fill(self)
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+        addAction(UIAction { _ in act() }, for: .touchUpInside)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isHighlighted: Bool {
+        didSet { alpha = isHighlighted ? 0.5 : 1 }
+    }
+
+    /// Short names are not hard to hit.
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        bounds.insetBy(dx: -10, dy: -1).contains(point)
     }
 }
 

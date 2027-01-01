@@ -47,6 +47,8 @@ pub struct SongActions {
     pub song: Song,
     /// Their pages open by these cards.
     pub artists: Vec<Card>,
+    /// What its album is called, where VK has told.
+    pub album: Option<String>,
     pub disliked: bool,
     /// Added to the queue by hand: what `remove_upcoming` takes.
     pub added: Option<u64>,
@@ -157,6 +159,11 @@ impl Signed {
         Some(SongActions {
             song,
             artists,
+            album: track
+                .album
+                .as_ref()
+                .filter(|album| album.id > 0 && !album.title.trim().is_empty())
+                .map(|album| album.title.clone()),
             disliked: lock(&self.likes).disliked.contains(&track.key()),
             added,
             own_page,
@@ -466,6 +473,13 @@ mod tests {
             artist("", "Second"),
             artist("", " "),
         ];
+        song.album = Some(vk_fast_core::model::AlbumRef {
+            id: 4,
+            owner_id: -5,
+            title: "Release".into(),
+            access_key: None,
+            cover_url: None,
+        });
         let named = track(5, 2, None);
         lock(&signed.home).keep_page(
             "page",
@@ -477,6 +491,13 @@ mod tests {
         };
         assert_eq!(ids("5_1"), ["artist:12", "artist-name:Second"]);
         assert_eq!(ids("5_2"), ["artist-name:Artist"]);
+        let album = |song| {
+            app.song_actions(on_page("page", song))
+                .expect("a menu")
+                .album
+        };
+        assert_eq!(album("5_1").as_deref(), Some("Release"));
+        assert_eq!(album("5_2"), None);
     }
 
     #[test]

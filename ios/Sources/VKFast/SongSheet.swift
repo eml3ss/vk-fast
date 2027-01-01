@@ -1,31 +1,39 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import UIKit
 
-/// A system sheet of rows in groups, with a line between the groups. What a
-/// row does begins once the sheet is gone: it may open another one.
+/// A system sheet: buttons side by side for what is done most, and rows in
+/// groups, with a line between the groups. What a row does begins once the sheet is gone: it may open another one.
 final class RowsSheet: UITableViewController {
     struct Row {
         var title: String
+        /// What exactly, at the other end of the row.
+        var value: String?
         var symbol: String
+        /// Leads to a page or to a choice.
+        var leads = false
         var red = false
         var enabled = true
         var act: () -> Void
     }
 
-    private static let row: CGFloat = 46
+    private static let row: CGFloat = 42
     private static let gap: CGFloat = 13
+    private static let tile: CGFloat = 58
     private let head: UIView
     private let headHeight: CGFloat
+    private let tiles: [Row]
     private let groups: [[Row]]
 
-    init(head: UIView, height: CGFloat, groups: [[Row]]) {
+    init(head: UIView, height: CGFloat, tiles: [Row] = [], groups: [[Row]]) {
         self.head = head
         headHeight = height
+        self.tiles = tiles
         self.groups = groups.filter { !$0.isEmpty }
         super.init(style: .grouped)
         modalPresentationStyle = .pageSheet
         let tall =
-            height + CGFloat(groups.joined().count) * Self.row
+            height + (tiles.isEmpty ? 0 : Self.tile + 6)
+            + CGFloat(groups.joined().count) * Self.row
             + CGFloat(self.groups.count) * Self.gap + 8
         sheetPresentationController?.detents = [
             .custom { min(tall, $0.maximumDetentValue) }
@@ -44,9 +52,62 @@ final class RowsSheet: UITableViewController {
         tableView.rowHeight = Self.row
         tableView.alwaysBounceVertical = false
         tableView.contentInsetAdjustmentBehavior = .automatic
-        tableView.register(UITableViewCell.self, forCellReuseIdentifier: "row")
-        head.frame = CGRect(x: 0, y: 0, width: 390, height: headHeight)
-        tableView.tableHeaderView = head
+        tableView.register(RowCell.self, forCellReuseIdentifier: "row")
+        tableView.tableHeaderView = top()
+    }
+
+    /// The song or the title, and the buttons under it.
+    private func top() -> UIView {
+        let top = UIView()
+        let height = headHeight + (tiles.isEmpty ? 0 : Self.tile + 6)
+        top.frame = CGRect(x: 0, y: 0, width: 390, height: height)
+        let row = UIStackView(arrangedSubviews: tiles.map(button))
+        row.spacing = 8
+        row.distribution = .fillEqually
+        top.add(head, row)
+        let end = row.trailingAnchor.constraint(equalTo: top.trailingAnchor, constant: -20)
+        end.priority = .init(999)
+        NSLayoutConstraint.activate([
+            head.topAnchor.constraint(equalTo: top.topAnchor),
+            head.leadingAnchor.constraint(equalTo: top.leadingAnchor),
+            head.trailingAnchor.constraint(equalTo: top.trailingAnchor),
+            head.heightAnchor.constraint(equalToConstant: headHeight),
+            row.topAnchor.constraint(equalTo: head.bottomAnchor),
+            row.leadingAnchor.constraint(equalTo: top.leadingAnchor, constant: 20),
+            row.heightAnchor.constraint(equalToConstant: Self.tile),
+            end,
+        ])
+        return top
+    }
+
+    private func button(_ tile: Row) -> UIButton {
+        var look = UIButton.Configuration.plain()
+        look.title = tile.title
+        look.image = UIImage(systemName: tile.symbol)
+        look.imagePlacement = .top
+        look.imagePadding = 5
+        look.contentInsets = .init(top: 0, leading: 2, bottom: 0, trailing: 2)
+        look.baseForegroundColor = .label
+        look.preferredSymbolConfigurationForImage = .init(pointSize: 17, weight: .medium)
+        look.titleLineBreakMode = .byTruncatingTail
+        look.titleTextAttributesTransformer = .init { old in
+            var new = old
+            new.font = .rounded(11.5, .medium, style: .caption1)
+            return new
+        }
+        look.background.backgroundColor = .label.withAlphaComponent(0.08)
+        look.background.cornerRadius = 14
+        look.cornerStyle = .fixed
+        let button = UIButton(configuration: look)
+        button.isEnabled = tile.enabled
+        button.addAction(
+            UIAction { [weak self] _ in self?.leave(for: tile) }, for: .primaryActionTriggered)
+        return button
+    }
+
+    private func leave(for row: Row) {
+        view.isUserInteractionEnabled = false
+        dismiss(animated: true, completion: row.act)
     }
 
     override func numberOfSections(in table: UITableView) -> Int { groups.count }
@@ -56,21 +117,9 @@ final class RowsSheet: UITableViewController {
     }
 
     override func tableView(_ table: UITableView, cellForRowAt place: IndexPath) -> UITableViewCell {
-        let cell = table.dequeueReusableCell(withIdentifier: "row", for: place)
+        let cell = table.dequeueReusableCell(withIdentifier: "row", for: place) as! RowCell
         let row = groups[place.section][place.row]
-        var content = cell.defaultContentConfiguration()
-        content.text = row.title
-        content.textProperties.font = .rounded(16.5, .regular, style: .body)
-        content.textProperties.color =
-            !row.enabled ? .tertiaryLabel : row.red ? .systemRed : .label
-        content.textProperties.numberOfLines = 1
-        content.image = UIImage(systemName: row.symbol)
-        content.imageProperties.tintColor = content.textProperties.color
-        content.imageProperties.preferredSymbolConfiguration = .init(pointSize: 18)
-        content.imageProperties.reservedLayoutSize = CGSize(width: 28, height: 28)
-        content.imageToTextPadding = 14
-        content.directionalLayoutMargins = .init(top: 0, leading: 20, bottom: 0, trailing: 20)
-        cell.contentConfiguration = content
+        cell.show(row)
         cell.accessibilityTraits = row.enabled ? .button : [.button, .notEnabled]
         cell.configurationUpdateHandler = { cell, state in
             var ground = UIBackgroundConfiguration.clear()
@@ -123,19 +172,72 @@ final class RowsSheet: UITableViewController {
     ) -> Bool { groups[place.section][place.row].enabled }
 
     override func tableView(_ table: UITableView, didSelectRowAt place: IndexPath) {
-        let act = groups[place.section][place.row].act
-        table.isUserInteractionEnabled = false
-        dismiss(animated: true, completion: act)
+        leave(for: groups[place.section][place.row])
+    }
+}
+
+private final class RowCell: UITableViewCell {
+    private let sign = UIImageView()
+    private let name = UILabel()
+    private let value = UILabel()
+    private let way = UIImageView(image: UIImage(systemName: "chevron.right"))
+
+    override init(style: CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        sign.contentMode = .center
+        sign.preferredSymbolConfiguration = .init(pointSize: 16.5)
+        name.font = .rounded(16, .regular, style: .body)
+        value.font = .rounded(14.5, .regular, style: .subheadline)
+        value.textColor = .secondaryLabel
+        value.textAlignment = .right
+        way.tintColor = .tertiaryLabel
+        way.preferredSymbolConfiguration = .init(pointSize: 11.5, weight: .semibold)
+        // A long name gives way to what the row does.
+        name.setContentCompressionResistancePriority(.init(760), for: .horizontal)
+        name.setContentHuggingPriority(.init(760), for: .horizontal)
+        for axis in [NSLayoutConstraint.Axis.horizontal, .vertical] {
+            way.setContentHuggingPriority(.required, for: axis)
+            way.setContentCompressionResistancePriority(.required, for: axis)
+        }
+        let end = UIStackView(arrangedSubviews: [value, way])
+        end.spacing = 7
+        end.alignment = .center
+        contentView.add(sign, name, end)
+        NSLayoutConstraint.activate([
+            sign.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
+            sign.widthAnchor.constraint(equalToConstant: 26),
+            sign.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            name.leadingAnchor.constraint(equalTo: sign.trailingAnchor, constant: 13),
+            name.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            end.leadingAnchor.constraint(
+                greaterThanOrEqualTo: name.trailingAnchor, constant: 14),
+            end.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
+            end.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(_ row: RowsSheet.Row) {
+        name.text = row.title
+        name.textColor = !row.enabled ? .tertiaryLabel : row.red ? .systemRed : .label
+        sign.image = UIImage(systemName: row.symbol)
+        sign.tintColor = name.textColor
+        value.text = row.value
+        value.isHidden = row.value == nil
+        way.isHidden = !row.leads
+        isAccessibilityElement = true
+        accessibilityLabel = [row.title, row.value].compactMap { $0 }.joined(separator: ", ")
     }
 }
 
 /// The song a sheet is about.
 private final class SongHead: UIView {
-    static let height: CGFloat = 92
+    static let height: CGFloat = 88
 
     init(_ song: Song) {
         super.init(frame: .zero)
-        let cover = Picture(side: 56, radius: 9)
+        let cover = Picture(side: 52, radius: 9)
         cover.show(song.coverUrl)
         let name = UILabel()
         name.text = song.title
@@ -144,19 +246,38 @@ private final class SongHead: UIView {
         artist.text = song.artist
         artist.font = .rounded(14, .regular, style: .subheadline)
         artist.textColor = .secondaryLabel
-        let text = UIStackView(arrangedSubviews: [name, artist])
+        let explicit = UIImageView(image: UIImage(systemName: "e.square.fill"))
+        explicit.tintColor = .tertiaryLabel
+        explicit.preferredSymbolConfiguration = .init(pointSize: 13)
+        explicit.isHidden = !song.explicit
+        let time = UILabel()
+        time.text = Look.time(Double(song.seconds))
+        time.font = .monospacedDigitSystemFont(ofSize: 13.5, weight: .regular)
+        time.textColor = .secondaryLabel
+        for view in [explicit, time] {
+            view.setContentHuggingPriority(.required, for: .horizontal)
+            view.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
+        let title = UIStackView(arrangedSubviews: [name, explicit])
+        title.spacing = 6
+        title.alignment = .center
+        let text = UIStackView(arrangedSubviews: [title, artist])
         text.axis = .vertical
+        text.alignment = .leading
         text.spacing = 2
-        add(cover, text)
+        add(cover, text, time)
         NSLayoutConstraint.activate([
             cover.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
-            cover.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
-            cover.widthAnchor.constraint(equalToConstant: 56),
-            cover.heightAnchor.constraint(equalToConstant: 56),
+            cover.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
+            cover.widthAnchor.constraint(equalToConstant: 52),
+            cover.heightAnchor.constraint(equalToConstant: 52),
             text.leadingAnchor.constraint(equalTo: cover.trailingAnchor, constant: 14),
             text.centerYAnchor.constraint(equalTo: cover.centerYAnchor),
+            text.trailingAnchor.constraint(
+                lessThanOrEqualTo: time.leadingAnchor, constant: -12),
+            time.centerYAnchor.constraint(equalTo: cover.centerYAnchor),
         ])
-        let end = text.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20)
+        let end = time.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20)
         end.priority = .init(999)
         end.isActive = true
     }
@@ -203,9 +324,9 @@ extension Store {
             }
         }
 
-        var queue = [
+        let tiles = [
             Row(
-                title: say("Воспроизвести следующим", "Play next"),
+                title: say("Следующим", "Play next"),
                 symbol: "text.line.first.and.arrowtriangle.forward", enabled: !song.unavailable
             ) {
                 self.core.queueSong(song: id, last: false, added: menu.added)
@@ -214,20 +335,36 @@ extension Store {
                     "text.line.first.and.arrowtriangle.forward")
             },
             Row(
-                title: say("Добавить в очередь", "Add to queue"), symbol: "text.append",
+                title: say("В очередь", "Add to queue"), symbol: "text.append",
                 enabled: !song.unavailable
             ) {
                 self.core.queueSong(song: id, last: true, added: menu.added)
                 Notice.show(say("Добавлено в очередь", "Added to queue"), "text.append")
             },
+            Row(
+                title: say("В плейлист", "To playlist"), symbol: "plus.circle"
+            ) { [weak host] in
+                let picker = UINavigationController(rootViewController: PlaylistPicker(song: id))
+                picker.sheetPresentationController?.detents = [.medium(), .large()]
+                picker.sheetPresentationController?.prefersGrabberVisible = true
+                host?.present(picker, animated: true)
+            },
+            Row(
+                title: say("Скачать", "Download"), symbol: "arrow.down.circle",
+                enabled: !song.unavailable
+            ) {
+                Notice.show(say("Скачиваем трек…", "Downloading the track…"), "arrow.down.circle")
+                run(
+                    say("Сохранено в «Файлы»", "Saved to Files"), "checkmark.circle"
+                ) { core in
+                    var cover: Data?
+                    if let address = try? await core.songCover(song: id) {
+                        cover = await Pictures.shared.whole(address)
+                    }
+                    try await core.downloadSong(song: id, cover: cover)
+                }
+            },
         ]
-        if let added = menu.added {
-            queue.append(
-                Row(
-                    title: say("Убрать из очереди", "Remove from queue"),
-                    symbol: "text.badge.minus"
-                ) { self.core.removeUpcoming(added: added) })
-        }
 
         var music = [
             Row(
@@ -236,14 +373,6 @@ extension Store {
                     : say("Добавить в библиотеку", "Add to library"),
                 symbol: song.liked ? "heart.fill" : "heart"
             ) { run(nil, "") { try await $0.likeSong(song: id) } },
-            Row(
-                title: say("Добавить в плейлист", "Add to playlist"), symbol: "plus.circle"
-            ) { [weak host] in
-                let picker = UINavigationController(rootViewController: PlaylistPicker(song: id))
-                picker.sheetPresentationController?.detents = [.medium(), .large()]
-                picker.sheetPresentationController?.prefersGrabberVisible = true
-                host?.present(picker, animated: true)
-            },
             Row(
                 title: menu.disliked
                     ? say("Убрать из «Не нравится»", "Remove dislike")
@@ -259,6 +388,13 @@ extension Store {
                 ) { try await $0.dislikeSong(song: id, dislike: !menu.disliked) }
             },
         ]
+        if let added = menu.added {
+            music.append(
+                Row(
+                    title: say("Убрать из очереди", "Remove from queue"),
+                    symbol: "text.badge.minus"
+                ) { self.core.removeUpcoming(added: added) })
+        }
         if let page = menu.ownPage {
             music.append(
                 Row(
@@ -280,45 +416,33 @@ extension Store {
                 })
         }
 
-        let places = [
+        let toArtist = say("К исполнителю", "Go to artist")
+        var places = menu.artists.map { artist in
+            Row(title: toArtist, value: artist.title, symbol: "music.mic", leads: true) {
+                self.open(artist)
+            }
+        }
+        // So many would push everything else off the sheet.
+        if places.count > 4 {
+            places = [
+                Row(
+                    title: toArtist, value: String(menu.artists.count), symbol: "music.mic",
+                    leads: true
+                ) { [weak host] in self.open(oneOf: menu.artists, over: host) }
+            ]
+        }
+        places += [
             Row(
-                title: say("Микс по треку", "Go to track mix"),
+                title: say("К альбому", "Go to album"), value: menu.album,
+                symbol: "square.stack", leads: true
+            ) { [weak host] in self.openAlbum(of: id, over: host) },
+            Row(
+                title: say("Микс по треку", "Track mix"),
                 symbol: "dot.radiowaves.left.and.right"
             ) { [weak host] in self.playMix(by: id, over: host) },
-            Row(
-                title: say("К исполнителю", "Go to artist"), symbol: "music.mic",
-                enabled: !menu.artists.isEmpty
-            ) { [weak host] in
-                if menu.artists.count == 1 { return self.open(menu.artists[0]) }
-                let rows = menu.artists.map { artist in
-                    Row(title: artist.title, symbol: "music.mic") { self.open(artist) }
-                }
-                host?.present(
-                    RowsSheet(
-                        head: TitleHead(say("К исполнителю", "Go to artist")),
-                        height: TitleHead.height, groups: [rows]), animated: true)
-            },
-            Row(title: say("К альбому", "Go to album"), symbol: "square.stack") {
-                run(nil, "") { self.open(try await $0.songAlbum(song: id)) }
-            },
         ]
 
         let files = [
-            Row(
-                title: say("Скачать", "Download"), symbol: "arrow.down.circle",
-                enabled: !song.unavailable
-            ) {
-                Notice.show(say("Скачиваем трек…", "Downloading the track…"), "arrow.down.circle")
-                run(
-                    say("Сохранено в «Файлы»", "Saved to Files"), "checkmark.circle"
-                ) { core in
-                    var cover: Data?
-                    if let address = try? await core.songCover(song: id) {
-                        cover = await Pictures.shared.whole(address)
-                    }
-                    try await core.downloadSong(song: id, cover: cover)
-                }
-            },
             Row(title: say("Копировать ссылку", "Copy link"), symbol: "link") {
                 guard let link = self.core.songLink(song: id) else { return }
                 UIPasteboard.general.string = link
@@ -333,7 +457,30 @@ extension Store {
         controller.present(
             RowsSheet(
                 head: SongHead(song), height: SongHead.height,
-                groups: [queue, music, places, files]), animated: true)
+                tiles: tiles, groups: [music, places, files]), animated: true)
+    }
+
+    /// The artist's page; of several the listener picks one.
+    func open(oneOf artists: [Card], over controller: UIViewController?) {
+        if artists.count == 1 { return open(artists[0]) }
+        guard !artists.isEmpty else { return }
+        let rows = artists.map { artist in
+            RowsSheet.Row(title: artist.title, symbol: "music.mic", leads: true) {
+                self.open(artist)
+            }
+        }
+        controller?.present(
+            RowsSheet(
+                head: TitleHead(say("К исполнителю", "Go to artist")),
+                height: TitleHead.height, groups: [rows]), animated: true)
+    }
+
+    /// `song`: one whose menu has been asked for.
+    func openAlbum(of song: String, over controller: UIViewController?) {
+        weak let host = controller
+        Task {
+            do { open(try await core.songAlbum(song: song)) } catch { report(error, over: host) }
+        }
     }
 
     /// Opens the page of a card, from under the player too.
