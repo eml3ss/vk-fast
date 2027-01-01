@@ -28,6 +28,7 @@ use crate::{
     Events, Failure, VkFast,
     account::{Signed, lock},
     ends_sign_in,
+    home::LIBRARY,
 };
 
 /// The id of the listener's own mix.
@@ -90,7 +91,7 @@ pub struct Upcoming {
 }
 
 #[derive(Clone)]
-enum MixSource {
+pub(crate) enum MixSource {
     /// With what the listener chose for it.
     Own(Option<MixTuning>),
     Catalog {
@@ -136,7 +137,7 @@ pub(crate) struct Likes {
     copies: HashMap<TrackKey, TrackKey>,
 }
 
-fn song_id((owner, id): TrackKey) -> String {
+pub(crate) fn song_id((owner, id): TrackKey) -> String {
     format!("{owner}_{id}")
 }
 
@@ -175,14 +176,14 @@ impl Signed {
     }
 
     /// Counts a list about to be loaded: a later one makes it late.
-    fn claim(&self) -> u64 {
+    pub fn claim(&self) -> u64 {
         let mut playing = lock(&self.playing);
         playing.number += 1;
         playing.number
     }
 
     /// Plays a loaded list, unless another was asked for meanwhile.
-    fn play_list(
+    pub fn play_list(
         &self,
         number: u64,
         from: &str,
@@ -258,6 +259,11 @@ pub(crate) fn keep_going(signed: Weak<Signed>, changes: Receiver<()>, events: Ar
                 Some(at) => changes.recv_timeout(at.saturating_duration_since(Instant::now())),
                 None => changes.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
+            if heard.is_ok()
+                && let Some(signed) = signed.upgrade()
+            {
+                signed.note_recent();
+            }
             match heard {
                 Err(RecvTimeoutError::Disconnected) => return,
                 // VK is left alone until the time set after a failure.
@@ -481,6 +487,29 @@ impl VkFast {
         self.on_player(|signed| signed.conductor.remove(added));
     }
 
+    /// Plays the track at `index` of `upcoming`, or the playing one again,
+    /// right after the playing one.
+    pub fn queue_next(&self, index: Option<u32>) {
+        self.on_queued(index, |signed, track| signed.conductor.play_next(track));
+    }
+
+    /// The same after everything else.
+    pub fn queue_last(&self, index: Option<u32>) {
+        self.on_queued(index, |signed, track| signed.conductor.play_last(track));
+    }
+
+    /// Adds the track at `index` of `upcoming` to the listener's music, or
+    /// takes it out.
+    pub async fn toggle_like_queued(&self, index: u32) -> Result<(), Failure> {
+        let track = self
+            .signed()
+            .and_then(|signed| signed.conductor.upcoming().into_iter().nth(index as usize));
+        match track {
+            Some(next) => self.like(next.track).await,
+            None => Ok(()),
+        }
+    }
+
     /// Adds the playing track to the listener's music, or takes it out.
     pub async fn toggle_like(&self) -> Result<(), Failure> {
         let Some(track) = self
@@ -522,6 +551,8 @@ impl VkFast {
             if result.is_err() {
                 lock(&signed.likes).changed.insert(key, !like);
                 events.playback_changed();
+            } else {
+                events.page_changed(LIBRARY.into());
             }
             BUSY.store(false, Ordering::Release);
             result
@@ -537,6 +568,7 @@ impl Signed {
             let copy =
                 self.ask(|client, owner, canceled| client.add_to_library(owner, key, canceled))?;
             lock(&self.likes).copies.insert(key, copy);
+            self.library_changed(track, Some(copy), key);
             return Ok(());
         }
         let copy = lock(&self.likes)
@@ -548,8 +580,39 @@ impl Signed {
             Some(copy) => client.remove_from_library(owner, copy, canceled),
             None => client.remove_source_from_library(owner, key, canceled),
         })?;
-        lock(&self.likes).copies.remove(&key);
+        self.library_changed(track, None, copy.unwrap_or(key));
         Ok(())
+    }
+
+    /// Shows in the listener's own music what VK has just done there: `copy`
+    /// of the track was added, or `key` was taken out.
+    pub fn library_changed(&self, track: &Track, copy: Option<TrackKey>, key: TrackKey) {
+        let added = copy.map(|(owner_id, id)| Track {
+            owner_id,
+            id,
+            library_liked: Some(true),
+            ..track.clone()
+        });
+        {
+            let mut likes = lock(&self.likes);
+            if let Some(copy) = copy {
+                likes.changed.remove(&copy);
+            } else {
+                // What it was a copy of has no heart any more either.
+                let sources: Vec<_> = likes
+                    .copies
+                    .iter()
+                    .filter(|(source, copy)| **copy == key || **source == key)
+                    .map(|(source, _)| *source)
+                    .collect();
+                for source in sources {
+                    likes.copies.remove(&source);
+                    likes.changed.insert(source, false);
+                }
+            }
+        }
+        let removed = copy.is_none().then_some(key);
+        lock(&self.home).change_library(added, removed);
     }
 }
 
@@ -590,6 +653,25 @@ impl VkFast {
         });
     }
 
+    /// One added by hand moves, one of the list plays once more.
+    fn on_queued(&self, index: Option<u32>, act: impl FnOnce(&Signed, Track)) {
+        self.on_player(|signed| {
+            let track = match index {
+                None => signed.conductor.now().track,
+                Some(index) => {
+                    let next = signed.conductor.upcoming().into_iter().nth(index as usize);
+                    if let Some(added) = next.as_ref().and_then(|next| next.added) {
+                        signed.conductor.remove(added);
+                    }
+                    next.map(|next| next.track)
+                }
+            };
+            if let Some(track) = track {
+                act(signed, track);
+            }
+        });
+    }
+
     fn on_player(&self, act: impl FnOnce(&Signed)) {
         if let Some(signed) = self.signed() {
             act(&signed);
@@ -598,4 +680,4 @@ impl VkFast {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

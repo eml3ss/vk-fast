@@ -11,7 +11,7 @@ impl Events for Quiet {
     fn signed_out(&self, _: String) {}
 }
 
-fn app() -> (Arc<VkFast>, Arc<Signed>) {
+pub(crate) fn app() -> (Arc<VkFast>, Arc<Signed>) {
     let app = VkFast::new("0".into(), "en".into(), Arc::new(Quiet));
     let profile = Profile {
         id: 7,
@@ -28,7 +28,7 @@ fn app() -> (Arc<VkFast>, Arc<Signed>) {
     (app, signed)
 }
 
-fn track(owner_id: i64, id: i64, liked: Option<bool>) -> Track {
+pub(crate) fn track(owner_id: i64, id: i64, liked: Option<bool>) -> Track {
     Track {
         id,
         owner_id,
@@ -49,7 +49,7 @@ fn track(owner_id: i64, id: i64, liked: Option<bool>) -> Track {
     }
 }
 
-fn page(ids: std::ops::RangeInclusive<i64>) -> crate::home::Opened {
+pub(crate) fn page(ids: std::ops::RangeInclusive<i64>) -> crate::home::Opened {
     let mut page = crate::home::Opened::default();
     page.tracks = ids.map(|id| track(5, id, None)).collect();
     page
@@ -154,7 +154,7 @@ fn a_playing_page_goes_on_with_the_songs_that_come_later() {
 }
 
 /// Runs a call the screens would await.
-fn wait<T>(call: impl Future<Output = T>) -> T {
+pub(crate) fn wait<T>(call: impl Future<Output = T>) -> T {
     let mut call = std::pin::pin!(call);
     let mut context = std::task::Context::from_waker(std::task::Waker::noop());
     loop {
@@ -174,4 +174,19 @@ fn a_song_on_a_card_plays_with_the_rest_of_its_playlist() {
     assert_eq!(app.upcoming(10).len(), 1);
     wait(app.play_page_from("page".into(), "5_9".into())).expect("an opened page");
     assert_eq!(app.now().song.expect("the first song").id, "5_1");
+}
+
+#[test]
+fn a_queued_song_added_by_hand_moves_and_one_of_the_list_plays_twice() {
+    let (app, signed) = app();
+    lock(&signed.home).keep_page("page", page(1..=3));
+    app.play_from("page".into(), 0);
+    let ids = || {
+        let next = app.upcoming(9).into_iter().map(|next| next.song.id);
+        next.collect::<Vec<_>>()
+    };
+    app.queue_next(Some(1));
+    assert_eq!(ids(), ["5_3", "5_2", "5_3"]);
+    app.queue_last(Some(0));
+    assert_eq!(ids().len(), 3, "the added one moved");
 }

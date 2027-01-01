@@ -14,7 +14,12 @@ final class MainTabs: UITabBarController {
         home.navigationBar.prefersLargeTitles = true
         home.tabBarItem = UITabBarItem(
             title: say("Главная", "Home"), image: UIImage(systemName: "house.fill"), tag: 0)
-        viewControllers = [home]
+        let library = UINavigationController(rootViewController: LibraryController(style: .plain))
+        library.navigationBar.prefersLargeTitles = true
+        library.tabBarItem = UITabBarItem(
+            title: say("Библиотека", "Library"),
+            image: UIImage(systemName: "square.stack.fill"), tag: 1)
+        viewControllers = [home, library]
         NotificationCenter.default.addObserver(
             self, selector: #selector(showPlayback), name: .playbackChanged, object: nil)
         showPlayback()

@@ -10,6 +10,7 @@
 
 mod account;
 mod home;
+mod library;
 mod mix_setup;
 mod player;
 mod sign_in;

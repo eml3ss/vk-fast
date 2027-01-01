@@ -645,7 +645,7 @@ private final class QueueController: UITableViewController {
     @objc private func showNow() {
         let now = Store.shared.now.song
         let new = Store.shared.core.upcoming(limit: 5000)
-        if now?.id == playing?.id, new == coming {
+        if now == playing, new == coming {
             for cell in tableView.visibleCells { (cell as? SongCell)?.showPlayback() }
             return
         }
@@ -670,9 +670,16 @@ private final class QueueController: UITableViewController {
     override func tableView(_ table: UITableView, cellForRowAt place: IndexPath) -> UITableViewCell {
         let cell = table.dequeueReusableCell(withIdentifier: "song", for: place) as! SongCell
         if place.section == 0, let playing {
-            cell.show(playing, marked: true)
+            cell.show(
+                playing,
+                menu: Store.shared.menu(for: playing, queued: nil, added: nil, over: self))
         } else {
-            cell.show(coming[place.row].song)
+            let next = coming[place.row]
+            cell.show(
+                next.song,
+                menu: Store.shared.menu(
+                    for: next.song, queued: place.row, added: next.added, over: self),
+                playable: false)
         }
         return cell
     }

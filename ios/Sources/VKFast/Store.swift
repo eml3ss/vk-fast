@@ -6,6 +6,8 @@ extension Notification.Name {
     static let playbackChanged = Notification.Name("playbackChanged")
     /// An opened page has more songs; its id is the object.
     static let pageChanged = Notification.Name("pageChanged")
+    /// `Store.shelves` came anew, or did not.
+    static let shelvesChanged = Notification.Name("shelvesChanged")
     static let accountChanged = Notification.Name("accountChanged")
 }
 
@@ -73,6 +75,34 @@ final class Store {
         }
     }
 
+    // MARK: The listener's playlists, albums and artists
+
+    private(set) var shelves: Shelves?
+    private(set) var shelvesProblem: String?
+    private var shelvesLoading = false
+
+    /// With a `controller`, it is told what went wrong.
+    func loadShelves(over controller: UIViewController?) {
+        guard !shelvesLoading, case .signedIn(let account) = account else { return }
+        shelvesLoading = true
+        shelvesProblem = nil
+        Task { [weak controller] in
+            defer { shelvesLoading = false }
+            do {
+                let found = try await core.shelves()
+                guard case .signedIn(let same) = self.account, same.id == account.id else {
+                    return
+                }
+                shelves = found
+            } catch {
+                if case Failure.SignedOut = error { return report(error, over: controller) }
+                shelvesProblem = error.text
+                if controller != nil, shelves != nil { report(error, over: controller) }
+            }
+            NotificationCenter.default.post(name: .shelvesChanged, object: nil)
+        }
+    }
+
     // MARK: The listener's own mix
 
     /// What was chosen for it, in VK's words.
@@ -106,6 +136,7 @@ final class Store {
     func signOut(because text: String? = nil) {
         core.signOut()
         mixPicks = []
+        shelves = nil
         refresh()
         account = .signedOut(text)
     }
@@ -209,8 +240,8 @@ extension Store {
             ) { _ in self.core.playLast(id: page, index: place) },
             UIAction(
                 title: song.liked
-                    ? say("Убрать из моей музыки", "Remove from my music")
-                    : say("В мою музыку", "Add to my music"),
+                    ? say("Убрать из библиотеки", "Remove from library")
+                    : say("В библиотеку", "Add to library"),
                 image: UIImage(systemName: song.liked ? "heart.slash" : "heart")
             ) { [weak controller] _ in
                 Task {
@@ -221,6 +252,47 @@ extension Store {
                 }
             },
         ])
+    }
+}
+
+extension Store {
+    /// The same for a song of the queue: the playing one without an `index`.
+    func menu(
+        for song: Song, queued index: Int?, added: UInt64?, over controller: UIViewController?
+    ) -> UIMenu {
+        let place = index.map(UInt32.init)
+        var actions = [
+            UIAction(
+                title: index == nil
+                    ? say("Сыграть ещё раз", "Play again") : say("Играть следующим", "Play next"),
+                image: UIImage(systemName: "text.line.first.and.arrowtriangle.forward")
+            ) { _ in self.core.queueNext(index: place) },
+            UIAction(
+                title: say("В конец очереди", "Add to queue"),
+                image: UIImage(systemName: "text.line.last.and.arrowtriangle.forward")
+            ) { _ in self.core.queueLast(index: place) },
+            UIAction(
+                title: song.liked
+                    ? say("Убрать из библиотеки", "Remove from library")
+                    : say("В библиотеку", "Add to library"),
+                image: UIImage(systemName: song.liked ? "heart.slash" : "heart")
+            ) { [weak controller] _ in
+                guard let place else { return self.toggleLike(over: controller) }
+                Task {
+                    do { try await self.core.toggleLikeQueued(index: place) } catch {
+                        self.report(error, over: controller)
+                    }
+                }
+            },
+        ]
+        if let added {
+            actions.append(
+                UIAction(
+                    title: say("Убрать из очереди", "Remove from queue"),
+                    image: UIImage(systemName: "minus.circle"), attributes: .destructive
+                ) { _ in self.core.removeUpcoming(added: added) })
+        }
+        return UIMenu(children: actions)
     }
 }
 

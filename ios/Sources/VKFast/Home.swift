@@ -49,54 +49,6 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
         load()
     }
 
-    /// The listener's photo.
-    private func accountButton() -> UIBarButtonItem {
-        let button = UIButton(type: .custom)
-        button.setImage(
-            UIImage(
-                systemName: "person.crop.circle.fill",
-                withConfiguration: UIImage.SymbolConfiguration(pointSize: 30)), for: .normal)
-        button.tintColor = .secondaryLabel
-        button.clipsToBounds = true
-        button.layer.cornerRadius = 18
-        button.imageView?.contentMode = .scaleAspectFill
-        button.accessibilityLabel = say("Аккаунт", "Account")
-        button.widthAnchor.constraint(equalToConstant: 36).isActive = true
-        button.heightAnchor.constraint(equalToConstant: 36).isActive = true
-        let item = UIBarButtonItem(customView: button)
-        guard case .signedIn(let account) = Store.shared.account else { return item }
-        button.showsMenuAsPrimaryAction = true
-        button.menu = UIMenu(
-            title: account.name,
-            children: [
-                UIAction(
-                    title: say("Выйти", "Sign out"),
-                    image: UIImage(systemName: "rectangle.portrait.and.arrow.right"),
-                    attributes: .destructive
-                ) { [weak self] _ in self?.askToSignOut() }
-            ])
-        if let address = account.avatarUrl {
-            Task { [weak button] in
-                if let photo = await Pictures.shared.load(address, side: 36) {
-                    button?.setImage(photo, for: .normal)
-                }
-            }
-        }
-        return item
-    }
-
-    private func askToSignOut() {
-        let alert = UIAlertController(
-            title: say("Выйти из аккаунта?", "Sign out?"),
-            message: say("Музыка остановится.", "The music will stop."), preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: say("Отмена", "Cancel"), style: .cancel))
-        alert.addAction(
-            UIAlertAction(title: say("Выйти", "Sign out"), style: .destructive) { _ in
-                Store.shared.signOut()
-            })
-        present(alert, animated: true)
-    }
-
     // MARK: Loading
 
     /// After a long while away VK has new playlists.
@@ -350,6 +302,9 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
         list.deselectItem(at: place, animated: true)
         switch items.itemIdentifier(for: place) {
         case .mix: Store.shared.play(.own, over: self)
+        case .card(_, let card) where card.id == LibraryController.id:
+            // It has a tab of its own.
+            tabBarController?.selectedIndex = 1
         case .card(_, let card): open(card, from: place)
         case .friend(let friend): open(friend.card, from: place)
         case .artist(let tile): Store.shared.play(.mix(tile.id), over: self)
@@ -407,6 +362,12 @@ final class StateView: UIStackView {
         text.text = problem
         text.isHidden = problem == nil
         again.isHidden = problem == nil
+    }
+
+    /// Nothing went wrong, there is just nothing to show.
+    func tell(_ words: String) {
+        show(words)
+        again.isHidden = true
     }
 }
 

@@ -46,16 +46,7 @@ final class PageController: UITableViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        let size = header.systemLayoutSizeFitting(
-            CGSize(width: tableView.bounds.width, height: 0),
-            withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
-        if abs(header.frame.height - size.height) > 0.5
-            || header.frame.width != tableView.bounds.width
-        {
-            header.frame = CGRect(
-                x: 0, y: 0, width: tableView.bounds.width, height: size.height)
-            tableView.tableHeaderView = header
-        }
+        fit(header)
     }
 
     private func load() {
@@ -111,7 +102,10 @@ final class PageController: UITableViewController {
         header.show(followed: !old)
         header.follow.isUserInteractionEnabled = false
         Task { [weak self, id = card.id] in
-            do { try await Store.shared.core.followPage(id: id, follow: !old) } catch {
+            do {
+                try await Store.shared.core.followPage(id: id, follow: !old)
+                Store.shared.loadShelves(over: nil)
+            } catch {
                 self?.followed = old
                 self?.header.show(followed: old)
                 Store.shared.report(error, over: self)
@@ -248,8 +242,8 @@ private final class PageHeader: UIView {
         follow.configuration?.baseForegroundColor = full ? .systemPink : .label
         follow.accessibilityLabel =
             full
-            ? say("Убрать из моей музыки", "Remove from my music")
-            : say("В мою музыку", "Add to my music")
+            ? say("Убрать из библиотеки", "Remove from library")
+            : say("В библиотеку", "Add to library")
     }
 
     private func show(title: String, about text: String, cover address: String?) {
@@ -337,12 +331,11 @@ final class SongCell: UITableViewCell {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    /// Without a menu it is a row of the queue, where only the first is
-    /// `marked` as playing.
-    func show(_ song: Song, menu: UIMenu? = nil, marked: Bool = false) {
-        id = menu != nil || marked ? song.id : ""
+    /// What waits in the queue is not `playable`: the same song again there
+    /// is not the one that plays.
+    func show(_ song: Song, menu: UIMenu, playable: Bool = true) {
+        id = playable ? song.id : ""
         more.menu = menu
-        more.isHidden = menu == nil
         cover.show(song.coverUrl)
         name.text = song.title
         artist.text = song.artist

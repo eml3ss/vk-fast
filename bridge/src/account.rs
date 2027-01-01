@@ -8,7 +8,7 @@ use vk_fast_core::{
         playback::Player,
     },
     diagnostics,
-    model::Profile,
+    model::{Profile, Track},
     vk::{
         api::{ApiClient, ApiError, MixTuning},
         music_session_store as store,
@@ -41,6 +41,10 @@ pub(crate) struct Signed {
     pub client: ApiClient,
     pub conductor: Conductor,
     pub home: Mutex<home::Kept>,
+    /// Where the music that played is kept.
+    pub cache: Option<AudioCache>,
+    /// What played lately, once it is read.
+    pub recent: Mutex<Option<Vec<Track>>>,
     pub playing: Mutex<player::Playing>,
     pub likes: Mutex<player::Likes>,
     /// What the listener chose for their own mix.
@@ -71,7 +75,7 @@ impl Signed {
         let library = Library {
             client: client.clone(),
             owner,
-            cache,
+            cache: cache.clone(),
         };
         let (changed, changes) = mpsc::channel();
         let told = events.clone();
@@ -90,6 +94,8 @@ impl Signed {
             client,
             conductor,
             home: Mutex::default(),
+            cache,
+            recent: Mutex::default(),
             playing: Mutex::default(),
             likes: Mutex::default(),
             tuning: Mutex::default(),
