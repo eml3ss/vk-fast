@@ -24,8 +24,8 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
         id: "library", title: say("Моя музыка", "My music"), subtitle: "", coverUrl: nil)
     private lazy var list = UICollectionView(frame: .zero, collectionViewLayout: layout())
     private lazy var items = source()
-    /// At the top the tab below says where this is.
-    private let barTitle = BarTitle()
+    private let barTitle = BarTitle(large: true)
+    private var veil: TopVeil?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -37,14 +37,13 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
         list.backgroundColor = .clear
         list.delegate = self
         list.alwaysBounceVertical = true
-        // The page melts away under the bar instead of being cut by it.
-        list.topEdgeEffect.style = .soft
         let refresh = UIRefreshControl()
         refresh.addAction(UIAction { [weak self] _ in self?.load() }, for: .valueChanged)
         list.refreshControl = refresh
         view.add(list)
         list.fill(view)
         setContentScrollView(list)
+        veil = TopVeil(over: list)
         NotificationCenter.default.addObserver(
             self, selector: #selector(showPlayback), name: .playbackChanged, object: nil)
         NotificationCenter.default.addObserver(

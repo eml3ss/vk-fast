@@ -22,7 +22,8 @@ final class LibraryController: UITableViewController, UISearchResultsUpdating {
     private static let orderKey = "library-order"
 
     private let header = LibraryHeader()
-    private let barTitle = BarTitle()
+    private let barTitle = BarTitle(large: true)
+    private var veil: TopVeil?
     private let search = UISearchController(searchResultsController: nil)
     private lazy var state = StateView { [weak self] in self?.load() }
     private var songs: [Song] = []
@@ -44,7 +45,7 @@ final class LibraryController: UITableViewController, UISearchResultsUpdating {
         title = say("Библиотека", "Library")
         barTitle.set(say("Библиотека", "Library"))
         navigationItem.titleView = barTitle
-        tableView.topEdgeEffect.style = .soft
+        veil = TopVeil(over: tableView)
         navigationItem.rightBarButtonItem = accountButton()
         view.backgroundColor = .systemBackground
         tableView.register(SongCell.self, forCellReuseIdentifier: "song")
@@ -609,6 +610,7 @@ final class ShelfController: UITableViewController, UISearchResultsUpdating {
     private let search = UISearchController(searchResultsController: nil)
     private lazy var state = StateView { [weak self] in self?.load() }
     private var cards: [Card] = []
+    private var veil: TopVeil?
 
     init(_ shelf: Shelf) {
         self.shelf = shelf
@@ -620,7 +622,7 @@ final class ShelfController: UITableViewController, UISearchResultsUpdating {
     override func viewDidLoad() {
         super.viewDidLoad()
         title = shelf.name
-        tableView.topEdgeEffect.style = .soft
+        veil = TopVeil(over: tableView)
         view.backgroundColor = .systemBackground
         tableView.register(CardCell.self, forCellReuseIdentifier: "card")
         tableView.rowHeight = CardCell.height

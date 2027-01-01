@@ -39,6 +39,7 @@ final class ArtistController: UIViewController, UICollectionViewDelegate, CardSc
     private let photo = Picture(side: photoSide, radius: 0)
     private let shade = PhotoShade()
     private let barTitle = BarTitle()
+    private var veil: TopVeil?
 
     init(card: Card) {
         self.card = card
@@ -57,9 +58,7 @@ final class ArtistController: UIViewController, UICollectionViewDelegate, CardSc
         list.backgroundColor = .clear
         list.delegate = self
         list.alwaysBounceVertical = true
-        list.topEdgeEffect.style = .soft
-        // The photo is clear up to the top; the blur comes with the name.
-        list.topEdgeEffect.isHidden = true
+        veil = TopVeil(over: list)
         view.add(list)
         list.fill(view)
         setContentScrollView(list)
@@ -82,6 +81,8 @@ final class ArtistController: UIViewController, UICollectionViewDelegate, CardSc
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         layPhoto()
+        // The photo is clear up to the top; the blur comes with the name.
+        veil?.start = nameGone
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -367,6 +368,9 @@ final class ArtistController: UIViewController, UICollectionViewDelegate, CardSc
             mix: artist?.mix, link: artist?.link != nil, followed: followed)
     }
 
+    /// How far the page goes up for the bar to take the name over.
+    private var nameGone: CGFloat { headHeight(list.bounds.width) - 96 }
+
     /// Up under the bar, and larger as the page is pulled down.
     private func layPhoto() {
         let inset = list.adjustedContentInset.top
@@ -382,11 +386,8 @@ final class ArtistController: UIViewController, UICollectionViewDelegate, CardSc
 
     func scrollViewDidScroll(_ scroll: UIScrollView) {
         layPhoto()
-        let gone = headHeight(scroll.bounds.width) - 96
-        let way = scroll.contentOffset.y + scroll.adjustedContentInset.top
-        barTitle.show(way, from: gone)
-        let hidden = way < gone
-        if scroll.topEdgeEffect.isHidden != hidden { scroll.topEdgeEffect.isHidden = hidden }
+        barTitle.show(
+            scroll.contentOffset.y + scroll.adjustedContentInset.top, from: nameGone)
     }
 
     private func share(from view: UIView) {
@@ -457,6 +458,7 @@ final class ReleasesController: UICollectionViewController {
     private let artist: String
     private let pick: KeyPath<Artist, [Card]>
     private var cards: [Card]
+    private var veil: TopVeil?
 
     init(_ name: String, of artist: Artist, _ pick: KeyPath<Artist, [Card]>) {
         self.artist = artist.id
@@ -496,7 +498,7 @@ final class ReleasesController: UICollectionViewController {
         super.viewDidLoad()
         navigationItem.largeTitleDisplayMode = .never
         collectionView.backgroundColor = .systemBackground
-        collectionView.topEdgeEffect.style = .soft
+        veil = TopVeil(over: collectionView)
         // Made before the first cell is asked for, as the system wants it.
         _ = cell
         let center = NotificationCenter.default

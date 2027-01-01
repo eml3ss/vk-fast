@@ -63,30 +63,158 @@ final class Glass: UIVisualEffectView {
     required init?(coder: NSCoder) { fatalError() }
 }
 
-/// The small title of a page whose top needs none: it comes as the page goes up
-/// under the bar.
+/// The title in the bar. A `large` one stands at the left, level with the photo
+/// of the account, and flies to the middle, growing small, as the page goes up.
+/// Another one is not there until then.
 final class BarTitle: UIView {
+    private static let small: CGFloat = 17
+    private static let full: CGFloat = 30
+
     /// In a view of its own: the bar fades its title view itself as pages
     /// change.
     private let label = UILabel()
+    private let large: Bool
+    private var gone: CGFloat = 0
+    /// The left end and the middle of the bar, seen from here.
+    private var ends: (left: CGFloat, middle: CGFloat)?
 
-    init() {
+    init(large: Bool = false) {
+        self.large = large
         super.init(frame: .zero)
-        label.font = .systemFont(ofSize: 17, weight: .semibold)
-        label.alpha = 0
+        label.font = .systemFont(
+            ofSize: large ? Self.full : Self.small, weight: large ? .bold : .semibold)
+        label.alpha = large ? 1 : 0
         label.accessibilityTraits = .header
-        add(label)
-        label.fill(self)
+        if large {
+            addSubview(label)
+        } else {
+            add(label)
+            label.fill(self)
+        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func set(_ new: String) { label.text = new }
-
-    /// `way`: how far the page has gone up; it shows `from` there on.
-    func show(_ way: CGFloat, from start: CGFloat = 8) {
-        label.alpha = ((way - start) / 28).clamped(0...1)
+    /// All the room there is beside the buttons.
+    override var intrinsicContentSize: CGSize {
+        large
+            ? CGSize(width: UIView.layoutFittingExpandedSize.width, height: 44)
+            : label.intrinsicContentSize
     }
+
+    func set(_ new: String) {
+        label.text = new
+        invalidateIntrinsicContentSize()
+        setNeedsLayout()
+    }
+
+    /// `way`: how far the page has gone up; a small one shows `from` there on.
+    func show(_ way: CGFloat, from start: CGFloat = 8) {
+        guard large else {
+            label.alpha = ((way - start) / 28).clamped(0...1)
+            return
+        }
+        let part = (way / 52).clamped(0...1)
+        let new = part * part * (3 - 2 * part)
+        guard new != gone else { return }
+        gone = new
+        place()
+    }
+
+    override var bounds: CGRect {
+        didSet { if bounds.width != oldValue.width { ends = nil } }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if large { place() }
+    }
+
+    private func place() {
+        // Measured once for a width: while pages change the bar moves it.
+        if ends == nil {
+            var above = superview
+            while let view = above, !(view is UINavigationBar) { above = view.superview }
+            guard let bar = above, bar.bounds.width > 0 else { return }
+            ends = (
+                convert(CGPoint(x: Look.margin, y: 0), from: bar).x,
+                convert(CGPoint(x: bar.bounds.midX, y: 0), from: bar).x
+            )
+        }
+        guard let ends else { return }
+        let size = label.intrinsicContentSize
+        let scale = 1 + (Self.small / Self.full - 1) * gone
+        label.bounds = CGRect(origin: .zero, size: size)
+        let left = ends.left + size.width / 2
+        label.center = CGPoint(x: left + (ends.middle - left) * gone, y: bounds.midY)
+        label.transform = .init(scaleX: scale, y: scale)
+    }
+}
+
+/// A light blur under the whole bar, for its title to read over the page, with
+/// no edge where it ends. The system's own reaches no lower than the clock.
+final class TopVeil: UIView {
+    /// How far the page goes up before it comes.
+    var start: CGFloat = 0
+    private let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
+    private let ground = UIView()
+    private let shapes = [FadeDown(), FadeDown()]
+    private var watching: NSKeyValueObservation?
+
+    init(over scroll: UIScrollView) {
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+        layer.zPosition = 100
+        ground.backgroundColor = .systemBackground
+        ground.alpha = 0.45
+        for (view, shape) in zip([blur, ground], shapes) {
+            addSubview(view)
+            view.mask = shape
+        }
+        scroll.topEdgeEffect.isHidden = true
+        scroll.addSubview(self)
+        watching = scroll.observe(\.contentOffset) { [weak self] scroll, _ in
+            MainActor.assumeIsolated { self?.lay(in: scroll) }
+        }
+        lay(in: scroll)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func lay(in scroll: UIScrollView) {
+        let inset = scroll.adjustedContentInset.top
+        let strength = ((scroll.contentOffset.y + inset - start) / 24).clamped(0...1)
+        isHidden = strength == 0
+        guard strength > 0 else { return }
+        let size = CGSize(width: scroll.bounds.width, height: inset + 18)
+        frame = CGRect(origin: CGPoint(x: 0, y: scroll.contentOffset.y), size: size)
+        for (view, shape) in zip([blur, ground], shapes) {
+            view.frame = CGRect(origin: .zero, size: size)
+            shape.frame = view.bounds
+            // Fainter itself, a blur would stop being one.
+            shape.alpha = strength
+        }
+    }
+}
+
+/// Whole at the top, gone at the bottom.
+private final class FadeDown: UIView {
+    override class var layerClass: AnyClass { CAGradientLayer.self }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        guard let layer = layer as? CAGradientLayer else { return }
+        let steps = (0...10).map { CGFloat($0) / 10 }
+        layer.locations = [0] + steps.map { NSNumber(value: 0.62 + 0.38 * $0) }
+        layer.colors =
+            [UIColor.black.cgColor]
+            + steps.map { step in
+                let left = 1 - step
+                return UIColor.black.withAlphaComponent(left * left * (3 - 2 * left)).cgColor
+            }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
 }
 
 /// A round glass button that plays, pauses or waits.

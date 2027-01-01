@@ -8,6 +8,7 @@ final class PageController: UITableViewController, CardScreen {
     private var followed: Bool?
     private let header: PageHeader
     private let glow = CoverGlow()
+    private var veil: TopVeil?
     /// The bar names it, and there is no cover of its own to show.
     private let plain: Bool
 
@@ -23,7 +24,7 @@ final class PageController: UITableViewController, CardScreen {
     override func viewDidLoad() {
         super.viewDidLoad()
         navigationItem.largeTitleDisplayMode = .never
-        tableView.topEdgeEffect.style = .soft
+        veil = TopVeil(over: tableView)
         view.backgroundColor = .systemBackground
         tableView.register(SongCell.self, forCellReuseIdentifier: "song")
         tableView.rowHeight = SongCell.height
