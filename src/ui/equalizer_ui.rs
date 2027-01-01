@@ -309,45 +309,52 @@ fn presets(
     );
     ui.horizontal_wrapped(|ui| {
         ui.label(t("Пресет", "Preset"));
-        egui::ComboBox::from_id_salt("equalizer-preset")
-            .width(210.0)
-            // Every built-in preset without scrolling.
-            .height(520.0)
-            .selected_text(current)
-            .show_ui(ui, |ui| {
-                for preset in Builtin::ALL {
-                    if ui
-                        .selectable_label(builtin == Some(preset), preset.name(language))
-                        .clicked()
-                        && builtin != Some(preset)
-                    {
-                        settings.gains = preset.gains();
+        // A long name of the user's own is cut short, so the buttons after it
+        // stay put.
+        const WIDTH: f32 = 210.0;
+        ui.scope(|ui| {
+            ui.set_max_width(WIDTH);
+            egui::ComboBox::from_id_salt("equalizer-preset")
+                .width(WIDTH)
+                .truncate()
+                // Every built-in preset without scrolling.
+                .height(520.0)
+                .selected_text(current)
+                .show_ui(ui, |ui| {
+                    for preset in Builtin::ALL {
+                        if ui
+                            .selectable_label(builtin == Some(preset), preset.name(language))
+                            .clicked()
+                            && builtin != Some(preset)
+                        {
+                            settings.gains = preset.gains();
+                            outcome = Outcome::sound();
+                        }
+                    }
+                    if !settings.presets.is_empty() {
+                        ui.separator();
+                        ui.label(
+                            RichText::new(t("Мои пресеты", "My presets"))
+                                .small()
+                                .color(theme::muted()),
+                        );
+                    }
+                    let mut picked = None;
+                    for (index, preset) in settings.presets.iter().enumerate() {
+                        if ui
+                            .selectable_label(custom == Some(index), &preset.name)
+                            .clicked()
+                            && custom != Some(index)
+                        {
+                            picked = Some(preset.gains);
+                        }
+                    }
+                    if let Some(gains) = picked {
+                        settings.gains = gains;
                         outcome = Outcome::sound();
                     }
-                }
-                if !settings.presets.is_empty() {
-                    ui.separator();
-                    ui.label(
-                        RichText::new(t("Мои пресеты", "My presets"))
-                            .small()
-                            .color(theme::muted()),
-                    );
-                }
-                let mut picked = None;
-                for (index, preset) in settings.presets.iter().enumerate() {
-                    if ui
-                        .selectable_label(custom == Some(index), &preset.name)
-                        .clicked()
-                        && custom != Some(index)
-                    {
-                        picked = Some(preset.gains);
-                    }
-                }
-                if let Some(gains) = picked {
-                    settings.gains = gains;
-                    outcome = Outcome::sound();
-                }
-            });
+                });
+        });
         if ui
             .add_enabled(
                 builtin != Some(Builtin::Flat),
@@ -584,6 +591,38 @@ mod tests {
             knobs.iter().copied().fold(f32::MIN, f32::max),
         );
         assert!(((first - panel.left()) - (panel.right() - last)).abs() < 0.5);
+    }
+
+    #[test]
+    fn the_preset_list_is_as_wide_with_a_long_name() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let long = "Ш".repeat(equalizer::MAX_NAME);
+        let reset = |name: &str| {
+            let gains = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 1.5, 2.5, 3.5, 4.5];
+            let mut settings = Settings {
+                enabled: true,
+                gains,
+                presets: vec![equalizer::Preset {
+                    name: name.into(),
+                    gains,
+                }],
+            };
+            let mut place = None;
+            for _ in 0..3 {
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let mut state = State::default();
+                    presets(ui, Language::English, &mut settings, &mut state);
+                });
+                output.textures_delta.clear();
+                place = output.shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == "Reset" => Some(text.pos),
+                    _ => None,
+                });
+            }
+            place.expect("Reset after the list")
+        };
+        assert_eq!(reset(&long), reset("Short"));
     }
 
     #[test]

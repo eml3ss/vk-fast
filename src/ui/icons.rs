@@ -2194,7 +2194,7 @@ pub fn show(ui: &mut egui::Ui, icon: Icon, color: Color32, size: f32) -> Respons
 }
 
 pub fn button(ui: &mut egui::Ui, icon: Icon, label: &str, enabled: bool) -> Response {
-    labelled_button(ui, Some(icon), label, enabled)
+    wide_button(ui, Some(icon), label, enabled, 0.0)
 }
 
 /// A dialog's close cross at `rect` (28 points): highlighted under the
@@ -2227,18 +2227,32 @@ pub fn button_width(ui: &egui::Ui, label: &str) -> f32 {
         + 54.0
 }
 
-/// The same button, inactive, with the spinner where its icon goes, as
-/// every other loading place shows it.
-pub fn busy_button(ui: &mut egui::Ui, label: &str) -> Response {
-    labelled_button(ui, None, label, false)
+/// How wide a [`wide_button`] has to be to say any of `labels` without getting
+/// wider or narrower.
+pub fn widest_button(ui: &egui::Ui, labels: &[&str]) -> f32 {
+    labels
+        .iter()
+        .map(|label| button_width(ui, label))
+        .fold(0.0, f32::max)
+        .ceil()
 }
 
-fn labelled_button(ui: &mut egui::Ui, icon: Option<Icon>, label: &str, enabled: bool) -> Response {
+/// [`button`] at least `width` wide, its icon and name in the middle. With no
+/// icon the spinner is in its place, as in every other loading place.
+pub fn wide_button(
+    ui: &mut egui::Ui,
+    icon: Option<Icon>,
+    label: &str,
+    enabled: bool,
+    width: f32,
+) -> Response {
     ui.add_enabled_ui(enabled, |ui| {
         let font = egui::TextStyle::Button.resolve(ui.style());
         let text_color = ui.visuals().text_color();
         let galley = ui.painter().layout_no_wrap(label.into(), font, text_color);
-        let size = Vec2::new(galley.size().x + 54.0, 36.0);
+        let own = galley.size().x + 54.0;
+        let size = Vec2::new(own.max(width), 36.0);
+        let shift = ((size.x - own) * 0.5).round();
         let (rect, response) = ui.allocate_exact_size(size, Sense::click());
         let visuals = ui.style().interact(&response);
         ui.painter().rect(
@@ -2248,7 +2262,8 @@ fn labelled_button(ui: &mut egui::Ui, icon: Option<Icon>, label: &str, enabled: 
             visuals.bg_stroke,
             egui::StrokeKind::Inside,
         );
-        let icon_rect = Rect::from_min_size(rect.min + Vec2::new(12.0, 10.0), Vec2::splat(16.0));
+        let icon_rect =
+            Rect::from_min_size(rect.min + Vec2::new(12.0 + shift, 10.0), Vec2::splat(16.0));
         match icon {
             // "Listen"/"Pause" flows like the player's button.
             Some(icon @ (Icon::Play | Icon::Pause)) => play_pause(
@@ -2264,7 +2279,7 @@ fn labelled_button(ui: &mut egui::Ui, icon: Option<Icon>, label: &str, enabled: 
                 .paint_at(ui, icon_rect),
         }
         ui.painter().galley(
-            rect.min + Vec2::new(36.0, (36.0 - galley.size().y) * 0.5),
+            rect.min + Vec2::new(36.0 + shift, (36.0 - galley.size().y) * 0.5),
             galley,
             text_color,
         );

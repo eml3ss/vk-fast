@@ -890,6 +890,7 @@ impl MusicApp {
             .color(theme::muted()),
         );
         egui::ComboBox::from_id_salt("lyrics-source")
+            .width(200.0)
             .selected_text(source.name())
             // Tall enough for every source, without a scrollbar.
             .height(400.0)

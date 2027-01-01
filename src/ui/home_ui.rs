@@ -1340,12 +1340,26 @@ fn hero(
     // As on VK's site, a choice made in the settings takes the place of the
     // button that opens them.
     let second = view.mix_choice.unwrap_or(configure);
-    let row = icons::button_width(ui, label)
-        + if view.connected {
-            8.0 + icons::button_width(ui, second)
-        } else {
-            0.0
-        };
+    // Both as wide as the longest name either may have, so the gap between
+    // them stays under the middle of the title and nothing moves as the mix
+    // connects, plays or stops.
+    let width = if view.connected {
+        let names = [
+            view.language.text("Подключаем…", "Connecting…"),
+            view.language.text("Пауза", "Pause"),
+            view.language.text("Слушать", "Listen"),
+            configure,
+            second,
+        ];
+        icons::widest_button(ui, &names)
+    } else {
+        icons::button_width(ui, label)
+    };
+    let row = if view.connected {
+        width * 2.0 + 8.0
+    } else {
+        width
+    };
     let mut buttons = ui.new_child(
         egui::UiBuilder::new()
             .id_salt("home-hero-action")
@@ -1367,11 +1381,9 @@ fn hero(
     let veil_style = buttons.style().clone();
     theme::on_primary_widgets(buttons.style_mut());
     // While the mix connects: the spinner every other loading place shows.
-    let response = if view.connected && view.mix_loading {
-        icons::busy_button(&mut buttons, label)
-    } else {
-        icons::button(&mut buttons, icon, label, true)
-    };
+    let busy = view.connected && view.mix_loading;
+    let icon = (!busy).then_some(icon);
+    let response = icons::wide_button(&mut buttons, icon, label, !busy, width);
     // Sign-in buttons show a pointing hand, as in the account menu.
     let response = if view.connected {
         response
@@ -1382,7 +1394,7 @@ fn hero(
     if view.connected {
         buttons.add_space(8.0);
         buttons.set_style(veil_style);
-        clicked = configure_button(&mut buttons, view).or(clicked);
+        clicked = configure_button(&mut buttons, view, width).or(clicked);
     }
     clicked
 }
@@ -1407,19 +1419,20 @@ fn veil(ui: &mut egui::Ui) {
 }
 
 /// Opens VK Mix's settings. As on VK's site, a choice made there takes the
-/// button's place.
-fn configure_button(ui: &mut egui::Ui, view: &HomeView<'_>) -> Option<Action> {
+/// button's place. It is at least `width` wide.
+fn configure_button(ui: &mut egui::Ui, view: &HomeView<'_>, width: f32) -> Option<Action> {
     veil(ui);
     let configure = view.language.text("Настроить", "Configure");
     let Some(choice) = view.mix_choice else {
-        return icons::button(ui, Icon::Sliders, configure, true)
+        return icons::wide_button(ui, Some(Icon::Sliders), configure, true, width)
             .clicked()
             .then_some(Action::ConfigureMix);
     };
     // One button: the name opens the settings, the cross in the icon's place
     // takes everything chosen there back.
-    let response = icons::button(ui, Icon::Close, choice, true);
-    let cross = response.rect.left() + CHOICE_CROSS;
+    let own = icons::button_width(ui, choice);
+    let response = icons::wide_button(ui, Some(Icon::Close), choice, true, width);
+    let cross = response.rect.left() + (response.rect.width() - own) * 0.5 + CHOICE_CROSS;
     let on_cross = |at: Option<egui::Pos2>| at.is_some_and(|at| at.x < cross);
     let action = response.clicked().then(|| {
         if on_cross(response.interact_pointer_pos()) {
@@ -2308,6 +2321,59 @@ mod tests {
     }
 
     #[test]
+    fn the_mixs_buttons_are_alike_and_stay_put_whatever_they_say() {
+        for language in [Language::Russian, Language::English] {
+            let context = egui::Context::default();
+            theme::install(&context);
+            let mut tick = 0;
+            let mut places = Vec::new();
+            for (loading, playing) in [(false, false), (true, false), (false, true)] {
+                let state = PlayState {
+                    connected: true,
+                    loading,
+                    playing,
+                };
+                let mut output = None;
+                for _ in 0..3 {
+                    tick += 1;
+                    output = Some(hero_frame(&context, state, language, tick, Vec::new()).0);
+                }
+                let output = output.unwrap();
+                let shapes = || output.shapes.iter().map(|shape| &shape.shape);
+                let buttons: Vec<egui::Rect> = shapes()
+                    .filter_map(|shape| match shape {
+                        egui::Shape::Rect(rect) if (rect.rect.height() - 36.0).abs() < 0.5 => {
+                            Some(rect.rect)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(buttons.len(), 2);
+                assert!((buttons[0].width() - buttons[1].width()).abs() < 0.1);
+                // The gap is under the middle of the title.
+                let gap = (buttons[0].right() + buttons[1].left()) * 0.5;
+                assert!((gap - 370.0).abs() < 0.5, "{gap}");
+                // The icon and the name together stand in the middle.
+                for button in &buttons {
+                    let name = shapes()
+                        .find_map(|shape| match shape {
+                            egui::Shape::Text(text) if button.contains(text.pos) => {
+                                Some(text.visual_bounding_rect())
+                            }
+                            _ => None,
+                        })
+                        .expect("a name");
+                    let before = name.left() - 24.0 - button.left();
+                    let after = button.right() - name.right();
+                    assert!((before - after).abs() < 8.0, "{before} and {after}");
+                }
+                places.push(buttons);
+            }
+            assert!(places.windows(2).all(|pair| pair[0] == pair[1]));
+        }
+    }
+
+    #[test]
     fn the_mixs_lines_and_buttons_are_equally_far_apart() {
         let context = egui::Context::default();
         theme::install(&context);
@@ -2549,19 +2615,18 @@ mod tests {
             )
         };
         let configure = second(&settled(1, None));
-        // The same button, as wide as its name needs.
+        // The same button in the same place, both wider for a longer name.
         let output = settled(4, Some("Грустно"));
         let choice = second(&output);
-        assert_eq!(choice.y_range(), configure.y_range());
-        assert!(choice.width() < configure.width());
+        assert_eq!(choice, configure);
         assert!(shown(&output, "Грустно") && !shown(&output, "Настроить"));
         assert!(shown(&output, "Музыкальные рекомендации для вас"));
-        assert!(second(&settled(7, Some("Иностранный"))).width() > configure.width());
+        assert!(second(&settled(7, Some("Очень длинное настроение"))).width() > configure.width());
         settled(10, Some("Грустно"));
         // The name opens the settings, the cross on the left resets them.
         for (tick, x, expected) in [
-            (13, 60.0, Action::ConfigureMix),
-            (15, 20.0, Action::ResetMix),
+            (13, 90.0, Action::ConfigureMix),
+            (15, 40.0, Action::ResetMix),
         ] {
             let target = choice.left_center() + egui::vec2(x, 0.0);
             frame(tick, pointer(target, true), Some("Грустно"));

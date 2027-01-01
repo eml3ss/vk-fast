@@ -1702,13 +1702,32 @@ fn controls(
     let mut action = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
+        let names = [
+            language.text("Загружаем…", "Loading…"),
+            language.text("Пауза", "Pause"),
+            language.text("Слушать", "Listen"),
+        ];
         let label = if loading && track_count == 0 {
-            language.text("Загружаем…", "Loading…")
+            names[0]
         } else if playing {
-            language.text("Пауза", "Pause")
+            names[1]
         } else {
-            language.text("Слушать", "Listen")
+            names[2]
         };
+        // The heart and the three dots each take 36px plus spacing.
+        let follow_room = if follow.is_some() { 92.0 } else { 46.0 };
+        let shuffle_label = language.text("Перемешать", "Shuffle");
+        let font = FontId::new(14.0, theme::semibold());
+        let galley =
+            ui.painter()
+                .layout_no_wrap(shuffle_label.into(), font, ui.visuals().text_color());
+        let shuffle_own = galley.size().x + 50.0;
+        // Play and Shuffle are alike, as wide as the longest of what either
+        // says: nothing after them moves as the music starts or stops.
+        let full_width = icons::widest_button(ui, &names).max(shuffle_own.ceil());
+        // A narrow header would lose Shuffle for that.
+        let spare = ui.available_width() - 46.0 - follow_room;
+        let width = full_width.min(spare);
         let icon = if playing { Icon::Pause } else { Icon::Play };
         let play = ui
             .scope(|ui| {
@@ -1717,20 +1736,12 @@ fn controls(
                 ui.style_mut().visuals.widgets.hovered.bg_fill = theme::accent();
                 ui.style_mut().visuals.widgets.hovered.bg_stroke = Stroke::NONE;
                 theme::on_primary_widgets(ui.style_mut());
-                icons::button(ui, icon, label, track_count > 0)
+                icons::wide_button(ui, Some(icon), label, track_count > 0, width)
             })
             .inner;
         if play.clicked() {
             action = Some(Action::Play);
         }
-        let shuffle_label = language.text("Перемешать", "Shuffle");
-        let font = FontId::new(14.0, theme::semibold());
-        let galley =
-            ui.painter()
-                .layout_no_wrap(shuffle_label.into(), font, ui.visuals().text_color());
-        let full_width = galley.size().x + 50.0;
-        // The heart and the three dots each take 36px plus spacing.
-        let follow_room = if follow.is_some() { 92.0 } else { 46.0 };
         let used = ui.cursor().left() - ui.max_rect().left();
         let (page, row) = room;
         let width = flow::by_width(ui.ctx(), ui.id().with("shuffle"), page, |page| {
@@ -1742,6 +1753,8 @@ fn controls(
         });
         // How much of the word there is beside the icon.
         let labelled = ((width - 36.0) / (full_width - 36.0).max(1.0)).clamp(0.0, 1.0);
+        // The icon and the word together stand in the middle.
+        let shift = ((full_width - shuffle_own) * 0.5).round();
         if ui.available_width() >= 36.0 + follow_room {
             let shuffle = ui
                 .add_enabled_ui(track_count > 1, |ui| {
@@ -1759,7 +1772,7 @@ fn controls(
                         ui.painter(),
                         response.id,
                         egui::Rect::from_min_size(
-                            rect.min + egui::vec2(egui::lerp(9.0..=12.0, labelled), 9.0),
+                            rect.min + egui::vec2(egui::lerp(9.0..=12.0 + shift, labelled), 9.0),
                             egui::vec2(18.0, 18.0),
                         ),
                         response.clicked(),
@@ -1770,7 +1783,7 @@ fn controls(
                         ui.painter()
                             .with_clip_rect(clip)
                             .galley_with_override_text_color(
-                                rect.min + egui::vec2(36.0, (36.0 - galley.size().y) * 0.5),
+                                rect.min + egui::vec2(36.0 + shift, (36.0 - galley.size().y) * 0.5),
                                 galley,
                                 visual.fg_stroke.color.gamma_multiply(labelled),
                             );
@@ -2233,6 +2246,61 @@ mod tests {
                 }
                 assert_eq!(action, Some(Action::ToggleLibraryLike));
             }
+        }
+    }
+
+    #[test]
+    fn the_headers_buttons_stay_put_as_it_loads_plays_and_stops() {
+        for language in [Language::Russian, Language::English] {
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let mut tick = 0;
+            let mut places = Vec::new();
+            for (tracks, loading, playing) in
+                [(0, true, false), (3, false, false), (3, false, true)]
+            {
+                let mut buttons: Vec<egui::Rect> = Vec::new();
+                for _ in 0..3 {
+                    tick += 1;
+                    let mut output = ctx.run_ui(
+                        egui::RawInput {
+                            time: Some(f64::from(tick) * 0.1),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            controls(
+                                ui,
+                                (700.0, &|width| width),
+                                language,
+                                "Somebody",
+                                tracks,
+                                loading,
+                                playing,
+                                None,
+                                None,
+                                false,
+                                false,
+                                MoreView::default(),
+                            );
+                        },
+                    );
+                    output.textures_delta.clear();
+                    buttons = output
+                        .shapes
+                        .iter()
+                        .filter_map(|shape| match &shape.shape {
+                            egui::Shape::Rect(rect) if (rect.rect.height() - 36.0).abs() < 0.5 => {
+                                Some(rect.rect)
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                }
+                assert_eq!(buttons.len(), 3, "play, shuffle and the dots");
+                assert_eq!(buttons[0].size(), buttons[1].size(), "alike");
+                places.push(buttons);
+            }
+            assert!(places.windows(2).all(|pair| pair[0] == pair[1]));
         }
     }
 

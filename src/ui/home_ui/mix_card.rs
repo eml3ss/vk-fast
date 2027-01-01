@@ -284,8 +284,10 @@ fn settings_label<'a>(view: &HomeView<'a>) -> &'a str {
     }
 }
 
+/// A choice shorter than the button's own name does not make it narrower.
 fn settings_width(ui: &egui::Ui, view: &HomeView<'_>) -> f32 {
-    icons::button_width(ui, settings_label(view))
+    let configure = view.language.text("Настроить", "Configure");
+    icons::widest_button(ui, &[configure, settings_label(view)])
 }
 
 /// The mix's settings (or signing in) as the big card has them, ending at
@@ -308,10 +310,11 @@ fn settings_button(
             .layout(Layout::left_to_right(Align::Center)),
     );
     let action = if view.connected {
-        configure_button(&mut button, view)
+        configure_button(&mut button, view, width)
     } else {
         veil(&mut button);
-        icons::button(&mut button, Icon::ArrowRight, settings_label(view), true)
+        let label = settings_label(view);
+        icons::wide_button(&mut button, Some(Icon::ArrowRight), label, true, width)
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked()
             .then_some(Action::SignIn)
@@ -324,6 +327,29 @@ mod tests {
     use super::*;
 
     const TITLE: &str = "VK Mix";
+
+    #[test]
+    fn the_settings_keep_their_width_with_a_shorter_choice() {
+        for style in [MixStyle::Strip, MixStyle::Fan] {
+            let mut scene = Scene::new();
+            let mut button = |choice: Option<&'static str>| {
+                let mut output = None;
+                for _ in 0..3 {
+                    let frame = scene.frame(style, 900.0, |view| view.mix_choice = choice, vec![]);
+                    output = Some(frame.0);
+                }
+                let output = output.unwrap();
+                let found = output.shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(rect) if (rect.rect.height() - 36.0).abs() < 0.5 => {
+                        Some(rect.rect)
+                    }
+                    _ => None,
+                });
+                found.expect("the settings button")
+            };
+            assert_eq!(button(Some("Sad")), button(None));
+        }
+    }
 
     struct Scene {
         context: egui::Context,
