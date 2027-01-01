@@ -211,7 +211,7 @@ final class PlayerController: UIViewController {
         pane.isHidden = true
         pane.alpha = 0
         // At its start the list leaves a swipe down to the player.
-        pane.table.panGestureRecognizer.require(toFail: pull)
+        pane.list.panGestureRecognizer.require(toFail: pull)
         let frontShade = UIView()
         frontShade.backgroundColor = .black.withAlphaComponent(LiveGround.shade)
         front.isUserInteractionEnabled = false
