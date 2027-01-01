@@ -65,7 +65,7 @@ winreg = "0.56"
 global-hotkey = "0.10.0"
 
 [workspace]
-members = ["core"]
+members = ["bridge", "core"]
 # `cargo test` and `cargo clippy` without `--workspace` check both.
 default-members = [".", "core"]
 # Patched copies with their own settings, and the worktrees of other sessions.

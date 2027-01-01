@@ -1,0 +1,33 @@
+[package]
+name = "vk-fast-bridge"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.98"
+description = "VK Fast's core as the phone applications see it, through UniFFI"
+repository = "https://github.com/eml3ss/vk-fast"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+name = "vk_fast_bridge"
+# A static library goes into the application; the tool below reads the
+# interface for Swift out of the shared one.
+crate-type = ["lib", "staticlib", "cdylib"]
+
+[[bin]]
+name = "bindings"
+path = "src/bin/bindings.rs"
+required-features = ["bindings"]
+
+[features]
+# The tool that writes the Swift side (scripts/ios-ipa.sh); never on a phone.
+bindings = ["uniffi/cli"]
+
+[dependencies]
+vk-fast-core = { path = "../core" }
+uniffi = "0.31"
+futures-channel = "0.3"
+zeroize = "1"
+
+[dev-dependencies]
+vk-fast-core = { path = "../core", features = ["testing"] }

@@ -1,0 +1,7 @@
+# Made by scripts/ios-rust.sh and xtool.
+/.build/
+/.bsp/
+/xtool/
+/Package.resolved
+/Sources/VKFast/Generated/
+/Sources/vk_fast_bridgeFFI/include/
