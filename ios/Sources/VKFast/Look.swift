@@ -4,7 +4,11 @@ import UIKit
 /// What the screens have in common.
 enum Look {
     /// VK Fast's blue.
-    static let accent = UIColor(red: 0.27, green: 0.53, blue: 0.95, alpha: 1)
+    static let blue = UIColor(red: 0.27, green: 0.53, blue: 0.95, alpha: 1)
+    /// The colour chosen in the settings. A layer's has to be resolved.
+    static let accent = UIColor { traits in
+        traits.accent.color.resolvedColor(with: traits)
+    }
     /// That of the system's large titles.
     static let margin: CGFloat = 16
 

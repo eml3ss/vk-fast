@@ -268,32 +268,6 @@ private final class SoundController: CellsController {
     }
 }
 
-private final class AppearanceController: CellsController {
-    static let looks: [(UIUserInterfaceStyle, String)] = [
-        (.unspecified, say("Как в системе", "System")), (.light, say("Светлая", "Light")),
-        (.dark, say("Тёмная", "Dark")),
-    ]
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        title = say("Оформление", "Appearance")
-        let chosen = Preferences.shared
-        parts = [
-            Part(cells: [
-                choice(
-                    say("Тема", "Theme"), "circle.lefthalf.filled", Self.looks, now: chosen.look
-                ) { [weak self] look in
-                    chosen.look = look
-                    guard let window = self?.view.window else { return }
-                    UIView.transition(
-                        with: window, duration: 0.3, options: .transitionCrossDissolve
-                    ) { window.overrideUserInterfaceStyle = look }
-                }
-            ])
-        ]
-    }
-}
-
 private final class StorageController: CellsController {
     private lazy var used = cell(say("Занято музыкой", "Used by music"), "internaldrive")
     private lazy var clear = cell(say("Очистить", "Clear"), "trash")

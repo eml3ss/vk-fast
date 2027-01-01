@@ -9,7 +9,7 @@ final class GlowView: UIView {
 
     init() {
         let colors = [
-            Look.accent, UIColor(red: 0.55, green: 0.36, blue: 0.95, alpha: 1),
+            Look.blue, UIColor(red: 0.55, green: 0.36, blue: 0.95, alpha: 1),
             UIColor(red: 0.16, green: 0.72, blue: 0.86, alpha: 1),
         ]
         // The middle of each patch and its size, in parts of the card.

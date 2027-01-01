@@ -134,6 +134,11 @@ final class Preferences {
         }
     }
 
+    var accent: Accent {
+        get { saved.string(forKey: "accent").flatMap(Accent.init) ?? .blue }
+        set { saved.set(newValue.rawValue, forKey: "accent") }
+    }
+
     var look: UIUserInterfaceStyle {
         get { UIUserInterfaceStyle(rawValue: saved.integer(forKey: "look")) ?? .unspecified }
         set { saved.set(newValue.rawValue, forKey: "look") }

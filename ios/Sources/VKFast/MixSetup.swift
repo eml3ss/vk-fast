@@ -160,7 +160,6 @@ private final class MoodCell: UICollectionViewCell {
         glass.cornerConfiguration = .corners(radius: 20)
         glass.layer.cornerRadius = 20
         glass.layer.cornerCurve = .continuous
-        glass.layer.borderColor = Look.accent.cgColor
         name.font = .rounded(12.75, .medium, style: .footnote)
         name.textAlignment = .center
         name.adjustsFontSizeToFitWidth = true
@@ -188,6 +187,7 @@ private final class MoodCell: UICollectionViewCell {
         icon.show(pick.iconUrl)
         name.text = pick.title
         name.textColor = chosen ? Look.accent : .label
+        glass.layer.borderColor = Look.accent.resolvedColor(with: traitCollection).cgColor
         glass.layer.borderWidth = chosen ? 2 : 0
         isAccessibilityElement = true
         accessibilityLabel = pick.title
@@ -195,7 +195,7 @@ private final class MoodCell: UICollectionViewCell {
     }
 }
 
-/// An option on a piece of glass, blue once it is chosen.
+/// An option on a piece of glass, in the accent once it is chosen.
 private final class ChipCell: UICollectionViewCell {
     private let glass = Glass()
     private let name = UILabel()

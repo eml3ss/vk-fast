@@ -32,6 +32,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         let window = UIWindow(windowScene: scene)
         window.tintColor = Look.accent
         window.overrideUserInterfaceStyle = Preferences.shared.look
+        window.traitOverrides.accent = Preferences.shared.accent
+        UISwitch.appearance().onTintColor = Look.accent
         Preferences.shared.apply()
         window.rootViewController = LaunchController()
         window.makeKeyAndVisible()
