@@ -62,6 +62,8 @@ final class LyricsPane: UIView, UIScrollViewDelegate, PlayerPane {
     /// How long the listener's own scrolling is left alone.
     private static let pause: CFTimeInterval = 3
     private static let dim: CGFloat = 0.38
+    /// Of the lines around while the listener reads on by hand.
+    private static let bright: CGFloat = 0.8
     private static let small: CGFloat = 0.95
 
     private let source = UIButton(configuration: .plain())
@@ -75,6 +77,8 @@ final class LyricsPane: UIView, UIScrollViewDelegate, PlayerPane {
     private var laid = CGSize.zero
     /// The listener scrolls by hand until then; endless under the finger.
     private var loose: CFTimeInterval?
+    /// All the lines are lit, to be read.
+    private var reading = false
 
     init() {
         super.init(frame: .zero)
@@ -177,6 +181,7 @@ final class LyricsPane: UIView, UIScrollViewDelegate, PlayerPane {
         labels = []
         times = []
         current = nil
+        reading = false
         timed = lyrics?.timed == true
         let lines = lyrics?.instrumental == true ? [] : lyrics?.lines ?? []
         let texts: [String]
@@ -248,15 +253,16 @@ final class LyricsPane: UIView, UIScrollViewDelegate, PlayerPane {
             if times[middle] <= position + Self.ahead { low = middle + 1 } else { high = middle }
         }
         let new = low > 0 ? low - 1 : nil
-        var back = false
-        if let until = loose, !scroll.isTracking, CACurrentMediaTime() > until {
-            loose = nil
-            back = true
-        }
+        if let until = loose, !scroll.isTracking, CACurrentMediaTime() > until { loose = nil }
+        let back = reading && loose == nil
         guard new != current || back || !animated else { return }
         let old = current
         current = new
         let change = {
+            if back {
+                self.reading = false
+                for label in self.labels { label.alpha = Self.dim }
+            }
             if let old, old != new { self.light(old, false) }
             if let new { self.light(new, true) }
             if self.loose == nil { self.scroll.contentOffset.y = self.offset(of: new ?? 0) }
@@ -270,7 +276,7 @@ final class LyricsPane: UIView, UIScrollViewDelegate, PlayerPane {
 
     private func light(_ index: Int, _ on: Bool) {
         guard labels.indices.contains(index) else { return }
-        labels[index].alpha = on ? 1 : Self.dim
+        labels[index].alpha = on ? 1 : reading ? Self.bright : Self.dim
         labels[index].transform = on ? .identity : .init(scaleX: Self.small, y: Self.small)
     }
 
@@ -294,7 +300,18 @@ final class LyricsPane: UIView, UIScrollViewDelegate, PlayerPane {
         follow(times[index])
     }
 
-    func scrollViewWillBeginDragging(_ scroll: UIScrollView) { loose = .infinity }
+    func scrollViewWillBeginDragging(_ scroll: UIScrollView) {
+        loose = .infinity
+        guard timed, !reading else { return }
+        reading = true
+        UIView.animate(
+            withDuration: 0.25, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState]
+        ) {
+            for (index, label) in self.labels.enumerated() where index != self.current {
+                label.alpha = Self.bright
+            }
+        }
+    }
 
     func scrollViewDidEndDragging(_ scroll: UIScrollView, willDecelerate: Bool) {
         if !willDecelerate { loose = CACurrentMediaTime() + Self.pause }
