@@ -13,6 +13,12 @@ enum Era {
     #else
         static let glass = true
     #endif
+
+    /// Whether it is used: for places and sizes that go by it.
+    static var hasGlass: Bool {
+        if #available(iOS 26.0, *) { return glass }
+        return false
+    }
 }
 
 /// A piece of liquid glass with its own content; a blur before iOS 26.
@@ -74,6 +80,12 @@ extension UIButton.Configuration {
     static func clearPane() -> Self {
         if #available(iOS 26.0, *), Era.glass { return .clearGlass() }
         return blurred(.systemUltraThinMaterialDark, .white)
+    }
+
+    /// One of the player: a bare sign where there is no glass.
+    static func playerPane() -> Self {
+        if #available(iOS 26.0, *), Era.glass { return .clearGlass() }
+        return plain()
     }
 
     /// One in the accent.
@@ -145,23 +157,62 @@ extension UIViewController {
 /// How far the song has come: a bar with no thumb, moved by a finger anywhere
 /// on it and by as much as the finger moves.
 final class SeekBar: UISlider {
+    private static let thick: CGFloat = 6
+
     private var held: (value: Float, x: CGFloat)?
+    /// The bar before iOS 26: the system's own ends square and, without a
+    /// thumb, is as low as it is thick.
+    private let rail = UIView()
+    private let fill = UIView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         if #available(iOS 26.0, *), Era.glass {
             sliderStyle = .thumbless
-        } else {
-            setThumbImage(UIImage(), for: .normal)
+            minimumTrackTintColor = .white
+            maximumTrackTintColor = .white.withAlphaComponent(0.25)
+            return
         }
+        setThumbImage(UIImage(), for: .normal)
+        setMinimumTrackImage(UIImage(), for: .normal)
+        setMaximumTrackImage(UIImage(), for: .normal)
+        rail.backgroundColor = .white.withAlphaComponent(0.25)
+        fill.backgroundColor = .white
+        rail.clipsToBounds = true
+        rail.isUserInteractionEnabled = false
+        for part in [rail, fill] { part.layer.cornerRadius = Self.thick / 2 }
+        rail.addSubview(fill)
+        addSubview(rail)
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override func trackRect(forBounds bounds: CGRect) -> CGRect {
-        let own = super.trackRect(forBounds: bounds)
-        if #available(iOS 26.0, *), Era.glass { return own }
-        return CGRect(x: own.minX, y: bounds.midY - 3, width: own.width, height: 6)
+    override var intrinsicContentSize: CGSize {
+        let own = super.intrinsicContentSize
+        return Era.hasGlass ? own : CGSize(width: own.width, height: 26)
+    }
+
+    override var value: Float { didSet { lay() } }
+    override var maximumValue: Float { didSet { lay() } }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        lay()
+    }
+
+    private func lay() {
+        guard !Era.hasGlass else { return }
+        let whole = CGSize(width: bounds.width, height: Self.thick)
+        let way = max(maximumValue - minimumValue, .ulpOfOne)
+        let part = CGFloat((value - minimumValue) / way).clamped(0...1)
+        rail.frame = CGRect(origin: CGPoint(x: 0, y: bounds.midY - Self.thick / 2), size: whole)
+        // All of it, drawn in from the left: its end stays round.
+        fill.frame = CGRect(origin: CGPoint(x: whole.width * (part - 1), y: 0), size: whole)
+    }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        if Era.hasGlass { return super.point(inside: point, with: event) }
+        return bounds.insetBy(dx: -8, dy: -9).contains(point)
     }
 
     // Before iOS 26 only the thumb can be taken, and there is none.

@@ -51,7 +51,7 @@ final class PlayerController: UIViewController {
     /// What it plays from.
     private let source = UILabel()
     private let sourceName = UILabel()
-    private let more = UIButton(configuration: .clearPane())
+    private let more = UIButton(configuration: .playerPane())
     private let like = UIButton(configuration: .plain())
     private let seek = SeekBar()
     private let passed = UILabel()
@@ -143,8 +143,6 @@ final class PlayerController: UIViewController {
             Store.shared.toggleLike(over: self)
         }
 
-        seek.minimumTrackTintColor = .white
-        seek.maximumTrackTintColor = .white.withAlphaComponent(0.25)
         seek.accessibilityLabel = say("Перемотка", "Seek")
         seek.addAction(
             UIAction { [weak self] _ in
@@ -262,13 +260,14 @@ final class PlayerController: UIViewController {
         NSLayoutConstraint.activate(underCover)
         // The signs stand level with the seek bar, not their touch areas.
         let edge = margin - 11
+        let corner = Era.hasGlass ? 18 : margin - 12
         let wide = covers.heightAnchor.constraint(
             equalTo: view.widthAnchor, constant: -2 * margin)
         wide.priority = .defaultHigh
         NSLayoutConstraint.activate([
-            chevron.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 18),
+            chevron.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: corner),
             chevron.topAnchor.constraint(equalTo: safe.topAnchor, constant: 4),
-            more.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -18),
+            more.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -corner),
             more.topAnchor.constraint(equalTo: chevron.topAnchor),
             from.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             from.centerYAnchor.constraint(equalTo: chevron.centerYAnchor),
@@ -349,7 +348,7 @@ final class PlayerController: UIViewController {
     private func round(
         _ symbol: String, _ points: CGFloat, _ label: String, _ act: @escaping () -> Void
     ) -> UIButton {
-        let button = UIButton(configuration: .clearPane())
+        let button = UIButton(configuration: .playerPane())
         setUp(button, symbol, points, label, act)
         return button
     }
