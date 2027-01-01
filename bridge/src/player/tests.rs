@@ -99,6 +99,8 @@ fn an_opened_page_plays_from_the_chosen_track() {
         .collect();
     assert_eq!(next, ["5_3"]);
     assert_eq!(app.song_before().expect("the track before").id, "5_1");
+    app.play_before();
+    assert_eq!(app.now().song.expect("the track before").id, "5_1");
 }
 
 #[test]

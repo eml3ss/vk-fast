@@ -458,10 +458,7 @@ impl VkFast {
 
     /// Plays the track before, however much of this one has played.
     pub fn play_before(&self) {
-        self.on_player(|signed| {
-            signed.conductor.seek(0.0);
-            signed.conductor.previous();
-        });
+        self.on_player(|signed| signed.conductor.back());
     }
 
     /// Plays the track at `index` of `upcoming` now.
