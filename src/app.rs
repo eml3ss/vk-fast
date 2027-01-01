@@ -1273,7 +1273,9 @@ fn time_slot_width(ui: &egui::Ui, duration: u32) -> f32 {
                     .total_cmp(&fonts.glyph_width(&font, *right))
             })
             .unwrap_or('8');
-        let template = time_label(f64::from(duration))
+        // With room for the sign of what is left: the bar does not move as
+        // that is shown instead of the length.
+        let template = format!("{MINUS}{}", time_label(f64::from(duration)))
             .chars()
             .map(|character| {
                 if character.is_ascii_digit() {
@@ -1288,7 +1290,7 @@ fn time_slot_width(ui: &egui::Ui, duration: u32) -> f32 {
             .size()
             .x
             .ceil()
-            + 1.0
+            + 2.0
     })
 }
 
@@ -1313,22 +1315,125 @@ fn track_index_width(ui: &egui::Ui, count: usize) -> f32 {
     width
 }
 
-fn paint_time(ui: &egui::Ui, rect: egui::Rect, text: String, align: egui::Align2, id: &str) {
-    let anchor = if align == egui::Align2::RIGHT_CENTER {
-        rect.right_center()
-    } else {
-        rect.left_center()
-    };
-    ui.painter().text(
-        anchor,
-        align,
-        &text,
-        egui::TextStyle::Small.resolve(ui.style()),
-        theme::muted(),
-    );
-    ui.interact(rect, ui.id().with(id), Sense::hover())
-        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), &text));
+/// `text` with every digit in a place as wide as the widest one, and how wide
+/// it is: a time that changes does not shift its other digits.
+fn time_galley(ui: &egui::Ui, text: &str) -> (Arc<egui::Galley>, f32) {
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let format = egui::TextFormat::simple(font.clone(), theme::muted());
+    // Glyphs are drawn to a quarter of a pixel: in places of whole quarters
+    // each falls the same way wherever it stands.
+    let quarters = 4.0 * ui.pixels_per_point();
+    ui.fonts_mut(|fonts| {
+        let widest = ('0'..='9')
+            .map(|digit| fonts.glyph_width(&font, digit))
+            .fold(0.0, f32::max);
+        let mut job = egui::text::LayoutJob::default();
+        let (mut width, mut spare) = (0.0, 0.0);
+        for (at, character) in text.char_indices() {
+            let own = fonts.glyph_width(&font, character);
+            let place = if character.is_ascii_digit() {
+                widest
+            } else {
+                own
+            };
+            let place = (place * quarters).ceil() / quarters;
+            let side = (place - own) * 0.5;
+            job.append(
+                &text[at..at + character.len_utf8()],
+                spare + side,
+                format.clone(),
+            );
+            spare = side;
+            width += place;
+        }
+        (fonts.layout_job(job), width)
+    })
 }
+
+/// Paints a time of the player. At the left of `rect` it still ends where
+/// `longest` would, so it stays put as it gets a digit shorter.
+fn paint_time(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    text: &str,
+    longest: &str,
+    align: egui::Align2,
+    id: &str,
+    sense: Sense,
+) -> egui::Response {
+    let (galley, width) = time_galley(ui, text);
+    let right = if align == egui::Align2::RIGHT_CENTER {
+        rect.right()
+    } else {
+        rect.left() + time_galley(ui, longest).1.max(width)
+    };
+    let at = egui::pos2(right - width, rect.center().y - galley.size().y * 0.5);
+    ui.painter().galley(at, galley, theme::muted());
+    let response = ui.interact(rect, ui.id().with(id), sense);
+    let kind = if sense.senses_click() {
+        egui::WidgetType::Button
+    } else {
+        egui::WidgetType::Label
+    };
+    response.widget_info(|| egui::WidgetInfo::labeled(kind, ui.is_enabled(), text));
+    response
+}
+
+impl MusicApp {
+    /// The player's two times: where the track is, and how long it is or how
+    /// much of it is left; a click on the second changes which.
+    fn paint_times(
+        &mut self,
+        ui: &egui::Ui,
+        (elapsed, total): (egui::Rect, egui::Rect),
+        (elapsed_align, total_align): (egui::Align2, egui::Align2),
+        position: f64,
+        duration: u32,
+    ) {
+        let now = time_label(position);
+        paint_time(
+            ui,
+            elapsed,
+            &now,
+            &now,
+            elapsed_align,
+            "elapsed-time",
+            Sense::hover(),
+        );
+        let length = time_label(f64::from(duration));
+        // Counted from the second shown on the left, so both change at once.
+        let left = f64::from(duration) - position.floor();
+        let (text, longest) = if self.time_left && duration > 0 {
+            (
+                format!("{MINUS}{}", time_label(left)),
+                format!("{MINUS}{length}"),
+            )
+        } else {
+            (length.clone(), length)
+        };
+        let sense = if duration > 0 {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
+        let id = "track-duration";
+        let response = paint_time(ui, total, &text, &longest, total_align, id, sense);
+        release_pointer_focus(&response);
+        if response.clicked() {
+            self.time_left = !self.time_left;
+            let left = self.time_left;
+            if !cfg!(test) {
+                let _ = std::thread::Builder::new()
+                    .name("save-time-left".into())
+                    .spawn(move || preferences::save_time_left(left));
+            }
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+/// Before the time that is left.
+const MINUS: char = '−';
 
 /// Pointer changes are only previews; keyboard and accessibility changes can
 /// commit immediately. An unpaired release outside the control still finishes
@@ -1735,6 +1840,8 @@ pub struct MusicApp {
     equalizer_save_at: Option<Instant>,
     equalizer_save_failed: bool,
     compact_seek_bar: bool,
+    /// The right time in the player is what is left, not the length.
+    time_left: bool,
     seek_layout_save_failed: bool,
     system_titlebar: bool,
     titlebar_save_failed: bool,
@@ -2465,6 +2572,7 @@ impl MusicApp {
             equalizer_save_at: None,
             equalizer_save_failed: false,
             compact_seek_bar: prefs.compact_seek_bar(),
+            time_left: !cfg!(test) && prefs.time_left(),
             seek_layout_save_failed: false,
             system_titlebar: prefs.system_titlebar(),
             titlebar_save_failed: false,

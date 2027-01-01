@@ -82,6 +82,9 @@ struct Preferences {
     accent: String,
     #[serde(deserialize_with = "deserialize_on")]
     compact_seek_bar: bool,
+    /// The player's right time counts down what is left of the track.
+    #[serde(deserialize_with = "deserialize_off")]
+    time_left: bool,
     #[serde(deserialize_with = "deserialize_off")]
     system_titlebar: bool,
     #[serde(deserialize_with = "deserialize_on")]
@@ -239,6 +242,7 @@ impl Default for Preferences {
             theme: String::new(),
             accent: String::new(),
             compact_seek_bar: DEFAULT_COMPACT_SEEK_BAR,
+            time_left: false,
             system_titlebar: DEFAULT_SYSTEM_TITLEBAR,
             double_click_to_play: DEFAULT_DOUBLE_CLICK_TO_PLAY,
             minimize_to_tray: DEFAULT_MINIMIZE_TO_TRAY,
@@ -1189,6 +1193,10 @@ impl Snapshot {
         self.prefs.compact_seek_bar
     }
 
+    pub fn time_left(&self) -> bool {
+        self.prefs.time_left
+    }
+
     /// Never on macOS: the setting is hidden there (`settings_search`).
     pub fn system_titlebar(&self) -> bool {
         !cfg!(target_os = "macos") && self.prefs.system_titlebar
@@ -1404,6 +1412,12 @@ pub fn save_accent(accent: eframe::egui::Color32) -> io::Result<()> {
 
 pub fn save_compact_seek_bar(compact: bool) -> io::Result<()> {
     save_compact_seek_at(&preferences_path()?, compact)
+}
+
+pub fn save_time_left(left: bool) -> io::Result<()> {
+    update_at(&preferences_path()?, |preferences| {
+        preferences.time_left = left
+    })
 }
 
 pub fn save_system_titlebar(system: bool) -> io::Result<()> {
@@ -3275,6 +3289,7 @@ mod tests {
                 "volume_keys": true,
                 "broadcast": true,
                 "share_listening": true,
+                "time_left": true,
                 "middle_autoscroll": true,
                 "auto_updates": false
             }"#,
@@ -3307,6 +3322,7 @@ mod tests {
         assert!(custom.volume_keys());
         assert!(custom.broadcast());
         assert!(custom.share_listening());
+        assert!(custom.time_left());
         assert!(custom.middle_autoscroll());
         assert!(!custom.auto_updates());
     }

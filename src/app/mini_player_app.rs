@@ -576,19 +576,16 @@ impl MusicApp {
         let position =
             self.seek_control(ui, row(43.0, 22.0).expand2(egui::vec2(8.0, 0.0)), duration);
         let times = row(63.0, 16.0);
-        paint_time(
+        let middle = times.center().x;
+        self.paint_times(
             ui,
-            times.with_max_x(times.center().x),
-            time_label(position),
-            egui::Align2::LEFT_CENTER,
-            "elapsed-time",
-        );
-        paint_time(
-            ui,
-            times.with_min_x(times.center().x),
-            time_label(f64::from(duration)),
-            egui::Align2::RIGHT_CENTER,
-            "track-duration",
+            (
+                times.with_max_x(middle),
+                times.with_min_x(times.right() - 56.0),
+            ),
+            (egui::Align2::LEFT_CENTER, egui::Align2::RIGHT_CENTER),
+            position,
+            duration,
         );
 
         let ready = self.playback_ready()

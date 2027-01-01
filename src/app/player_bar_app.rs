@@ -601,19 +601,12 @@ impl MusicApp {
                     egui::pos2(duration_rect.left() - gap, seek_row.bottom()),
                 );
                 let position = self.seek_control(ui, control_rect, duration);
-                paint_time(
+                self.paint_times(
                     ui,
-                    elapsed_rect,
-                    time_label(position),
-                    egui::Align2::RIGHT_CENTER,
-                    "elapsed-time",
-                );
-                paint_time(
-                    ui,
-                    duration_rect,
-                    time_label(f64::from(duration)),
-                    egui::Align2::LEFT_CENTER,
-                    "track-duration",
+                    (elapsed_rect, duration_rect),
+                    (egui::Align2::RIGHT_CENTER, egui::Align2::LEFT_CENTER),
+                    position,
+                    duration,
                 );
             },
         );

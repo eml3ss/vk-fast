@@ -591,6 +591,7 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         library_continues: false,
         row_number_offset: 0,
         row_number_count: 0,
+        time_left: false,
         share_listening: false,
         share_listening_save_failed: false,
         listening: Default::default(),
@@ -3519,6 +3520,81 @@ fn playback_resume_seek_saves_only_the_released_position_and_supports_keys() {
     assert_eq!(app.player.snapshot().state, PlaybackState::Stopped);
     assert_eq!(app.player.decoder_starts(), 0);
     assert!(app.workers.is_empty());
+}
+
+/// A time of the player: where it is and where each of its glyphs starts.
+fn player_time(output: &egui::FullOutput, label: &str, below: f32) -> Option<Vec<(char, f32)>> {
+    account_ui_shapes(output)
+        .into_iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Text(text) if text.galley.text() == label && text.pos.y > below => {
+                let row = &text.galley.rows[0];
+                let glyph = |glyph: &egui::epaint::text::Glyph| {
+                    (glyph.chr, text.pos.x + row.pos.x + glyph.pos.x)
+                };
+                Some(row.glyphs.iter().map(glyph).collect())
+            }
+            _ => None,
+        })
+}
+
+#[test]
+fn the_players_time_stands_still_and_counts_down_on_a_click() {
+    let ctx = egui::Context::default();
+    let mut app = resume_test_app(&ctx);
+    let mut saved = resume_test_saved(0.0);
+    saved.track.duration = 635;
+    app.restore_playback_resume(42, Some(saved));
+    let size = egui::vec2(1040.0, 720.0);
+    let below = size.y - 100.0;
+    let mut frame = 0;
+    for _ in 0..3 {
+        account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    }
+    let mut at = |app: &mut MusicApp, seconds: f64| {
+        app.resume_position = Some(seconds);
+        account_ui_frame(&ctx, app, size, &mut frame, Vec::new())
+    };
+    let colon = |output: &egui::FullOutput, label: &str| {
+        let glyphs = player_time(output, label, below).expect(label);
+        glyphs.iter().find(|glyph| glyph.0 == ':').unwrap().1
+    };
+    // Ones are narrower than the other digits, and ten minutes have one more.
+    let output = at(&mut app, 50.0);
+    let place = colon(&output, "0:50");
+    let bar = seek_track_in_player(&output, size.y);
+    for (seconds, label) in [
+        (51.0, "0:51"),
+        (71.0, "1:11"),
+        (599.0, "9:59"),
+        (600.0, "10:00"),
+    ] {
+        let now = colon(&at(&mut app, seconds), label);
+        assert!((now - place).abs() < 0.01, "{label}: {now}, not {place}");
+    }
+    let output = at(&mut app, 50.0);
+    let length = player_time(&output, "10:35", below).expect("the length")[2].1;
+    let point = egui::pos2(length, bar.center().y);
+    let mut frame = 100;
+    let clicked = account_ui_click(&ctx, &mut app, size, &mut frame, point);
+    assert_eq!(
+        clicked.platform_output.cursor_icon,
+        egui::CursorIcon::Default
+    );
+    let mut at = |app: &mut MusicApp, seconds: f64| {
+        app.resume_position = Some(seconds);
+        account_ui_frame(&ctx, app, size, &mut frame, Vec::new())
+    };
+    let output = at(&mut app, 24.0);
+    let place = colon(&output, "−10:11");
+    assert_eq!(seek_track_in_player(&output, size.y), bar, "the bar stays");
+    for (seconds, label) in [(35.0, "−10:00"), (36.0, "−9:59"), (635.0, "−0:00")] {
+        let now = colon(&at(&mut app, seconds), label);
+        assert!((now - place).abs() < 0.01, "{label}: {now}, not {place}");
+    }
+    account_ui_click(&ctx, &mut app, size, &mut frame, point);
+    let output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    assert!(player_time(&output, "10:35", below).is_some());
 }
 
 #[test]
