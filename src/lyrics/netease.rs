@@ -169,6 +169,7 @@ fn parse(record: &Value) -> Result<Lyrics, Error> {
         lines: Vec::new(),
         synced: false,
         instrumental: false,
+        source: None,
         tracking_url: None,
     };
     let timed = parse_lrc(text).unwrap_or_default();

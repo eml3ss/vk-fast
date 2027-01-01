@@ -31,6 +31,15 @@ impl Source {
         Self::Genius,
     ];
 
+    /// Every source, in the order lists offer them.
+    pub const OFFERED: [Self; 5] = [
+        Self::Lrclib,
+        Self::NetEase,
+        Self::Vk,
+        Self::Musixmatch,
+        Self::Genius,
+    ];
+
     pub(super) fn index(self) -> usize {
         match self {
             Self::Vk => 0,

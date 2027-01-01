@@ -29,6 +29,8 @@ pub(super) struct State {
     /// selection in them to end.
     held: Option<Event>,
     error: Option<Error>,
+    /// The source picked beside the lyrics, for this track alone.
+    picked: Option<Source>,
     status: Option<Status>,
     settings_busy: bool,
     settings_error: Option<Error>,
@@ -118,7 +120,15 @@ impl State {
         self.data = None;
         self.provisional = false;
         self.error = None;
+        self.picked = None;
         self.reset_views();
+    }
+
+    /// Where the lyrics on screen, or being looked for, come from; known once
+    /// the settings are read.
+    fn source(&self) -> Option<Source> {
+        let found = self.data.as_ref().and_then(|lyrics| lyrics.source);
+        found.or(self.picked).or(Some(self.status?.source))
     }
 
     fn reset_views(&mut self) {
@@ -289,31 +299,40 @@ impl MusicApp {
                 // asks for it) keeps the lyrics already found.
                 self.lyrics.query = query;
             } else {
+                let picked = self.lyrics.picked.filter(|_| same_track);
                 self.lyrics.clear_track();
                 self.lyrics.query = query;
+                self.lyrics.picked = picked;
             }
         }
         if (self.lyrics.data.is_none() || self.lyrics.provisional)
             && self.lyrics.error.is_none()
             && self.lyrics.pending.is_none()
             && !self.lyrics.settings_busy
-            && let Some(query) = self.lyrics.query.clone()
+            && self.lyrics.query.is_some()
         {
-            self.ensure_lyrics_service(ctx);
-            if let Some(service) = &self.lyrics.service {
-                // VK knows no local file: it is not asked about one.
-                let vk = self
-                    .session
-                    .as_ref()
-                    .filter(|_| !crate::audio::local_music::is_local_key(query.key))
-                    .and_then(|session| {
-                        session.music.clone().map(|client| VkSession {
-                            owner: session.profile.id,
-                            client,
-                        })
-                    });
-                self.lyrics.pending = Some(service.fetch(query, vk));
-            }
+            self.search_lyrics(ctx, false);
+        }
+    }
+
+    /// Looks for the playing track's lyrics; `fresh` asks the sources again
+    /// even for ones found a moment ago.
+    fn search_lyrics(&mut self, ctx: &egui::Context, fresh: bool) {
+        self.ensure_lyrics_service(ctx);
+        if let (Some(service), Some(query)) = (&self.lyrics.service, self.lyrics.query.clone()) {
+            // VK knows no local file: it is not asked about one.
+            let vk = self
+                .session
+                .as_ref()
+                .filter(|_| !crate::audio::local_music::is_local_key(query.key))
+                .and_then(|session| {
+                    session.music.clone().map(|client| VkSession {
+                        owner: session.profile.id,
+                        client,
+                    })
+                });
+            let picked = self.lyrics.picked;
+            self.lyrics.pending = Some(service.fetch(query, vk, fresh, picked));
         }
     }
 
@@ -373,6 +392,7 @@ impl MusicApp {
                 hide_cover: false,
                 entrance: None,
                 hover_player_room: 0.0,
+                source: None,
             },
         );
         if self.lyrics.held.is_some() && !self.lyrics.selecting(ui.ctx()) {
@@ -494,10 +514,12 @@ impl MusicApp {
         window_buttons: Option<egui::Rect>,
     ) -> Option<lyrics_ui::Action> {
         let snapshot = self.playback_snapshot();
-        let retry_allowed = self
-            .lyrics
-            .status
-            .is_none_or(|status| status.request_retry_after <= unix_now());
+        // The pause is of the sources in the settings.
+        let retry_allowed = self.lyrics.picked.is_some()
+            || self
+                .lyrics
+                .status
+                .is_none_or(|status| status.request_retry_after <= unix_now());
         let entrance = if fullscreen {
             let now = ui.input(|input| input.time);
             let entrance = self
@@ -519,6 +541,7 @@ impl MusicApp {
             && self.playing.is_some()
             && self.lyrics.data.is_none()
             && self.lyrics.error.is_none();
+        let source = self.lyrics.source().filter(|_| self.playing.is_some());
         let action = lyrics_ui::show(
             ui,
             if fullscreen {
@@ -553,6 +576,7 @@ impl MusicApp {
                 } else {
                     0.0
                 },
+                source,
             },
         );
         // The selection the final lyrics waited for is over: nothing else
@@ -778,21 +802,19 @@ impl MusicApp {
                 self.lyrics.cancel_pending();
                 self.lyrics.error = None;
                 self.lyrics.settings_error = None;
-                self.ensure_lyrics_service(ctx);
-                if let (Some(service), Some(query)) =
-                    (&self.lyrics.service, self.lyrics.query.clone())
-                {
-                    let vk = self
-                        .session
-                        .as_ref()
-                        .filter(|_| !crate::audio::local_music::is_local_key(query.key))
-                        .and_then(|session| {
-                            session.music.clone().map(|client| VkSession {
-                                owner: session.profile.id,
-                                client,
-                            })
-                        });
-                    self.lyrics.pending = Some(service.reload(query, vk));
+                self.search_lyrics(ctx, true);
+            }
+            lyrics_ui::Action::Source(source) => {
+                let shown = self.lyrics.data.as_ref().and_then(|lyrics| lyrics.source);
+                if shown != Some(source) || self.lyrics.provisional {
+                    // For this track alone: the settings stay as they are.
+                    // The search starts with the next frame.
+                    self.lyrics.cancel_pending();
+                    self.lyrics.data = None;
+                    self.lyrics.provisional = false;
+                    self.lyrics.error = None;
+                    self.lyrics.picked = Some(source);
+                    self.lyrics.reset_views();
                 }
             }
             lyrics_ui::Action::Retry => {
@@ -844,6 +866,7 @@ impl MusicApp {
             self.lyrics.settings_error = None;
             self.lyrics.pending = None;
             self.lyrics.error = None;
+            self.lyrics.picked = None;
         }
     }
 
@@ -871,13 +894,7 @@ impl MusicApp {
             // Tall enough for every source, without a scrollbar.
             .height(400.0)
             .show_ui(ui, |ui| {
-                for item in [
-                    Source::Lrclib,
-                    Source::NetEase,
-                    Source::Vk,
-                    Source::Musixmatch,
-                    Source::Genius,
-                ] {
+                for item in Source::OFFERED {
                     ui.selectable_value(&mut source, item, item.name());
                 }
             });

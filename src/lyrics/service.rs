@@ -56,8 +56,10 @@ struct Fetch {
     query: Query,
     vk: Option<VkSession>,
     cancel: Arc<AtomicBool>,
-    /// Reload asked for: skip the in-memory cache.
+    /// Skip the in-memory cache: a reload, or a source picked.
     fresh: bool,
+    /// The only source to ask, instead of those chosen in the settings.
+    picked: Option<Source>,
 }
 #[derive(Default)]
 struct Jobs {
@@ -177,14 +179,15 @@ impl Service {
         }
         let _ = self.wake.try_send(());
     }
-    pub fn fetch(&self, query: Query, vk: Option<VkSession>) -> u64 {
-        self.fetch_with(query, vk, false)
-    }
-    /// Fetch again from the sources, not the recent-lyrics cache.
-    pub fn reload(&self, query: Query, vk: Option<VkSession>) -> u64 {
-        self.fetch_with(query, vk, true)
-    }
-    fn fetch_with(&self, query: Query, vk: Option<VkSession>, fresh: bool) -> u64 {
+    /// Looks for lyrics where the settings say, or in the `picked` source
+    /// alone; `fresh` asks again even for ones found a moment ago.
+    pub fn fetch(
+        &self,
+        query: Query,
+        vk: Option<VkSession>,
+        fresh: bool,
+        picked: Option<Source>,
+    ) -> u64 {
         let id = self.shared.latest.fetch_add(1, Ordering::AcqRel) + 1;
         let mut spawn = false;
         if let Ok(mut jobs) = self.shared.jobs.lock() {
@@ -198,7 +201,8 @@ impl Service {
                 query,
                 vk,
                 cancel,
-                fresh,
+                fresh: fresh || picked.is_some(),
+                picked,
             });
             // Every thread still waits on an older search: one more starts
             // this one at once.
@@ -368,23 +372,18 @@ fn run_fetch(
             .unwrap_or(Err(Error::Storage));
         match (provider, config) {
             (Ok(provider), Ok(mut config)) => {
-                let result = resolve_sources(
-                    config.source,
-                    config.status().fallbacks,
-                    &stop,
-                    provisional,
-                    |source| {
-                        fetch_source(
-                            provider,
-                            &mut config,
-                            source,
-                            &request,
-                            &stop,
-                            shutdown,
-                            &|learned| shared.persist(learned),
-                        )
-                    },
-                );
+                let (source, fallbacks) = asked_sources(&config.status(), request.picked);
+                let result = resolve_sources(source, fallbacks, &stop, provisional, |source| {
+                    fetch_source(
+                        provider,
+                        &mut config,
+                        source,
+                        &request,
+                        &stop,
+                        shutdown,
+                        &|learned| shared.persist(learned),
+                    )
+                });
                 config.user_token.zeroize();
                 if let Some(status) = shared.status() {
                     shared.send(Event::Settings {
@@ -523,6 +522,15 @@ fn resolve_sources(
     Err(first.unwrap_or(Error::NotFound))
 }
 
+/// Where to look: the chosen source with its fallbacks, or the one picked for
+/// this track with none.
+fn asked_sources(status: &Status, picked: Option<Source>) -> (Source, [bool; 5]) {
+    match picked {
+        Some(source) => (source, [false; 5]),
+        None => (status.source, status.fallbacks),
+    }
+}
+
 fn fetch_source(
     provider: &Provider,
     config: &mut store::Config,
@@ -536,9 +544,12 @@ fn fetch_source(
         return Err(Error::Canceled);
     }
     let started = Instant::now();
-    let result = fetch_source_now(
+    let mut result = fetch_source_now(
         provider, config, source, request, canceled, shutdown, persist,
     );
+    if let Ok(lyrics) = &mut result {
+        Arc::make_mut(lyrics).source = Some(source);
+    }
     if crate::diagnostics::enabled() {
         let outcome = match &result {
             Ok(lyrics) if lyrics.instrumental => "instrumental".into(),
@@ -596,6 +607,10 @@ fn fetch_source_now(
         Source::Genius => provider.genius(&request.query, canceled),
         Source::Lrclib => provider.lrclib(&request.query, canceled),
         Source::NetEase => provider.netease(&request.query, canceled),
+        // Signed in or not, VK has nothing for a file of this computer.
+        Source::Vk if crate::audio::local_music::is_local_key(request.query.key) => {
+            Err(Error::NotFound)
+        }
         Source::Vk => request.vk.as_ref().ok_or(Error::NoSession).and_then(|vk| {
             if cfg!(test) {
                 return Err(Error::NotFound);
@@ -981,6 +996,7 @@ mod tests {
             vk: None,
             cancel: Arc::new(AtomicBool::new(false)),
             fresh,
+            picked: None,
         };
         let stop = || shared.latest.load(Ordering::Acquire) != request.id;
         answer(shared, &request, &stop, |provisional| {
@@ -1132,6 +1148,31 @@ mod tests {
     }
 
     #[test]
+    fn a_picked_source_is_asked_alone_and_leaves_the_chosen_ones() {
+        let mut status = store::Config::default().status();
+        for source in Source::ALL {
+            status.set_fallback(source, true);
+        }
+        let chosen = status.source;
+        for picked in Source::ALL {
+            let (source, fallbacks) = asked_sources(&status, Some(picked));
+            // What it has is shown, timed or not, and nothing in its place.
+            for answer in [Some(false), Some(true), None] {
+                let mut calls = Vec::new();
+                let found = resolve_sources(source, fallbacks, &|| false, &|_| {}, |asked| {
+                    calls.push(asked);
+                    answer
+                        .map(|synced| Arc::new(super::super::test_data(2, synced)))
+                        .ok_or(Error::NotFound)
+                });
+                assert_eq!(calls, [picked]);
+                assert_eq!(found.ok().map(|lyrics| lyrics.synced), answer);
+            }
+        }
+        assert_eq!(asked_sources(&status, None), (chosen, ALL));
+    }
+
+    #[test]
     fn selecting_sources_preserves_credentials_and_independent_backoff() {
         let mut config = store::Config::default();
         config.user_token = "synthetic-existing-token".into();
@@ -1173,14 +1214,14 @@ mod tests {
             duration: 180,
             speed_variant: false,
         };
-        let first = service.fetch(query.clone(), None);
+        let first = service.fetch(query.clone(), None, false, None);
         query.key.1 = 2;
-        let last = service.fetch(query.clone(), None);
+        let last = service.fetch(query.clone(), None, false, None);
         assert!(last > first);
         let pending = jobs.lock().unwrap().fetch.take().unwrap();
         assert_eq!(pending.id, last);
         assert_eq!(pending.query, query);
-        service.fetch(query, None);
+        service.fetch(query, None, false, None);
         assert!(pending.cancel.load(Ordering::Acquire));
         service.configure(ConfigAction::Source(Source::Genius));
         assert!(jobs.lock().unwrap().fetch.is_none());
@@ -1227,7 +1268,7 @@ mod tests {
             duration: 180,
             speed_variant: false,
         };
-        let id = service.fetch(query, None);
+        let id = service.fetch(query, None, false, None);
         assert!(wait(
             &|event| matches!(event, Event::Lyrics { id: answered, .. } if *answered == id)
         ));

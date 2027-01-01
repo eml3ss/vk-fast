@@ -566,6 +566,37 @@ pub fn check_item(ui: &mut egui::Ui, value: &mut bool, label: &str) -> egui::Res
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// A menu's row with one of several choices: a check mark at its end if it is
+/// the one in use.
+pub fn choice_item(ui: &mut egui::Ui, label: &str, chosen: bool) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), egui::Sense::click());
+    if response.hovered() || response.has_focus() {
+        ui.painter().rect_filled(rect, 6.0, selected());
+    }
+    let font = TextStyle::Body.resolve(ui.style());
+    let color = ui.visuals().text_color();
+    let name = ui.painter().layout_no_wrap(label.to_owned(), font, color);
+    let at = egui::pos2(rect.left() + 12.0, rect.center().y - name.size().y * 0.5);
+    ui.painter().galley(at, name, color);
+    if chosen {
+        let mark = egui::Rect::from_center_size(
+            egui::pos2(rect.right() - 20.0, rect.center().y),
+            egui::Vec2::splat(16.0),
+        );
+        crate::ui::icons::paint(ui.painter(), mark, crate::ui::icons::Icon::Check, accent());
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::RadioButton,
+            ui.is_enabled(),
+            chosen,
+            label,
+        )
+    });
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 const CHECK_SIZE: f32 = 22.0;
 /// Where a `check_row` label starts, from the row's left edge.
 pub const CHECK_LABEL_INSET: f32 = CHECK_SIZE + 12.0;

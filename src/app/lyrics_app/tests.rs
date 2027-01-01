@@ -1100,3 +1100,133 @@ fn the_panels_track_title_and_artists_are_centred_on_its_cover() {
         );
     }
 }
+
+/// The painted name of a source beside the title: its rect and the text,
+/// which may be cut short.
+fn source_beside_title(output: &egui::FullOutput, name: &str) -> Option<egui::Rect> {
+    account_ui_shapes(output)
+        .into_iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Text(text)
+                if text.galley.text() == name && text.pos.y < 200.0 && text.pos.x > 0.0 =>
+            {
+                Some(text.galley.mesh_bounds.translate(text.pos.to_vec2()))
+            }
+            _ => None,
+        })
+}
+
+#[test]
+fn the_source_beside_the_title_opens_the_list_and_picks_another_in_both_places() {
+    for fullscreen in [false, true] {
+        let ctx = egui::Context::default();
+        let mut app = prepared(&ctx, Language::Russian);
+        app.lyrics.open = true;
+        app.lyrics.active = true;
+        app.lyrics.fullscreen = fullscreen;
+        let size = egui::vec2(1200.0, 760.0);
+        let mut frame = 0;
+        let output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        assert!(
+            source_beside_title(&output, "LRCLIB").is_none(),
+            "nothing to say until the settings are read"
+        );
+        // Chosen in Settings is one source, the lyrics came from another.
+        app.lyrics.status = Some(Status {
+            source: Source::NetEase,
+            ..Default::default()
+        });
+        let mut found = lyrics::test_data(18, true);
+        found.source = Some(Source::Lrclib);
+        app.lyrics.data = Some(Arc::new(found));
+        let mut output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        for _ in 0..8 {
+            output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        }
+        let name = source_beside_title(&output, "LRCLIB").expect("where they are from");
+        let title = source_beside_title(&output, "Текст").expect("the title");
+        assert!(name.left() > title.right() && name.left() < title.right() + 16.0);
+        assert!(
+            (name.center().y - title.center().y).abs() <= 1.0,
+            "{name:?} beside {title:?}"
+        );
+        account_ui_click(&ctx, &mut app, size, &mut frame, name.center());
+        let mut listed = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        for _ in 0..3 {
+            listed = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        }
+        let rows: Vec<_> = ["NetEase", "VK", "Musixmatch", "Genius"]
+            .map(|name| account_ui_text_rect(&listed, name).expect(name))
+            .into();
+        assert!(rows.windows(2).all(|pair| pair[0].top() < pair[1].top()));
+        assert!(rows[0].top() > name.bottom(), "the list is under the name");
+        account_ui_click(&ctx, &mut app, size, &mut frame, rows[3].center());
+        assert_eq!(app.lyrics.picked, Some(Source::Genius));
+        assert!(app.lyrics.data.is_none() && !app.lyrics.settings_busy);
+        assert_eq!(app.lyrics.fullscreen, fullscreen);
+        assert_eq!(app.lyrics.source(), Some(Source::Genius));
+        assert_eq!(
+            app.lyrics.status.unwrap().source,
+            Source::NetEase,
+            "the settings stay"
+        );
+    }
+}
+
+#[test]
+fn a_picked_source_with_nothing_says_so_and_holds_only_for_its_track() {
+    let ctx = egui::Context::default();
+    let (mut app, query) = searching(&ctx);
+    app.lyrics.status = Some(Status {
+        source: Source::Lrclib,
+        ..Default::default()
+    });
+    app.lyrics.picked = Some(Source::Genius);
+    app.receive_lyrics_event(
+        &ctx,
+        Event::Lyrics {
+            id: 8,
+            query,
+            result: Err(Error::NotFound),
+        },
+    );
+    let size = egui::vec2(1200.0, 760.0);
+    let mut frame = 0;
+    let mut output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    for _ in 0..8 {
+        output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    }
+    assert!(source_beside_title(&output, "Genius").is_some());
+    let reason = Error::NotFound.message(Language::English);
+    assert!(account_ui_text_rect(&output, reason).is_some());
+    // The next track has the one from the settings again.
+    app.lyrics.clear_track();
+    assert_eq!(app.lyrics.source(), Some(Source::Lrclib));
+}
+
+#[test]
+fn a_long_source_name_never_reaches_the_buttons_of_the_narrowest_panel() {
+    let ctx = egui::Context::default();
+    let mut app = prepared(&ctx, Language::English);
+    app.lyrics.open = true;
+    app.lyrics.active = true;
+    app.panel_widths[1] = RIGHT_PANEL_WIDTHS.0;
+    app.lyrics.status = Some(Status {
+        source: Source::Musixmatch,
+        ..Default::default()
+    });
+    let size = egui::vec2(1200.0, 760.0);
+    let mut frame = 0;
+    let mut output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    for _ in 0..8 {
+        output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    }
+    let title = source_beside_title(&output, "Lyrics").unwrap();
+    let name = source_beside_title(&output, "Musixmatch").unwrap();
+    // The card's margins, then its three buttons.
+    let buttons = size.x - 8.0 - 12.0 - 28.0 - 68.0;
+    assert!(
+        name.left() > title.right() && name.right() + 16.0 < buttons + 4.0,
+        "{name:?}"
+    );
+}

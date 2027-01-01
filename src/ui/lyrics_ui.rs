@@ -3,7 +3,7 @@ use crate::ui::spinner::Spinner;
 use crate::{
     covers::cover_art::CoverCache,
     i18n::Language,
-    lyrics::{Error, Lyrics},
+    lyrics::{Error, Lyrics, Source},
     model::{ArtistRef, Track},
     ui::icons::{self, Icon},
     ui::theme,
@@ -19,6 +19,8 @@ pub enum Action {
     /// Load the lyrics again from their sources.
     Reload,
     Settings,
+    /// Show this source's lyrics of the playing track.
+    Source(Source),
     Seek(f64),
     /// Open the playing track's album or single.
     Album,
@@ -56,6 +58,9 @@ pub struct View<'a> {
     /// in it, the button brought the bar up under the pointer and rode away
     /// on it, then dropped back as the pointer followed and the bar left.
     pub hover_player_room: f32,
+    /// Where the lyrics on screen, or being looked for, come from: named beside
+    /// the title. `None` leaves the title alone.
+    pub source: Option<Source>,
 }
 struct Row {
     galley: Arc<egui::Galley>,
@@ -508,19 +513,31 @@ pub fn show(
             backdrop.paint(ui, rect, cover_url, image, view.playing, true);
         }
     }
-    caption(
-        ui,
-        Rect::from_min_size(
-            header.min,
-            egui::vec2(
-                (header.width() - if view.fullscreen { 72.0 } else { 104.0 }).max(0.0),
-                32.0,
-            ),
+    let heading = Rect::from_min_size(
+        header.min,
+        egui::vec2(
+            (header.width() - if view.fullscreen { 72.0 } else { 104.0 }).max(0.0),
+            32.0,
         ),
+    );
+    let font = FontId::new(if view.fullscreen { 18.0 } else { 20.0 }, theme::semibold());
+    let title = caption(
+        ui,
+        heading,
         t("Текст", "Lyrics"),
-        FontId::new(if view.fullscreen { 18.0 } else { 20.0 }, theme::semibold()),
+        font.clone(),
         ui.visuals().text_color(),
     );
+    if let Some(shown) = view.source {
+        let middle = title.center().y + capitals(ui, font);
+        let room = Rect::from_x_y_ranges(
+            title.right() + 6.0..=heading.right().max(title.right() + 6.0),
+            middle - 12.0..=middle + 12.0,
+        );
+        if let Some(source) = source_list(ui, room, shown, view.language) {
+            action = Some(Action::Source(source));
+        }
+    }
     let end = Rect::from_center_size(
         match view.window_buttons {
             // Spaced from Minimize as Reload is from this one.
@@ -978,6 +995,84 @@ fn caption_job(ui: &mut egui::Ui, rect: Rect, mut job: egui::text::LayoutJob) ->
         .with_clip_rect(ui.clip_rect().intersect(rect))
         .galley(at, galley, Color32::WHITE);
     text
+}
+
+/// How far below the middle of a line in `font` its capitals have theirs.
+fn capitals(ui: &egui::Ui, font: FontId) -> f32 {
+    let letter = ui
+        .painter()
+        .layout_no_wrap("H".to_owned(), font, Color32::PLACEHOLDER);
+    letter.mesh_bounds.center().y - letter.size().y * 0.5
+}
+
+/// The name of the source the lyrics are from, at the left of `room` with its
+/// capitals in the middle: a click lists the others. Returns the one picked.
+fn source_list(ui: &mut egui::Ui, room: Rect, shown: Source, language: Language) -> Option<Source> {
+    const PADDING: f32 = 6.0;
+    const ARROW: f32 = 7.0;
+    let label = language.text("Источник текста", "Lyrics source");
+    let font = FontId::proportional(13.0);
+    let around = PADDING * 2.0 + 5.0 + ARROW;
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        shown.name().to_owned(),
+        font.clone(),
+        Color32::PLACEHOLDER,
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width((room.width() - around).max(1.0));
+    let name = ui.painter().layout_job(job);
+    let plate = Rect::from_min_size(room.min, egui::vec2(name.size().x + around, room.height()));
+    let response = ui
+        .interact(plate, ui.id().with("lyrics-source"), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let popup = egui::Popup::default_response_id(&response);
+    let open = egui::Popup::is_id_open(ui.ctx(), popup);
+    let lit = open || response.hovered() || response.has_focus();
+    if lit {
+        ui.painter().rect_filled(plate, 7.0, theme::selected());
+    }
+    let color = if lit { theme::strong() } else { theme::muted() };
+    let at = egui::pos2(
+        plate.left() + PADDING,
+        plate.center().y - name.size().y * 0.5 - capitals(ui, font),
+    );
+    ui.painter().galley(at, name, color);
+    let arrow = egui::pos2(plate.right() - PADDING - ARROW * 0.5, plate.center().y);
+    let points = [(-0.5, -0.25), (0.0, 0.25), (0.5, -0.25)]
+        .map(|(x, y)| arrow + egui::vec2(x, y) * ARROW)
+        .to_vec();
+    ui.painter()
+        .add(egui::Shape::line(points, egui::Stroke::new(1.4, color)));
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::ComboBox,
+            ui.is_enabled(),
+            format!("{label}: {}", shown.name()),
+        )
+    });
+    // The list looks like what it opens over: fullscreen lyrics stay dark in
+    // a light theme.
+    let style = ui.style().clone();
+    let picked = egui::Popup::menu(&response)
+        .id(popup)
+        .gap(6.0)
+        .frame(egui::Frame::popup(&style))
+        .show(|ui| {
+            ui.set_style(style);
+            ui.set_width(200.0);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let mut picked = None;
+            for source in Source::OFFERED {
+                if theme::choice_item(ui, source.name(), source == shown).clicked() {
+                    picked = Some(source);
+                }
+            }
+            picked
+        })
+        .and_then(|shown| shown.inner);
+    if !open {
+        response.on_hover_text(label);
+    }
+    picked
 }
 
 /// The cover and the title open the track's album or single, like the player.
@@ -2087,6 +2182,7 @@ mod tests {
                             hide_cover: false,
                             entrance: None,
                             hover_player_room: 0.0,
+                            source: None,
                         },
                     );
                 },
@@ -2148,6 +2244,7 @@ mod tests {
                             hide_cover: false,
                             entrance: None,
                             hover_player_room: room,
+                            source: None,
                         },
                     );
                 },
@@ -2205,6 +2302,7 @@ mod tests {
                             hide_cover: false,
                             entrance: None,
                             hover_player_room: 0.0,
+                            source: None,
                         },
                     );
                 },
@@ -2332,6 +2430,7 @@ mod tests {
                                 hide_cover: false,
                                 entrance: None,
                                 hover_player_room: 0.0,
+                                source: None,
                             },
                         );
                     },
@@ -2704,6 +2803,7 @@ mod tests {
                                 hide_cover: false,
                                 entrance: None,
                                 hover_player_room: 0.0,
+                                source: None,
                             },
                         );
                     },
@@ -2821,6 +2921,7 @@ mod tests {
                             hide_cover: false,
                             entrance: None,
                             hover_player_room: 0.0,
+                            source: None,
                         },
                     );
                 },

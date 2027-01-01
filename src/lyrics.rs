@@ -79,6 +79,8 @@ pub struct Lyrics {
     pub lines: Vec<Line>,
     pub synced: bool,
     pub instrumental: bool,
+    /// Where they were found.
+    pub source: Option<Source>,
     tracking_url: Option<String>,
 }
 impl std::fmt::Debug for Lyrics {
@@ -461,6 +463,7 @@ fn metadata(value: &Value) -> Result<Lyrics, Error> {
         lines: Vec::new(),
         synced: false,
         instrumental: flag(value.get("instrumental")),
+        source: None,
         tracking_url: value
             .get("pixel_tracking_url")
             .and_then(Value::as_str)
@@ -828,6 +831,7 @@ fn parse_macro(value: &Value, query: &Query) -> Result<Lyrics, Error> {
             lines: Vec::new(),
             synced: false,
             instrumental: true,
+            source: None,
             tracking_url: None,
         };
         complete_metadata(&mut lyrics, Some(track), query);
@@ -847,6 +851,7 @@ pub(crate) fn test_data(count: usize, synced: bool) -> Lyrics {
             .collect(),
         synced,
         instrumental: false,
+        source: None,
         tracking_url: None,
     }
 }

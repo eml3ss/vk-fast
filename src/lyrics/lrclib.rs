@@ -183,6 +183,7 @@ fn parse(record: &Value, query: &Query) -> Result<Lyrics, Error> {
         lines: Vec::new(),
         synced: false,
         instrumental,
+        source: None,
         tracking_url: None,
     };
     if let Some(synced) = text("syncedLyrics").filter(|_| fits && !query.speed_variant)
