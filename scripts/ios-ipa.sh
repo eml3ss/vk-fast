@@ -35,6 +35,10 @@ cp -R ios/xtool/VKFast.app "$app"
 cp "$icon/Assets.car" "$icon"/AppIcon*.png "$app/"
 # The languages to choose from: LiveContainer goes by these folders.
 cp -R ios/Languages/*.lproj "$app/"
+if [ "${VK_FAST_OLD_LOOK:-0}" = 1 ]; then
+  # They name the application too.
+  sed -i 's/= "VK Fast";/= "VK Fast Old";/' "$app"/*.lproj/InfoPlist.strings
+fi
 python3 -I - "$app/Info.plist" "$version" "$build" "${VK_FAST_OLD_LOOK:-0}" <<'PY'
 import plistlib, sys
 path, version, build, old = sys.argv[1:]
@@ -45,6 +49,9 @@ info["CFBundleVersion"] = build
 if old == "1":
     # The system draws its own parts as before, too.
     info["UIDesignRequiresCompatibility"] = True
+    # It stands beside the usual one.
+    info["CFBundleIdentifier"] += ".old"
+    info["CFBundleName"] = info["CFBundleDisplayName"] = "VK Fast Old"
 with open(path, "wb") as file:
     plistlib.dump(info, file)
 PY
