@@ -34,7 +34,6 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
         list.backgroundColor = .clear
         list.delegate = self
         list.alwaysBounceVertical = true
-        list.topEdgeEffect.style = .soft
         let refresh = UIRefreshControl()
         refresh.addAction(UIAction { [weak self] _ in self?.load() }, for: .valueChanged)
         list.refreshControl = refresh
@@ -221,8 +220,8 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
             [weak self] cell, _, tile in
             cell.show(tile) { Store.shared.play(.mix(tile.id), over: self) }
         }
-        let tile = UICollectionView.CellRegistration<TileCell, Tile> { cell, _, tile in
-            cell.show(tile)
+        let tile = UICollectionView.CellRegistration<TileCell, Tile> { [weak self] cell, _, tile in
+            cell.show(tile) { Store.shared.play(.mix(tile.id), over: self) }
         }
         let source = UICollectionViewDiffableDataSource<Section, Item>(collectionView: list) {
             list, place, item in
@@ -674,7 +673,6 @@ private final class FriendCell: UICollectionViewCell, PlaybackCell {
         contentView.clipsToBounds = true
         contentView.layer.cornerRadius = 24
         contentView.layer.cornerCurve = .continuous
-        contentView.layer.borderColor = Look.accent.cgColor
         let veil = UIView()
         veil.backgroundColor = .black.withAlphaComponent(0.22)
         name.font = .rounded(21, .bold, style: .title3)
@@ -688,10 +686,7 @@ private final class FriendCell: UICollectionViewCell, PlaybackCell {
         let songs = UIStackView(arrangedSubviews: rows)
         songs.axis = .vertical
         for row in rows {
-            row.addAction(
-                UIAction { [weak self, weak row] _ in
-                    if let song = row?.song { self?.play?(song) }
-                }, for: .primaryActionTriggered)
+            row.tapped = { [weak self] song in self?.play?(song) }
         }
         contentView.add(picture, matches, name, owner, button, songs)
         picture.add(veil)
@@ -758,16 +753,17 @@ private final class FriendCell: UICollectionViewCell, PlaybackCell {
 
     func showPlayback() {
         button.follow(id)
-        contentView.layer.borderWidth = Store.shared.now.from == id ? 2 : 0
         for row in rows { row.follow(id) }
     }
 }
 
-/// A song on a friend's card.
-private final class SongRow: UIControl {
+/// A song on a friend's card. Not a control: a row of cards does not scroll
+/// by a finger that came down on one.
+private final class SongRow: UIView {
     static let height: CGFloat = 56
 
-    private(set) var song: Song?
+    var tapped: ((Song) -> Void)?
+    private var song: Song?
     private let cover = Picture(side: 42, radius: 8)
     private let name = UILabel()
     private let artist = UILabel()
@@ -780,9 +776,8 @@ private final class SongRow: UIControl {
         let text = UIStackView(arrangedSubviews: [name, artist])
         text.axis = .vertical
         text.spacing = 1
-        // Touches are the row's own.
-        for view in [cover, text] { view.isUserInteractionEnabled = false }
         add(cover, text)
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tap)))
         isAccessibilityElement = true
         accessibilityTraits = .button
         NSLayoutConstraint.activate([
@@ -799,8 +794,30 @@ private final class SongRow: UIControl {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override var isHighlighted: Bool {
-        didSet { backgroundColor = isHighlighted ? .tertiarySystemFill : .clear }
+    @objc private func tap() {
+        if let song { tapped?(song) }
+    }
+
+    override func accessibilityActivate() -> Bool {
+        tap()
+        return song != nil
+    }
+
+    private func press(_ on: Bool) { backgroundColor = on ? .tertiarySystemFill : .clear }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesBegan(touches, with: event)
+        press(true)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesEnded(touches, with: event)
+        press(false)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesCancelled(touches, with: event)
+        press(false)
     }
 
     func show(_ song: Song?) {
@@ -823,31 +840,28 @@ private final class SongRow: UIControl {
 private final class TileCell: UICollectionViewCell, PlaybackCell {
     private let picture = Picture(side: 200, radius: 14)
     private let shade = ShadeView()
-    private let plate = Glass(style: .clear)
+    private let button = PlayButton(points: 13)
     private let name = UILabel()
-    private let sign = UIImageView()
     private var id = ""
+    private var play: (() -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         name.font = .rounded(14.5, .semibold, style: .subheadline)
         name.textColor = .white
-        sign.tintColor = .white
-        sign.contentMode = .center
-        sign.preferredSymbolConfiguration = .init(pointSize: 13, weight: .semibold)
-        contentView.add(picture, plate, name)
-        plate.overrideUserInterfaceStyle = .dark
-        plate.contentView.add(sign)
-        sign.fill(plate.contentView)
+        contentView.add(picture, button, name)
+        // White on any picture, in a light theme too.
+        button.overrideUserInterfaceStyle = .dark
+        button.addAction(UIAction { [weak self] _ in self?.play?() }, for: .primaryActionTriggered)
         picture.fill(contentView)
         picture.add(shade)
         shade.fill(picture)
         NSLayoutConstraint.activate([
-            plate.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 10),
-            plate.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-            plate.widthAnchor.constraint(equalToConstant: 36),
-            plate.heightAnchor.constraint(equalToConstant: 36),
-            name.leadingAnchor.constraint(equalTo: plate.trailingAnchor, constant: 10),
+            button.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 10),
+            button.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            button.widthAnchor.constraint(equalToConstant: 36),
+            button.heightAnchor.constraint(equalToConstant: 36),
+            name.leadingAnchor.constraint(equalTo: button.trailingAnchor, constant: 10),
             name.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
             name.trailingAnchor.constraint(
                 lessThanOrEqualTo: contentView.trailingAnchor, constant: -12),
@@ -856,14 +870,15 @@ private final class TileCell: UICollectionViewCell, PlaybackCell {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func show(_ tile: Tile) {
+    func show(_ tile: Tile, play: @escaping () -> Void) {
         id = tile.id
+        self.play = play
         name.text = tile.title
         picture.show(tile.imageUrl)
         showPlayback()
     }
 
-    func showPlayback() { sign.follow(id) }
+    func showPlayback() { button.follow(id) }
 }
 
 /// Darkens the left of a picture, for white words to read on any.
@@ -880,20 +895,4 @@ private final class ShadeView: UIView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-}
-
-extension UIImageView {
-    /// The sign of a card that plays as a whole.
-    @MainActor
-    fileprivate func follow(_ id: String) {
-        let store = Store.shared
-        let waits = store.starting == id
-        let plays =
-            store.starting == nil && store.now.from == id
-            && (store.now.status == .playing || store.now.status == .loading)
-        image = UIImage(
-            systemName: waits ? "ellipsis" : plays ? "waveform" : "play.fill")
-        removeAllSymbolEffects()
-        if waits || plays { addSymbolEffect(.variableColor.iterative, options: .repeating) }
-    }
 }
