@@ -168,7 +168,7 @@ pub fn urgent<R>(work: impl FnOnce() -> R) -> R {
 /// Gently slows down all queued VK requests after VK answers error code 6
 /// ("too many requests per second").
 pub fn cool_down() {
-    if cfg!(test) {
+    if crate::TESTING {
         return;
     }
     if let Ok(mut guard) = PACER.lock() {
@@ -181,7 +181,7 @@ pub fn cool_down() {
 /// Waits until a request to VK may start, then counts it.
 pub fn wait() {
     // Tests talk to local fixtures, not VK.
-    if cfg!(test) {
+    if crate::TESTING {
         return;
     }
     let kind = if URGENT.with(Cell::get) {

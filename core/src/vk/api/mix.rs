@@ -7,10 +7,10 @@ use super::*;
 /// it just sent, and the pause before asking again.
 pub(super) const MIX_ASKS: usize = 2;
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "testing")))]
 pub(super) const MIX_REPEAT_PAUSE: Duration = Duration::from_millis(1500);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(super) const MIX_REPEAT_PAUSE: Duration = Duration::from_millis(1);
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]

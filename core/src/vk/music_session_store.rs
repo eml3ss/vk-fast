@@ -630,7 +630,7 @@ fn clear_at(path: &Path) -> io::Result<()> {
 /// save on the UI thread, which only takes it from memory. Called off the UI
 /// thread; without a keyring the save writes the file as before.
 pub fn prepare_key() -> bool {
-    !cfg!(test) && SYSTEM_KEYS.existing_or_new().is_ok()
+    !crate::TESTING && SYSTEM_KEYS.existing_or_new().is_ok()
 }
 
 /// Save a verified profile alongside its OAuth tokens. Called on the UI thread:
@@ -747,7 +747,7 @@ pub fn clear() -> io::Result<()> {
     let path = session_path()?;
     clear_at(&path)?;
     // Tests never touch the system keyring.
-    if !cfg!(test) {
+    if !crate::TESTING {
         let _ = std::thread::Builder::new()
             .name("vk-session-key-forget".into())
             .spawn(move || {

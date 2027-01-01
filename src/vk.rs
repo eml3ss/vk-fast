@@ -1,14 +1,15 @@
-//! The VK client: API transport, pacing, sign-in and the saved session.
+//! The VK client of the core, and what the desktop shows of its data.
 
-pub(crate) mod api;
-pub(crate) mod artist_catalog;
-pub(crate) mod artist_releases;
-pub(crate) mod audio_upload;
-pub(crate) mod client_platform;
-pub(crate) mod http;
-pub(crate) mod music_session_store;
-pub(crate) mod pace;
-pub(crate) mod password_auth;
-pub(crate) mod qr_auth;
+pub(crate) use vk_fast_core::vk::*;
+
 pub(crate) mod release_info;
-pub(crate) mod tokens;
+
+#[cfg(test)]
+mod tests {
+    /// The core's `cfg(test)` is off here: without its `testing` feature these
+    /// tests would reach VK, the system keyring and the user's folders.
+    #[test]
+    fn the_core_knows_it_is_under_test() {
+        const { assert!(vk_fast_core::TESTING) };
+    }
+}

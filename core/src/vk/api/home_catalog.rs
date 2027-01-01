@@ -88,7 +88,7 @@ pub struct HomeCatalog {
     pub editorial: Option<ExploreBlock>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 impl HomeCatalog {
     pub fn is_empty(&self) -> bool {
         self.genres.is_empty()
@@ -226,7 +226,7 @@ const SHORTCUT_IMAGE_WIDTH: i64 = 300;
 /// music, the recent tracks and the album or playlist played lately. Only
 /// the last is taken; the application has its own cards for the lists.
 fn recent_playlist(value: &Value, block: &Value) -> Option<AlbumRef> {
-    use crate::platform::link_router::{Target, parse};
+    use crate::links::{Target, parse};
     let links = value.get("links")?.as_array()?;
     block
         .get("links_ids")?

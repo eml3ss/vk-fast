@@ -20,7 +20,7 @@ const fn identity_for_windows(windows: bool) -> ClientIdentity {
     }
 }
 
-pub(crate) const USER_AGENT: &str = identity_for_windows(cfg!(target_os = "windows")).user_agent;
+pub const USER_AGENT: &str = identity_for_windows(cfg!(target_os = "windows")).user_agent;
 pub(crate) const DEVICE_NAME: &str = identity_for_windows(cfg!(target_os = "windows")).device_name;
 
 #[cfg(test)]

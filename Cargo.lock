@@ -5073,21 +5073,16 @@ name = "vk-fast"
 version = "0.16.0"
 dependencies = [
  "aes 0.8.4",
- "aes-gcm",
- "apple-native-keyring-store",
  "base64 0.22.1",
  "cbc 0.1.2",
  "chrono",
  "cpal",
  "eframe",
  "embed-resource",
- "encoding_rs",
  "getrandom 0.3.4",
  "global-hotkey",
- "html-escape",
  "image",
  "interprocess",
- "keyring-core",
  "ksni",
  "m3u8-rs",
  "notify",
@@ -5101,7 +5096,6 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
- "serde_urlencoded",
  "sha2 0.10.9",
  "skrifa",
  "socket2",
@@ -5112,11 +5106,34 @@ dependencies = [
  "tempfile",
  "tokio",
  "tray-icon",
- "windows-native-keyring-store",
+ "vk-fast-core",
  "winreg",
- "zbus-secret-service-keyring-store",
  "zeroize",
  "zip",
+]
+
+[[package]]
+name = "vk-fast-core"
+version = "0.0.0"
+dependencies = [
+ "aes-gcm",
+ "apple-native-keyring-store",
+ "base64 0.22.1",
+ "chrono",
+ "encoding_rs",
+ "getrandom 0.3.4",
+ "html-escape",
+ "image",
+ "keyring-core",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "sys-locale",
+ "tempfile",
+ "windows-native-keyring-store",
+ "zbus-secret-service-keyring-store",
+ "zeroize",
 ]
 
 [[package]]

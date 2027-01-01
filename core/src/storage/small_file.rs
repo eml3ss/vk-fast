@@ -71,6 +71,7 @@ fn set_aside(path: &Path) -> io::Result<PathBuf> {
 
 /// The saves of one file, each on its own thread: an older state never
 /// replaces a newer one.
+#[derive(Default)]
 pub struct Saves {
     taken: AtomicU64,
     written: Mutex<u64>,

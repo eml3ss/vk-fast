@@ -4,7 +4,6 @@ use std::{
     fs::{File, Metadata},
     io::{Read, Seek, SeekFrom},
     path::Path,
-    sync::Arc,
 };
 
 use crate::{i18n::Language, vk::api::ApiError};
@@ -57,17 +56,6 @@ pub fn valid_text(text: &str) -> bool {
     !text.trim().is_empty()
         && text.chars().count() <= MAX_TEXT
         && !text.chars().any(char::is_control)
-}
-
-pub fn choose(language: Language) -> Result<Option<Arc<Source>>, Error> {
-    let Some(path) = rfd::FileDialog::new()
-        .set_title(language.text("Выбрать трек", "Choose a track"))
-        .add_filter("MP3", &["mp3"])
-        .pick_file()
-    else {
-        return Ok(None);
-    };
-    Source::open(&path).map(|source| Some(Arc::new(source)))
 }
 
 impl Source {

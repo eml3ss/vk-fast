@@ -75,7 +75,7 @@ pub(super) enum Server {
 
 /// How long a track asked for right after the start waits for the account to
 /// be confirmed.
-const VERIFICATION_WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 20 });
+const VERIFICATION_WAIT: Duration = Duration::from_secs(if crate::TESTING { 1 } else { 20 });
 
 /// What VK's `audio_streams` has for the chosen quality: in a website row a
 /// JSON string (or object) at index 12, in an object its own field or `extra`.
@@ -634,7 +634,7 @@ impl ApiClient {
 
     /// Returns the track's VK `access_key` when known in this verified session,
     /// sanitized to the alphanumeric format accepted in `https://vk.ru/audio<owner>_<id>_<key>`
-    /// links (`link_router`).
+    /// links (`links`).
     pub fn track_access_key(&self, key: (i64, i64)) -> Option<String> {
         let state = self.state.lock().ok()?;
         let access = state.streams.get(&key)?.access_key.as_deref()?;

@@ -148,8 +148,8 @@ impl ApiClient {
     }
 
     /// The followed artists as if VK had listed them.
-    #[cfg(test)]
-    pub(crate) fn know_followed_artists(&self, owner: i64, artists: &[FollowedArtist]) {
+    #[cfg(any(test, feature = "testing"))]
+    pub fn know_followed_artists(&self, owner: i64, artists: &[FollowedArtist]) {
         let mut state = self.state.lock().unwrap();
         state.verified_owner = Some(owner);
         state.followed_artists = FollowState {

@@ -21,21 +21,21 @@ pub(super) struct Hold {
     pub(super) strikes: u32,
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "testing")))]
 pub(super) static HOLD: Mutex<Option<Hold>> = Mutex::new(None);
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "testing")))]
 pub(super) fn with_hold<T>(f: impl FnOnce(&mut Option<Hold>) -> T) -> Option<T> {
     HOLD.lock().ok().map(|mut slot| f(&mut slot))
 }
 
 // Tests run side by side: each keeps its own pause.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 thread_local! {
     pub(super) static HOLD: std::cell::Cell<Option<Hold>> = const { std::cell::Cell::new(None) };
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(super) fn with_hold<T>(f: impl FnOnce(&mut Option<Hold>) -> T) -> Option<T> {
     HOLD.with(|cell| {
         let mut slot = cell.get();
@@ -92,20 +92,20 @@ pub(super) fn clear_challenge() {
 /// called too often.
 const METHOD_REST: Duration = Duration::from_secs(60);
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "testing")))]
 static RESTING: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "testing")))]
 fn with_resting<T>(f: impl FnOnce(&mut Vec<(String, Instant)>) -> T) -> Option<T> {
     RESTING.lock().ok().map(|mut resting| f(&mut resting))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 thread_local! {
     static RESTING: std::cell::RefCell<Vec<(String, Instant)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 fn with_resting<T>(f: impl FnOnce(&mut Vec<(String, Instant)>) -> T) -> Option<T> {
     RESTING.with_borrow_mut(|resting| Some(f(resting)))
 }
@@ -143,7 +143,7 @@ pub fn vk_hold_left() -> Option<Duration> {
         .filter(|left| !left.is_zero())
 }
 
-#[cfg(any(test, feature = "screenshot"))]
+#[cfg(any(test, feature = "testing", feature = "screenshot"))]
 pub fn hold_vk_for(length: Option<Duration>) {
     with_hold(|slot| {
         *slot = length.map(|length| Hold {

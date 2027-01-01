@@ -33,6 +33,18 @@ impl State {
     }
 }
 
+/// Asks for a file in the system's window; nothing is sent.
+fn choose(language: Language) -> Result<Option<Arc<Source>>, Error> {
+    let Some(path) = rfd::FileDialog::new()
+        .set_title(language.text("Выбрать трек", "Choose a track"))
+        .add_filter("MP3", &["mp3"])
+        .pick_file()
+    else {
+        return Ok(None);
+    };
+    Source::open(&path).map(|source| Some(Arc::new(source)))
+}
+
 impl MusicApp {
     pub(super) fn open_audio_upload(&mut self) {
         let Some(owner) = self
@@ -66,7 +78,7 @@ impl MusicApp {
         match thread::Builder::new()
             .name("choose-audio-upload".into())
             .spawn(move || {
-                let _ = sender.send(audio_upload::choose(language));
+                let _ = sender.send(choose(language));
                 repaint.request_repaint();
             }) {
             Ok(_) => self.audio_upload.picker = Some(receiver),

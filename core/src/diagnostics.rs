@@ -34,8 +34,13 @@ pub fn file_path() -> io::Result<PathBuf> {
     Ok(crate::storage::app_paths::config_dir()?.join("logs/vk-fast.log"))
 }
 
+/// The version of the application, told by it: this crate has its own.
+static VERSION: OnceLock<&'static str> = OnceLock::new();
+
 /// Install a payload-free panic diagnostic. Disabled logging creates no files.
-pub fn init(active: bool) -> io::Result<()> {
+/// `version` is the application's.
+pub fn init(version: &'static str, active: bool) -> io::Result<()> {
+    let _ = VERSION.set(version);
     static PANIC_HOOK: Once = Once::new();
     PANIC_HOOK.call_once(|| {
         let previous = std::panic::take_hook();
@@ -63,14 +68,14 @@ pub fn init(active: bool) -> io::Result<()> {
 }
 
 pub fn enabled() -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     if CAPTURE.with(|capture| capture.borrow().is_some()) {
         return true;
     }
     logger().enabled.load(Ordering::Acquire)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 thread_local! {
     /// A test's own log, kept apart from the shared one and other tests.
     static CAPTURE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
@@ -128,7 +133,7 @@ pub fn set_enabled(active: bool) -> io::Result<()> {
         "app",
         &format!(
             "diagnostics enabled version={} os={} arch={}{}",
-            env!("CARGO_PKG_VERSION"),
+            VERSION.get().copied().unwrap_or("unknown"),
             std::env::consts::OS,
             std::env::consts::ARCH,
             desktop()
@@ -227,7 +232,7 @@ impl SendLogged for reqwest::blocking::RequestBuilder {
 
 /// Not for audio callbacks. This never waits for disk or for a full queue.
 pub fn event(component: &str, message: &str) {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     {
         let captured = CAPTURE.with(|capture| {
             capture.borrow_mut().as_mut().map(|log| {
@@ -523,7 +528,7 @@ impl LogWriter {
 
 /// Runs `run` with logging on for this thread only, and returns what it
 /// wrote. The shared log and other tests are not touched.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub fn capture_for_test<R>(run: impl FnOnce() -> R) -> (R, String) {
     CAPTURE.with(|capture| *capture.borrow_mut() = Some(String::new()));
     let result = run();

@@ -468,7 +468,7 @@ impl Reader {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub fn load(
     page: &mut ArtistPage,
     initial: &Value,

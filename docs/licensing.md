@@ -10,7 +10,7 @@
 | Остальные Rust-зависимости | Условия, закреплённые в Cargo.lock и исходных уведомлениях |
 | NSIS, инструмент Windows-установщика | [COPYING](third-party/windows/NSIS.txt) |
 
-[Windows-уведомления](third-party/windows/Rust-notices.txt) и [Linux-уведомления](third-party/linux/Rust-notices.txt) содержат лицензии, авторские сведения и ссылки на соответствующие версии библиотек. Их формирует `scripts/collect-licenses.py` по платформенному графу Cargo.lock. Код, скопированный прямо в `src/`, в Cargo.lock не попадает: его вписывают в этот скрипт вручную.
+[Windows-уведомления](third-party/windows/Rust-notices.txt) и [Linux-уведомления](third-party/linux/Rust-notices.txt) содержат лицензии, авторские сведения и ссылки на соответствующие версии библиотек. Их формирует `scripts/collect-licenses.py` по платформенному графу Cargo.lock. Код, скопированный прямо в `src/` или `core/src/`, в Cargo.lock не попадает: его вписывают в этот скрипт вручную.
 
 Linux-пакеты используют PipeWire, fontconfig и графические библиотеки из дистрибутива. В AppImage уведомления о самом инструменте упаковки и Rust-компонентах находятся в `usr/share/doc/vk-fast/LICENSES.txt.gz`.
 

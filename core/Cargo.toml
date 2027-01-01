@@ -1,0 +1,52 @@
+[package]
+name = "vk-fast-core"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.98"
+description = "VK Fast without its interface: the data, the VK client and what both keep on disk"
+repository = "https://github.com/eml3ss/vk-fast"
+license = "GPL-3.0-only"
+publish = false
+
+[features]
+# For the tests of the crates that use this one, through their
+# [dev-dependencies] alone: keeps them off VK, the system keyring and the
+# user's folders, as `cfg(test)` does for the tests here (src/lib.rs).
+testing = []
+# The desktop's feature of the same name, for its pictures.
+screenshot = []
+
+[dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "gzip", "http2"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zeroize = "1"
+base64 = "0.22"
+getrandom = "0.3"
+html-escape = "0.2"
+encoding_rs = "0.8"
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+serde_urlencoded = "0.7.1"
+sys-locale = "0.3.2"
+# The saved VK session is sealed with a key kept in the system keyring
+# (src/vk/music_session_store.rs): Secret Service on Linux (GNOME Keyring,
+# KWallet, KeePassXC), Credential Manager on Windows.
+keyring-core = "1.1"
+aes-gcm = "0.11.1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus-secret-service-keyring-store = { version = "1.0.1", features = ["crypto-rust"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The login keychain keeps the key that seals the saved session.
+apple-native-keyring-store = { version = "1.0.3", default-features = false, features = ["keychain"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-native-keyring-store = "1.1"
+
+[lints.rust]
+unsafe_code = "forbid"

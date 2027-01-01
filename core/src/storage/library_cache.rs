@@ -205,7 +205,7 @@ fn valid_metadata(id: i64, owner_id: i64, artist: &str, title: &str, cover: Opti
         && cover.is_none_or(|url| valid_cover_url(url).is_some())
 }
 
-pub(crate) fn cache_path(account_id: i64) -> io::Result<PathBuf> {
+pub fn cache_path(account_id: i64) -> io::Result<PathBuf> {
     if account_id <= 0 {
         return Err(invalid());
     }
@@ -359,7 +359,7 @@ fn storable(track: &Track) -> Option<Track> {
     })
 }
 
-pub(crate) fn encode_bounded(
+pub fn encode_bounded(
     account_id: i64,
     tracks: &[Track],
     max_bytes: u64,
@@ -470,7 +470,7 @@ fn load_at(path: &Path, account_id: i64) -> io::Result<Option<Vec<Track>>> {
 
 /// Shared safe metadata codec for other account-bound caches. Limits cannot
 /// exceed the library's hard bounds; playback URLs and access keys are omitted.
-pub(crate) fn load_bounded_at(
+pub fn load_bounded_at(
     path: &Path,
     account_id: i64,
     max_bytes: u64,
@@ -486,7 +486,7 @@ pub(crate) fn load_bounded_at(
 }
 
 /// Read one bounded private state file without interpreting its format.
-pub(crate) fn load_private_bytes(path: &Path, max_bytes: u64) -> io::Result<Option<Vec<u8>>> {
+pub fn load_private_bytes(path: &Path, max_bytes: u64) -> io::Result<Option<Vec<u8>>> {
     if max_bytes > MAX_BYTES {
         return Err(invalid());
     }
@@ -525,7 +525,7 @@ pub(crate) fn load_private_bytes(path: &Path, max_bytes: u64) -> io::Result<Opti
 }
 
 /// Decode the same safe metadata projection used by library and recent state.
-pub(crate) fn decode_bounded(
+pub fn decode_bounded(
     bytes: &[u8],
     account_id: i64,
     max_bytes: u64,
@@ -639,7 +639,7 @@ fn save_at(path: &Path, account_id: i64, tracks: &[Track]) -> io::Result<()> {
     save_bounded_at(path, account_id, tracks, MAX_BYTES, MAX_TRACKS)
 }
 
-pub(crate) fn save_bounded_at(
+pub fn save_bounded_at(
     path: &Path,
     account_id: i64,
     tracks: &[Track],
@@ -651,7 +651,7 @@ pub(crate) fn save_bounded_at(
 }
 
 /// Atomically replace a bounded private state file; a failed write keeps it.
-pub(crate) fn save_private_bytes(path: &Path, bytes: &[u8], max_bytes: u64) -> io::Result<()> {
+pub fn save_private_bytes(path: &Path, bytes: &[u8], max_bytes: u64) -> io::Result<()> {
     if max_bytes > MAX_BYTES || bytes.len() as u64 > max_bytes {
         return Err(invalid());
     }

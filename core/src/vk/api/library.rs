@@ -132,7 +132,7 @@ impl ApiClient {
         let (page, streams) = parse_audio_get_page(&value, offset)?;
         self.commit_home_streams(owner_id, generation, streams, &canceled)?;
         if offset == 0
-            && !cfg!(test)
+            && !crate::TESTING
             && let Some(total) = page.count
         {
             let _ = crate::storage::library_cache::save_total(owner_id, total);

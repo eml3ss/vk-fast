@@ -6,16 +6,14 @@
 mod app;
 mod audio;
 mod covers;
-mod diagnostics;
-mod i18n;
 mod lyrics;
-mod model;
 mod platform;
 mod storage;
 mod ui;
 mod vk;
 
 use eframe::egui;
+use vk_fast_core::{diagnostics, i18n, model};
 
 fn main() -> eframe::Result {
     // Before any other thread exists.
@@ -252,7 +250,7 @@ fn main() -> eframe::Result {
         eprintln!("Не удалось перенести настройки VK Fast в каталог конфигурации.");
     }
     let prefs = storage::preferences::load_snapshot();
-    if diagnostics::init(prefs.logging_enabled()).is_err() {
+    if diagnostics::init(env!("CARGO_PKG_VERSION"), prefs.logging_enabled()).is_err() {
         eprintln!("Could not enable VK Fast diagnostic logging.");
     }
     let demo = args.iter().any(|arg| arg == "--demo");

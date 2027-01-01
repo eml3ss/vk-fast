@@ -6,7 +6,7 @@ use super::home_catalog::{
     StreamMap, artist_mixes, image_near, mix_tiles, owner_identity, playlist_cover,
 };
 use super::*;
-use crate::platform::link_router::{self, Target, TrackLink};
+use crate::links::{self, Target, TrackLink};
 
 mod curators;
 pub use curators::Curator;
@@ -75,7 +75,7 @@ pub struct ExploreTabs {
     pub(super) all: Vec<Tab>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 impl ExploreTabs {
     pub fn synthetic(explore: ExploreSource) -> Self {
         Self {
@@ -170,6 +170,10 @@ impl ExploreItems {
         }
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     /// Adds what is not here yet, when both are of one kind.
     fn join(&mut self, more: Self) -> Result<usize, Self> {
         let before = self.len();
@@ -229,7 +233,7 @@ impl ExplorePage {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub fn synthetic(blocks: Vec<ExploreBlock>, next: Option<&str>) -> Self {
         Self {
             blocks,
@@ -348,7 +352,7 @@ fn advertising(value: &Value) -> bool {
 /// The page of the application, or of VK's catalog, at `url`. Anything that
 /// is not VK Music has none.
 fn url_target(url: &str, title: &str, meta: &Value) -> Option<ExploreTarget> {
-    if let Some(target) = link_router::parse(url) {
+    if let Some(target) = links::parse(url) {
         let title = title.to_owned();
         return Some(match target {
             Target::Album(album) => ExploreTarget::Album(AlbumRef { title, ..album }),
@@ -362,7 +366,7 @@ fn url_target(url: &str, title: &str, meta: &Value) -> Option<ExploreTarget> {
     }
     let parsed = reqwest::Url::parse(url).ok()?;
     if parsed.scheme() != "https"
-        || url.len() > link_router::MAX_URL
+        || url.len() > links::MAX_URL
         || !matches!(
             parsed.host_str(),
             Some("vk.ru" | "vk.com" | "www.vk.ru" | "www.vk.com" | "m.vk.ru" | "m.vk.com")
@@ -857,7 +861,7 @@ fn block_items(
         }
         _ => None,
     };
-    items.filter(|items| items.len() > 0)
+    items.filter(|items| !items.is_empty())
 }
 
 /// VK's own name of a kind of block, for the log.

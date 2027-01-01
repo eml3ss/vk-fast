@@ -9,7 +9,7 @@ use crate::{
     vk::qr_auth::{self, Error},
 };
 use serde_json::Value;
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "testing")))]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use zeroize::Zeroizing;
@@ -28,11 +28,11 @@ const MOBILE_USER_AGENT_EN: &str =
 const API_VERSION: &str = "5.199";
 const MAX_TOKEN: usize = 4096;
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "testing")))]
 static API_ENGLISH: AtomicBool = AtomicBool::new(false);
 
 // Tests run in parallel on separate threads; keep each test's VK API language isolated.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 thread_local! {
     static API_ENGLISH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -40,17 +40,17 @@ thread_local! {
 /// Sets the language sent in VK API `User-Agent` and `lang` parameters across all VK clients.
 pub fn set_language(language: Language) {
     let english = matches!(language, Language::English);
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "testing")))]
     API_ENGLISH.store(english, Ordering::Release);
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     API_ENGLISH.with(|cell| cell.set(english));
 }
 
 /// Returns the current language used for VK API requests.
 pub fn language() -> Language {
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "testing")))]
     let english = API_ENGLISH.load(Ordering::Acquire);
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     let english = API_ENGLISH.with(std::cell::Cell::get);
     if english {
         Language::English
@@ -233,7 +233,7 @@ pub fn fetch_exchange_token(
 /// may pass is not the last word.
 pub fn exchange_token_at_sign_in(access_token: &str, owner_id: i64) -> Option<Zeroizing<String>> {
     for attempt in 0..3 {
-        if attempt > 0 && !cfg!(test) {
+        if attempt > 0 && !crate::TESTING {
             std::thread::sleep(std::time::Duration::from_secs(1));
         }
         match fetch_exchange_token(access_token, owner_id) {

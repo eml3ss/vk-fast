@@ -172,7 +172,7 @@ fn metadata_text(value: &str, limit: usize) -> bool {
     !value.trim().is_empty() && value.len() <= limit && !value.chars().any(char::is_control)
 }
 
-pub(crate) fn valid_artist_id(id: &str) -> bool {
+pub fn valid_artist_id(id: &str) -> bool {
     metadata_text(id, 256)
         && id
             .bytes()
@@ -617,7 +617,7 @@ fn cover_from_fields(
         .or_else(|| thumbnail(thumb))
 }
 
-pub(crate) fn valid_cover_url(value: &str) -> Option<String> {
+pub fn valid_cover_url(value: &str) -> Option<String> {
     if value.is_empty() || value.len() > 8192 {
         return None;
     }

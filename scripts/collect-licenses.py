@@ -18,7 +18,7 @@ active = {node["id"] for node in metadata["resolve"]["nodes"]}
 output = []
 license_texts = {}
 for package in sorted(metadata["packages"], key=lambda p: (p["name"], p["version"])):
-    if package["id"] not in active or package["name"] == "vk-fast":
+    if package["id"] not in active or package["name"] in ("vk-fast", "vk-fast-core"):
         continue
     directory = Path(package["manifest_path"]).parent
     output += ["=" * 72, f"{package['name']} {package['version']}",

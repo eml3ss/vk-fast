@@ -41,7 +41,7 @@ tar -xzf VK-Fast-0.16.0-linux-x86_64.tar.gz
 Проверка с настоящим GNOME Keyring идёт в отдельной D-Bus-сессии со своим демоном и временной домашней папкой, не в хранилище пользователя. Каталог сокетов должен быть коротким: путь Unix-сокета ограничен 108 байтами.
 
 ```sh
-bin=$(cargo test --locked --no-run 2>&1 | grep -o 'target/[^)]*vk_fast-[a-z0-9]*' | head -1)
+bin=$(cargo test --locked --no-run 2>&1 | grep -o 'target/[^)]*vk_fast_core-[a-z0-9]*' | head -1)
 home=$(mktemp -d) runtime=/run/user/$(id -u)/vkft
 mkdir -m 700 "$runtime"
 env -i PATH=/usr/bin:/bin HOME="$home" XDG_RUNTIME_DIR="$runtime" dbus-run-session -- sh -c '

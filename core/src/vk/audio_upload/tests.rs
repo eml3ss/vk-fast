@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::Arc;
 
 pub(crate) struct Temporary(pub std::path::PathBuf);
 impl Temporary {

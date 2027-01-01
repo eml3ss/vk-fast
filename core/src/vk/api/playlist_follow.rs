@@ -75,8 +75,8 @@ fn current(
 
 impl ApiClient {
     /// The followed playlists as if VK had listed them.
-    #[cfg(test)]
-    pub(crate) fn know_followed_playlists(&self, owner: i64, playlists: &[AlbumRef]) {
+    #[cfg(any(test, feature = "testing"))]
+    pub fn know_followed_playlists(&self, owner: i64, playlists: &[AlbumRef]) {
         let mut state = self.state.lock().unwrap();
         state.verified_owner = Some(owner);
         let items = playlists.iter().map(|playlist| {

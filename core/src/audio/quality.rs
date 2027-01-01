@@ -2,7 +2,7 @@
 //! in. A track lacks some of them: FLAC is there for a part of the official
 //! releases only, so each quality names what to take instead.
 use serde::{Deserialize, Serialize};
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "testing")))]
 use std::sync::atomic::{AtomicU8, Ordering};
 
 /// A file VK serves for a track.
@@ -79,28 +79,28 @@ impl Quality {
     }
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "testing")))]
 static CURRENT: AtomicU8 = AtomicU8::new(Quality::Medium as u8);
 
 // Tests run in parallel on separate threads, each with its own choice.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 thread_local! {
     static CURRENT: std::cell::Cell<Quality> = const { std::cell::Cell::new(Quality::Medium) };
 }
 
 /// Takes the quality chosen in the settings.
 pub fn set(quality: Quality) {
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "testing")))]
     CURRENT.store(quality as u8, Ordering::Relaxed);
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     CURRENT.set(quality);
 }
 
 /// The quality tracks play in now.
 pub fn current() -> Quality {
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "testing")))]
     return Quality::ALL[usize::from(CURRENT.load(Ordering::Relaxed))];
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     CURRENT.get()
 }
 

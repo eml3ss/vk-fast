@@ -26,8 +26,8 @@ impl ApiClient {
         })
     }
 
-    #[cfg(test)]
-    pub(crate) fn synthetic() -> Self {
+    #[cfg(any(test, feature = "testing"))]
+    pub fn synthetic() -> Self {
         Self::new_token(TokenSession {
             access_token: Zeroizing::new("vk1.a.synthetic".into()),
             exchange_token: None,
@@ -36,15 +36,15 @@ impl ApiClient {
     }
 
     /// Verified for `account`: requests for any other one fail unsent.
-    #[cfg(test)]
-    pub(crate) fn synthetic_for(account: i64) -> Self {
+    #[cfg(any(test, feature = "testing"))]
+    pub fn synthetic_for(account: i64) -> Self {
         let client = Self::synthetic();
         client.accept_profile(account).expect("synthetic account");
         client
     }
 
-    #[cfg(test)]
-    pub(crate) fn set_test_access_key(&self, key: (i64, i64), access_key: &str) {
+    #[cfg(any(test, feature = "testing"))]
+    pub fn set_test_access_key(&self, key: (i64, i64), access_key: &str) {
         let mut state = self.state.lock().unwrap();
         state.streams.insert(
             key,
