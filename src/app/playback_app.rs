@@ -419,18 +419,9 @@ impl MusicApp {
                             None => Err(UiError::NoStream),
                         };
                     }
-                    let complete = cache.as_ref().is_some_and(|cache| {
-                        cache
-                            .complete_frames(&cache_key)
-                            .ok()
-                            .flatten()
-                            .is_some_and(|frames| {
-                                crate::audio::playback::completed_duration_plausible(
-                                    frames,
-                                    cache_key.duration,
-                                ) && cache.contains_range(&cache_key, 0, frames).unwrap_or(false)
-                            })
-                    });
+                    let complete = cache
+                        .as_ref()
+                        .is_some_and(|cache| crate::audio::find::decoded_whole(cache, &cache_key));
                     if cancel.load(Ordering::Acquire) {
                         return Err(UiError::Interrupted);
                     }
@@ -453,30 +444,9 @@ impl MusicApp {
                             let Some(music) = music else {
                                 return own_link(&track);
                             };
-                            let first = if question == Ask::Again {
-                                music.resolve_retry(key, &cancel)
-                            } else {
-                                music.resolve_cached(key, &cancel)
-                            };
-                            match first {
-                                // VK may want the sign-in renewed first: the
-                                // viewer page renews it as a browser would, and
-                                // a session confirmed alive gets one more try.
-                                Err(ApiError::Expired) => {
-                                    match music.confirm_expired(owner, ApiError::Expired) {
-                                        ApiError::Temporary => {
-                                            crate::diagnostics::event(
-                                                "playback",
-                                                "resolve: session_confirmed; retry",
-                                            );
-                                            music.resolve_cached(key, &cancel)
-                                        }
-                                        error => Err(error),
-                                    }
-                                }
-                                result => result,
-                            }
-                            .map_err(UiError::Music)
+                            let again = question == Ask::Again;
+                            crate::audio::find::ask_vk(&music, owner, key, again, &cancel)
+                                .map_err(UiError::Music)
                         })?;
                     let stand_in = !reachable
                         && link.url.is_none()

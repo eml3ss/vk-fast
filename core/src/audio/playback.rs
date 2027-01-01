@@ -254,6 +254,14 @@ impl Player {
         (player, commands)
     }
 
+    /// Has a test's player say that it does `state` at `position`.
+    #[cfg(test)]
+    pub(crate) fn test_says(&self, state: PlaybackState, position: f64) {
+        let mut snapshot = self.state.lock().unwrap();
+        snapshot.state = state;
+        snapshot.position = position;
+    }
+
     #[cfg(any(test, feature = "testing"))]
     pub fn test_paused(duration: u32, position: f64) -> (Self, TestCommands) {
         let (commands, receiver) = mpsc::channel();
@@ -4451,6 +4459,54 @@ mod tests {
         // The device still holds the first track's last samples.
         wait_until(|| outputs.closed_at(0).is_some());
         assert!(outputs.closed_at(0).unwrap() - handed_over >= TAIL);
+    }
+
+    #[test]
+    fn a_list_plays_to_its_end_by_itself() {
+        use crate::audio::conductor::{Conductor, Source};
+        struct Files;
+        impl Source for Files {
+            fn find(
+                &self,
+                track: &crate::model::Track,
+                _: bool,
+                _: &AtomicBool,
+            ) -> Result<(CacheKey, Link), crate::vk::api::ApiError> {
+                let key = CacheKey {
+                    account_id: 0,
+                    owner_id: track.owner_id,
+                    track_id: track.id,
+                    duration: track.duration,
+                    format: crate::audio::quality::Format::Mp3,
+                };
+                Ok((key, track.url.clone().into()))
+            }
+        }
+        let directory = CacheDirectory::new();
+        let outputs = Outputs::default();
+        let tracks: Vec<_> = (1..=3)
+            .map(|number| {
+                let (key, link) = local_track(&directory, number, |_| 8_192);
+                let mut track = crate::audio::conductor::test_track(key.owner_id, key.track_id);
+                track.duration = key.duration;
+                track.url = Some(link);
+                track
+            })
+            .collect();
+        let last = tracks[2].key();
+        let conductor = Conductor::new(outputs.player(None), Files, || {}).unwrap();
+        conductor.play(tracks, Some(0), false);
+        let mut heard = 0;
+        // The device alone asks for sound; nobody touches the list.
+        wait_until(|| {
+            for pcm in outputs.opened.lock().unwrap().iter() {
+                let sound = quantum(pcm);
+                heard += sound.iter().filter(|sample| **sample != 0.0).count();
+            }
+            let now = conductor.now();
+            now.state == PlaybackState::Ended && now.track.is_some_and(|track| track.key() == last)
+        });
+        assert_eq!(heard, 3 * 96_000 / 2, "all three, whole");
     }
 
     /// A three-second track playing by hand on output 0, and a one-second

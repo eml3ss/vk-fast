@@ -1,6 +1,7 @@
 //! The sound quality setting: the choice itself, the file a track plays from
 //! by it, and the playing track's move to a newly chosen quality.
 use super::*;
+pub(super) use crate::audio::find::Wanted;
 use crate::{
     audio::{
         playback::Link,
@@ -26,39 +27,7 @@ impl Drop for Switch {
     }
 }
 
-/// Which file of a track to take, and what stands in for it.
-#[derive(Clone, Copy)]
-pub(super) struct Wanted {
-    /// The formats in the order they suit.
-    pub formats: [Format; 4],
-    /// Those that need no question to VK once they are stored whole.
-    pub enough: &'static [Format],
-}
-
-impl Wanted {
-    pub fn to_play(quality: Quality) -> Self {
-        Self {
-            formats: quality.formats(),
-            enough: quality.stored(),
-        }
-    }
-
-    /// A file to keep is the wanted one, not merely one as good.
-    pub fn to_save(quality: Quality) -> Self {
-        Self {
-            formats: quality.formats(),
-            enough: match quality {
-                Quality::Lossless => &[Format::Flac],
-                Quality::High | Quality::Medium | Quality::Low => &[Format::Mp3],
-            },
-        }
-    }
-}
-
-/// Where the track `key` plays from. A stored file that will do plays from
-/// disk; otherwise `ask` gives VK's link, unless that very file is stored.
-/// When VK cannot be asked now (`reachable`) or does not answer, any stored
-/// file of the track plays, whatever its quality.
+/// [`crate::audio::find::find`]; `reachable`: VK can be asked now.
 pub(super) fn find(
     cache: Option<&AudioCache>,
     key: CacheKey,
@@ -66,46 +35,8 @@ pub(super) fn find(
     reachable: bool,
     ask: impl FnOnce() -> Result<AudioLink, UiError>,
 ) -> Result<(CacheKey, Link), UiError> {
-    let stored = |formats: &[Format]| {
-        let whole = |key: &CacheKey| cache?.media_complete(key).ok().flatten();
-        formats
-            .iter()
-            .map(|format| key.in_format(*format))
-            .find(|key| whole(key).is_some())
-    };
-    if let Some(key) = stored(wanted.enough) {
-        crate::diagnostics::event("playback", "resolve: complete_media_cache");
-        return Ok((key, Link::default()));
-    }
-    let other = stored(&wanted.formats);
-    let link = match other {
-        Some(_) if !reachable => Err(UiError::Interrupted),
-        _ => {
-            crate::diagnostics::event("playback", "resolve: vk_session");
-            ask()
-        }
-    };
-    match (link, other) {
-        (Ok(link), _) => {
-            let key = key.in_format(link.format);
-            if stored(&[link.format]).is_some() {
-                crate::diagnostics::event("playback", "resolve: complete_media_cache");
-                return Ok((key, Link::default()));
-            }
-            Ok((
-                key,
-                Link {
-                    url: Some(link.url),
-                    twin: link.twin,
-                },
-            ))
-        }
-        (Err(_), Some(key)) => {
-            crate::diagnostics::event("playback", "resolve: cache_in_another_quality");
-            Ok((key, Link::default()))
-        }
-        (Err(error), None) => Err(error),
-    }
+    let reachable = reachable.then_some(()).ok_or(UiError::Interrupted);
+    crate::audio::find::find(cache, key, wanted, reachable, ask)
 }
 
 impl MusicApp {

@@ -1,0 +1,275 @@
+use super::*;
+use crate::audio::playback::TestCommands;
+use std::sync::atomic::AtomicUsize;
+
+pub(crate) fn track(owner_id: i64, id: i64) -> Track {
+    Track {
+        id,
+        owner_id,
+        artist: "Synthetic artist".into(),
+        title: format!("Track {id}"),
+        duration: 200,
+        url: None,
+        cover_url: None,
+        subtitle: None,
+        artists: Vec::new(),
+        album: None,
+        library_liked: None,
+        release_key: None,
+        library_source_key: None,
+        unavailable: None,
+        added: None,
+        explicit: false,
+    }
+}
+
+fn list(ids: &[i64]) -> Vec<Track> {
+    ids.iter().map(|id| track(1, *id)).collect()
+}
+
+/// What was asked for (the track and whether once more), and what it answers:
+/// the tracks that fail, and how.
+#[derive(Clone, Default)]
+struct Answers {
+    asked: Arc<Mutex<Vec<(i64, bool)>>>,
+    fails: Arc<Mutex<HashMap<i64, ApiError>>>,
+}
+
+impl Source for Answers {
+    fn find(
+        &self,
+        track: &Track,
+        again: bool,
+        _: &AtomicBool,
+    ) -> Result<(CacheKey, Link), ApiError> {
+        self.asked.lock().unwrap().push((track.id, again));
+        if let Some(error) = self.fails.lock().unwrap().get(&track.id) {
+            return Err(error.clone());
+        }
+        let key = CacheKey {
+            account_id: 42,
+            owner_id: track.owner_id,
+            track_id: track.id,
+            duration: track.duration,
+            format: Format::Mp3,
+        };
+        Ok((key, Link::default()))
+    }
+}
+
+struct Window {
+    conductor: Conductor,
+    commands: TestCommands,
+    answers: Answers,
+    changes: Arc<AtomicUsize>,
+    /// How many starts [`starts`](Self::starts) has seen.
+    started: std::cell::Cell<u64>,
+}
+
+fn wait_until(mut ready: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !ready() {
+        assert!(Instant::now() < deadline, "it never came");
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+impl Window {
+    fn new() -> Self {
+        let (player, commands) = Player::test_paused(200, 0.0);
+        let answers = Answers::default();
+        let changes = Arc::new(AtomicUsize::new(0));
+        let counted = changes.clone();
+        let conductor = Conductor::new(player, answers.clone(), move || {
+            counted.fetch_add(1, Ordering::Relaxed);
+        })
+        .unwrap();
+        Self {
+            conductor,
+            commands,
+            answers,
+            changes,
+            started: Default::default(),
+        }
+    }
+
+    fn id(&self) -> Option<i64> {
+        self.conductor.now().track.map(|track| track.id)
+    }
+
+    /// The player says it does `state`, and the conductor is woken as by it.
+    fn says(&self, state: PlaybackState, position: f64) {
+        self.conductor
+            .act(|inner, _| inner.player.test_says(state, position));
+    }
+
+    /// Waits for the player to have been told to play the track `id`.
+    fn starts(&self, id: i64) {
+        wait_until(|| {
+            let inner = self.conductor.shared.lock();
+            let current = inner.current.as_ref().map(|track| track.id);
+            inner.starts > self.started.get()
+                && current == Some(id)
+                && inner.search.is_none()
+                && inner.from.is_none()
+        });
+        self.started.set(self.conductor.shared.lock().starts);
+        assert!(self.commands.names().contains(&"play"));
+        self.says(PlaybackState::Playing, 0.0);
+    }
+
+    fn asked(&self) -> Vec<(i64, bool)> {
+        std::mem::take(&mut self.answers.asked.lock().unwrap())
+    }
+}
+
+#[test]
+fn a_list_goes_on_by_itself_and_the_next_track_is_ready_before_its_time() {
+    let window = Window::new();
+    window.conductor.play(list(&[1, 2, 3]), Some(1), false);
+    assert_eq!(window.id(), Some(2), "shown at once");
+    assert_eq!(window.conductor.now().state, PlaybackState::Loading);
+    window.starts(2);
+    assert_eq!(window.asked(), [(2, false)]);
+    window.says(PlaybackState::Playing, 150.0);
+    thread::sleep(Duration::from_millis(30));
+    assert!(window.asked().is_empty(), "too early for the next one");
+    window.says(PlaybackState::Playing, 191.0);
+    wait_until(|| window.commands.names().contains(&"preload"));
+    assert_eq!(window.asked(), [(3, false)]);
+    let before = window.changes.load(Ordering::Relaxed);
+    window.says(PlaybackState::Ended, 200.0);
+    window.starts(3);
+    assert!(window.asked().is_empty(), "it was found already");
+    assert!(window.changes.load(Ordering::Relaxed) > before);
+    window.says(PlaybackState::Ended, 200.0);
+    thread::sleep(Duration::from_millis(30));
+    assert_eq!(window.id(), Some(3), "the list is over");
+    assert_eq!(window.conductor.now().state, PlaybackState::Ended);
+}
+
+#[test]
+fn what_was_prepared_is_dropped_when_something_else_comes_next() {
+    let window = Window::new();
+    window.conductor.play(list(&[1, 2, 3]), Some(0), false);
+    window.starts(1);
+    window.says(PlaybackState::Playing, 195.0);
+    wait_until(|| window.commands.names().contains(&"preload"));
+    window.conductor.play_next(track(1, 9));
+    wait_until(|| window.commands.names().contains(&"preload"));
+    assert_eq!(window.asked(), [(1, false), (2, false), (9, false)]);
+    let next = window.conductor.upcoming();
+    let ids: Vec<_> = next.iter().map(|next| next.track.id).collect();
+    assert_eq!(ids, [9, 2, 3]);
+    window.conductor.remove(next[0].added.unwrap());
+    wait_until(|| window.commands.names().contains(&"preload"));
+    window.says(PlaybackState::Ended, 200.0);
+    window.starts(2);
+}
+
+#[test]
+fn a_failed_track_is_tried_once_more_and_then_skipped_only_if_nobody_chose_it() {
+    let window = Window::new();
+    let fails = |ids: &[i64], error: ApiError| {
+        *window.answers.fails.lock().unwrap() = ids.iter().map(|id| (*id, error.clone())).collect();
+    };
+    fails(&[2], ApiError::Network);
+    window.conductor.play(list(&[1, 2, 3]), Some(1), false);
+    wait_until(|| window.conductor.now().error.is_some());
+    assert_eq!(window.asked(), [(2, false), (2, true)]);
+    assert_eq!(window.id(), Some(2), "it was chosen: it stays");
+
+    window.conductor.play(list(&[1, 2, 3]), Some(0), false);
+    window.starts(1);
+    window.says(PlaybackState::Ended, 200.0);
+    window.starts(3);
+    assert_eq!(
+        window.asked(),
+        [(1, false), (2, false), (2, true), (3, false)]
+    );
+
+    // Broken off in the middle, it goes on from there.
+    window.says(PlaybackState::Failed(PlaybackError::Decoder), 77.0);
+    wait_until(|| window.asked() == [(3, true)]);
+    assert!(window.conductor.now().position == 77.0);
+
+    // Signed out, nothing else would play either.
+    fails(&[2, 3], ApiError::Expired);
+    window.conductor.play(list(&[1, 2, 3]), Some(0), false);
+    window.starts(1);
+    window.says(PlaybackState::Ended, 200.0);
+    wait_until(|| window.conductor.now().error == Some(ApiError::Expired));
+    thread::sleep(Duration::from_millis(30));
+    assert_eq!(window.id(), Some(2));
+}
+
+#[test]
+fn a_list_of_failing_tracks_stops_after_a_few() {
+    let window = Window::new();
+    let failing = (2..=9).map(|id| (id, ApiError::NoStream)).collect();
+    *window.answers.fails.lock().unwrap() = failing;
+    window
+        .conductor
+        .play(list(&[1, 2, 3, 4, 5, 6, 7, 8, 9]), Some(0), false);
+    window.starts(1);
+    window.says(PlaybackState::Ended, 200.0);
+    wait_until(|| window.conductor.now().error.is_some() && window.id() == Some(5));
+    thread::sleep(Duration::from_millis(30));
+    assert_eq!(window.id(), Some(5));
+}
+
+#[test]
+fn a_list_with_more_to_come_waits_for_it_and_goes_on() {
+    let window = Window::new();
+    window.conductor.play(list(&[1]), Some(0), true);
+    window.starts(1);
+    window.says(PlaybackState::Ended, 200.0);
+    wait_until(|| window.conductor.now().waits_for_more);
+    window.conductor.extend(list(&[1, 2]), false);
+    window.starts(2);
+    assert!(!window.conductor.now().waits_for_more);
+}
+
+#[test]
+fn a_cued_track_asks_nothing_until_it_is_resumed_and_keeps_its_place() {
+    let window = Window::new();
+    window.conductor.cue(list(&[1, 2]), 1, 61.0, false);
+    thread::sleep(Duration::from_millis(30));
+    let now = window.conductor.now();
+    assert_eq!((now.state, now.position), (PlaybackState::Paused, 61.0));
+    assert!(window.asked().is_empty());
+    window.conductor.seek(70.0);
+    window.conductor.toggle();
+    assert_eq!(window.conductor.now().position, 70.0);
+    wait_until(|| window.commands.names().contains(&"play"));
+    assert_eq!(window.conductor.now().position, 70.0);
+    // Paused while it is looked for, it does not start by itself.
+    window.conductor.next();
+    window.conductor.play(list(&[3]), Some(0), false);
+    window.conductor.pause();
+    window.commands.names();
+    thread::sleep(Duration::from_millis(30));
+    assert!(!window.commands.names().contains(&"play"));
+    assert_eq!(window.conductor.now().state, PlaybackState::Paused);
+}
+
+#[test]
+fn previous_starts_over_first_and_repeat_one_gives_way_to_a_press() {
+    let window = Window::new();
+    window.conductor.play(list(&[1, 2, 3]), Some(1), false);
+    window.starts(2);
+    window.says(PlaybackState::Playing, 30.0);
+    window.conductor.previous();
+    assert_eq!(window.id(), Some(2));
+    assert!(window.commands.names().contains(&"seek"));
+    window.conductor.set_repeat(RepeatMode::One);
+    window.says(PlaybackState::Ended, 200.0);
+    window.starts(2);
+    window.conductor.next();
+    window.starts(3);
+    assert_eq!(window.conductor.now().repeat, RepeatMode::All);
+    window.conductor.previous();
+    window.starts(2);
+    window.conductor.clear();
+    assert!(window.id().is_none() && window.conductor.upcoming().is_empty());
+}
