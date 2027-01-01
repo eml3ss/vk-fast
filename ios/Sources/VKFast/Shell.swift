@@ -20,7 +20,7 @@ final class Shell: UIViewController {
     private static let radius: CGFloat = 44
     private static let dimmed: CGFloat = 0.35
 
-    private let tabs = MainTabs()
+    private let tabs = MainTabs.make()
     private let player = PlayerController()
     private let dim = UIView()
     private let card = UIView()

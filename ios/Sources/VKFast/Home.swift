@@ -45,6 +45,7 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
         list.fill(view)
         setContentScrollView(list)
         veil = TopVeil(over: list)
+        clearBar()
         flying = FlyingTitle(
             say("Главная", "Home"), over: list,
             beside: navigationItem.rightBarButtonItem?.customView)
@@ -341,7 +342,7 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
         case .mix: Store.shared.play(.own, over: self)
         case .card(_, let card) where card.id == LibraryController.id:
             // It has a tab of its own.
-            tabBarController.map { $0.selectedTab = $0.tab(forIdentifier: MainTabs.library) }
+            (tabBarController as? MainTabs)?.showLibrary()
         case .card(_, let card): open(card, from: place)
         case .friend(let friend): open(friend.card, from: place)
         case .artist(let tile): Store.shared.play(.mix(tile.id), over: self)
@@ -352,6 +353,7 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
 
     private func openMixSetup() {
         let sheet = UINavigationController(rootViewController: MixSetupController(over: self))
+        sheet.view.backgroundColor = Self.sheetGround
         sheet.sheetPresentationController?.detents = [.medium(), .large()]
         sheet.sheetPresentationController?.prefersGrabberVisible = true
         present(sheet, animated: true)
@@ -360,7 +362,7 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
     private func open(_ card: Card, from place: IndexPath) {
         let page = PageController(card: card)
         // The cover grows into the page, and goes back into its place.
-        page.preferredTransition = .zoom { [weak self] _ in
+        page.grow { [weak self] in
             switch self?.list.cellForItem(at: place) {
             case let cell as CoverCell: cell.cover
             case let cell as CollectionCell: cell.contentView
@@ -377,7 +379,7 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
 final class StateView: UIStackView {
     private let wheel = UIActivityIndicatorView(style: .medium)
     private let text = UILabel()
-    private let again = UIButton(configuration: .glass())
+    private let again = UIButton(configuration: .pane())
 
     init(retry: @escaping () -> Void) {
         super.init(frame: .zero)
@@ -418,8 +420,8 @@ protocol PlaybackCell {
 /// The listener's own mix, over colours that move while it plays.
 private final class MixCell: UICollectionViewCell, PlaybackCell {
     private let glow = GlowView()
-    private let listen = UIButton(configuration: .clearGlass())
-    private let choose = UIButton(configuration: .clearGlass())
+    private let listen = UIButton(configuration: .clearPane())
+    private let choose = UIButton(configuration: .clearPane())
     var play: (() -> Void)?
     var setUp: (() -> Void)?
 
@@ -427,7 +429,8 @@ private final class MixCell: UICollectionViewCell, PlaybackCell {
         super.init(frame: frame)
         contentView.backgroundColor = UIColor(red: 0.1, green: 0.16, blue: 0.42, alpha: 1)
         contentView.clipsToBounds = true
-        contentView.cornerConfiguration = .corners(radius: 28)
+        contentView.layer.cornerRadius = 28
+        contentView.layer.cornerCurve = .continuous
         contentView.overrideUserInterfaceStyle = .dark
         let name = UILabel()
         name.text = say("VK Микс", "VK Mix")
@@ -501,7 +504,7 @@ private final class ShortcutCell: UICollectionViewCell, PlaybackCell {
         super.init(frame: frame)
         // Glass that plays with the touch itself may keep it from the card.
         let glass = Glass()
-        glass.cornerConfiguration = .corners(radius: 18)
+        glass.round(18)
         name.font = .rounded(14.5, .semibold, style: .subheadline)
         about.font = .rounded(12.5, .regular, style: .footnote)
         about.textColor = .secondaryLabel

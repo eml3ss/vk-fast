@@ -88,7 +88,7 @@ final class LaunchController: UIViewController {
         var content = UIContentUnavailableConfiguration.empty()
         content.image = UIImage(systemName: "lock")
         content.text = problem
-        content.button = .prominentGlass()
+        content.button = .accentPane()
         content.button.title = say("Повторить", "Try again")
         content.buttonProperties.primaryAction = UIAction { _ in Store.shared.restore() }
         contentUnavailableConfiguration = content

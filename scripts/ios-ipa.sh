@@ -2,6 +2,8 @@
 # Builds the iOS application (ios/, Swift and UIKit over the Rust core) into
 # an IPA on Linux, in the Downloads folder:
 #   scripts/ios-ipa.sh [build number]
+# With VK_FAST_OLD_LOOK=1 it goes without liquid glass, to see on a new phone
+# what one before iOS 26 shows.
 # Needs what scripts/ios-rust.sh does, and Swift with xtool (IOS_TOOLCHAIN, by
 # default ~/.local/share/ios-toolchain, with its env.sh), the compiled icon
 # (IOS_ICON: Assets.car and AppIcon*.png), rcodesign and zip.
@@ -33,18 +35,22 @@ cp -R ios/xtool/VKFast.app "$app"
 cp "$icon/Assets.car" "$icon"/AppIcon*.png "$app/"
 # The languages to choose from: LiveContainer goes by these folders.
 cp -R ios/Languages/*.lproj "$app/"
-python3 -I - "$app/Info.plist" "$version" "$build" <<'PY'
+python3 -I - "$app/Info.plist" "$version" "$build" "${VK_FAST_OLD_LOOK:-0}" <<'PY'
 import plistlib, sys
-path, version, build = sys.argv[1:]
+path, version, build, old = sys.argv[1:]
 with open(path, "rb") as file:
     info = plistlib.load(file)
 info["CFBundleShortVersionString"] = version
 info["CFBundleVersion"] = build
+if old == "1":
+    # The system draws its own parts as before, too.
+    info["UIDesignRequiresCompatibility"] = True
 with open(path, "wb") as file:
     plistlib.dump(info, file)
 PY
 rcodesign sign "$app" >/dev/null 2>&1
 ipa="$downloads/VK-Fast-$version.ipa"
+[ "${VK_FAST_OLD_LOOK:-0}" = 1 ] && ipa="$downloads/VK-Fast-$version-old-look.ipa"
 rm -f "$ipa"
 (cd "$out" && zip -qry ipa.zip Payload)
 mv "$out/ipa.zip" "$ipa"

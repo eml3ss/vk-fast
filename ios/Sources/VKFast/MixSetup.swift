@@ -157,7 +157,7 @@ private final class MoodCell: UICollectionViewCell {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        glass.cornerConfiguration = .corners(radius: 20)
+        glass.round(20)
         glass.layer.cornerRadius = 20
         glass.layer.cornerCurve = .continuous
         name.font = .rounded(12.75, .medium, style: .footnote)
@@ -228,9 +228,7 @@ private final class ChipCell: UICollectionViewCell {
     func show(_ title: String, chosen: Bool) {
         name.text = title
         name.textColor = chosen ? .white : .label
-        let effect = UIGlassEffect(style: .regular)
-        effect.tintColor = chosen ? Look.accent : nil
-        glass.effect = effect
+        glass.tint(chosen ? Look.accent : nil)
         accessibilityTraits = chosen ? [.button, .selected] : .button
     }
 }

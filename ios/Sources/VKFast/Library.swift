@@ -47,6 +47,7 @@ final class LibraryController: UITableViewController, UISearchResultsUpdating {
         navigationItem.titleView = UIView()
         navigationItem.rightBarButtonItem = accountButton()
         veil = TopVeil(over: tableView)
+        clearBar()
         flying = FlyingTitle(
             say("Библиотека", "Library"), over: tableView,
             beside: navigationItem.rightBarButtonItem?.customView)
@@ -403,9 +404,9 @@ enum Shelf: CaseIterable {
 
 /// The tiles, the heading of the songs with its buttons, and the chips.
 private final class LibraryHeader: UIView {
-    let shuffle = UIButton(configuration: .glass())
-    let search = UIButton(configuration: .glass())
-    let sort = UIButton(configuration: .glass())
+    let shuffle = UIButton(configuration: .pane())
+    let search = UIButton(configuration: .pane())
+    let sort = UIButton(configuration: .pane())
     var open: ((Shelf) -> Void)?
     var choose: ((_ offline: Bool) -> Void)?
 
@@ -619,6 +620,7 @@ final class ShelfController: UITableViewController, UISearchResultsUpdating {
         super.viewDidLoad()
         title = shelf.name
         veil = TopVeil(over: tableView)
+        clearBar()
         view.backgroundColor = .systemBackground
         tableView.register(CardCell.self, forCellReuseIdentifier: "card")
         tableView.rowHeight = CardCell.height

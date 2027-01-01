@@ -54,19 +54,6 @@ extension UIView {
     }
 }
 
-/// A piece of liquid glass with its own content.
-final class Glass: UIVisualEffectView {
-    init(style: UIGlassEffect.Style = .regular, tint: UIColor? = nil, interactive: Bool = false) {
-        let glass = UIGlassEffect(style: style)
-        glass.tintColor = tint
-        glass.isInteractive = interactive
-        super.init(effect: glass)
-        cornerConfiguration = .capsule()
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-}
-
 /// A small glass button exactly as long as its words: left to itself the
 /// system makes one much longer.
 final class Pill: UIButton {
@@ -80,7 +67,7 @@ final class Pill: UIButton {
 
     /// `clear`: over a photo, with white words.
     convenience init(clear: Bool) {
-        self.init(configuration: clear ? .clearGlass() : .glass())
+        self.init(configuration: clear ? .clearPane() : .pane())
         if clear { configuration?.baseForegroundColor = .white }
         for axis in [NSLayoutConstraint.Axis.horizontal, .vertical] {
             setContentHuggingPriority(.required, for: axis)
@@ -92,7 +79,7 @@ final class Pill: UIButton {
 
     /// One of a row to choose from.
     func show(chip title: String, on: Bool) {
-        var look: UIButton.Configuration = on ? .prominentGlass() : .glass()
+        var look: UIButton.Configuration = on ? .accentPane() : .pane()
         look.baseForegroundColor = on ? .white : .label
         configuration = look
         accessibilityTraits = on ? [.button, .selected] : .button
@@ -101,7 +88,7 @@ final class Pill: UIButton {
 
     func show(_ title: String, _ symbol: String?, waits: Bool = false) {
         let image = symbol.flatMap { UIImage(systemName: $0, withConfiguration: Self.sign) }
-        var look = configuration ?? .glass()
+        var look = configuration ?? .pane()
         look.title = title
         look.image = waits ? nil : image
         look.showsActivityIndicator = waits
@@ -231,7 +218,7 @@ final class TopVeil: UIView {
             addSubview(view)
             view.mask = shape
         }
-        scroll.topEdgeEffect.isHidden = true
+        scroll.hideTopEdge()
         scroll.addSubview(self)
         watching = scroll.observe(\.contentOffset) { [weak self] scroll, _ in
             MainActor.assumeIsolated { self?.lay(in: scroll) }
@@ -334,7 +321,7 @@ final class PlayButton: UIButton {
         self.points = points
         super.init(frame: .zero)
         var look: UIButton.Configuration = 
-            accent ? .prominentGlass() : clear ? .clearGlass() : .glass()
+            accent ? .accentPane() : clear ? .clearPane() : .pane()
         look.cornerStyle = .capsule
         look.contentInsets = .zero
         look.preferredSymbolConfigurationForImage = .init(pointSize: points, weight: .semibold)

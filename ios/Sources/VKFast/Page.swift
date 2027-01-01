@@ -25,6 +25,7 @@ final class PageController: UITableViewController, CardScreen {
         super.viewDidLoad()
         navigationItem.largeTitleDisplayMode = .never
         veil = TopVeil(over: tableView)
+        clearBar()
         view.backgroundColor = .systemBackground
         tableView.register(SongCell.self, forCellReuseIdentifier: "song")
         tableView.rowHeight = SongCell.height
@@ -90,7 +91,7 @@ final class PageController: UITableViewController, CardScreen {
 
     private func show(_ page: Page) {
         songs = page.songs
-        if plain { navigationItem.subtitle = page.subtitle } else { header.show(page) }
+        if plain { show(subtitle: page.subtitle) } else { header.show(page) }
         tableView.reloadData()
         view.setNeedsLayout()
     }
@@ -173,12 +174,12 @@ final class PageController: UITableViewController, CardScreen {
 
 /// The cover, the names and the buttons.
 private final class PageHeader: UIView {
-    let play = UIButton(configuration: .prominentGlass())
-    let shuffle = UIButton(configuration: .glass())
+    let play = UIButton(configuration: .accentPane())
+    let shuffle = UIButton(configuration: .pane())
     let wheel = UIActivityIndicatorView(style: .medium)
     private let cover = Picture(side: 220, radius: 18)
     /// Adds the page to the listener's music.
-    let follow = UIButton(configuration: .glass())
+    let follow = UIButton(configuration: .pane())
     private let details = UILabel()
     private let name = UILabel()
     private let about = UILabel()

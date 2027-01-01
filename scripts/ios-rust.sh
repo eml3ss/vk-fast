@@ -8,7 +8,7 @@
 set -eu
 out=${1:-target/ios}
 sdk=${IOS_SDK:-${XDG_DATA_HOME:-$HOME/.local/share}/ios-sdk/iPhoneOS26.5.sdk}
-minimum=${IPHONEOS_DEPLOYMENT_TARGET:-26.0}
+minimum=${IPHONEOS_DEPLOYMENT_TARGET:-17.0}
 [ -f "$sdk/SDKSettings.json" ] || { echo "no iPhoneOS SDK at $sdk" >&2; exit 1; }
 
 # The interface is the same on every system: it is read from the library

@@ -1,14 +1,49 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import UIKit
 
-/// The pages under the system's glass bar, with the mini player over it and the
-/// search apart at its right.
-final class MainTabs: UITabBarController {
-    static let library = "library"
+/// The pages over the system's bar, with the mini player above it.
+class MainTabs: UITabBarController {
+    static func make() -> MainTabs {
+        if #available(iOS 26.0, *), Era.glass { return GlassTabs() }
+        return PlainTabs()
+    }
 
     let mini = MiniPlayer()
-    private let searching = SearchController()
-    private lazy var found = UINavigationController(rootViewController: searching)
+    fileprivate let searching = SearchController()
+    fileprivate lazy var found = UINavigationController(rootViewController: searching)
+
+    fileprivate static let home = (say("Главная", "Home"), UIImage(systemName: "house.fill"))
+    fileprivate static let library = (
+        say("Библиотека", "Library"), UIImage(systemName: "square.stack.fill")
+    )
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(showPlayback), name: .playbackChanged, object: nil)
+        showPlayback()
+    }
+
+    @objc private func showPlayback() { mini.show(Store.shared.now) }
+
+    func showLibrary() {}
+
+    fileprivate func showSearch() {}
+
+    /// Opens the search with the words in its field and no keyboard.
+    func search(for text: String) {
+        found.popToRootViewController(animated: false)
+        showSearch()
+        searching.loadViewIfNeeded()
+        searching.look(for: text, remember: false)
+    }
+}
+
+/// The glass bar with the mini player in it and the search apart at its right.
+@available(iOS 26.0, *)
+private final class GlassTabs: MainTabs {
+    private static let libraryTab = "library"
+
     private lazy var searchTab = UISearchTab { [weak self] _ in
         self?.found ?? UIViewController()
     }
@@ -22,13 +57,11 @@ final class MainTabs: UITabBarController {
             self?.searchTab.automaticallyActivatesSearch = true
         }
         tabs = [
+            UITab(title: Self.home.0, image: Self.home.1, identifier: "home") { _ in
+                UINavigationController(rootViewController: HomeController())
+            },
             UITab(
-                title: say("Главная", "Home"), image: UIImage(systemName: "house.fill"),
-                identifier: "home"
-            ) { _ in UINavigationController(rootViewController: HomeController()) },
-            UITab(
-                title: say("Библиотека", "Library"),
-                image: UIImage(systemName: "square.stack.fill"), identifier: Self.library
+                title: Self.library.0, image: Self.library.1, identifier: Self.libraryTab
             ) { _ in
                 UINavigationController(rootViewController: LibraryController(style: .plain))
             },
@@ -36,24 +69,61 @@ final class MainTabs: UITabBarController {
         ]
         // There with nothing to play too: the bar stands the same.
         bottomAccessory = UITabAccessory(contentView: mini)
-        NotificationCenter.default.addObserver(
-            self, selector: #selector(showPlayback), name: .playbackChanged, object: nil)
-        showPlayback()
     }
 
-    @objc private func showPlayback() { mini.show(Store.shared.now) }
+    override func showLibrary() { selectedTab = tab(forIdentifier: Self.libraryTab) }
 
-    /// Opens the search with the words in its field and no keyboard.
-    func search(for text: String) {
-        found.popToRootViewController(animated: false)
-        if selectedTab !== searchTab {
-            // Until it is there: typing is not what it opens for now.
-            searchTab.automaticallyActivatesSearch = false
-            selectedTab = searchTab
+    override func showSearch() {
+        guard selectedTab !== searchTab else { return }
+        // Until it is there: typing is not what it opens for now.
+        searchTab.automaticallyActivatesSearch = false
+        selectedTab = searchTab
+    }
+}
+
+/// Before iOS 26: the usual bar, and the mini player in a capsule over it.
+private final class PlainTabs: MainTabs {
+    private static let tall: CGFloat = 52
+    private static let gap: CGFloat = 8
+
+    private let pane = Glass()
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        let first = UINavigationController(rootViewController: HomeController())
+        let second = UINavigationController(rootViewController: LibraryController(style: .plain))
+        let items = [
+            (first, Self.home), (second, Self.library),
+            (found, (say("Поиск", "Search"), UIImage(systemName: "magnifyingglass"))),
+        ]
+        for (page, (name, image)) in items {
+            page.tabBarItem = UITabBarItem(title: name, image: image, selectedImage: nil)
+            // The pages end over the mini player.
+            page.additionalSafeAreaInsets.bottom = Self.tall + Self.gap
         }
-        searching.loadViewIfNeeded()
-        searching.look(for: text, remember: false)
+        viewControllers = [first, second, found]
+        // The mini player would hang over nothing at the end of a page.
+        let look = UITabBarAppearance()
+        look.configureWithDefaultBackground()
+        tabBar.standardAppearance = look
+        tabBar.scrollEdgeAppearance = look
+        pane.contentView.add(mini)
+        mini.fill(pane.contentView)
+        view.addSubview(pane)
     }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let bar = view.convert(tabBar.bounds, from: tabBar)
+        pane.frame = CGRect(
+            x: 10, y: bar.minY - Self.gap - Self.tall, width: view.bounds.width - 20,
+            height: Self.tall)
+        view.bringSubviewToFront(pane)
+    }
+
+    override func showLibrary() { selectedIndex = 1 }
+
+    override func showSearch() { selectedViewController = found }
 }
 
 /// The playing track in the tab bar. A tap or a swipe up opens the player, a
@@ -79,7 +149,7 @@ final class MiniPlayer: UIView, UIGestureRecognizerDelegate {
     override init(frame: CGRect) {
         super.init(frame: frame)
         clipsToBounds = true
-        cornerConfiguration = .capsule()
+        if #available(iOS 26.0, *), Era.glass { cornerConfiguration = .capsule() }
         name.font = .systemFont(ofSize: 14, weight: .semibold)
         artist.font = .systemFont(ofSize: 12)
         artist.textColor = .secondaryLabel
@@ -135,8 +205,10 @@ final class MiniPlayer: UIView, UIGestureRecognizerDelegate {
         pan.addTarget(self, action: #selector(panned))
         pan.delegate = self
         addGestureRecognizer(pan)
-        registerForTraitChanges([UITraitTabAccessoryEnvironment.self]) { (mini: MiniPlayer, _) in
-            mini.setNeedsLayout()
+        if #available(iOS 26.0, *) {
+            registerForTraitChanges([UITraitTabAccessoryEnvironment.self]) {
+                (mini: MiniPlayer, _) in mini.setNeedsLayout()
+            }
         }
     }
 
@@ -208,6 +280,8 @@ final class MiniPlayer: UIView, UIGestureRecognizerDelegate {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        // Beside the tabs once the bar is small.
+        guard #available(iOS 26.0, *) else { return }
         let small = traitCollection.tabAccessoryEnvironment == .inline
         if forward.isHidden != small { forward.isHidden = small }
     }

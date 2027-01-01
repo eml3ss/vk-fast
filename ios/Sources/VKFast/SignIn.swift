@@ -8,7 +8,7 @@ final class SignInController: UIViewController, UITextFieldDelegate {
     private let notice: String?
     private let login = UITextField()
     private let password = UITextField()
-    private let enter = UIButton(configuration: .prominentGlass())
+    private let enter = UIButton(configuration: .accentPane())
     private let status = UILabel()
     private var running: SignIn?
     private var number = 0
@@ -47,7 +47,7 @@ final class SignInController: UIViewController, UITextFieldDelegate {
         enter.configuration?.title = say("Войти", "Sign in")
         enter.configuration?.buttonSize = .large
         enter.addAction(UIAction { [weak self] _ in self?.signIn() }, for: .primaryActionTriggered)
-        let approve = UIButton(configuration: .glass())
+        let approve = UIButton(configuration: .pane())
         approve.configuration?.title = say("Через приложение VK", "With the VK app")
         approve.configuration?.image = UIImage(systemName: "qrcode")
         approve.configuration?.imagePadding = 8
@@ -242,7 +242,7 @@ private final class ApprovalController: UIViewController {
     private let picture = UIImageView()
     private let wait = UIActivityIndicatorView(style: .large)
     private let hint = UILabel()
-    private let open = UIButton(configuration: .prominentGlass())
+    private let open = UIButton(configuration: .accentPane())
     private let closed: () -> Void
     private var address: URL?
 

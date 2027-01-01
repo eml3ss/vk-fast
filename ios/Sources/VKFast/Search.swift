@@ -50,6 +50,9 @@ final class SearchController: UIViewController, UIScrollViewDelegate, UISearchRe
         search.searchBar.placeholder = say("Треки, альбомы, артисты", "Tracks, albums, artists")
         search.searchBar.autocorrectionType = .no
         navigationItem.searchController = search
+        clearBar()
+        // Before iOS 26 the field is under the title, and stays there.
+        navigationItem.hidesSearchBarWhenScrolling = false
         definesPresentationContext = true
         pager.isPagingEnabled = true
         pager.showsHorizontalScrollIndicator = false
@@ -57,7 +60,7 @@ final class SearchController: UIViewController, UIScrollViewDelegate, UISearchRe
         pager.contentInsetAdjustmentBehavior = .never
         pager.scrollsToTop = false
         pager.keyboardDismissMode = .onDrag
-        pager.topEdgeEffect.isHidden = true
+        pager.hideTopEdge()
         pager.delegate = self
         pages.forEach(pager.addSubview)
         chips.choose = { [weak self] in self?.choose($0) }
@@ -765,7 +768,7 @@ private final class SearchList: UIView, UICollectionViewDelegate {
         case .card(let kind, let card):
             let page = screen(for: card)
             if kind != .artists {
-                page.preferredTransition = .zoom { [weak self] _ in
+                page.grow { [weak self] in
                     (self?.list.cellForItem(at: place) as? CoverCell)?.cover
                 }
             }

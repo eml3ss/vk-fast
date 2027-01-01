@@ -215,7 +215,7 @@ final class QualityMark: UIView {
         isUserInteractionEnabled = false
         alpha = 0
         backgroundColor = .white.withAlphaComponent(0.14)
-        cornerConfiguration = .capsule()
+        layer.cornerRadius = 8.5
         name.font = .rounded(10.5, .semibold, style: .caption2)
         name.textColor = .white.withAlphaComponent(0.7)
         add(name)

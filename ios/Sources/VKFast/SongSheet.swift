@@ -46,7 +46,7 @@ final class RowsSheet: UITableViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         // The sheet's own glass is the ground.
-        view.backgroundColor = .clear
+        view.backgroundColor = Self.sheetGround
         tableView.separatorStyle = .none
         tableView.sectionHeaderTopPadding = 0
         tableView.rowHeight = Self.row
@@ -523,7 +523,7 @@ private final class PlaylistPicker: UITableViewController {
         navigationItem.leftBarButtonItem = UIBarButtonItem(
             systemItem: .close,
             primaryAction: UIAction { [weak self] _ in self?.dismiss(animated: true) })
-        view.backgroundColor = .clear
+        view.backgroundColor = Self.sheetGround
         tableView.separatorStyle = .none
         tableView.rowHeight = 62
         tableView.register(PlaylistCell.self, forCellReuseIdentifier: "playlist")
@@ -557,7 +557,7 @@ private final class PlaylistPicker: UITableViewController {
         content.image = UIImage(systemName: "music.note.list")
         content.text = text
         if again {
-            content.button = .glass()
+            content.button = .pane()
             content.button.title = say("Повторить", "Try again")
             content.buttonProperties.primaryAction = UIAction { [weak self] _ in self?.load() }
         }

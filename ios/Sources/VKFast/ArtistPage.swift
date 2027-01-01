@@ -59,6 +59,7 @@ final class ArtistController: UIViewController, UICollectionViewDelegate, CardSc
         list.delegate = self
         list.alwaysBounceVertical = true
         veil = TopVeil(over: list)
+        clearBar()
         view.add(list)
         list.fill(view)
         setContentScrollView(list)
@@ -444,7 +445,7 @@ final class ArtistController: UIViewController, UICollectionViewDelegate, CardSc
     private func open(_ card: Card, from place: IndexPath? = nil) {
         let page = screen(for: card)
         if let place {
-            page.preferredTransition = .zoom { [weak self] _ in
+            page.grow { [weak self] in
                 (self?.list.cellForItem(at: place) as? CoverCell)?.cover
             }
         }
@@ -484,6 +485,7 @@ final class ReleasesController: UICollectionViewController {
         navigationItem.largeTitleDisplayMode = .never
         collectionView.backgroundColor = .systemBackground
         veil = TopVeil(over: collectionView)
+        clearBar()
         // Made before the first cell is asked for, as the system wants it.
         _ = cell
         let center = NotificationCenter.default
@@ -519,7 +521,7 @@ final class ReleasesController: UICollectionViewController {
     override func collectionView(_ list: UICollectionView, didSelectItemAt place: IndexPath) {
         list.deselectItem(at: place, animated: true)
         let page = screen(for: cards[place.item])
-        page.preferredTransition = .zoom { [weak self] _ in
+        page.grow { [weak self] in
             (self?.collectionView.cellForItem(at: place) as? CoverCell)?.cover
         }
         navigationController?.pushViewController(page, animated: true)

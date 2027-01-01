@@ -51,9 +51,9 @@ final class PlayerController: UIViewController {
     /// What it plays from.
     private let source = UILabel()
     private let sourceName = UILabel()
-    private let more = UIButton(configuration: .clearGlass())
+    private let more = UIButton(configuration: .clearPane())
     private let like = UIButton(configuration: .plain())
-    private let seek = UISlider()
+    private let seek = SeekBar()
     private let passed = UILabel()
     private let left = UILabel()
     private let quality = QualityMark()
@@ -143,7 +143,6 @@ final class PlayerController: UIViewController {
             Store.shared.toggleLike(over: self)
         }
 
-        seek.sliderStyle = .thumbless
         seek.minimumTrackTintColor = .white
         seek.maximumTrackTintColor = .white.withAlphaComponent(0.25)
         seek.accessibilityLabel = say("Перемотка", "Seek")
@@ -350,7 +349,7 @@ final class PlayerController: UIViewController {
     private func round(
         _ symbol: String, _ points: CGFloat, _ label: String, _ act: @escaping () -> Void
     ) -> UIButton {
-        let button = UIButton(configuration: .clearGlass())
+        let button = UIButton(configuration: .clearPane())
         setUp(button, symbol, points, label, act)
         return button
     }
