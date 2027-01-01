@@ -35,6 +35,7 @@ final class Shell: UIViewController {
     private var small = CGRect.zero
     private var smallCover = CGRect.zero
     private var bigCover = CGRect.zero
+    private var bigRadius = CoverPager.radius
 
     override var childForStatusBarStyle: UIViewController? { opened ? player : tabs }
 
@@ -108,6 +109,7 @@ final class Shell: UIViewController {
         player.view.bounds = CGRect(origin: .zero, size: view.bounds.size)
         player.view.layoutIfNeeded()
         bigCover = player.coverPlace
+        bigRadius = player.coverRadius
     }
 
     private func lay(_ new: Flight) {
@@ -122,7 +124,7 @@ final class Shell: UIViewController {
         player.view.transform = .init(scaleX: scale, y: scale)
         player.view.center = CGPoint(x: frame.width / 2, y: full.height * scale / 2)
         flying.frame = smallCover.toward(bigCover.offsetBy(dx: 0, dy: new.drag), part)
-        flying.layer.cornerRadius = CGFloat(8).toward(CoverPager.radius, part)
+        flying.layer.cornerRadius = CGFloat(8).toward(bigRadius, part)
         dim.alpha = Self.dimmed * part * (1 - new.drag / max(full.height, 1))
     }
 

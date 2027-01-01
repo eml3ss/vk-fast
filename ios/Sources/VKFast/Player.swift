@@ -19,9 +19,14 @@ final class PlayerController: UIViewController {
     /// The ground over everything, from 0 to 1. Glass that fades itself
     /// would stop being glass.
     var curtain: CGFloat = 0 { didSet { front.alpha = curtain } }
-    var coversAlpha: CGFloat = 1 { didSet { covers.alpha = coversAlpha } }
+    /// Of the cover that is shown: the large one, or the small one over the
+    /// queue.
+    var coversAlpha: CGFloat = 1 {
+        didSet { queueOpen ? (small.alpha = coversAlpha) : (covers.alpha = coversAlpha) }
+    }
     /// The playing cover, in the view.
-    var coverPlace: CGRect { covers.convert(covers.coverPlace, to: view) }
+    var coverPlace: CGRect { queueOpen ? head.layoutFrame : largePlace }
+    var coverRadius: CGFloat { queueOpen ? Self.smallRadius : CoverPager.radius }
 
     private let behind = Picture(softly: 60)
     private let front = UIView()
@@ -40,6 +45,19 @@ final class PlayerController: UIViewController {
     private let shuffle = UIButton(configuration: .clearGlass())
     private let again = UIButton(configuration: .clearGlass())
     private let queue = UIButton(configuration: .clearGlass())
+    private static let smallSide: CGFloat = 64
+    private static let smallRadius: CGFloat = 10
+    /// The queue takes the place of the large cover, which flies up into a
+    /// small one, and the names go with it.
+    private let pane = QueuePane()
+    private let small = Picture(side: CoverPager.cover, radius: CoverPager.radius)
+    /// The small cover's place.
+    private let head = UILayoutGuide()
+    private var queueOpen = false
+    private var underCover: [NSLayoutConstraint] = []
+    private var besideCover: [NSLayoutConstraint] = []
+    private var switching: UIViewPropertyAnimator?
+    private var largePlace: CGRect { covers.convert(covers.coverPlace, to: view) }
     private var ticking: CADisplayLink?
     private var seeking = false
     private let pull = UIPanGestureRecognizer()
@@ -132,7 +150,9 @@ final class PlayerController: UIViewController {
             Store.shared.core.setRepeat(repeat: order[Store.shared.now.`repeat`] ?? .off)
         }
         setUp(queue, "list.bullet", 16, say("Очередь", "Queue")) { [weak self] in
-            self?.openQueue()
+            guard let self else { return }
+            buzz(.light)
+            self.showQueue(!self.queueOpen)
         }
         covers.turned = { forward in
             let core = Store.shared.core
@@ -142,8 +162,18 @@ final class PlayerController: UIViewController {
         // Glass in one container melts together where it comes close.
         let transport = container([back, play, forward], spacing: 26)
         let tools = container([shuffle, again, route, queue], spacing: 14)
-        view.add(behind, shade, covers, chevron, text, like, seek, passed, left, transport, tools)
+        view.add(behind, shade, covers, pane, chevron, text, like, seek, passed, left, transport, tools)
         for under in [behind, shade] { under.fill(view) }
+        small.isHidden = true
+        small.isUserInteractionEnabled = true
+        small.addGestureRecognizer(
+            UITapGestureRecognizer(target: self, action: #selector(closeQueue)))
+        view.insertSubview(small, aboveSubview: pane)
+        pane.host = self
+        pane.isHidden = true
+        pane.alpha = 0
+        // At its start the list leaves a swipe down to the player.
+        pane.table.panGestureRecognizer.require(toFail: pull)
         let frontShade = UIView()
         frontShade.backgroundColor = shade.backgroundColor
         front.isUserInteractionEnabled = false
@@ -166,8 +196,19 @@ final class PlayerController: UIViewController {
         // What is left over goes around the cover.
         let above = UILayoutGuide()
         let below = UILayoutGuide()
-        view.addLayoutGuide(above)
-        view.addLayoutGuide(below)
+        // Where the names stand under the large cover, also while they are
+        // away: the cover keeps its place.
+        let names = UILayoutGuide()
+        for guide in [above, below, names, head] { view.addLayoutGuide(guide) }
+        underCover = [
+            text.topAnchor.constraint(equalTo: names.topAnchor),
+            text.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: margin),
+        ]
+        besideCover = [
+            text.centerYAnchor.constraint(equalTo: head.centerYAnchor),
+            text.leadingAnchor.constraint(equalTo: head.trailingAnchor, constant: 14),
+        ]
+        NSLayoutConstraint.activate(underCover)
         let wide = covers.heightAnchor.constraint(
             equalTo: view.widthAnchor, constant: -2 * margin)
         wide.priority = .defaultHigh
@@ -183,14 +224,25 @@ final class PlayerController: UIViewController {
             covers.heightAnchor.constraint(
                 lessThanOrEqualTo: view.widthAnchor, constant: -2 * margin),
             below.topAnchor.constraint(equalTo: covers.bottomAnchor),
-            below.bottomAnchor.constraint(equalTo: text.topAnchor),
+            below.bottomAnchor.constraint(equalTo: names.topAnchor),
+            names.heightAnchor.constraint(equalTo: text.heightAnchor),
+            head.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: margin),
+            head.topAnchor.constraint(equalTo: chevron.bottomAnchor, constant: 12),
+            head.widthAnchor.constraint(equalToConstant: Self.smallSide),
+            head.heightAnchor.constraint(equalToConstant: Self.smallSide),
+            // Its rows have a margin of their own.
+            pane.leadingAnchor.constraint(
+                equalTo: safe.leadingAnchor, constant: margin - Look.margin),
+            pane.trailingAnchor.constraint(
+                equalTo: safe.trailingAnchor, constant: Look.margin - margin),
+            pane.topAnchor.constraint(equalTo: head.bottomAnchor, constant: 18),
+            pane.bottomAnchor.constraint(equalTo: seek.topAnchor, constant: -8),
             below.heightAnchor.constraint(equalTo: above.heightAnchor),
-            text.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: margin),
             text.trailingAnchor.constraint(equalTo: like.leadingAnchor, constant: -12),
             like.centerYAnchor.constraint(equalTo: text.centerYAnchor),
             like.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -margin),
-            seek.topAnchor.constraint(equalTo: text.bottomAnchor, constant: 18),
-            seek.leadingAnchor.constraint(equalTo: text.leadingAnchor),
+            seek.topAnchor.constraint(equalTo: names.bottomAnchor, constant: 18),
+            seek.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: margin),
             seek.trailingAnchor.constraint(equalTo: like.trailingAnchor),
             passed.topAnchor.constraint(equalTo: seek.bottomAnchor, constant: 2),
             passed.leadingAnchor.constraint(equalTo: seek.leadingAnchor),
@@ -270,7 +322,9 @@ final class PlayerController: UIViewController {
                 options: [.transitionCrossDissolve, .allowUserInteraction]
             ) { label.text = text }
         }
+        if shown != song.id, !small.isHidden { change(small, to: song.coverUrl) }
         shown = song.id
+        pane.show()
         behind.show(song.coverUrl)
         frontPicture.show(song.coverUrl)
         let plays = now.status == .playing || now.status == .loading
@@ -346,6 +400,8 @@ final class PlayerController: UIViewController {
         visible = false
         covers.seen = false
         tick(false)
+        // It opens with the cover again.
+        showQueue(false, animated: false)
     }
 
     override func accessibilityPerformEscape() -> Bool {
@@ -355,11 +411,90 @@ final class PlayerController: UIViewController {
 
     @objc private func panned() { pulled?(Pull(pull)) }
 
-    private func openQueue() {
-        let sheet = UINavigationController(rootViewController: QueueController())
-        sheet.sheetPresentationController?.detents = [.medium(), .large()]
-        sheet.sheetPresentationController?.prefersGrabberVisible = true
-        present(sheet, animated: true)
+    // MARK: The queue
+
+    @objc private func closeQueue() {
+        buzz(.light)
+        showQueue(false)
+    }
+
+    private func change(_ picture: Picture, to address: String?) {
+        UIView.transition(
+            with: picture, duration: 0.3,
+            options: [.transitionCrossDissolve, .allowUserInteraction]
+        ) { picture.show(address) }
+    }
+
+    private func showQueue(_ open: Bool, animated: Bool = true) {
+        guard open != queueOpen else { return }
+        // Turned round on its way, it goes on from where it is.
+        switching?.stopAnimation(true)
+        switching = nil
+        view.layoutIfNeeded()
+        if small.isHidden {
+            small.show(Store.shared.now.song?.coverUrl)
+            small.frame = open ? largePlace : head.layoutFrame
+            small.layer.cornerRadius = open ? CoverPager.radius : Self.smallRadius
+            small.alpha = 1
+            small.isHidden = false
+        }
+        queueOpen = open
+        queue.configuration?.baseForegroundColor = open ? Look.accent : .white
+        pane.active = open
+        if open {
+            if pane.isHidden { pane.transform = .init(translationX: 0, y: 36) }
+            pane.isHidden = false
+        }
+        NSLayoutConstraint.deactivate(open ? underCover : besideCover)
+        NSLayoutConstraint.activate(open ? besideCover : underCover)
+        let move = {
+            self.view.layoutIfNeeded()
+            self.small.frame = self.coverPlace
+            self.small.layer.cornerRadius = self.coverRadius
+            self.pane.transform = open ? .identity : .init(translationX: 0, y: 36)
+        }
+        guard animated else {
+            move()
+            pane.alpha = open ? 1 : 0
+            covers.alpha = open ? 0 : 1
+            settleQueue()
+            return
+        }
+        UIView.animate(
+            withDuration: open ? 0.3 : 0.15, delay: open ? 0.12 : 0,
+            options: [.allowUserInteraction, .beginFromCurrentState]
+        ) { self.pane.alpha = open ? 1 : 0 }
+        if open {
+            // The neighbours go; the one that plays is the small one now.
+            UIView.animate(withDuration: 0.15) { self.covers.alpha = 0 }
+        }
+        let animator = UIViewPropertyAnimator(
+            duration: 0.5, timingParameters: UISpringTimingParameters(duration: 0.5, bounce: 0.06))
+        animator.addAnimations(move)
+        animator.addCompletion { [weak self] _ in
+            guard let self else { return }
+            self.switching = nil
+            guard !self.queueOpen else { return }
+            UIView.animate(withDuration: 0.15, delay: 0, options: .allowUserInteraction) {
+                self.covers.alpha = self.coversAlpha
+            } completion: { _ in
+                if self.switching == nil { self.settleQueue() }
+            }
+        }
+        switching = animator
+        FullRate.shared.hold(for: 0.9)
+        animator.startAnimation()
+    }
+
+    private func settleQueue() {
+        guard !queueOpen else { return }
+        small.isHidden = true
+        pane.isHidden = true
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        if queueOpen, switching == nil { small.frame = head.layoutFrame }
     }
 }
 
@@ -371,7 +506,9 @@ extension PlayerController: UIGestureRecognizerDelegate {
     }
 
     func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
-        pull.way(in: view).isDown
+        guard pull.way(in: view).isDown else { return false }
+        let inList = pane.bounds.contains(pull.location(in: pane))
+        return !queueOpen || !inList || pane.atTop
     }
 }
 
@@ -617,93 +754,5 @@ final class CoverPager: UIView, UIGestureRecognizerDelegate {
 
     private func neighbour(_ shift: CGFloat) -> Song? {
         songs[Self.middle + (shift < 0 ? 1 : -1)]
-    }
-}
-
-/// What plays, and what plays next.
-private final class QueueController: UITableViewController {
-    private var playing: Song?
-    private var coming: [Upcoming] = []
-
-    init() { super.init(style: .grouped) }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        title = say("Очередь", "Queue")
-        // The sheet's own glass is the ground.
-        view.backgroundColor = .clear
-        tableView.register(SongCell.self, forCellReuseIdentifier: "song")
-        tableView.rowHeight = SongCell.height
-        tableView.separatorStyle = .none
-        NotificationCenter.default.addObserver(
-            self, selector: #selector(showNow), name: .playbackChanged, object: nil)
-        showNow()
-    }
-
-    @objc private func showNow() {
-        let now = Store.shared.now.song
-        let new = Store.shared.core.upcoming(limit: 5000)
-        if now == playing, new == coming {
-            for cell in tableView.visibleCells { (cell as? SongCell)?.showPlayback() }
-            return
-        }
-        (playing, coming) = (now, new)
-        tableView.reloadData()
-    }
-
-    override func numberOfSections(in table: UITableView) -> Int { 2 }
-
-    override func tableView(_ table: UITableView, numberOfRowsInSection section: Int) -> Int {
-        section == 0 ? (playing == nil ? 0 : 1) : coming.count
-    }
-
-    override func tableView(_ table: UITableView, titleForHeaderInSection section: Int) -> String? {
-        if section == 0 { return playing == nil ? nil : say("Сейчас играет", "Now playing") }
-        // A mix goes on without an end: there is no number to tell.
-        if coming.isEmpty { return say("Дальше пусто", "Nothing is next") }
-        let next = say("Далее", "Up next")
-        return Store.shared.now.endless ? next : "\(next) · \(coming.count)"
-    }
-
-    override func tableView(_ table: UITableView, cellForRowAt place: IndexPath) -> UITableViewCell {
-        let cell = table.dequeueReusableCell(withIdentifier: "song", for: place) as! SongCell
-        if place.section == 0, let playing {
-            cell.show(
-                playing,
-                menu: Store.shared.menu(for: playing, queued: nil, added: nil, over: self))
-        } else {
-            let next = coming[place.row]
-            cell.show(
-                next.song,
-                menu: Store.shared.menu(
-                    for: next.song, queued: place.row, added: next.added, over: self),
-                playable: false)
-        }
-        return cell
-    }
-
-    override func tableView(_ table: UITableView, didSelectRowAt place: IndexPath) {
-        table.deselectRow(at: place, animated: true)
-        buzz(.medium)
-        if place.section == 0 {
-            Store.shared.toggle()
-        } else {
-            Store.shared.core.jump(index: UInt32(place.row))
-        }
-    }
-
-    override func tableView(
-        _ table: UITableView, trailingSwipeActionsConfigurationForRowAt place: IndexPath
-    ) -> UISwipeActionsConfiguration? {
-        guard place.section == 1, let added = coming[place.row].added else { return nil }
-        let remove = UIContextualAction(
-            style: .destructive, title: say("Убрать", "Remove")
-        ) { _, _, done in
-            Store.shared.core.removeUpcoming(added: added)
-            done(true)
-        }
-        return UISwipeActionsConfiguration(actions: [remove])
     }
 }

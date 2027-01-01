@@ -8,6 +8,14 @@ enum Look {
     /// That of the system's large titles.
     static let margin: CGFloat = 16
 
+    /// "1 трек, 2 трека, 5 треков".
+    static func tracks(_ number: Int) -> String {
+        guard isRussian else { return "\(number) \(number == 1 ? "track" : "tracks")" }
+        let (last, tens) = (number % 10, number % 100 / 10)
+        let word = tens == 1 || last == 0 || last > 4 ? "треков" : last == 1 ? "трек" : "трека"
+        return "\(number) \(word)"
+    }
+
     static func time(_ seconds: Double) -> String {
         let whole = Int(max(0, seconds.isFinite ? seconds : 0))
         let (hours, minutes, rest) = (whole / 3600, whole / 60 % 60, whole % 60)
