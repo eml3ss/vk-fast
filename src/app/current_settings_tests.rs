@@ -60,6 +60,10 @@ fn settings_heading_shares_the_music_page_top_and_keeps_its_search_below() {
                 .min_by(f32::total_cmp)
                 .unwrap()
         };
+        // A list with its search under the title, whose row is 2 points less tall
+        // than that of My music: it has no buttons.
+        app.page = MusicPage::Recent;
+        let recent = warm(&ctx, &mut app, size, &mut tick);
         app.settings_open = true;
         let settings = warm(&ctx, &mut app, size, &mut tick);
         let heading = content_text(&settings, language.text("Настройки", "Settings"));
@@ -74,10 +78,10 @@ fn settings_heading_shares_the_music_page_top_and_keeps_its_search_below() {
         );
         assert!((heading.left() - music.left()).abs() < 1.0);
         assert!(
-            (search_top(&settings) - search_top(&library)).abs() < 0.5,
-            "Search surfaces should align: settings={}, library={}",
+            (search_top(&settings) - search_top(&recent) - 2.0).abs() < 0.5,
+            "Search surfaces should align: settings={}, recent={}",
             search_top(&settings),
-            search_top(&library)
+            search_top(&recent)
         );
         assert!(input.top() > heading.bottom() + 8.0);
         assert!(app.workers.is_empty());
@@ -715,10 +719,8 @@ fn the_scrollbar_keeps_the_same_gap_to_the_window_edge_as_the_content_on_the_lef
         })
         .max_by(|a, b| a.height().total_cmp(&b.height()))
         .expect("the list's scrollbar");
-    let search = account_ui_text_rect(&output, "Search tracks").unwrap();
-    // The search field's frame starts 8 points after the page's left edge.
+    // The page's contents start 8 points after its left edge.
     let left_gap = 8.0;
-    assert!(search.left() > app.page_rect.left() + left_gap);
     assert_eq!(size.x - bar.right(), left_gap, "bar {bar:?}");
 }
 

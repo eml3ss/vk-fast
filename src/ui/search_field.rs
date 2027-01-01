@@ -1,7 +1,8 @@
 //! A magnifier that widens into a search field over the row it stands in, and
 //! back when the search is closed: over the tracks of an open album or
-//! playlist, and in the library's header. It takes no room of its own, so
-//! nothing under it moves.
+//! playlist, and in the library's header. It takes no room of its own there,
+//! so nothing under it moves; beside the title of My music the other buttons
+//! give way to it.
 use crate::i18n::Language;
 use crate::ui::flow::Motion;
 use crate::ui::icons::{self, Icon};
@@ -14,6 +15,9 @@ const WIDTH: f32 = 280.0;
 /// The least room between the heading's text and the field.
 const GAP: f32 = 16.0;
 const CLEAR: f32 = 24.0;
+/// The narrowest it gets beside the title of My music: a long title is cut
+/// short instead.
+const LEAST: f32 = 150.0;
 
 #[derive(Default)]
 pub struct SearchField {
@@ -37,8 +41,12 @@ pub struct Place {
     pub button: Rect,
     pub icon: f32,
     pub radius: f32,
+    /// Its icon, left alone.
+    pub rest: Color32,
     /// Behind the hovered button, and its icon.
     pub hovered: (Color32, Color32),
+    /// Around the hovered button.
+    pub outline: egui::Stroke,
     /// What it widens into, and how far from its ends the middle of the
     /// magnifier, the text and the middle of the cross are.
     pub field: Rect,
@@ -60,8 +68,36 @@ impl Place {
             button,
             icon: 18.0,
             radius: 8.0,
+            rest: theme::muted(),
             hovered: (theme::surface(), theme::strong()),
+            outline: egui::Stroke::NONE,
             field: Rect::from_x_y_ranges(left..=page.right(), button.y_range()),
+            insets: (20.0, 36.0, 18.0),
+            fill: theme::surface(),
+        }
+    }
+
+    /// At the end of My music's title, a button like the others there
+    /// (`icons::title_button`).
+    /// It opens to the left, no further than `left`, and they give way.
+    pub fn beside_title(ui: &egui::Ui, language: Language, button: Rect, left: f32) -> Self {
+        let widgets = &ui.visuals().widgets;
+        let right = button.right();
+        let left = (right - WIDTH)
+            .max(left.min(right - LEAST))
+            .min(button.left());
+        Self {
+            label: language.text("Поиск по трекам", "Search tracks"),
+            button,
+            icon: 20.0,
+            radius: 8.0,
+            rest: widgets.inactive.fg_stroke.color,
+            hovered: (widgets.hovered.bg_fill, widgets.hovered.fg_stroke.color),
+            outline: widgets.hovered.bg_stroke,
+            field: Rect::from_x_y_ranges(
+                left..=right,
+                egui::Rangef::point(button.center().y).expand(HEIGHT * 0.5),
+            ),
             insets: (20.0, 36.0, 18.0),
             fill: theme::surface(),
         }
@@ -75,7 +111,9 @@ impl Place {
             button,
             icon: 16.0,
             radius: 6.0,
+            rest: theme::muted(),
             hovered: (theme::selected(), theme::muted()),
+            outline: egui::Stroke::NONE,
             field: Rect::from_x_y_ranges(
                 row.x_range(),
                 egui::Rangef::point(button.center().y).expand(HEIGHT * 0.5),
@@ -183,7 +221,12 @@ impl SearchField {
         };
         if fill != Color32::TRANSPARENT {
             let radius = egui::lerp(place.radius..=8.0, at);
-            ui.painter().rect_filled(rect, radius, fill);
+            let mut outline = place.outline;
+            outline.color = outline
+                .color
+                .gamma_multiply(if hovered { 1.0 - at } else { 0.0 });
+            let inside = egui::StrokeKind::Inside;
+            ui.painter().rect(rect, radius, fill, outline, inside);
         }
         let icon = egui::pos2(
             rect.left() + egui::lerp(place.button.width() * 0.5..=magnifier, at),
@@ -196,7 +239,7 @@ impl SearchField {
             if hovered && !self.open {
                 place.hovered.1
             } else {
-                theme::muted()
+                place.rest.lerp_to_gamma(theme::muted(), at)
             },
         );
         let response = if self.open {

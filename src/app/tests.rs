@@ -971,25 +971,21 @@ fn compact_library_rows_keep_uniform_fill_and_virtualized_stride_without_load_co
                     );
                     assert!(pair[1].0.top() >= pair[0].0.bottom() + 3.5);
                 }
-                let search = shapes
+                // The search is a button beside the title: the rows start
+                // right under the header of their columns.
+                let columns = shapes
                     .iter()
                     .find_map(|shape| match shape {
-                        egui::Shape::Rect(rect)
-                            if rect.fill == theme::surface()
-                                && rect.rect.width() >= rows[0].0.width() * 0.9
-                                && rect.rect.left() >= rows[0].0.left() - 1.0
-                                && rect.rect.bottom() <= rows[0].0.top()
-                                && rect.rect.height() < 50.0 =>
+                        egui::Shape::Text(text)
+                            if matches!(text.galley.text(), "НАЗВАНИЕ" | "TITLE") =>
                         {
-                            Some(rect.rect)
+                            Some(text.visual_bounding_rect())
                         }
                         _ => None,
                     })
-                    .expect("Missing compact search field");
-                assert!(
-                    search.height() <= 36.5,
-                    "Search field is too tall: {search:?}"
-                );
+                    .expect("the header of the columns");
+                let gap = rows[0].0.top() - columns.bottom();
+                assert!((0.0..24.0).contains(&gap), "{gap} over the rows");
                 for shape in &shapes {
                     if let egui::Shape::Text(text) = shape {
                         let label = text.galley.text();
@@ -1598,8 +1594,8 @@ fn player_shortcuts_seek_and_adjust_volume_once_and_leave_search_editing_alone()
 fn the_shuffle_row_scrolls_away_with_the_tracks() {
     let ctx = egui::Context::default();
     let mut app = search_test_app(&ctx);
-    app.library.tracks = page(40, &(1..=40).collect::<Vec<_>>()).items;
-    app.library.exhausted = true;
+    app.recent = page(40, &(1..=40).collect::<Vec<_>>()).items;
+    app.page = MusicPage::Recent;
     let size = egui::vec2(1040.0, 720.0);
     let mut frame = 0;
     let label = |output: &egui::FullOutput| {
@@ -1647,8 +1643,8 @@ fn the_shuffle_row_scrolls_away_with_the_tracks() {
 fn a_press_on_the_shuffle_row_moves_its_icon_once() {
     let ctx = egui::Context::default();
     let mut app = search_test_app(&ctx);
-    app.library.tracks = page(40, &(1..=40).collect::<Vec<_>>()).items;
-    app.library.exhausted = true;
+    app.recent = page(40, &(1..=40).collect::<Vec<_>>()).items;
+    app.page = MusicPage::Recent;
     let size = egui::vec2(1040.0, 720.0);
     let mut frame = 0;
     let mut output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
@@ -1689,8 +1685,8 @@ fn the_shuffle_row_over_my_music_plays_it_shuffled_and_is_thinner_than_a_track()
     let ctx = egui::Context::default();
     let mut app = search_test_app(&ctx);
     app.demo = false;
-    app.library.tracks = page(4, &[1, 2, 3, 4]).items;
-    app.library.exhausted = true;
+    app.recent = page(4, &[1, 2, 3, 4]).items;
+    app.page = MusicPage::Recent;
     let size = egui::vec2(1040.0, 720.0);
     let mut frame = 0;
     let mut output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
@@ -1709,9 +1705,7 @@ fn the_shuffle_row_over_my_music_plays_it_shuffled_and_is_thinner_than_a_track()
     let first_title = account_ui_shapes(&output)
         .into_iter()
         .find_map(|shape| match shape {
-            egui::Shape::Text(text)
-                if text.galley.text() == app.library.tracks[0].title.as_str() =>
-            {
+            egui::Shape::Text(text) if text.galley.text() == app.recent[0].title.as_str() => {
                 Some(text.visual_bounding_rect())
             }
             _ => None,
@@ -1728,7 +1722,21 @@ fn the_shuffle_row_over_my_music_plays_it_shuffled_and_is_thinner_than_a_track()
     const { assert!(track_sort::SHUFFLE_ROW_HEIGHT < 54.0) };
     // Starting a track starts its link request, which the account
     // frames refuse: click in plain frames.
-    let at = label.center();
+    press_in_plain_frames(&ctx, &mut app, size, &mut frame, label.center());
+    assert!(app.play_order.shuffle());
+    let playing = app.playing.as_ref().expect("a track starts").key();
+    assert!(app.recent.iter().any(|track| track.key() == playing));
+}
+
+/// A click for what starts a track, whose link the account frames refuse to
+/// ask for.
+fn press_in_plain_frames(
+    ctx: &egui::Context,
+    app: &mut MusicApp,
+    size: egui::Vec2,
+    frame: &mut u32,
+    at: egui::Pos2,
+) {
     let button = |pressed| egui::Event::PointerButton {
         pos: at,
         button: egui::PointerButton::Primary,
@@ -1740,25 +1748,139 @@ fn the_shuffle_row_over_my_music_plays_it_shuffled_and_is_thinner_than_a_track()
         vec![button(true)],
         vec![button(false)],
     ] {
-        frame += 1;
+        *frame += 1;
         let _ = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
-                time: Some(f64::from(frame) * 0.1),
+                time: Some(f64::from(*frame) * 0.1),
                 events,
                 ..Default::default()
             },
             |ui| app.render(ui),
         );
     }
-    assert!(app.play_order.shuffle());
-    let playing = app.playing.as_ref().expect("a track starts").key();
-    assert!(
-        app.library
-            .tracks
-            .iter()
-            .any(|track| track.key() == playing)
-    );
+}
+
+/// The middles of the accent "Shuffle", the plus and the magnifier beside the
+/// title of My music, from the left.
+fn title_buttons(output: &egui::FullOutput, title: egui::Rect) -> (Option<f32>, Vec<f32>) {
+    let level = |rect: egui::Rect| (rect.center().y - title.center().y).abs() < 14.0;
+    let mut shuffle: Option<egui::Rect> = None;
+    let mut others = Vec::new();
+    for shape in account_ui_shapes(output) {
+        let rect = shape.visual_bounding_rect();
+        if !level(rect) || rect.left() < title.right() || rect.width() > 24.0 {
+            continue;
+        }
+        match shape {
+            egui::Shape::Path(path) if path.fill == theme::accent() => {
+                shuffle = Some(shuffle.map_or(rect, |all| all.union(rect)));
+            }
+            egui::Shape::Circle(_) | egui::Shape::LineSegment { .. } => {
+                others.push(rect.center().x);
+            }
+            _ => {}
+        }
+    }
+    (shuffle.map(|rect| rect.center().x), others)
+}
+
+#[test]
+fn the_search_of_my_music_pushes_the_buttons_beside_it() {
+    for width in [1040.0, 640.0] {
+        let ctx = egui::Context::default();
+        let mut app = search_test_app(&ctx);
+        app.demo = false;
+        app.library.tracks = page(4, &[1, 2, 3, 4]).items;
+        app.library.total = Some(4);
+        app.library.exhausted = true;
+        let size = egui::vec2(width, 720.0);
+        let mut frame = 0;
+        let mut output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        for _ in 0..3 {
+            output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        }
+        let title = account_ui_text_rect(&output, "My music");
+        // The sidebar names the page too; the title is the bigger one.
+        let title = account_ui_shapes(&output)
+            .into_iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Text(text) if text.galley.text() == "My music" => {
+                    Some(text.visual_bounding_rect())
+                }
+                _ => None,
+            })
+            .max_by(|a, b| a.height().total_cmp(&b.height()))
+            .or(title)
+            .expect("the title");
+        assert!(account_ui_text_rect(&output, "Search tracks").is_none());
+        let (shuffle, _) = title_buttons(&output, title);
+        let rest = shuffle.expect("Shuffle beside the title");
+        // Shuffle, the plus and the magnifier at the very end stand 40 points
+        // apart.
+        let magnifier = egui::pos2(size.x - 8.0 - 18.0, title.center().y);
+        let middle = magnifier.x - 80.0;
+        // Under the pointer each has the square of a playlist's buttons; the
+        // plus is off without a session.
+        for x in [middle, magnifier.x] {
+            let at = egui::pos2(x, title.center().y);
+            let hover = vec![egui::Event::PointerMoved(at)];
+            account_ui_frame(&ctx, &mut app, size, &mut frame, hover);
+            let output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+            let squares: Vec<_> = account_ui_shapes(&output)
+                .into_iter()
+                .filter_map(|shape| match shape {
+                    egui::Shape::Rect(square)
+                        if square.rect.size() == egui::Vec2::splat(36.0)
+                            && square.stroke.width > 0.0
+                            && square.corner_radius.nw == 8 =>
+                    {
+                        Some(square.rect.center().x)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                matches!(squares[..], [square] if (square - x).abs() < 1.0),
+                "{x}: {squares:?}"
+            );
+        }
+        account_ui_click(&ctx, &mut app, size, &mut frame, magnifier);
+        let mut way = vec![rest];
+        for _ in 0..8 {
+            output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+            way.extend(title_buttons(&output, title).0);
+        }
+        assert!(app.list_search.is_open() && ctx.text_edit_focused());
+        assert!(way.windows(2).all(|pair| pair[1] <= pair[0]), "{way:?}");
+        let open = way[way.len() - 1];
+        assert!(open < rest - 90.0, "{width}: {way:?}");
+        let hint = account_ui_text_rect(&output, "Search tracks").expect("the field");
+        assert!(open + 40.0 + 19.0 < hint.left(), "nothing over the field");
+        assert!(open - 19.0 > title.left() + 40.0);
+        account_ui_frame(
+            &ctx,
+            &mut app,
+            size,
+            &mut frame,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        for _ in 0..8 {
+            output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        }
+        assert!(!app.list_search.is_open());
+        assert_eq!(title_buttons(&output, title).0, Some(rest));
+        // The button plays the whole list shuffled.
+        let at = egui::pos2(middle, title.center().y);
+        press_in_plain_frames(&ctx, &mut app, size, &mut frame, at);
+        assert!(app.play_order.shuffle() && app.playing.is_some());
+    }
 }
 
 #[test]
@@ -8939,8 +9061,7 @@ fn clipped_track_row_ids_and_click_keys_survive_scrolling_with_a_header_in_both_
 fn the_shuffle_row_has_as_much_room_below_as_above_on_every_list() {
     let ctx = egui::Context::default();
     let mut app = search_test_app(&ctx);
-    app.library.tracks = page(4, &[1, 2, 3, 4]).items;
-    app.library.exhausted = true;
+    app.recent = page(4, &[1, 2, 3, 4]).items;
     let community = crate::app::owner_page_tests::creator(-71);
     app.details.insert(
         MusicPage::Owner(community.clone()).detail_key().unwrap(),
@@ -8953,7 +9074,7 @@ fn the_shuffle_row_has_as_much_room_below_as_above_on_every_list() {
     let size = egui::vec2(1040.0, 900.0);
     let mut frame = 0;
     let mut gaps = Vec::new();
-    for page in [MusicPage::Library, MusicPage::Owner(community)] {
+    for page in [MusicPage::Recent, MusicPage::Owner(community)] {
         app.page = page;
         let mut output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
         for _ in 0..3 {
@@ -9063,8 +9184,10 @@ fn shuffle_is_offered_once_on_every_page_with_tracks() {
             })),
         ),
         (MusicPage::LocalFiles, None),
+        (MusicPage::Recent, None),
         (MusicPage::Library, None),
     ];
+    app.recent = page(4, &[1, 2, 3, 4]).items;
     let mut frame = 0;
     for (index, (page, data)) in pages.into_iter().enumerate() {
         if let Some(data) = data {
@@ -9083,7 +9206,9 @@ fn shuffle_is_offered_once_on_every_page_with_tracks() {
                 |shape| matches!(shape, egui::Shape::Text(text) if text.galley.text() == "Shuffle"),
             )
             .count();
-        assert_eq!(shuffles, 1, "page {index}");
+        // My music has it as an icon beside the title.
+        let named = usize::from(app.page != MusicPage::Library);
+        assert_eq!(shuffles, named, "page {index}");
     }
 }
 

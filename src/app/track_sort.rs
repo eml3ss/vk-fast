@@ -630,6 +630,21 @@ pub(super) fn shuffle_row_at(
     response.clicked()
 }
 
+/// "Shuffle" of My music, among the buttons beside its title.
+pub(super) fn shuffle_button(ui: &mut egui::Ui, language: Language) -> bool {
+    let label = language.text("Перемешать", "Shuffle");
+    crate::ui::icons::title_button(ui, label, true, |painter, response, place, _| {
+        crate::ui::modes::paint_list_shuffle(
+            painter,
+            response.id,
+            place,
+            response.clicked(),
+            theme::accent(),
+        );
+    })
+    .clicked()
+}
+
 fn columns_header(
     ui: &mut egui::Ui,
     language: Language,

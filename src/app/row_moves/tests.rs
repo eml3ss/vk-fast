@@ -310,6 +310,10 @@ fn rows_scroll_with_the_list_while_they_move() {
 #[test]
 fn the_shuffle_line_fades_under_the_rows_that_take_its_place() {
     let mut window = Window::new(MusicPage::Library, 30);
+    // My music itself has a button for it instead.
+    window.app.recent = tracks(30);
+    window.app.navigate_music(&window.ctx, MusicPage::Recent);
+    window.settle();
     let output = window.frame(Vec::new());
     let line = account_ui_text_rect(&output, "Shuffle").expect("the line");
     window.app.filter = "fifth".into();

@@ -1,6 +1,10 @@
 use super::*;
 use crate::platform::file_manager;
+use crate::ui::icons::TITLE_BUTTON;
 use crate::ui::spinner::{self, Spinner};
+
+/// Between the buttons beside the title of My music.
+const TITLE_BUTTON_GAP: f32 = 4.0;
 
 /// How many of an artist's popular tracks show before "Expand".
 pub(super) const POPULAR_SHOWN: usize = 6;
@@ -376,19 +380,22 @@ impl MusicApp {
         action
     }
 
-    /// The search over the tracks of an open album, playlist or the local
-    /// files, at the end of their `heading`.
-    pub(super) fn search_in_list(&mut self, ui: &mut egui::Ui, heading: egui::Rect) {
-        // A menu or a window over the page and a dragged row take Escape for
-        // themselves.
+    /// Whether Escape was pressed for the open search over the tracks: a menu
+    /// or a window over the page and a dragged row take it for themselves.
+    fn escapes_search(&self, ui: &egui::Ui) -> bool {
         let free = !egui::Popup::is_any_open(ui.ctx())
             && self.playlist_create_form.is_none()
             && !self.playlist_controls.has_modal()
             && !self.audio_upload.has_modal()
             && crate::ui::track_drag::carried(ui.ctx()).is_none();
-        let escape = free
-            && self.list_search.is_open()
-            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        free && self.list_search.is_open()
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    }
+
+    /// The search over the tracks of an open album, playlist or the local
+    /// files, at the end of their `heading`.
+    pub(super) fn search_in_list(&mut self, ui: &mut egui::Ui, heading: egui::Rect) {
+        let escape = self.escapes_search(ui);
         let page = ui.available_rect_before_wrap();
         let place = crate::ui::search_field::Place::over_tracks(
             self.language,
@@ -514,30 +521,70 @@ impl MusicApp {
             }
             _ => t("Моя музыка", "My music").to_owned(),
         };
-        // What stands here is being read again; its first time and the pages
-        // it goes on with are told in the list.
-        let refreshed = !self.view_tracks().is_empty()
-            && match &self.page {
-                MusicPage::Library | MusicPage::ArtistLibrary(_) => {
-                    self.pending.is_some() && !self.library_continues
-                }
-                MusicPage::ArtistPopular(_) => self.artist_popular_request.is_some(),
-                _ => false,
+        // What stands here is being read, for the first time or again; the
+        // pages it goes on with just appear.
+        let empty = self.view_tracks().is_empty();
+        let busy = match &self.page {
+            MusicPage::Library | MusicPage::ArtistLibrary(_) => {
+                let first = empty && self.session.is_some();
+                (self.pending.is_some() && (first || !self.library_continues))
+                    || (is_library && first && self.library_tail_request.is_some())
+            }
+            MusicPage::ArtistPopular(_) => self.artist_popular_request.is_some(),
+            _ => false,
+        };
+        let late = spinner::late(ui, "tracks", busy);
+        // My music keeps its search at the end of the title, and what else
+        // can be done with the list before it.
+        let searched = is_library && (self.session.is_some() || !empty);
+        let count = is_library
+            .then_some(self.library.total)
+            .flatten()
+            .map(|total| total + self.local_liked_shown());
+        let header = ui.available_rect_before_wrap();
+        let button = egui::Rect::from_min_size(
+            egui::pos2(header.right() - TITLE_BUTTON, header.top()),
+            egui::Vec2::splat(TITLE_BUTTON),
+        );
+        let others = if empty { 1.0 } else { 2.0 } * (TITLE_BUTTON + TITLE_BUTTON_GAP);
+        let mut search = searched.then(|| {
+            let wide = |ui: &egui::Ui, text: String, font: egui::FontId| {
+                let color = theme::muted();
+                ui.fonts_mut(|fonts| fonts.layout_no_wrap(text, font, color).size().x)
             };
-        let late = spinner::late(ui, "tracks", refreshed);
+            let title = wide(
+                ui,
+                heading.clone(),
+                egui::FontId::new(26.0, theme::semibold()),
+            ) + count.map_or(0.0, |count| {
+                8.0 + wide(ui, count.to_string(), egui::FontId::proportional(16.0))
+            });
+            let left = header.left() + 8.0 + title + 16.0 + others;
+            crate::ui::search_field::Place::beside_title(ui, language, button, left)
+        });
+        // How much of the row the search takes now, opening over its way.
+        let taken = search.as_ref().map_or(0.0, |place| {
+            let escape = self.escapes_search(ui);
+            let list = self.view_queue_origin();
+            let covers = self
+                .list_search
+                .step(&ctx, &list, place, &mut self.filter, escape);
+            covers.width() + TITLE_BUTTON_GAP
+        });
+        let mut shuffle = false;
         ui.horizontal(|ui| {
-            let title_width =
-                (ui.available_width() - if is_library { 46.0 } else { 0.0 }).max(80.0);
+            let buttons = if is_library {
+                taken + others + 8.0
+            } else {
+                0.0
+            };
+            let title_width = (ui.available_width() - buttons).max(80.0);
             ui.allocate_ui_with_layout(
                 egui::vec2(title_width, 36.0),
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     theme::inset_heading(ui, |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        let count = is_library
-                            .then_some(self.library.total)
-                            .flatten()
-                            .map(|total| total + self.local_liked_shown());
                         let number = count.map(|total| {
                             ui.fonts_mut(|fonts| {
                                 fonts.layout_no_wrap(
@@ -597,24 +644,36 @@ impl MusicApp {
                     .on_hover_text(&heading);
                 },
             );
+            if !is_library {
+                return;
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if is_library
-                    && icons::compact_button(
-                        ui,
-                        Icon::Plus,
-                        t("Загрузить свой трек", "Upload your track"),
-                        self.session
-                            .as_ref()
-                            .is_some_and(|session| session.music.is_some())
-                            && !self.demo,
-                        false,
-                    )
-                    .clicked()
-                {
+                ui.spacing_mut().item_spacing.x = TITLE_BUTTON_GAP;
+                ui.add_space(taken);
+                let uploads = self
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.music.is_some())
+                    && !self.demo;
+                let label = t("Загрузить свой трек", "Upload your track");
+                let plus = icons::title_button(ui, label, uploads, |painter, _, place, color| {
+                    icons::paint(painter, place, Icon::Plus, color);
+                });
+                if plus.clicked() {
                     self.open_audio_upload();
+                }
+                shuffle = !empty && track_sort::shuffle_button(ui, language);
+                // Level with the others.
+                if let Some(place) = &mut search {
+                    let down = egui::vec2(0.0, plus.rect.center().y - place.button.center().y);
+                    place.button = place.button.translate(down);
+                    place.field = place.field.translate(down);
                 }
             });
         });
+        if let Some(place) = &search {
+            self.list_search.show(ui, language, place, &mut self.filter);
+        }
         if self.page != rendered_page || self.settings_open {
             return;
         }
@@ -687,7 +746,7 @@ impl MusicApp {
             }
         }
         ui.add_space(8.0);
-        if self.session.is_some() || !self.view_tracks().is_empty() {
+        if !is_library && (self.session.is_some() || !self.view_tracks().is_empty()) {
             crate::ui::field_plate::show(ui, theme::surface(), |ui, plate| {
                 ui.spacing_mut().interact_size.y = 22.0;
                 ui.spacing_mut().item_spacing.x = 8.0;
@@ -889,7 +948,6 @@ impl MusicApp {
             date: self.show_date_column(),
             header: true,
         };
-        let mut shuffle = false;
         let index_width = track_index_width(ui, self.view_tracks().len());
         if !visible.is_empty() {
             let sort = self.current_sort();
@@ -908,8 +966,8 @@ impl MusicApp {
         }
         // "Shuffle" scrolls with the tracks as the list's first line, with
         // room above it for its highlight. A filtered list would still
-        // shuffle all of it: no line then.
-        let lead = if filtering || visible.is_empty() {
+        // shuffle all of it: no line then. My music has a button for it above.
+        let lead = if is_library || filtering || visible.is_empty() {
             0.0
         } else {
             track_sort::SHUFFLE_HOVER_REACH

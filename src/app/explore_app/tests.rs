@@ -293,12 +293,13 @@ fn shortcuts() -> Vec<ExploreCard> {
 fn my_music_makes_room_for_vks_shortcuts_and_they_open_their_pages() {
     let ctx = egui::Context::default();
     let mut app = app(&ctx);
+    app.library.tracks = crate::app::tests::page(2, &[1, 2]).items;
     app.page = MusicPage::Library;
     let mut frame = 0;
     let output = settled(&ctx, &mut app, SIZE, &mut frame);
     let field = |output: &egui::FullOutput| {
-        account_ui_text_rect(output, "Search tracks")
-            .expect("the field")
+        account_ui_text_rect(output, "TITLE")
+            .expect("the header of the list")
             .top()
     };
     let without = field(&output);

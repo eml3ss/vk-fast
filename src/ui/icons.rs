@@ -1207,6 +1207,43 @@ fn paint_thumb_swing(ui: &egui::Ui, rect: Rect, swing: ThumbSwing, color: Color3
     ui.ctx().request_repaint();
 }
 
+/// A button beside the title of My music: under the pointer it has the square
+/// of the buttons in a playlist's header, and nothing behind it otherwise.
+/// `paint_icon` gets the icon's place and colour.
+pub fn title_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    enabled: bool,
+    paint_icon: impl FnOnce(&egui::Painter, &Response, Rect, Color32),
+) -> Response {
+    ui.add_enabled_ui(enabled, |ui| {
+        // The row is as tall as it was with round buttons.
+        let size = egui::vec2(TITLE_BUTTON, TITLE_BUTTON + 2.0);
+        let (slot, response) = ui.allocate_exact_size(size, Sense::click());
+        let rect = Rect::from_center_size(slot.center(), Vec2::splat(TITLE_BUTTON));
+        let visuals = ui.style().interact(&response);
+        if response.hovered() || response.has_focus() || response.is_pointer_button_down_on() {
+            ui.painter().rect(
+                rect,
+                8.0,
+                visuals.bg_fill,
+                visuals.bg_stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
+        let color = visuals.fg_stroke.color;
+        paint_icon(ui.painter(), &response, rect.shrink(8.0), color);
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+        });
+        response.on_hover_text(label)
+    })
+    .inner
+}
+
+/// The side of the buttons beside the title of My music.
+pub const TITLE_BUTTON: f32 = 36.0;
+
 pub fn compact_button(
     ui: &mut egui::Ui,
     icon: Icon,

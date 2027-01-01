@@ -48,7 +48,7 @@ fn upload_form_fits_both_languages_and_exposes_explicit_upload_without_network()
 }
 
 #[test]
-fn library_plus_is_at_the_right_edge_and_opens_the_upload_form() {
+fn library_plus_is_beside_the_search_and_opens_the_upload_form() {
     for language in [Language::Russian, Language::English] {
         let ctx = egui::Context::default();
         let mut app = connected(&ctx, language);
@@ -75,7 +75,8 @@ fn library_plus_is_at_the_right_edge_and_opens_the_upload_form() {
             &mut app,
             size,
             &mut tick,
-            egui::pos2(size.x - 8.0 - 19.0, heading.center().y),
+            // The magnifier is at the right edge, 40 points after it.
+            egui::pos2(size.x - 8.0 - 18.0 - 40.0, heading.center().y),
         );
         assert!(app.audio_upload.has_modal());
         assert!(app.pending.is_none());
