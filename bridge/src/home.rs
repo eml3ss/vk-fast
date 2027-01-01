@@ -98,6 +98,8 @@ pub(crate) struct Kept {
     pub saved: HashSet<String>,
     pub artists: HashMap<String, FollowedArtist>,
     mixes: HashMap<String, CatalogMix>,
+    /// What the cards of the mixes say.
+    titles: HashMap<String, String>,
     /// The opened pages, to play from any of their tracks.
     pages: HashMap<String, Opened>,
 }
@@ -118,6 +120,17 @@ pub(crate) struct Opened {
     pub more: bool,
 }
 
+#[cfg(test)]
+impl Opened {
+    pub fn named(title: &str, tracks: Vec<Track>) -> Self {
+        Self {
+            title: title.into(),
+            tracks,
+            ..Self::default()
+        }
+    }
+}
+
 /// Opened pages remembered at once.
 const PAGES: usize = 16;
 
@@ -128,6 +141,13 @@ impl Kept {
 
     pub fn playlist(&self, id: &str) -> Option<AlbumRef> {
         self.playlists.get(id).cloned()
+    }
+
+    /// What the card or the page `id` is called.
+    pub fn title(&self, id: &str) -> Option<String> {
+        let page = self.pages.get(id).map(|page| &page.title);
+        let card = self.playlists.get(id).map(|playlist| &playlist.title);
+        page.or(card).or(self.titles.get(id)).cloned()
     }
 
     pub fn page(&self, id: &str) -> Option<&Opened> {
@@ -192,6 +212,7 @@ impl Kept {
             .map(|tile| {
                 let id = format!("{kind}:{}", tile.id);
                 self.mixes.insert(id.clone(), tile.mix);
+                self.titles.insert(id.clone(), tile.title.clone());
                 Tile {
                     id,
                     title: tile.title,
@@ -211,6 +232,7 @@ impl Kept {
                     CatalogMix::Common { .. } => format!("artist-mix:{index}"),
                 };
                 self.mixes.insert(id.clone(), mix.mix);
+                self.titles.insert(id.clone(), mix.title.clone());
                 ArtistTile {
                     id,
                     title: mix.title,

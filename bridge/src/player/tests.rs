@@ -93,6 +93,21 @@ fn a_list_that_loads_late_does_not_replace_a_newer_one() {
 }
 
 #[test]
+fn what_plays_says_where_it_plays_from() {
+    let (app, signed) = app();
+    lock(&signed.home).keep_page(
+        "library",
+        crate::home::Opened::named("Mine", vec![track(5, 1, None)]),
+    );
+    app.play_songs("library".into(), vec!["5_1".into()], Some(0));
+    let now = app.now();
+    assert_eq!(
+        (now.from.as_str(), now.from_title.as_str()),
+        ("library-part", "Mine")
+    );
+}
+
+#[test]
 fn an_opened_page_plays_from_the_chosen_track() {
     let (app, signed) = app();
     lock(&signed.home).keep_page("page", page(1..=3));

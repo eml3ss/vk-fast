@@ -18,7 +18,7 @@ use crate::{
 /// The id of the page of what played lately.
 pub(crate) const RECENT: &str = "recent";
 /// What a list of some of a page's songs plays from, after the page's id.
-const PART: &str = "-part";
+pub(crate) const PART: &str = "-part";
 
 /// What the listener's music holds besides its songs.
 #[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]

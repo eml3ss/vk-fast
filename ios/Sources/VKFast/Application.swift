@@ -31,6 +31,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         guard let scene = scene as? UIWindowScene else { return }
         let window = UIWindow(windowScene: scene)
         window.tintColor = Look.accent
+        window.overrideUserInterfaceStyle = Preferences.shared.look
+        Preferences.shared.apply()
         window.rootViewController = LaunchController()
         window.makeKeyAndVisible()
         self.window = window

@@ -297,3 +297,53 @@ fn the_track_before_is_known_ahead_and_a_swipe_goes_to_it_at_any_time() {
     window.conductor.back();
     window.starts(3);
 }
+
+#[test]
+fn what_comes_next_is_moved_within_its_group() {
+    let window = Window::new();
+    let conductor = &window.conductor;
+    conductor.play(list(&[1, 2, 3, 4]), Some(0), false);
+    let next = || -> Vec<i64> {
+        let next = conductor.upcoming();
+        next.into_iter().map(|next| next.track.id).collect()
+    };
+    assert!(conductor.move_upcoming(0, 2));
+    assert_eq!(next(), [3, 4, 2]);
+    assert!(conductor.move_upcoming(1, 0));
+    assert_eq!(next(), [4, 3, 2]);
+    // The ones added by hand have places of their own.
+    for id in [11, 12] {
+        conductor.play_next(track(1, id));
+    }
+    for id in [21, 22] {
+        conductor.play_last(track(1, id));
+    }
+    let before = next();
+    assert_eq!(before.len(), 7);
+    assert!(!conductor.move_upcoming(0, 3), "out of its group");
+    assert!(!conductor.move_upcoming(4, 9), "out of the queue");
+    assert_eq!(next(), before);
+    assert!(conductor.move_upcoming(1, 0));
+    assert!(conductor.move_upcoming(5, 6));
+    let after = next();
+    assert_eq!(after[..2], [before[1], before[0]]);
+    assert_eq!(after[2..5], before[2..5]);
+    assert_eq!(after[5..], [before[6], before[5]]);
+}
+
+#[test]
+fn a_shuffled_list_is_moved_too_and_later_tracks_join_it() {
+    let window = Window::new();
+    let conductor = &window.conductor;
+    conductor.set_shuffle(true);
+    conductor.play(list(&[1, 2, 3, 4, 5]), Some(0), true);
+    let next = || -> Vec<i64> {
+        let next = conductor.upcoming();
+        next.into_iter().map(|next| next.track.id).collect()
+    };
+    let before = next();
+    assert!(conductor.move_upcoming(3, 0));
+    assert_eq!(next(), [before[3], before[0], before[1], before[2]]);
+    conductor.extend(list(&[6]), false);
+    assert_eq!(next().len(), 5);
+}

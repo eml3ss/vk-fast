@@ -2,8 +2,8 @@
 import AVKit
 import UIKit
 
-/// The full player: the covers to turn by hand, the seek bar and glass
-/// buttons over a blurred copy of the cover. `Shell` opens and closes it.
+/// The full player: the covers to turn by hand, the seek bar and the buttons
+/// over a blurred copy of the cover. Glass is for the few that stand apart. `Shell` opens and closes it.
 final class PlayerController: UIViewController {
     var close: (() -> Void)?
     var pulled: ((Pull) -> Void)?
@@ -35,16 +35,21 @@ final class PlayerController: UIViewController {
     private let covers = CoverPager()
     private let name = UILabel()
     private let artist = UILabel()
-    private let like = UIButton(configuration: .clearGlass())
+    private let explicit = UIImageView(image: UIImage(systemName: "e.square"))
+    /// What it plays from.
+    private let source = UILabel()
+    private let sourceName = UILabel()
+    private let more = UIButton(configuration: .clearGlass())
+    private let like = UIButton(configuration: .plain())
     private let seek = UISlider()
     private let passed = UILabel()
     private let left = UILabel()
-    private let back = UIButton(configuration: .clearGlass())
+    private let back = UIButton(configuration: .plain())
     private let play = PlayButton(points: 32)
-    private let forward = UIButton(configuration: .clearGlass())
-    private let shuffle = UIButton(configuration: .clearGlass())
-    private let again = UIButton(configuration: .clearGlass())
-    private let queue = UIButton(configuration: .clearGlass())
+    private let forward = UIButton(configuration: .plain())
+    private let shuffle = UIButton(configuration: .plain())
+    private let again = UIButton(configuration: .plain())
+    private let queue = UIButton(configuration: .plain())
     private static let smallSide: CGFloat = 64
     private static let smallRadius: CGFloat = 10
     /// The queue takes the place of the large cover, which flies up into a
@@ -88,20 +93,42 @@ final class PlayerController: UIViewController {
             buzz(.light)
             self?.close?()
         }
-        let route = Glass(style: .clear, interactive: true)
-        let picker = AVRoutePickerView()
-        picker.tintColor = .white
-        picker.activeTintColor = Look.accent
-        route.contentView.add(picker)
-        picker.fill(route.contentView, inset: 4)
+        let route = AVRoutePickerView()
+        route.tintColor = .white
+        route.activeTintColor = Look.accent
+        setUp(more, "ellipsis", 17, say("Ещё", "More")) {}
+        more.showsMenuAsPrimaryAction = true
+        // Made when it is opened: the song may have changed since.
+        more.menu = UIMenu(children: [
+            UIDeferredMenuElement.uncached { [weak self] done in
+                guard let song = Store.shared.now.song else { return done([]) }
+                done(Store.shared.menu(for: song, queued: nil, added: nil, over: self).children)
+            }
+        ])
+        source.text = say("Играет из", "Playing from")
+        source.font = .rounded(12, .regular, style: .caption1)
+        source.textColor = .white.withAlphaComponent(0.6)
+        sourceName.font = .rounded(15, .semibold, style: .subheadline)
+        let from = UIStackView(arrangedSubviews: [source, sourceName])
+        from.axis = .vertical
+        from.alignment = .center
+        from.spacing = 1
 
         name.font = .rounded(22, .bold, style: .title2)
         artist.font = .rounded(17, .regular, style: .body)
         artist.textColor = .white.withAlphaComponent(0.7)
-        let text = UIStackView(arrangedSubviews: [name, artist])
+        explicit.tintColor = .white.withAlphaComponent(0.6)
+        explicit.preferredSymbolConfiguration = .init(pointSize: 15, weight: .medium)
+        explicit.setContentCompressionResistancePriority(.required, for: .horizontal)
+        explicit.setContentHuggingPriority(.required, for: .horizontal)
+        let title = UIStackView(arrangedSubviews: [name, explicit])
+        title.spacing = 7
+        title.alignment = .center
+        let text = UIStackView(arrangedSubviews: [title, artist])
+        text.alignment = .leading
         text.axis = .vertical
         text.spacing = 2
-        setUp(like, "heart", 19, say("Нравится", "Like")) { [weak self] in
+        setUp(like, "heart", 22, say("Нравится", "Like")) { [weak self] in
             buzz(.light)
             Store.shared.toggleLike(over: self)
         }
@@ -127,12 +154,12 @@ final class PlayerController: UIViewController {
             label.textColor = .white.withAlphaComponent(0.6)
         }
 
-        setUp(back, "backward.fill", 24, say("Предыдущий трек", "Previous track")) { [weak self] in
+        setUp(back, "backward.fill", 27, say("Предыдущий трек", "Previous track")) { [weak self] in
             buzz(.medium)
             self?.covers.pressed(forward: false)
             Store.shared.core.previous()
         }
-        setUp(forward, "forward.fill", 24, say("Следующий трек", "Next track")) { [weak self] in
+        setUp(forward, "forward.fill", 27, say("Следующий трек", "Next track")) { [weak self] in
             buzz(.medium)
             self?.covers.pressed(forward: true)
             Store.shared.core.next()
@@ -142,14 +169,14 @@ final class PlayerController: UIViewController {
                 buzz(.medium)
                 Store.shared.toggle()
             }, for: .primaryActionTriggered)
-        setUp(shuffle, "shuffle", 16, say("Перемешать", "Shuffle")) {
+        setUp(shuffle, "shuffle", 19, say("Перемешать", "Shuffle")) {
             Store.shared.core.setShuffle(on: !Store.shared.now.shuffle)
         }
-        setUp(again, "repeat", 16, say("Повтор", "Repeat")) {
+        setUp(again, "repeat", 19, say("Повтор", "Repeat")) {
             let order: [Repeat: Repeat] = [.off: .all, .all: .one, .one: .off]
             Store.shared.core.setRepeat(repeat: order[Store.shared.now.`repeat`] ?? .off)
         }
-        setUp(queue, "list.bullet", 16, say("Очередь", "Queue")) { [weak self] in
+        setUp(queue, "list.bullet", 20, say("Очередь", "Queue")) { [weak self] in
             guard let self else { return }
             buzz(.light)
             self.showQueue(!self.queueOpen)
@@ -159,10 +186,15 @@ final class PlayerController: UIViewController {
             forward ? core.next() : core.playBefore()
         }
 
-        // Glass in one container melts together where it comes close.
-        let transport = container([back, play, forward], spacing: 26)
-        let tools = container([shuffle, again, route, queue], spacing: 14)
-        view.add(behind, shade, covers, pane, chevron, text, like, seek, passed, left, transport, tools)
+        let transport = UIStackView(arrangedSubviews: [shuffle, back, play, forward, again])
+        let tools = UIStackView(arrangedSubviews: [route, queue])
+        for row in [transport, tools] {
+            row.alignment = .center
+            row.distribution = .equalSpacing
+        }
+        queue.configuration?.cornerStyle = .fixed
+        queue.configuration?.background.cornerRadius = 13
+        view.add(behind, shade, covers, pane, chevron, from, more, text, like, seek, passed, left, transport, tools)
         for under in [behind, shade] { under.fill(view) }
         small.isHidden = true
         small.isUserInteractionEnabled = true
@@ -209,12 +241,22 @@ final class PlayerController: UIViewController {
             text.leadingAnchor.constraint(equalTo: head.trailingAnchor, constant: 14),
         ]
         NSLayoutConstraint.activate(underCover)
+        // The signs stand level with the seek bar, not their touch areas.
+        let edge = margin - 11
         let wide = covers.heightAnchor.constraint(
             equalTo: view.widthAnchor, constant: -2 * margin)
         wide.priority = .defaultHigh
         NSLayoutConstraint.activate([
             chevron.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 18),
             chevron.topAnchor.constraint(equalTo: safe.topAnchor, constant: 4),
+            more.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -18),
+            more.topAnchor.constraint(equalTo: chevron.topAnchor),
+            from.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            from.centerYAnchor.constraint(equalTo: chevron.centerYAnchor),
+            from.leadingAnchor.constraint(
+                greaterThanOrEqualTo: chevron.trailingAnchor, constant: 12),
+            from.trailingAnchor.constraint(
+                lessThanOrEqualTo: more.leadingAnchor, constant: -12),
             above.topAnchor.constraint(equalTo: chevron.bottomAnchor),
             above.bottomAnchor.constraint(equalTo: covers.topAnchor),
             above.heightAnchor.constraint(greaterThanOrEqualToConstant: 8),
@@ -240,39 +282,29 @@ final class PlayerController: UIViewController {
             below.heightAnchor.constraint(equalTo: above.heightAnchor),
             text.trailingAnchor.constraint(equalTo: like.leadingAnchor, constant: -12),
             like.centerYAnchor.constraint(equalTo: text.centerYAnchor),
-            like.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -margin),
+            like.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -edge),
             seek.topAnchor.constraint(equalTo: names.bottomAnchor, constant: 18),
             seek.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: margin),
-            seek.trailingAnchor.constraint(equalTo: like.trailingAnchor),
+            seek.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -margin),
             passed.topAnchor.constraint(equalTo: seek.bottomAnchor, constant: 2),
             passed.leadingAnchor.constraint(equalTo: seek.leadingAnchor),
             left.topAnchor.constraint(equalTo: passed.topAnchor),
             left.trailingAnchor.constraint(equalTo: seek.trailingAnchor),
             transport.topAnchor.constraint(equalTo: passed.bottomAnchor, constant: 16),
-            transport.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            transport.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: edge),
+            transport.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -edge),
             tools.topAnchor.constraint(equalTo: transport.bottomAnchor, constant: 22),
-            tools.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            tools.leadingAnchor.constraint(equalTo: transport.leadingAnchor),
+            tools.trailingAnchor.constraint(equalTo: transport.trailingAnchor),
             tools.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -10),
         ])
         for (control, side) in [
-            (chevron as UIView, 44.0), (like, 46), (back, 64), (play, 84), (forward, 64), (shuffle, 48),
-            (again, 48), (route, 48), (queue, 48),
+            (chevron as UIView, 44.0), (more, 44), (like, 46), (back, 60), (play, 84),
+            (forward, 60), (shuffle, 46), (again, 46), (route, 46), (queue, 46),
         ] {
             control.widthAnchor.constraint(equalToConstant: side).isActive = true
             control.heightAnchor.constraint(equalToConstant: side).isActive = true
         }
-    }
-
-    private func container(_ views: [UIView], spacing: CGFloat) -> UIView {
-        let effect = UIGlassContainerEffect()
-        effect.spacing = 8
-        let glass = UIVisualEffectView(effect: effect)
-        let stack = UIStackView(arrangedSubviews: views)
-        stack.alignment = .center
-        stack.spacing = spacing
-        glass.contentView.add(stack)
-        stack.fill(glass.contentView)
-        return glass
     }
 
     private func setUp(
@@ -331,8 +363,14 @@ final class PlayerController: UIViewController {
         play.sign = now.status == .playing ? .pause : now.status == .loading ? .loading : .play
         like.configuration?.image = UIImage(systemName: song.liked ? "heart.fill" : "heart")
         like.configuration?.baseForegroundColor = song.liked ? .systemPink : .white
-        shuffle.isHidden = now.endless
-        again.isHidden = now.endless
+        // They keep their places: the row stands still.
+        for button in [shuffle, again] {
+            button.isEnabled = !now.endless
+            button.alpha = now.endless ? 0.3 : 1
+        }
+        explicit.isHidden = !song.explicit
+        sourceName.text = now.fromTitle
+        source.superview?.isHidden = now.fromTitle.isEmpty
         shuffle.configuration?.baseForegroundColor = now.shuffle ? Look.accent : .white
         again.configuration?.image = UIImage(
             systemName: now.`repeat` == .one ? "repeat.1" : "repeat")
@@ -439,7 +477,8 @@ final class PlayerController: UIViewController {
             small.isHidden = false
         }
         queueOpen = open
-        queue.configuration?.baseForegroundColor = open ? Look.accent : .white
+        queue.configuration?.background.backgroundColor =
+            open ? .white.withAlphaComponent(0.2) : .clear
         pane.active = open
         if open {
             if pane.isHidden { pane.transform = .init(translationX: 0, y: 36) }
@@ -502,7 +541,8 @@ extension PlayerController: UIGestureRecognizerDelegate {
     func gestureRecognizer(
         _ gesture: UIGestureRecognizer, shouldReceive touch: UITouch
     ) -> Bool {
-        touch.view?.isDescendant(of: seek) != true
+        if queueOpen, pane.movesRow(touch) { return false }
+        return touch.view?.isDescendant(of: seek) != true
     }
 
     func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {

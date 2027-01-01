@@ -29,6 +29,8 @@ use crate::{
     account::{Signed, lock},
     ends_sign_in,
     home::LIBRARY,
+    library::PART,
+    say,
 };
 
 /// The id of the listener's own mix.
@@ -78,6 +80,8 @@ pub struct Now {
     pub error: Option<String>,
     /// The id of the card it plays from.
     pub from: String,
+    /// What that card is called, if anything.
+    pub from_title: String,
     /// A mix has no end, no order of its own and nothing to repeat.
     pub endless: bool,
 }
@@ -88,6 +92,9 @@ pub struct Upcoming {
     pub song: Song,
     /// Added by hand: what `remove_upcoming` takes.
     pub added: Option<u64>,
+    /// The tracks it can be moved among: those next to it with the same
+    /// number. `None`: it keeps its place.
+    pub group: Option<u8>,
 }
 
 #[derive(Clone)]
@@ -124,6 +131,7 @@ struct Mix {
 #[derive(Default)]
 pub(crate) struct Playing {
     from: String,
+    title: String,
     mix: Option<Mix>,
     /// Counts the lists: an answer for an older one is late.
     number: u64,
@@ -192,11 +200,19 @@ impl Signed {
         mix: Option<MixSource>,
         more: bool,
     ) {
+        let title = if from == OWN_MIX {
+            say("VK Микс", "VK Mix")
+        } else {
+            let home = lock(&self.home);
+            let page = from.strip_suffix(PART).unwrap_or(from);
+            home.title(page).unwrap_or_default()
+        };
         let mut playing = lock(&self.playing);
         if playing.number != number {
             return;
         }
         playing.from = from.to_owned();
+        playing.title = title;
         playing.mix = mix.map(|source| Mix {
             source,
             known: tracks.iter().map(Track::key).collect(),
@@ -318,6 +334,7 @@ impl VkFast {
                 repeat: Repeat::Off,
                 error: None,
                 from: String::new(),
+                from_title: String::new(),
                 endless: false,
             };
         };
@@ -339,9 +356,13 @@ impl VkFast {
                 Status::Paused
             }
         };
-        let (from, endless) = {
+        let (from, from_title, endless) = {
             let playing = lock(&signed.playing);
-            (playing.from.clone(), playing.mix.is_some())
+            (
+                playing.from.clone(),
+                playing.title.clone(),
+                playing.mix.is_some(),
+            )
         };
         Now {
             song: now.track.as_ref().map(|track| signed.song(track)),
@@ -355,6 +376,7 @@ impl VkFast {
             },
             error,
             from,
+            from_title,
             endless,
         }
     }
@@ -462,6 +484,7 @@ impl VkFast {
             .map(|next| Upcoming {
                 song: signed.song(&next.track),
                 added: next.added,
+                group: next.group.map(|group| group as u8),
             })
             .collect()
     }
@@ -481,6 +504,14 @@ impl VkFast {
     /// Plays the track at `index` of `upcoming` now.
     pub fn jump(&self, index: u32) {
         self.on_player(|signed| signed.conductor.jump(index as usize));
+    }
+
+    /// Moves the track at `from` of `upcoming` to the place of the one at
+    /// `to`, within its group. The list it came from stays as it is.
+    pub fn move_upcoming(&self, from: u32, to: u32) {
+        self.on_player(|signed| {
+            signed.conductor.move_upcoming(from as usize, to as usize);
+        });
     }
 
     pub fn remove_upcoming(&self, added: u64) {

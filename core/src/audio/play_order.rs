@@ -144,6 +144,17 @@ impl PlaybackOrder {
         true
     }
 
+    /// The same among the tracks added to the end.
+    pub fn move_appended(&mut self, from: usize, to: usize) -> bool {
+        if from == to || from >= self.tail.len() || to >= self.tail.len() {
+            return false;
+        }
+        let entry = self.tail.remove(from).unwrap();
+        self.tail.insert(to, entry);
+        self.revision = self.revision.wrapping_add(1);
+        true
+    }
+
     /// How many "Up next" rows retrace history after stepping back; they
     /// come before the added tracks and keep their order.
     pub fn history_ahead(&self, current: Option<TrackKey>) -> usize {

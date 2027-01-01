@@ -129,6 +129,19 @@ pub struct Next {
     pub track: Track,
     /// Added by hand: the number [`Conductor::remove`] takes.
     pub added: Option<u64>,
+    /// The tracks it can be moved among; `None`: it keeps its place.
+    pub group: Option<Group>,
+}
+
+/// What comes next stands in up to three groups, one after another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group {
+    /// Added to play right after the current track.
+    Next,
+    /// The rest of the list.
+    List,
+    /// Added to play after the list.
+    End,
 }
 
 /// A track being looked for.
@@ -347,13 +360,51 @@ impl Conductor {
         let inner = self.shared.lock();
         let current = inner.current.as_ref().map(Track::key);
         let upcoming = inner.order.upcoming(current, !inner.more);
-        let next = |next: crate::audio::play_order::Upcoming| {
+        let back = inner.order.history_ahead(current);
+        let list = inner.order.source_reorderable(current);
+        let next = |(index, next): (usize, crate::audio::play_order::Upcoming)| {
             Some(Next {
                 track: inner.tracks.get(&next.key)?.clone(),
                 added: next.queued_id,
+                group: match next.queued_id {
+                    _ if index < back => None,
+                    Some(_) if next.at_end => Some(Group::End),
+                    Some(_) => Some(Group::Next),
+                    None => list.then_some(Group::List),
+                },
             })
         };
-        upcoming.into_iter().filter_map(next).collect()
+        upcoming.into_iter().enumerate().filter_map(next).collect()
+    }
+
+    /// Moves a track of [`upcoming`](Self::upcoming) to the place of another
+    /// of its group. The library or the playlist it came from stays as it is.
+    pub fn move_upcoming(&self, from: usize, to: usize) -> bool {
+        let next = self.upcoming();
+        let (Some(moved), Some(other)) = (next.get(from), next.get(to)) else {
+            return false;
+        };
+        let Some(group) = moved
+            .group
+            .filter(|_| from != to && moved.group == other.group)
+        else {
+            return false;
+        };
+        let (key, other) = (moved.track.key(), other.track.key());
+        let first = next.iter().position(|next| next.group == Some(group));
+        let first = first.unwrap_or_default();
+        let mut done = false;
+        self.act(|inner, _| {
+            done = match group {
+                Group::Next => inner.order.move_queued(from - first, to - first),
+                Group::End => inner.order.move_appended(from - first, to - first),
+                Group::List if inner.order.shuffle() => {
+                    inner.order.move_remaining(key, other, to > from)
+                }
+                Group::List => inner.move_key(key, other, to > from),
+            };
+        });
+        done
     }
 
     /// Plays the track at `position` of [`upcoming`](Self::upcoming) now.
@@ -631,6 +682,21 @@ impl Inner {
             }
             self.tracks.insert(key, track);
         }
+    }
+
+    fn move_key(&mut self, key: TrackKey, other: TrackKey, after: bool) -> bool {
+        let place = |keys: &[TrackKey], key| keys.iter().position(|known| *known == key);
+        let (Some(from), true) = (place(&self.keys, key), key != other) else {
+            return false;
+        };
+        if place(&self.keys, other).is_none() {
+            return false;
+        }
+        self.keys.remove(from);
+        let at = place(&self.keys, other).unwrap_or_default() + usize::from(after);
+        self.keys.insert(at, key);
+        self.sync();
+        true
     }
 
     /// Why the track does not play, unless it is about to be tried again.

@@ -16,10 +16,13 @@ use vk_fast_core::{
     },
 };
 
-use crate::{Account, Events, Failure, ends_sign_in, home, language, off, other, player, say};
+use crate::{
+    Account, Events, Failure, ends_sign_in, home, language, off, other, player, say,
+    settings::Settings,
+};
 
 /// How much of the phone the saved music may take.
-const CACHE: u64 = 1024 * 1024 * 1024;
+pub(crate) const CACHE: u64 = 1024 * 1024 * 1024;
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -60,11 +63,12 @@ impl Signed {
         owner: i64,
         tokens: TokenSession,
         events: Arc<dyn Events>,
+        settings: &Settings,
     ) -> Result<Arc<Self>, Failure> {
         let client = ApiClient::new_token(tokens)?;
         // A test neither reads nor writes the user's music.
         let cache = (!vk_fast_core::TESTING)
-            .then(|| AudioCache::open_lazy(CACHE).ok())
+            .then(|| AudioCache::open_lazy(settings.cache_limit).ok())
             .flatten();
         let player = match &cache {
             Some(cache) => Player::with_cache(cache.clone()),
@@ -102,6 +106,7 @@ impl Signed {
             library_loading: AtomicBool::new(false),
             checking: Mutex::default(),
         });
+        signed.take_settings(settings);
         player::keep_going(Arc::downgrade(&signed), changes, events);
         Ok(signed)
     }
@@ -147,6 +152,7 @@ impl Signed {
 pub struct VkFast {
     pub(crate) events: Arc<dyn Events>,
     signed: Mutex<Option<Arc<Signed>>>,
+    pub(crate) settings: Mutex<Settings>,
     this: OnceLock<Weak<VkFast>>,
 }
 
@@ -163,6 +169,7 @@ impl VkFast {
         let app = Arc::new(Self {
             events,
             signed: Mutex::default(),
+            settings: Mutex::default(),
             this: OnceLock::new(),
         });
         let _ = app.this.set(Arc::downgrade(&app));
@@ -219,7 +226,12 @@ impl VkFast {
     }
 
     pub(crate) fn accept(&self, profile: &Profile, tokens: TokenSession) -> Result<(), Failure> {
-        let signed = Signed::new(profile.id, tokens, self.events.clone())?;
+        let signed = Signed::new(
+            profile.id,
+            tokens,
+            self.events.clone(),
+            &lock(&self.settings),
+        )?;
         // Dropped after the lock: an old player waits for its threads.
         let old = lock(&self.signed).replace(signed);
         drop(old);

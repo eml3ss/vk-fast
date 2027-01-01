@@ -13,6 +13,7 @@ mod home;
 mod library;
 mod mix_setup;
 mod player;
+mod settings;
 mod sign_in;
 
 pub use account::VkFast;

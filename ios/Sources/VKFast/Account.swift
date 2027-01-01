@@ -23,6 +23,13 @@ extension UIViewController {
             title: account.name,
             children: [
                 UIAction(
+                    title: say("Настройки", "Settings"), image: UIImage(systemName: "gearshape")
+                ) { [weak self] _ in
+                    self?.present(
+                        UINavigationController(rootViewController: SettingsController()),
+                        animated: true)
+                },
+                UIAction(
                     title: say("Выйти", "Sign out"),
                     image: UIImage(systemName: "rectangle.portrait.and.arrow.right"),
                     attributes: .destructive
