@@ -351,8 +351,8 @@ final class LyricsSettingsController: UITableViewController {
 
     override func tableView(_ table: UITableView, titleForFooterInSection: Int) -> String? {
         say(
-            "Чем выше источник, тем раньше в нём ищут. Текст с таймингом важнее порядка: обычный берётся, только если с таймингом нет ни у кого. У Genius тайминга не бывает.",
-            "The higher a source is, the sooner it is asked. Timed lyrics count for more than the order: plain ones are used only when no source has timing. Genius never has it."
+            "Чем выше источник, тем раньше в нём ищут. Если нашёлся только обычный текст, в источниках ниже ещё ищется текст с таймингом. У Genius тайминга не бывает: его текст берётся сразу, как дошла очередь.",
+            "The higher a source is, the sooner it is asked. When it has only plain lyrics, the sources below are still asked for timed ones. Genius never has timing: its lyrics are taken as soon as its turn comes."
         )
     }
 

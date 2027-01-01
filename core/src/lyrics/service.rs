@@ -400,12 +400,7 @@ fn run_fetch(
                     let (source, fallbacks) = asked_sources(&config.status(), request.picked);
                     order_of(source, fallbacks)
                 });
-                // Genius stands last in the settings' order even when chosen.
-                let main = match request.order {
-                    Some(_) => order.first().copied(),
-                    None => Some(asked_sources(&config.status(), request.picked).0),
-                };
-                let result = resolve_in_order(&order, main, &stop, provisional, |source| {
+                let result = resolve_in_order(&order, &stop, provisional, |source| {
                     fetch_source(
                         provider,
                         &mut config,
@@ -490,35 +485,27 @@ fn answer(
     displayed
 }
 
-/// The chosen source, then VK, Musixmatch, LRCLIB and NetEase as enabled, and
-/// Genius, chosen or not, after every source that may have timing.
+/// The chosen source, then the others as enabled, in their usual order.
 fn order_of(source: Source, fallbacks: [bool; 5]) -> Vec<Source> {
-    let enabled = |other: Source| other != source && fallbacks[other.index()];
-    let mut order: Vec<Source> = std::iter::once(source)
-        .chain(Source::ALL.into_iter().filter(|other| enabled(*other)))
-        .filter(|asked| *asked != Source::Genius)
-        .collect();
-    if source == Source::Genius || enabled(Source::Genius) {
-        order.push(Source::Genius);
-    }
-    order
+    let enabled = |other: &Source| *other != source && fallbacks[other.index()];
+    std::iter::once(source)
+        .chain(Source::ALL.into_iter().filter(enabled))
+        .collect()
 }
 
-/// Timed lyrics first, plain ones only when no source has timing: each source
-/// is asked once and kept if its lyrics are timed (or an instrumental). With
-/// none timed, the first plain lyrics in that order. Genius never has timing:
-/// it is not asked when plain lyrics have been found already. With nothing
-/// found, the error of `main` is kept, or else the first one. The first plain
-/// lyrics go to `provisional` at once, unless no source is left to ask: only
-/// timed ones (or an instrumental) can still replace them.
+/// Each source of `order` is asked once, and its lyrics end the search if they
+/// are timed (or an instrumental). Plain ones go to `provisional` at once,
+/// while the sources below are still asked for timed ones; with none timed,
+/// the first plain lyrics are taken. Genius never has timing, so where it
+/// stands is the listener's choice: its lyrics end the search too, and below
+/// plain ones it is not asked. With nothing found, the first error is kept.
 fn resolve_in_order(
     order: &[Source],
-    main: Option<Source>,
     canceled: &impl Fn() -> bool,
     provisional: &dyn Fn(Arc<Lyrics>),
     mut fetch: impl FnMut(Source) -> Result<Arc<Lyrics>, Error>,
 ) -> Result<Arc<Lyrics>, Error> {
-    let mut failure = None;
+    let mut first = None;
     let mut plain = None;
     for (index, source) in order.iter().copied().enumerate() {
         if source == Source::Genius && plain.is_some() {
@@ -529,11 +516,12 @@ fn resolve_in_order(
         }
         match fetch(source) {
             Err(Error::Canceled) => return Err(Error::Canceled),
-            Err(error) if Some(source) == main => failure = Some(error),
             Err(error) => {
-                failure.get_or_insert(error);
+                first.get_or_insert(error);
             }
-            Ok(lyrics) if lyrics.synced || lyrics.instrumental => return Ok(lyrics),
+            Ok(lyrics) if lyrics.synced || lyrics.instrumental || source == Source::Genius => {
+                return Ok(lyrics);
+            }
             Ok(lyrics) => {
                 if plain.is_none() {
                     let left = &order[index + 1..];
@@ -545,7 +533,7 @@ fn resolve_in_order(
             }
         }
     }
-    plain.ok_or(failure.unwrap_or(Error::NotFound))
+    plain.ok_or(first.unwrap_or(Error::NotFound))
 }
 
 /// Where to look: the chosen source with its fallbacks, or the one picked for
@@ -816,7 +804,7 @@ mod tests {
         fetch: impl FnMut(Source) -> Result<Arc<Lyrics>, Error>,
     ) -> Result<Arc<Lyrics>, Error> {
         let order = order_of(source, fallbacks);
-        resolve_in_order(&order, Some(source), canceled, provisional, fetch)
+        resolve_in_order(&order, canceled, provisional, fetch)
     }
 
     #[test]
@@ -826,30 +814,26 @@ mod tests {
         let timed = || Arc::new(crate::lyrics::test_data(3, true));
         let search = |order: &[Source], has: &dyn Fn(Source) -> Result<Arc<Lyrics>, Error>| {
             let mut asked = Vec::new();
-            let result = resolve_in_order(
-                order,
-                order.first().copied(),
-                &|| false,
-                &|_| (),
-                |source| {
-                    asked.push(source);
-                    let mut found = has(source)?;
-                    Arc::make_mut(&mut found).source = Some(source);
-                    Ok(found)
-                },
-            );
+            let result = resolve_in_order(order, &|| false, &|_| (), |source| {
+                asked.push(source);
+                let mut found = has(source)?;
+                Arc::make_mut(&mut found).source = Some(source);
+                Ok(found)
+            });
             (result.map(|lyrics| lyrics.source), asked)
         };
         // The highest with timing, and nobody after it is asked.
         let all_timed = search(&[NetEase, Lrclib, Vk], &|_| Ok(timed()));
         assert_eq!(all_timed, (Ok(Some(NetEase)), vec![NetEase]));
-        // Timing counts for more than the order; without any, the order does.
-        let order = [Genius, Vk, Lrclib];
-        let one_timed = search(&order, &|source| {
-            Ok(if source == Lrclib { timed() } else { plain() })
-        });
-        assert_eq!(one_timed, (Ok(Some(Lrclib)), order.to_vec()));
-        assert_eq!(search(&order, &|_| Ok(plain())).0, Ok(Some(Genius)));
+        // Plain lyrics wait for timed ones from below; without any, the order
+        // decides.
+        let order = [Vk, NetEase, Lrclib];
+        let only = |source| Ok(if source == Lrclib { timed() } else { plain() });
+        assert_eq!(search(&order, &only), (Ok(Some(Lrclib)), order.to_vec()));
+        assert_eq!(search(&order, &|_| Ok(plain())).0, Ok(Some(Vk)));
+        // Genius put above them is wanted as it is.
+        let above = search(&[Genius, Vk, Lrclib], &only);
+        assert_eq!(above, (Ok(Some(Genius)), vec![Genius]));
         // Genius below plain lyrics has nothing better to offer.
         let below = search(&[Vk, Genius], &|_| Ok(plain()));
         assert_eq!(below, (Ok(Some(Vk)), vec![Vk]));
