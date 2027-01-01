@@ -56,6 +56,8 @@ pub struct SongActions {
     pub own_page: Option<String>,
     /// "Artist — Title".
     pub details: String,
+    /// What to search for to find it: its first artist and the title.
+    pub find: String,
 }
 
 /// Everyone of the track once; only a name when VK gave no more.
@@ -84,6 +86,12 @@ fn details(track: &Track) -> String {
         ("", title) => title.to_owned(),
         (artist, title) => format!("{artist} — {title}"),
     }
+}
+
+fn find(artists: &[ArtistRef], track: &Track) -> String {
+    let artist = artists.first().map_or("", |artist| artist.name.as_str());
+    let words = format!("{artist} {}", track.display_title());
+    words.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The track VK's own pages and mixes go by.
@@ -135,7 +143,9 @@ impl Signed {
         self.hold(&track);
         let song = self.song(&track);
         let mut home = lock(&self.home);
-        let artists = artists(&track)
+        let artists = artists(&track);
+        let find = find(&artists, &track);
+        let artists = artists
             .into_iter()
             .map(|artist| {
                 let id = if artist.id.is_empty() {
@@ -168,6 +178,7 @@ impl Signed {
             added,
             own_page,
             details: details(&track),
+            find,
         })
     }
 
@@ -336,23 +347,26 @@ impl VkFast {
         .await
     }
 
-    /// The card that opens the song's album.
-    pub async fn song_album(&self, song: String) -> Result<Card, Failure> {
+    /// The card that opens the song's album; none when it has no album.
+    pub async fn song_album(&self, song: String) -> Result<Option<Card>, Failure> {
         self.with_account("vk-song-album", move |signed| {
             let track = signed.held_track(&song)?;
             let album = match track.album.clone().filter(|album| album.id > 0) {
-                Some(album) => album,
+                Some(album) => Some(album),
                 // An older copy of the track may not know it.
                 None => signed
                     .ask(|client, owner, canceled| {
                         client.track_metadata(owner, track.key(), canceled)
                     })?
                     .album
-                    .ok_or(ApiError::NoAlbum)?,
+                    .filter(|album| album.id > 0),
+            };
+            let Some(album) = album else {
+                return Ok(None);
             };
             let mut card = lock(&signed.home).card(album, track.artist.clone());
             card.cover_url = card.cover_url.or(track.cover_url);
-            Ok(card)
+            Ok(Some(card))
         })
         .await
     }
@@ -428,6 +442,7 @@ mod tests {
         let menu = app.song_actions(Place::Playing).expect("the playing one");
         assert_eq!(menu.song.id, "5_1");
         assert_eq!(menu.details, "Artist — Title Live");
+        assert_eq!(menu.find, "Artist Title Live");
         app.jump(1);
         assert_eq!(app.now().song.expect("the last").id, "5_3");
         app.queue_song(menu.song.id, false, None);
@@ -498,6 +513,9 @@ mod tests {
         };
         assert_eq!(album("5_1").as_deref(), Some("Release"));
         assert_eq!(album("5_2"), None);
+        // Of several artists the first is enough to find it by.
+        let menu = app.song_actions(on_page("page", "5_1")).expect("a menu");
+        assert_eq!(menu.find, "First Title Live");
     }
 
     #[test]

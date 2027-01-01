@@ -432,10 +432,16 @@ extension Store {
             ]
         }
         places += [
-            Row(
-                title: say("К альбому", "Go to album"), value: menu.album,
-                symbol: "square.stack", leads: true
-            ) { [weak host] in self.openAlbum(of: id, over: host) },
+            menu.album.map { album in
+                Row(
+                    title: say("К альбому", "Go to album"), value: album,
+                    symbol: "square.stack", leads: true
+                ) { [weak host] in self.openAlbum(of: menu, over: host) }
+            }
+                ?? Row(
+                    title: say("Найти в поиске", "Find in search"),
+                    symbol: "magnifyingglass", leads: true
+                ) { self.shell?.search(for: menu.find) },
             Row(
                 title: say("Микс по треку", "Track mix"),
                 symbol: "dot.radiowaves.left.and.right"
@@ -475,19 +481,27 @@ extension Store {
                 height: TitleHead.height, groups: [rows]), animated: true)
     }
 
-    /// `song`: one whose menu has been asked for.
-    func openAlbum(of song: String, over controller: UIViewController?) {
+    /// The album's page. A song without one is looked for instead: a proper
+    /// release of it may be there.
+    func openAlbum(of menu: SongActions, over controller: UIViewController?) {
         weak let host = controller
         Task {
-            do { open(try await core.songAlbum(song: song)) } catch { report(error, over: host) }
+            do {
+                if let album = try await core.songAlbum(song: menu.song.id) {
+                    open(album)
+                } else {
+                    shell?.search(for: menu.find)
+                }
+            } catch { report(error, over: host) }
         }
     }
 
     /// Opens the page of a card, from under the player too.
-    func open(_ card: Card) {
+    func open(_ card: Card) { shell?.open(card) }
+
+    private var shell: Shell? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let shell = scenes.compactMap { $0.keyWindow?.rootViewController as? Shell }.first
-        shell?.open(card)
+        return scenes.compactMap { $0.keyWindow?.rootViewController as? Shell }.first
     }
 }
 

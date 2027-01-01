@@ -11,6 +11,9 @@ final class SearchController: UIViewController, UIScrollViewDelegate, UISearchRe
         nil, .songs, .artists, .albums, .playlists, .lyrics,
     ]
 
+    /// It is on the screen.
+    var appeared: (() -> Void)?
+
     private let search = UISearchController(searchResultsController: nil)
     /// What to search for.
     private lazy var asked = SearchList(.queries, of: self)
@@ -82,6 +85,12 @@ final class SearchController: UIViewController, UIScrollViewDelegate, UISearchRe
         if popular.isEmpty { loadPopular() }
     }
 
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        // The tab bar is done with the opening by then.
+        DispatchQueue.main.async { [weak self] in self?.appeared?() }
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let size = pager.bounds.size
@@ -144,13 +153,14 @@ final class SearchController: UIViewController, UIScrollViewDelegate, UISearchRe
         }
     }
 
-    fileprivate func look(for new: String) {
+    /// `remember`: the listener asked for it in so many words.
+    func look(for new: String, remember: Bool = true) {
         hinting?.cancel()
         // First: setting the field asks for what to show.
         query = new
         search.searchBar.text = new
         search.searchBar.resignFirstResponder()
-        Store.shared.rememberSearch(new)
+        if remember { Store.shared.rememberSearch(new) }
         found = Store.shared.core.found(query: new)
         stop()
         turn(to: 0)

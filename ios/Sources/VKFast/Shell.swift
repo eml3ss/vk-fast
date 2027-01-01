@@ -174,6 +174,12 @@ final class Shell: UIViewController {
         if opened { settle(open: false) }
     }
 
+    /// What is found by these words; the player goes down over it.
+    func search(for text: String) {
+        tabs.search(for: text)
+        if opened { settle(open: false) }
+    }
+
     // MARK: Motion
 
     private func open() {

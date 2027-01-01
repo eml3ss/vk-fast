@@ -7,15 +7,20 @@ final class MainTabs: UITabBarController {
     static let library = "library"
 
     let mini = MiniPlayer()
+    private let searching = SearchController()
+    private lazy var found = UINavigationController(rootViewController: searching)
+    private lazy var searchTab = UISearchTab { [weak self] _ in
+        self?.found ?? UIViewController()
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         tabBarMinimizeBehavior = .onScrollDown
-        let search = UISearchTab { _ in
-            UINavigationController(rootViewController: SearchController())
-        }
         // One tap to type; closing the search leads back to the tab before.
-        search.automaticallyActivatesSearch = true
+        searchTab.automaticallyActivatesSearch = true
+        searching.appeared = { [weak self] in
+            self?.searchTab.automaticallyActivatesSearch = true
+        }
         tabs = [
             UITab(
                 title: say("Главная", "Home"), image: UIImage(systemName: "house.fill"),
@@ -27,7 +32,7 @@ final class MainTabs: UITabBarController {
             ) { _ in
                 UINavigationController(rootViewController: LibraryController(style: .plain))
             },
-            search,
+            searchTab,
         ]
         // There with nothing to play too: the bar stands the same.
         bottomAccessory = UITabAccessory(contentView: mini)
@@ -37,6 +42,18 @@ final class MainTabs: UITabBarController {
     }
 
     @objc private func showPlayback() { mini.show(Store.shared.now) }
+
+    /// Opens the search with the words in its field and no keyboard.
+    func search(for text: String) {
+        found.popToRootViewController(animated: false)
+        if selectedTab !== searchTab {
+            // Until it is there: typing is not what it opens for now.
+            searchTab.automaticallyActivatesSearch = false
+            selectedTab = searchTab
+        }
+        searching.loadViewIfNeeded()
+        searching.look(for: text, remember: false)
+    }
 }
 
 /// The playing track in the tab bar. A tap or a swipe up opens the player, a

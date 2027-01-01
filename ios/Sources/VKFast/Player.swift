@@ -41,7 +41,7 @@ final class PlayerController: UIViewController {
     private lazy var titleRow = WayRow([name, explicit], spacing: 7) { [weak self] in
         guard let menu = Store.shared.core.songActions(place: .playing) else { return }
         buzz(.light)
-        Store.shared.openAlbum(of: menu.song.id, over: self)
+        Store.shared.openAlbum(of: menu, over: self)
     }
     private lazy var artistRow = WayRow([artist, way], spacing: 5) { [weak self] in
         guard let menu = Store.shared.core.songActions(place: .playing) else { return }
@@ -129,7 +129,7 @@ final class PlayerController: UIViewController {
         way.tintColor = .white.withAlphaComponent(0.5)
         way.setContentCompressionResistancePriority(.required, for: .horizontal)
         way.setContentHuggingPriority(.required, for: .horizontal)
-        titleRow.accessibilityHint = say("Открывает альбом", "Opens the album")
+        titleRow.accessibilityHint = say("Открывает альбом или поиск", "Opens the album or the search")
         artistRow.accessibilityHint = say("Открывает исполнителя", "Opens the artist")
         let text = UIStackView(arrangedSubviews: [titleRow, artistRow])
         text.alignment = .leading
