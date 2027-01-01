@@ -109,7 +109,7 @@ static PLAYLIST_COVER: OnceLock<PathBuf> = OnceLock::new();
 pub fn playlist_cover_dir() -> Option<&'static Path> {
     PLAYLIST_COVER
         .get_or_init(|| {
-            if cfg!(test) {
+            if crate::TESTING {
                 return std::env::temp_dir().join("vk-fast-test-local-playlist");
             }
             crate::storage::app_paths::config_dir()
@@ -172,7 +172,7 @@ pub fn remove_playlist_covers(dir: &Path, keep: Option<&str>) {
 
 /// The app's cache folder; tests keep to a temporary one.
 fn cache_base() -> Option<PathBuf> {
-    if cfg!(test) {
+    if crate::TESTING {
         return Some(std::env::temp_dir().join("vk-fast-test-local-music"));
     }
     crate::storage::app_paths::cache_dir().ok()
@@ -203,6 +203,12 @@ pub fn cover_allowed(url: &reqwest::Url) -> bool {
             .is_some_and(|name| {
                 name.len() <= 40 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '.')
             })
+}
+
+/// A cover the system's media controls may show: VK's (or a found one) over
+/// HTTPS, or a local file's kept cover. Any other file stays private.
+pub fn controls_cover(value: &str) -> Option<String> {
+    crate::model::valid_cover_url(value).or_else(|| system_cover(value))
 }
 
 /// `value` as a cover the system's media controls may show: a file among
@@ -835,15 +841,12 @@ mod tests {
         };
         let kept = reqwest::Url::from_file_path(dir.join("0123456789abcdef.img")).unwrap();
         assert_eq!(
-            crate::platform::system_media::cover_url(kept.as_str()).as_deref(),
+            controls_cover(kept.as_str()).as_deref(),
             Some(kept.as_str())
         );
-        assert!(crate::platform::system_media::cover_url("file:///etc/passwd").is_none());
+        assert!(controls_cover("file:///etc/passwd").is_none());
         let vk = "https://sun9-1.userapi.com/example/cover.jpg";
-        assert_eq!(
-            crate::platform::system_media::cover_url(vk).as_deref(),
-            Some(vk)
-        );
+        assert_eq!(controls_cover(vk).as_deref(), Some(vk));
     }
 
     #[test]

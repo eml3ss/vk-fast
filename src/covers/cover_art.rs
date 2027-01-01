@@ -1455,7 +1455,7 @@ fn disk_worker(
             continue;
         }
         let color = representative_color(&image);
-        let vk_stand_in = crate::audio::downloads::vk_placeholder_image(&image);
+        let vk_stand_in = is_vk_stand_in(&image);
         if job.key.edge & KEEP_ASPECT == 0 && job.key.edge >= 1024 {
             crate::diagnostics::event(
                 "cover",
@@ -1548,9 +1548,7 @@ fn worker(
             }
         };
         let color = image.as_ref().and_then(representative_color);
-        let vk_stand_in = image
-            .as_ref()
-            .is_some_and(crate::audio::downloads::vk_placeholder_image);
+        let vk_stand_in = image.as_ref().is_some_and(is_vk_stand_in);
         if canceled.load(Ordering::Acquire) {
             break;
         }
@@ -1650,6 +1648,11 @@ fn representative_color(image: &ColorImage) -> Option<Color32> {
         (winner.green / winner.weight) as u8,
         (winner.blue / winner.weight) as u8,
     ))
+}
+
+/// VK's stand-in for a missing cover, decoded for the screen.
+fn is_vk_stand_in(image: &ColorImage) -> bool {
+    crate::audio::downloads::vk_placeholder_pixels(image.size, image.as_raw())
 }
 
 fn valid_url(url: &Url) -> bool {

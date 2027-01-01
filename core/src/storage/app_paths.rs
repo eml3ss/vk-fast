@@ -208,11 +208,23 @@ pub fn cache_dir() -> io::Result<PathBuf> {
 
 #[cfg(not(windows))]
 fn user_dir(variable: &str, fallback: &str) -> io::Result<PathBuf> {
-    xdg_dir(
-        std::env::var_os(variable).map(PathBuf::from),
-        std::env::var_os("HOME").map(PathBuf::from),
-        fallback,
-    )
+    // iOS lets an application write only inside its container (`HOME`):
+    // settings and state go to `Library/Application Support` (one folder, as
+    // on Windows), caches to `Library/Caches`, which the system may clear.
+    #[cfg(target_os = "ios")]
+    let (xdg, fallback) = {
+        let _ = variable;
+        (
+            None,
+            match fallback {
+                ".cache" => "Library/Caches",
+                _ => "Library/Application Support",
+            },
+        )
+    };
+    #[cfg(not(target_os = "ios"))]
+    let xdg = std::env::var_os(variable).map(PathBuf::from);
+    xdg_dir(xdg, std::env::var_os("HOME").map(PathBuf::from), fallback)
 }
 
 /// The app's folder in the user's one: `xdg`, or `fallback` in `home`. Only

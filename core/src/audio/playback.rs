@@ -1,6 +1,6 @@
 //! Rust media decoding feeds a bounded, seekable PCM window. The native
 //! output callback never waits for network, decoding or a mutex.
-pub(crate) use crate::audio::audio_cache::completed_duration_plausible;
+pub use crate::audio::audio_cache::completed_duration_plausible;
 use crate::{
     audio::audio_cache::{AudioCache, CacheKey, CachePin, MediaStore},
     audio::audio_output::{self, CHANNELS, OutputStream, SAMPLE_RATE},
@@ -142,7 +142,7 @@ struct Control {
     /// Called when a track ends or fails (`Player::on_end`).
     ended: OnceLock<Box<dyn Fn() + Send + Sync>>,
     /// How many times the controller looked at its track.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     looks: AtomicU64,
 }
 impl Control {
@@ -188,13 +188,13 @@ enum Command {
 }
 /// What a test's player has been told, by name. Dropped, it fails the player
 /// like a worker that is gone.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 #[must_use]
-pub(crate) struct TestCommands(Receiver<Command>);
-#[cfg(test)]
+pub struct TestCommands(Receiver<Command>);
+#[cfg(any(test, feature = "testing"))]
 impl TestCommands {
     /// The commands since the last call.
-    pub(crate) fn names(&self) -> Vec<&'static str> {
+    pub fn names(&self) -> Vec<&'static str> {
         self.0
             .try_iter()
             .map(|command| match command {
@@ -222,9 +222,14 @@ pub struct Player {
     source_duration: Option<u32>,
     worker: Option<JoinHandle<()>>,
 }
+impl Default for Player {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 impl Player {
-    #[cfg(test)]
-    pub(crate) fn test_playing(duration: u32, position: f64) -> (Self, TestCommands) {
+    #[cfg(any(test, feature = "testing"))]
+    pub fn test_playing(duration: u32, position: f64) -> (Self, TestCommands) {
         let (player, control) = Self::test_paused(duration, position);
         player.control.paused.store(false, Ordering::Relaxed);
         player.state.lock().unwrap().state = PlaybackState::Playing;
@@ -232,8 +237,8 @@ impl Player {
     }
 
     /// A player whose track failed to load: the decoder gave up.
-    #[cfg(test)]
-    pub(crate) fn test_failed(duration: u32, position: f64) -> (Self, impl Send) {
+    #[cfg(any(test, feature = "testing"))]
+    pub fn test_failed(duration: u32, position: f64) -> (Self, impl Send) {
         let (player, control) = Self::test_paused(duration, position);
         player.control.paused.store(false, Ordering::Relaxed);
         player.update_failure(PlaybackError::Decoder);
@@ -241,16 +246,16 @@ impl Player {
     }
 
     /// A player whose track has played to its end.
-    #[cfg(test)]
-    pub(crate) fn test_ended(duration: u32) -> (Self, TestCommands) {
+    #[cfg(any(test, feature = "testing"))]
+    pub fn test_ended(duration: u32) -> (Self, TestCommands) {
         let (player, commands) = Self::test_paused(duration, f64::from(duration));
         player.control.paused.store(false, Ordering::Relaxed);
         player.state.lock().unwrap().state = PlaybackState::Ended;
         (player, commands)
     }
 
-    #[cfg(test)]
-    pub(crate) fn test_paused(duration: u32, position: f64) -> (Self, TestCommands) {
+    #[cfg(any(test, feature = "testing"))]
+    pub fn test_paused(duration: u32, position: f64) -> (Self, TestCommands) {
         let (commands, receiver) = mpsc::channel();
         let control = Arc::new(Control::default());
         control.new_source();
@@ -450,7 +455,7 @@ impl Player {
         }
         self.send(Command::Stop(epoch));
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub fn equalizer(&self) -> (bool, crate::audio::equalizer::Gains) {
         self.equalizer.current()
     }
@@ -1235,8 +1240,8 @@ fn watch_sound(key: CacheKey, heard: Heard) {
     watched.truncate(HEARD_KEPT);
 }
 
-#[cfg(test)]
-pub(crate) fn heard_for_test(key: CacheKey, sound: Sound) {
+#[cfg(any(test, feature = "testing"))]
+pub fn heard_for_test(key: CacheKey, sound: Sound) {
     watch_sound(key, Heard::found(sound));
 }
 
@@ -2381,7 +2386,7 @@ fn controller(
             Some(wait) => commands.recv_timeout(wait),
             None => commands.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         control.looks.fetch_add(1, Ordering::Relaxed);
         // The next look is soon, unless this one finds nothing under way.
         wait = Some(TICK);

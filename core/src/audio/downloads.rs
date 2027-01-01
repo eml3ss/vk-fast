@@ -23,7 +23,7 @@ pub enum UserDir {
 }
 
 impl UserDir {
-    #[cfg(any(not(windows), test))]
+    #[cfg(any(not(any(windows, target_os = "ios")), test))]
     fn xdg_key(self) -> &'static str {
         match self {
             Self::Downloads => "XDG_DOWNLOAD_DIR=",
@@ -31,6 +31,7 @@ impl UserDir {
         }
     }
 
+    #[cfg_attr(target_os = "ios", allow(dead_code))]
     fn fallback(self) -> &'static str {
         match self {
             Self::Downloads => "Downloads",
@@ -52,7 +53,17 @@ pub fn user_dir(which: UserDir) -> PathBuf {
             })
             .unwrap_or_else(|| PathBuf::from(which.fallback()))
     }
-    #[cfg(not(windows))]
+    // An iOS application may write only inside its container; its
+    // `Documents` is the folder the Files app can show.
+    #[cfg(target_os = "ios")]
+    {
+        let _ = which;
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .map_or_else(|| PathBuf::from("Documents"), |home| home.join("Documents"))
+    }
+    #[cfg(not(any(windows, target_os = "ios")))]
     {
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
@@ -72,7 +83,7 @@ pub fn user_dir(which: UserDir) -> PathBuf {
 
 /// `which` from a `user-dirs.dirs` file: `"$HOME/…"` or an absolute path; a
 /// bare `$HOME` means no folder of its own.
-#[cfg(any(not(windows), test))]
+#[cfg(any(not(any(windows, target_os = "ios")), test))]
 fn xdg_user_dir(text: &str, which: UserDir, home: &Path) -> Option<PathBuf> {
     let value = text
         .lines()
@@ -356,10 +367,10 @@ pub fn vk_placeholder(bytes: &[u8]) -> bool {
     image::load_from_memory(bytes).is_ok_and(|picture| note_stand_in(&picture.into_rgba8()))
 }
 
-/// The same check on a picture already decoded for the screen.
-pub fn vk_placeholder_image(picture: &eframe::egui::ColorImage) -> bool {
-    let [width, height] = picture.size;
-    image::RgbaImage::from_raw(width as u32, height as u32, picture.as_raw().to_vec())
+/// The same check on the pixels of a picture already decoded for the screen:
+/// its size and four bytes for each.
+pub fn vk_placeholder_pixels([width, height]: [usize; 2], rgba: &[u8]) -> bool {
+    image::RgbaImage::from_raw(width as u32, height as u32, rgba.to_vec())
         .is_some_and(|rgba| note_stand_in(&rgba))
 }
 
@@ -611,8 +622,11 @@ mod tests {
             // Decoded for the screen (and made smaller), it is still told.
             let screen =
                 image::imageops::resize(&note, 96, 96, image::imageops::FilterType::Triangle);
-            let decoded = eframe::egui::ColorImage::from_rgb([96, 96], screen.as_raw());
-            assert!(vk_placeholder_image(&decoded), "{tint:?}");
+            let decoded = image::DynamicImage::ImageRgb8(screen).into_rgba8();
+            assert!(
+                vk_placeholder_pixels([96, 96], decoded.as_raw()),
+                "{tint:?}"
+            );
             assert!(vk_placeholder(&encode(note)), "{tint:?}");
         }
         // A real picture: a diagonal split and a flat one; and no picture.
@@ -642,8 +656,8 @@ mod tests {
             hues[column as usize % 4].map(|channel| (f32::from(channel) * light) as u8)
         });
         assert!(!vk_placeholder(&encode(many)));
-        let decoded = eframe::egui::ColorImage::from_rgb([240, 240], split.as_raw());
-        assert!(!vk_placeholder_image(&decoded));
+        let decoded = image::DynamicImage::ImageRgb8(split.clone()).into_rgba8();
+        assert!(!vk_placeholder_pixels([240, 240], decoded.as_raw()));
         assert!(!vk_placeholder(&encode(split)));
         let flat = image::RgbImage::from_pixel(64, 64, image::Rgb([90, 90, 90]));
         assert!(!vk_placeholder(&encode(flat)));

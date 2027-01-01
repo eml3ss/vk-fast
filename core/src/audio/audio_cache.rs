@@ -17,7 +17,8 @@ use sha2::{Digest, Sha256};
 use crate::audio::quality::Format;
 
 pub const DEFAULT_LIMIT_BYTES: u64 = 1024 * 1024 * 1024;
-pub const MAX_LIMIT_BYTES: u64 = crate::storage::preferences::MAX_CACHE_MB as u64 * 1024 * 1024;
+pub const MAX_CACHE_MB: u32 = 20 * 1024;
+pub const MAX_LIMIT_BYTES: u64 = MAX_CACHE_MB as u64 * 1024 * 1024;
 pub const BYTES_PER_FRAME: u64 = 8; // 48 kHz, stereo, little-endian f32.
 const MAX_READ_FRAMES: usize = 48_000 * 30;
 /// The original file is kept in chunks of this size: the same ranges the
@@ -31,7 +32,7 @@ const MEDIA_FORMAT_MARKER: &str = ".media-v1";
 
 /// Metadata duration is rounded by VK; a successful but implausibly short EOF
 /// must never make a truncated track look permanently complete.
-pub(crate) fn completed_duration_plausible(end_frame: u64, duration: u32) -> bool {
+pub fn completed_duration_plausible(end_frame: u64, duration: u32) -> bool {
     end_frame > 0
         && (duration == 0 || end_frame.saturating_add(2 * 48_000) >= u64::from(duration) * 48_000)
 }
@@ -305,7 +306,7 @@ fn validate_limit(limit: u64) -> io::Result<()> {
         Ok(())
     }
 }
-pub(crate) fn root_path() -> io::Result<PathBuf> {
+pub fn root_path() -> io::Result<PathBuf> {
     let root = crate::storage::app_paths::cache_dir()?;
     if let Some(parent) = root.parent() {
         fs::create_dir_all(parent)?;
@@ -665,20 +666,23 @@ impl MediaStore {
 }
 
 impl AudioCache {
-    #[cfg(test)]
-    pub(crate) fn test_at(root: PathBuf, limit: u64) -> io::Result<Self> {
+    #[cfg(any(test, feature = "testing"))]
+    pub fn test_at(root: PathBuf, limit: u64) -> io::Result<Self> {
         Self::at(root, limit)
     }
-    #[cfg(test)]
-    pub(crate) fn test_at_lazy(root: PathBuf, limit: u64) -> io::Result<Self> {
+    #[cfg(any(test, feature = "testing"))]
+    pub fn test_at_lazy(root: PathBuf, limit: u64) -> io::Result<Self> {
         Self::at_lazy(root, limit)
     }
 
     pub fn new(limit_bytes: u64) -> io::Result<Self> {
         Self::at(root_path()?, limit_bytes)
     }
-    #[cfg(not(test))]
+    /// The user's cache: a test never gets it.
     pub fn open_lazy(limit_bytes: u64) -> io::Result<Self> {
+        if crate::TESTING {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
         Self::at_lazy(root_path()?, limit_bytes)
     }
     fn at(root: PathBuf, limit: u64) -> io::Result<Self> {
@@ -714,13 +718,10 @@ impl AudioCache {
             }),
         })))
     }
-    pub(crate) fn needs_startup(&self) -> bool {
+    pub fn needs_startup(&self) -> bool {
         self.0.state.lock().is_ok_and(|state| state.needs_startup)
     }
-    pub(crate) fn maintain_startup(
-        &self,
-        max_age: Option<Duration>,
-    ) -> io::Result<(usize, CacheStats)> {
+    pub fn maintain_startup(&self, max_age: Option<Duration>) -> io::Result<(usize, CacheStats)> {
         // A full cache has tens of thousands of files, and a slow disk takes
         // a while to list them: tracks already stored must play meanwhile,
         // so the cache is not locked for it.

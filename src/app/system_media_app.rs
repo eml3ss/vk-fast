@@ -196,7 +196,7 @@ impl MusicApp {
                     album: self.player_album(track),
                     cover_url: crate::covers::cover_lookup::cover(track)
                         .as_deref()
-                        .and_then(crate::platform::system_media::cover_url),
+                        .and_then(crate::audio::local_music::controls_cover),
                     duration: (track.duration > 0)
                         .then(|| Duration::from_secs(u64::from(track.duration))),
                 }

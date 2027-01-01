@@ -72,7 +72,7 @@ impl Drop for OutputStream {
 
 /// Starts one native 48 kHz stereo F32 stream. The callback must fill its slice
 /// without blocking. Success means the platform stream has started.
-pub fn open(
+pub(crate) fn open(
     render: impl FnMut(&mut [f32]) + Send + 'static,
     on_error: impl Fn() + Send + Sync + 'static,
 ) -> Result<OutputStream, ()> {
@@ -80,11 +80,16 @@ pub fn open(
     {
         linux::open(render, on_error)
     }
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "ios"))]
     {
         windows::open(render, on_error)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "ios"
+    )))]
     {
         let _ = (render, on_error);
         Err(())
@@ -94,13 +99,14 @@ pub fn open(
 mod route;
 pub use route::{Route, route};
 
-#[cfg(any(target_os = "windows", target_os = "macos", test))]
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "ios", test))]
 mod windows_channels;
-#[cfg(any(target_os = "windows", target_os = "macos", test))]
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "ios", test))]
 mod windows_status;
 
-/// CPAL output: WASAPI on Windows, Core Audio on macOS (same stream code).
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+/// CPAL output: WASAPI on Windows, Core Audio on macOS and iOS (same stream
+/// code).
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "ios"))]
 mod windows {
     use std::{
         sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
@@ -126,15 +132,15 @@ mod windows {
     /// pause and volume responsive. Core Audio keeps the device's own size.
     #[cfg(target_os = "windows")]
     const OUTPUT_BUFFER: cpal::BufferSize = cpal::BufferSize::Fixed(SAMPLE_RATE / 10);
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     const OUTPUT_BUFFER: cpal::BufferSize = cpal::BufferSize::Default;
     #[cfg(target_os = "windows")]
     const LOG: &str = "wasapi";
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     const LOG: &str = "coreaudio";
     #[cfg(target_os = "windows")]
     const HOST: cpal::HostId = cpal::HostId::Wasapi;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     const HOST: cpal::HostId = cpal::HostId::CoreAudio;
 
     fn failure(stage: &str, error: cpal::Error) {
@@ -227,9 +233,9 @@ mod windows {
         // the exact selected endpoint so desktop playback uses IMMDevice::Activate.
         // Core Audio's own default output is kept: it moves to headphones that
         // were just connected by itself, a resolved device would stay put.
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         let device = default.clone();
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
         let device = host.device_by_id(&endpoint_id).ok_or_else(|| {
             crate::diagnostics::event(LOG, "resolve_selected_endpoint: not_available");
         })?;
@@ -332,7 +338,7 @@ mod windows {
         while !status.failed()
             && stop_requests.recv_timeout(ROUTE_CHECK_INTERVAL) == Err(RecvTimeoutError::Timeout)
         {
-            if cfg!(not(target_os = "macos"))
+            if cfg!(target_os = "windows")
                 && !status.failed()
                 && default.id().ok().as_ref() != Some(&endpoint_id)
             {

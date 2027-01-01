@@ -157,12 +157,17 @@ impl SystemSecrets {
         #[cfg(target_os = "macos")]
         let store: std::sync::Arc<keyring_core::CredentialStore> =
             apple_native_keyring_store::keychain::Store::new().map_err(io::Error::other)?;
-        #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+        // iOS has only the data protection keychain, which needs no
+        // provisioning profile there.
+        #[cfg(target_os = "ios")]
+        let store: std::sync::Arc<keyring_core::CredentialStore> =
+            apple_native_keyring_store::protected::Store::new().map_err(io::Error::other)?;
+        #[cfg(any(target_os = "linux", windows, target_os = "macos", target_os = "ios"))]
         {
             keyring_core::Entry::new_in_store(&store, self.service, KEY_USER)
                 .map_err(io::Error::other)
         }
-        #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+        #[cfg(not(any(target_os = "linux", windows, target_os = "macos", target_os = "ios")))]
         {
             let _ = self.service;
             Err(io::Error::new(

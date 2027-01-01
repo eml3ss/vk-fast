@@ -11,13 +11,13 @@ use crate::{model::Track, storage::library_cache};
 pub const MAX_RECENT: usize = 32;
 const MAX_BYTES: u64 = 256 * 1024;
 
-pub(crate) fn state_path(account_id: i64) -> io::Result<PathBuf> {
+pub fn state_path(account_id: i64) -> io::Result<PathBuf> {
     account_state_path("recent", account_id)
 }
 
 /// `folder/<account>.json` in the app's state directory: per-account data
 /// the user built up (recent tracks, searches), not a cache.
-pub(crate) fn account_state_path(folder: &str, account_id: i64) -> io::Result<PathBuf> {
+pub fn account_state_path(folder: &str, account_id: i64) -> io::Result<PathBuf> {
     if account_id <= 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

@@ -16,7 +16,7 @@ pub(super) struct Net {
     runtime: Option<tokio::runtime::Runtime>,
     client: Client,
     canceled: Arc<AtomicBool>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub allow_local: bool,
 }
 pub(super) struct Reply {
@@ -133,12 +133,12 @@ impl Net {
             runtime: Some(runtime),
             client,
             canceled,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             allow_local: false,
         })
     }
     pub fn check_url(&self, url: &Url) -> io::Result<()> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         if self.allow_local
             && url.scheme() == "http"
             && url

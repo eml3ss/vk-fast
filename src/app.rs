@@ -2366,7 +2366,7 @@ impl MusicApp {
         let player = audio_cache
             .clone()
             .map(Player::with_cache)
-            .unwrap_or_else(Player::new);
+            .unwrap_or_default();
         if let Some(volume) = prefs.volume() {
             player.set_volume(volume);
         }

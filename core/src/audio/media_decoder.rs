@@ -64,7 +64,7 @@ impl PlainFile {
     pub fn get(&self) -> bool {
         self.0.load(Ordering::Acquire)
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub fn known() -> Self {
         let plain = Self::default();
         plain.0.store(true, Ordering::Release);
@@ -129,7 +129,7 @@ impl Heard {
     fn measure(&self, kbps: u32) {
         self.0.1.store(kbps, Ordering::Relaxed);
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub fn found(sound: Sound) -> Self {
         let heard = Self::default();
         heard.set(sound);

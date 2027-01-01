@@ -147,7 +147,7 @@ impl TrackGain {
     pub fn target_db(&self) -> f64 {
         20.0 * f64::from(f32::from_bits(self.target.load(Ordering::Relaxed))).log10()
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub fn frozen(&self) -> bool {
         self.frozen.load(Ordering::Acquire)
     }
@@ -306,9 +306,9 @@ pub struct Levels {
 }
 impl Levels {
     pub fn user() -> Self {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         let path = None;
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "testing")))]
         let path = crate::audio::audio_cache::root_path()
             .ok()
             .and_then(|root| Some(root.parent()?.join("loudness").join("levels.json")));
@@ -317,7 +317,7 @@ impl Levels {
             inner: Mutex::new(None),
         }
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub fn at(path: PathBuf) -> Self {
         Self {
             path: Some(path),

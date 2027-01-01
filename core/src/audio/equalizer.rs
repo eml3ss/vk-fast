@@ -365,7 +365,7 @@ impl Default for Shared {
 }
 
 impl Shared {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub fn current(&self) -> (bool, Gains) {
         (
             self.enabled.load(Ordering::Relaxed),

@@ -19,7 +19,7 @@ use crate::ui::palette::Accent;
 use crate::ui::palette::Theme;
 
 const MAX_BYTES: u64 = 4096;
-pub const MAX_CACHE_MB: u32 = 20 * 1024;
+pub use crate::audio::audio_cache::MAX_CACHE_MB;
 pub const DEFAULT_CACHE_MB: u32 = 1024;
 /// How long a cached track may go unplayed: never removed for its age (0),
 /// or after these many days.
