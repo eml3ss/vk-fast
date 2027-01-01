@@ -378,7 +378,7 @@ extension PlayerController: UIGestureRecognizerDelegate {
 
 extension UIPanGestureRecognizer {
     /// Where the finger went since it came down.
-    fileprivate func way(in view: UIView) -> CGVector {
+    func way(in view: UIView) -> CGVector {
         let moved = translation(in: view)
         let way = moved == .zero ? velocity(in: view) : moved
         return CGVector(dx: way.x, dy: way.y)
@@ -420,11 +420,12 @@ private final class CoverPager: UIView, UIGestureRecognizerDelegate {
     private var leaving: Int?
     private var held: CGFloat = 0
     private var back = false
+    private let pan = UIPanGestureRecognizer()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         pictures.forEach(addSubview)
-        let pan = UIPanGestureRecognizer(target: self, action: #selector(panned))
+        pan.addTarget(self, action: #selector(panned))
         pan.delegate = self
         addGestureRecognizer(pan)
     }
@@ -562,8 +563,10 @@ private final class CoverPager: UIView, UIGestureRecognizerDelegate {
 
     // MARK: The finger
 
+    /// UIKit asks a view about every gesture over it, those of the views
+    /// around it too: the swipe that closes the player is not for it to refuse.
     override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
-        guard let pan = gesture as? UIPanGestureRecognizer else { return true }
+        guard gesture === pan else { return true }
         let way = pan.way(in: self)
         return !way.isDown && abs(way.dx) > abs(way.dy)
     }

@@ -79,6 +79,7 @@ final class MiniPlayer: UIView, UIGestureRecognizerDelegate {
     private var played: NSLayoutConstraint?
     private var link: Timer?
     private var shown: String?
+    private let pan = UIPanGestureRecognizer()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -133,7 +134,7 @@ final class MiniPlayer: UIView, UIGestureRecognizerDelegate {
             width,
         ])
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
-        let pan = UIPanGestureRecognizer(target: self, action: #selector(panned))
+        pan.addTarget(self, action: #selector(panned))
         pan.delegate = self
         addGestureRecognizer(pan)
         registerForTraitChanges([UITraitTabAccessoryEnvironment.self]) { (mini: MiniPlayer, _) in
@@ -201,10 +202,11 @@ final class MiniPlayer: UIView, UIGestureRecognizerDelegate {
 
     @objc private func tapped() { open?() }
 
+    /// Asked about the gestures of the bar around it too.
     override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
-        guard let pan = gesture as? UIPanGestureRecognizer else { return true }
-        let speed = pan.velocity(in: self)
-        return abs(speed.x) > abs(speed.y) || speed.y < 0
+        guard gesture === pan else { return true }
+        let way = pan.way(in: self)
+        return abs(way.dx) > abs(way.dy) || way.dy < 0
     }
 
     private var aside = false
@@ -215,7 +217,8 @@ final class MiniPlayer: UIView, UIGestureRecognizerDelegate {
         let speed = pan.velocity(in: self)
         switch pan.state {
         case .began:
-            aside = abs(speed.x) > abs(speed.y)
+            let way = pan.way(in: self)
+            aside = abs(way.dx) > abs(way.dy)
             if !aside {
                 pan.isEnabled = false
                 pan.isEnabled = true
