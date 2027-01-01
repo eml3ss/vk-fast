@@ -255,11 +255,13 @@ final class TopVeil: UIView {
 }
 
 /// The system has no weak blur: this one is stopped on its way to a whole one.
-private final class FaintBlur: UIVisualEffectView {
-    private static let part: CGFloat = 0.16
+final class FaintBlur: UIVisualEffectView {
+    private let part: CGFloat
     private var way: UIViewPropertyAnimator?
 
-    init() {
+    /// `part` of a whole one.
+    init(part: CGFloat = 0.16) {
+        self.part = part
         super.init(effect: nil)
         // In the background the system finishes what was stopped.
         NotificationCenter.default.addObserver(
@@ -287,7 +289,7 @@ private final class FaintBlur: UIVisualEffectView {
             self?.effect = UIBlurEffect(style: .regular)
         }
         way.pausesOnCompletion = true
-        way.fractionComplete = Self.part
+        way.fractionComplete = part
         self.way = way
     }
 

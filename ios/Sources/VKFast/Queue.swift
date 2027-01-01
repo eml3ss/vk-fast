@@ -181,12 +181,13 @@ final class QueuePane: UIView, UICollectionViewDelegate, UIGestureRecognizerDele
     // MARK: Moving a song
 
     /// The row stays in the list, unseen, and makes the others part; what is
-    /// seen is a picture of it, free to go anywhere with the finger.
+    /// seen is a copy of it, free to go anywhere with the finger.
     private struct Held {
         let key: String
         let cell: UICollectionViewCell
         let picture: UIView
-        let ground: UIView
+        /// What tells it from the rows under it.
+        let tint: UIView
         /// From the finger to the middle of the row.
         let grip: CGVector
         let home: CGPoint
@@ -209,41 +210,58 @@ final class QueuePane: UIView, UICollectionViewDelegate, UIGestureRecognizerDele
     }
 
     private func lift() {
-        // One may still be on its way down.
+        // One may still be on its way down: caught again, it goes on from
+        // where it is seen.
+        let last = held.map { ($0.key, $0.picture.layer.presentation() ?? $0.picture.layer) }
+        let seen = last.map { ($0, $1.position, $1.affineTransform()) }
         drop()
         list.layoutIfNeeded()
         let finger = grab.location(in: list)
         guard let room = host?.view, let place = list.indexPathForItem(at: finger),
-            let key = rows.itemIdentifier(for: place), let cell = list.cellForItem(at: place),
-            let image = cell.contentView.snapshotView(afterScreenUpdates: false),
+            let key = rows.itemIdentifier(for: place), let index = places[key],
+            let cell = list.cellForItem(at: place),
             list.beginInteractiveMovementForItem(at: place)
         else { return }
         let picture = UIView(frame: room.convert(cell.bounds, from: cell))
-        let ground = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterialDark))
-        ground.frame = picture.bounds.insetBy(dx: 6, dy: 0)
+        picture.isUserInteractionEnabled = false
+        let home = picture.center
+        // Not a shot of the screen: the row may not have come back to it yet.
+        let copy = QueueCell(frame: picture.bounds)
+        copy.face.show(coming[index].song, playable: false) {}
+        let ground = UIView(frame: picture.bounds.insetBy(dx: 6, dy: 0))
         ground.layer.cornerRadius = 14
         ground.layer.cornerCurve = .continuous
         ground.clipsToBounds = true
-        image.frame = picture.bounds
+        // The rows under it show through, too faint to be read with it.
+        let blur = FaintBlur(part: 0.35)
+        let tint = UIView()
+        tint.backgroundColor = .white.withAlphaComponent(0.12)
+        tint.alpha = 0
+        for under in [blur, tint] {
+            under.frame = ground.bounds
+            ground.addSubview(under)
+        }
         picture.addSubview(ground)
-        picture.addSubview(image)
-        picture.isUserInteractionEnabled = false
-        picture.layer.shadowPath =
-            UIBezierPath(roundedRect: ground.frame, cornerRadius: 14).cgPath
-        picture.layer.shadowOffset = CGSize(width: 0, height: 8)
-        picture.layer.shadowRadius = 18
+        picture.addSubview(copy)
+        copy.layoutIfNeeded()
         room.addSubview(picture)
+        if let seen, seen.0 == key {
+            picture.center = seen.1
+            picture.transform = seen.2
+            tint.alpha = 1
+        }
         cell.contentView.alpha = 0
         let middle = list.convert(CGPoint(x: cell.bounds.midX, y: cell.bounds.midY), from: cell)
         held = Held(
-            key: key, cell: cell, picture: picture, ground: ground,
+            key: key, cell: cell, picture: picture, tint: tint,
             grip: CGVector(dx: middle.x - finger.x, dy: middle.y - finger.y),
-            home: picture.center, row: place.item)
+            home: home, row: place.item)
         buzz(.medium)
         FullRate.shared.hold(for: 0.5)
         UIView.animate(springDuration: 0.3, bounce: 0.25, options: .allowUserInteraction) {
+            picture.center = home
             picture.transform = .init(scaleX: 1.04, y: 1.04)
-            picture.layer.shadowOpacity = 0.35
+            tint.alpha = 1
         }
     }
 
@@ -276,8 +294,7 @@ final class QueuePane: UIView, UICollectionViewDelegate, UIGestureRecognizerDele
         ) {
             held.picture.transform = .identity
             held.picture.center = goal ?? held.home
-            held.picture.layer.shadowOpacity = 0
-            held.ground.alpha = 0
+            held.tint.alpha = 0
         } completion: { [weak self] _ in
             if self?.held?.picture === held.picture { self?.drop() }
         }
