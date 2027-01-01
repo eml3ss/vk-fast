@@ -69,21 +69,23 @@ final class PlayButton: UIButton {
         look.contentInsets = .zero
         look.preferredSymbolConfigurationForImage = .init(pointSize: points, weight: .semibold)
         configuration = look
-        sign = .play
-        accessibilityLabel = say("Слушать", "Play")
+        // Setting `sign` here would not call its observer.
+        draw()
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     var sign = Sign.play {
-        didSet {
-            configuration?.showsActivityIndicator = sign == .loading
-            configuration?.image =
-                sign == .loading
-                ? nil : UIImage(systemName: sign == .pause ? "pause.fill" : "play.fill")
-            accessibilityLabel =
-                sign == .pause ? say("Пауза", "Pause") : say("Слушать", "Play")
-        }
+        didSet { draw() }
+    }
+
+    private func draw() {
+        configuration?.showsActivityIndicator = sign == .loading
+        configuration?.image =
+            sign == .loading
+            ? nil : UIImage(systemName: sign == .pause ? "pause.fill" : "play.fill")
+        accessibilityLabel =
+            sign == .pause ? say("Пауза", "Pause") : say("Слушать", "Play")
     }
 
     /// Shows the state of the card that plays `id`.

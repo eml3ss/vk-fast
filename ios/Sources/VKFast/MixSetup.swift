@@ -7,7 +7,7 @@ final class MixSetupController: UIViewController, UICollectionViewDelegate {
     private var chosen: [String: MixPick] = [:]
     private weak var behind: UIViewController?
     private lazy var list = UICollectionView(
-        frame: .zero, collectionViewLayout: Self.layout())
+        frame: .zero, collectionViewLayout: layout())
     private lazy var state = StateView { [weak self] in self?.load() }
     private lazy var items = source()
 
@@ -87,6 +87,10 @@ final class MixSetupController: UIViewController, UICollectionViewDelegate {
             [weak self] cell, _, pick in
             cell.show(pick.title, chosen: self?.chosen[pick.category] == pick)
         }
+        let mood = UICollectionView.CellRegistration<MoodCell, MixPick> {
+            [weak self] cell, _, pick in
+            cell.show(pick, chosen: self?.chosen[pick.category] == pick)
+        }
         let header = UICollectionView.SupplementaryRegistration<SectionHeader>(
             elementKind: UICollectionView.elementKindSectionHeader
         ) { [weak self] header, _, place in
@@ -94,8 +98,10 @@ final class MixSetupController: UIViewController, UICollectionViewDelegate {
             header.show(self?.setup?.groups.first { $0.id == id }?.title ?? "")
         }
         let source = UICollectionViewDiffableDataSource<String, MixPick>(collectionView: list) {
-            list, place, pick in
-            list.dequeueConfiguredReusableCell(using: chip, for: place, item: pick)
+            [weak self] list, place, pick in
+            self?.pictured(pick.category) == true
+                ? list.dequeueConfiguredReusableCell(using: mood, for: place, item: pick)
+                : list.dequeueConfiguredReusableCell(using: chip, for: place, item: pick)
         }
         source.supplementaryViewProvider = { list, _, place in
             list.dequeueConfiguredReusableSupplementary(using: header, for: place)
@@ -103,8 +109,16 @@ final class MixSetupController: UIViewController, UICollectionViewDelegate {
         return source
     }
 
-    private static func layout() -> UICollectionViewLayout {
-        UICollectionViewCompositionalLayout { _, _ in
+    private func pictured(_ id: String) -> Bool {
+        setup?.groups.first { $0.id == id }?.pictured ?? false
+    }
+
+    private func layout() -> UICollectionViewLayout {
+        UICollectionViewCompositionalLayout { [weak self] index, _ in
+            if let id = self?.items.sectionIdentifier(for: index), self?.pictured(id) == true {
+                return HomeController.row(
+                    width: MoodCell.side, height: MoodCell.side + 24, stops: false)
+            }
             let item = NSCollectionLayoutItem(
                 layoutSize: .init(widthDimension: .estimated(90), heightDimension: .absolute(40)))
             let group = NSCollectionLayoutGroup.horizontal(
@@ -130,6 +144,54 @@ final class MixSetupController: UIViewController, UICollectionViewDelegate {
         var shown = items.snapshot()
         shown.reconfigureItems(shown.itemIdentifiers(inSection: pick.category))
         items.apply(shown, animatingDifferences: false)
+    }
+}
+
+/// A mood: VK's icon on a piece of glass, outlined once it is chosen.
+private final class MoodCell: UICollectionViewCell {
+    static let side: CGFloat = 82
+
+    private let glass = Glass()
+    private let icon = Picture(icon: 52)
+    private let name = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        glass.cornerConfiguration = .corners(radius: 20)
+        glass.layer.cornerRadius = 20
+        glass.layer.cornerCurve = .continuous
+        glass.layer.borderColor = Look.accent.cgColor
+        name.font = .rounded(12.75, .medium, style: .footnote)
+        name.textAlignment = .center
+        name.adjustsFontSizeToFitWidth = true
+        name.minimumScaleFactor = 0.8
+        contentView.add(glass, name)
+        glass.contentView.add(icon)
+        NSLayoutConstraint.activate([
+            glass.topAnchor.constraint(equalTo: contentView.topAnchor),
+            glass.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            glass.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            glass.heightAnchor.constraint(equalTo: glass.widthAnchor),
+            icon.centerXAnchor.constraint(equalTo: glass.contentView.centerXAnchor),
+            icon.centerYAnchor.constraint(equalTo: glass.contentView.centerYAnchor),
+            icon.widthAnchor.constraint(equalToConstant: 52),
+            icon.heightAnchor.constraint(equalToConstant: 52),
+            name.topAnchor.constraint(equalTo: glass.bottomAnchor, constant: 6),
+            name.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            name.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(_ pick: MixPick, chosen: Bool) {
+        icon.show(pick.iconUrl)
+        name.text = pick.title
+        name.textColor = chosen ? Look.accent : .label
+        glass.layer.borderWidth = chosen ? 2 : 0
+        isAccessibilityElement = true
+        accessibilityLabel = pick.title
+        accessibilityTraits = chosen ? [.button, .selected] : .button
     }
 }
 

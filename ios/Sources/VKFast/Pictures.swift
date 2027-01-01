@@ -55,8 +55,29 @@ final class Pictures {
         return image
     }
 
+    /// VK's mood icons are Lottie files around one picture, kept in them as
+    /// `data:image/png;base64,…`.
+    nonisolated private static func picture(inAnimation data: Data) -> Data? {
+        guard let file = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let assets = file["assets"] as? [[String: Any]]
+        else { return nil }
+        let layers = file["layers"] as? [[String: Any]] ?? []
+        let shown = layers.first { $0["ty"] as? Int == 2 }?["refId"] as? String
+        let pictures = assets.filter {
+            ($0["p"] as? String)?.hasPrefix("data:image/") == true
+        }
+        let picture = pictures.first { $0["id"] as? String == shown } ?? pictures.first
+        guard let text = picture?["p"] as? String, let comma = text.firstIndex(of: ",") else {
+            return nil
+        }
+        return Data(
+            base64Encoded: String(text[text.index(after: comma)...]),
+            options: .ignoreUnknownCharacters)
+    }
+
     nonisolated private static func small(_ data: Data, pixels: CGFloat) -> UIImage? {
         let plain = [kCGImageSourceShouldCache: false] as CFDictionary
+        let data = data.first == UInt8(ascii: "{") ? picture(inAnimation: data) ?? data : data
         guard let source = CGImageSourceCreateWithData(data as CFData, plain) else { return nil }
         let options =
             [
@@ -81,6 +102,14 @@ final class Picture: UIImageView {
     private(set) var address: String?
     private let side: CGFloat
     private let note = UIImageView(image: UIImage(systemName: "music.note"))
+
+    /// An icon as it is, with nothing in its place until it comes.
+    convenience init(icon side: CGFloat) {
+        self.init(side: side, radius: 0)
+        contentMode = .scaleAspectFit
+        backgroundColor = .clear
+        note.alpha = 0
+    }
 
     init(side: CGFloat, radius: CGFloat) {
         self.side = side

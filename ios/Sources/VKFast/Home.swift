@@ -291,7 +291,8 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
     {
         let item = NSCollectionLayoutItem(
             layoutSize: .init(
-                widthDimension: .fractionalWidth(1), heightDimension: .fractionalHeight(1)))
+                widthDimension: .fractionalWidth(1 / CGFloat(max(count, 1))),
+                heightDimension: .fractionalHeight(1)))
         let group = NSCollectionLayoutGroup.horizontal(
             layoutSize: .init(
                 widthDimension: .fractionalWidth(1), heightDimension: .absolute(height)),
@@ -304,7 +305,7 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
     }
 
     /// A named row that scrolls aside and stops at its cards.
-    private static func row(width: CGFloat, height: CGFloat, rows: Int = 1)
+    static func row(width: CGFloat, height: CGFloat, rows: Int = 1, stops: Bool = true)
         -> NSCollectionLayoutSection
     {
         let gap: CGFloat = 12
@@ -321,7 +322,8 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
         section.interGroupSpacing = gap
         section.contentInsets = .init(
             top: 0, leading: Look.margin, bottom: 0, trailing: Look.margin)
-        section.orthogonalScrollingBehavior = .continuousGroupLeadingBoundary
+        section.orthogonalScrollingBehavior =
+            stops ? .continuousGroupLeadingBoundary : .continuous
         section.boundarySupplementaryItems = [SectionHeader.item()]
         return section
     }

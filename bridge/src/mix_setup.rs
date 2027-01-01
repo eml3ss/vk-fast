@@ -11,12 +11,17 @@ pub struct MixPick {
     pub option: String,
     /// VK's name of the option.
     pub title: String,
+    /// VK's icon of a mood: a picture, or a Lottie file with one in it.
+    #[uniffi(default = None)]
+    pub icon_url: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct MixGroup {
     pub id: String,
     pub title: String,
+    /// Its options have icons.
+    pub pictured: bool,
     pub options: Vec<MixPick>,
     /// The option in use: the listener's, or VK's own.
     pub chosen: Option<String>,
@@ -57,8 +62,10 @@ fn setup(settings: MixSettings, tuning: Option<&MixTuning>) -> MixSetup {
                         category: category.id.clone(),
                         option: option.id,
                         title: option.title,
+                        icon_url: option.icon_url,
                     })
                     .collect(),
+                pictured: category.pictured,
                 id: category.id,
                 title: category.title,
             }
@@ -111,7 +118,7 @@ mod tests {
             id: id.into(),
             title: id.to_uppercase(),
             selected,
-            icon_url: None,
+            icon_url: Some(format!("https://example.test/{id}.json")),
         };
         MixSettings {
             mix_id: "common".into(),
@@ -146,5 +153,14 @@ mod tests {
         assert_eq!(chosen(None).as_deref(), Some("loud"));
         assert_eq!(chosen(Some(&tuning("calm"))).as_deref(), Some("calm"));
         assert_eq!(chosen(Some(&tuning("gone"))), None);
+    }
+
+    #[test]
+    fn moods_come_with_their_icons() {
+        let setup = setup(settings(), None);
+        let mood = &setup.groups[0];
+        assert!(mood.pictured);
+        let icon = mood.options[0].icon_url.as_deref();
+        assert_eq!(icon, Some("https://example.test/calm.json"));
     }
 }
