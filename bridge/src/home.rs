@@ -54,8 +54,10 @@ pub struct ArtistTile {
 pub struct FriendCard {
     pub card: Card,
     pub friend_photo: Option<String>,
-    /// "87%": how well it matches the listener's taste.
-    pub matches: Option<String>,
+    /// How well it matches the listener's taste, of 100.
+    pub matches: Option<u8>,
+    /// Its first songs.
+    pub songs: Vec<Song>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
@@ -202,7 +204,12 @@ impl Kept {
     }
 
     /// Takes VK's answer apart: what the screen shows, and what stays here.
-    pub fn take(&mut self, catalog: HomeCatalog, collections: Vec<HomeCollection>) -> Home {
+    pub fn take(
+        &mut self,
+        catalog: HomeCatalog,
+        collections: Vec<HomeCollection>,
+        song: impl Fn(&Track) -> Song,
+    ) -> Home {
         let recent = catalog
             .recent
             .map(|playlist| self.card(playlist, say("Недавно слушали", "Recently played")));
@@ -219,7 +226,8 @@ impl Kept {
             .map(|friend| FriendCard {
                 card: self.card(friend.playlist, friend.owner_name),
                 friend_photo: friend.owner_photo,
-                matches: friend.match_percent.map(|percent| format!("{percent}%")),
+                matches: friend.match_percent,
+                songs: friend.tracks.iter().take(3).map(&song).collect(),
             })
             .collect();
         let (editorial_title, cards) = match catalog.editorial {
@@ -450,7 +458,7 @@ impl VkFast {
                     (catalog.unwrap_or_default(), collections.unwrap_or_default())
                 }
             };
-            Ok(lock(&signed.home).take(catalog, collections))
+            Ok(lock(&signed.home).take(catalog, collections, |track| signed.song(track)))
         })
         .await
     }

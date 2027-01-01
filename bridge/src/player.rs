@@ -136,6 +136,10 @@ pub(crate) struct Likes {
     copies: HashMap<TrackKey, TrackKey>,
 }
 
+fn song_id((owner, id): TrackKey) -> String {
+    format!("{owner}_{id}")
+}
+
 impl Signed {
     pub fn liked(&self, track: &Track) -> bool {
         lock(&self.likes)
@@ -148,7 +152,7 @@ impl Signed {
 
     pub fn song(&self, track: &Track) -> Song {
         Song {
-            id: format!("{}_{}", track.owner_id, track.id),
+            id: song_id(track.key()),
             title: match &track.subtitle {
                 Some(subtitle) if !subtitle.is_empty() => format!("{} ({subtitle})", track.title),
                 _ => track.title.clone(),
@@ -375,22 +379,13 @@ impl VkFast {
 
     /// Plays a playlist or an album without opening it.
     pub async fn play_page(&self, id: String, shuffle: bool) -> Result<(), Failure> {
-        let events = self.events.clone();
-        self.with_account("vk-page-start", move |signed| {
-            let number = signed.claim();
-            if lock(&signed.home).page(&id).is_none() {
-                signed.load_page(&id, &events)?;
-            }
-            let (tracks, more) = lock(&signed.home)
-                .page(&id)
-                .filter(|page| !page.tracks.is_empty())
-                .map(|page| (page.tracks.clone(), page.more))
-                .ok_or(ApiError::NoStream)?;
-            signed.conductor.set_shuffle(shuffle);
-            signed.play_list(number, &id, tracks, None, None, more);
-            Ok(())
-        })
-        .await
+        self.start_page(id, shuffle, None).await
+    }
+
+    /// Plays all of a playlist from one song of it, such as those on a
+    /// friend's card.
+    pub async fn play_page_from(&self, id: String, song: String) -> Result<(), Failure> {
+        self.start_page(id, false, Some(song)).await
     }
 
     /// Plays an opened page from its track at `index`.
@@ -559,6 +554,33 @@ impl Signed {
 }
 
 impl VkFast {
+    async fn start_page(
+        &self,
+        id: String,
+        shuffle: bool,
+        song: Option<String>,
+    ) -> Result<(), Failure> {
+        let events = self.events.clone();
+        self.with_account("vk-page-start", move |signed| {
+            let number = signed.claim();
+            if lock(&signed.home).page(&id).is_none() {
+                signed.load_page(&id, &events)?;
+            }
+            let (tracks, more) = lock(&signed.home)
+                .page(&id)
+                .filter(|page| !page.tracks.is_empty())
+                .map(|page| (page.tracks.clone(), page.more))
+                .ok_or(ApiError::NoStream)?;
+            signed.conductor.set_shuffle(shuffle);
+            // A song VK has taken out meanwhile leaves the list's own start.
+            let start =
+                song.and_then(|song| tracks.iter().position(|track| song_id(track.key()) == song));
+            signed.play_list(number, &id, tracks, start, None, more);
+            Ok(())
+        })
+        .await
+    }
+
     fn on_song(&self, id: &str, index: u32, act: impl FnOnce(&Signed, Track)) {
         self.on_player(|signed| {
             let track = lock(&signed.home).track(id, index);

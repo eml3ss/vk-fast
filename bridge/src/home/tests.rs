@@ -19,6 +19,7 @@ fn a_card_is_named_by_its_id_and_its_access_key_stays_here() {
             ..HomeCatalog::default()
         },
         Vec::new(),
+        |_| unreachable!("no songs here"),
     );
     let card = home.recent.expect("the recent playlist");
     assert_eq!(card.id, "playlist:-7_3");
@@ -45,6 +46,7 @@ fn a_genre_and_a_mood_with_one_id_are_two_mixes() {
             ..HomeCatalog::default()
         },
         Vec::new(),
+        |_| unreachable!("no songs here"),
     );
     let (genre, mood) = (&home.genres[0], &home.moods[0]);
     assert_ne!(genre.id, mood.id);

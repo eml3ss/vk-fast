@@ -149,6 +149,16 @@ final class Store {
         core.toggle()
     }
 
+    /// Plays a playlist from one of its songs, or pauses that song.
+    func play(_ song: Song, of page: String, over controller: UIViewController?) {
+        guard !song.unavailable else { return }
+        if now.from == page, now.song?.id == song.id, starting == nil {
+            toggle()
+            return
+        }
+        start(page, over: controller) { try await $0.playPageFrom(id: page, song: song.id) }
+    }
+
     func shuffle(page id: String, over controller: UIViewController?) {
         start(id, over: controller) { try await $0.playPage(id: id, shuffle: true) }
     }

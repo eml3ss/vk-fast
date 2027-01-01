@@ -152,3 +152,26 @@ fn a_playing_page_goes_on_with_the_songs_that_come_later() {
     signed.grow_list("page", vec![track(5, 3, None)], false);
     assert_eq!(app.upcoming(10)[0].song.id, "5_3");
 }
+
+/// Runs a call the screens would await.
+fn wait<T>(call: impl Future<Output = T>) -> T {
+    let mut call = std::pin::pin!(call);
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    loop {
+        if let std::task::Poll::Ready(result) = call.as_mut().poll(&mut context) {
+            return result;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn a_song_on_a_card_plays_with_the_rest_of_its_playlist() {
+    let (app, signed) = app();
+    lock(&signed.home).keep_page("page", page(1..=4));
+    wait(app.play_page_from("page".into(), "5_3".into())).expect("an opened page");
+    assert_eq!(app.now().song.expect("the chosen song").id, "5_3");
+    assert_eq!(app.upcoming(10).len(), 1);
+    wait(app.play_page_from("page".into(), "5_9".into())).expect("an opened page");
+    assert_eq!(app.now().song.expect("the first song").id, "5_1");
+}
