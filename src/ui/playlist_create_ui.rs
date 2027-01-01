@@ -82,7 +82,7 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Option<Action> {
             ui.add_space(18.0);
             if view.creating {
                 ui.horizontal(|ui| {
-                    ui.add(Spinner::new().size(14.0));
+                    ui.add(Spinner::new());
                     ui.label(
                         RichText::new(language.text("Создаём…", "Creating…"))
                             .small()

@@ -8,11 +8,7 @@ mod saved;
 use super::*;
 use crate::{
     storage::screen_cache,
-    ui::{
-        appear, explore_ui,
-        flow::Motion,
-        spinner::{self, Spinner},
-    },
+    ui::{appear, explore_ui, flow::Motion, spinner},
     vk::api::{
         ExploreCard, ExploreItems, ExploreLink, ExplorePage, ExploreSource, ExploreTabs,
         ExploreTarget, LibraryList,
@@ -668,8 +664,15 @@ impl MusicApp {
                         )
                     });
                     let source = self.explore_source();
-                    let busy =
-                        self.explore_page(source.as_ref()).is_some() && self.explore_loading();
+                    let loaded = source
+                        .as_ref()
+                        .and_then(|source| self.explore.pages.get(source));
+                    let failed = loaded
+                        .map_or(&self.explore.error, |loaded| &loaded.error)
+                        .is_some();
+                    let first = self.explore_page(source.as_ref()).is_none() && !failed;
+                    let busy = (self.vk_connected() || self.restoring)
+                        && (first || self.explore_loading());
                     let after = title.rect.right_center() + egui::vec2(8.0, 0.0);
                     let font = egui::FontId::new(26.0, theme::semibold());
                     spinner::beside_title(ui, after, font, spinner::late(ui, "explore", busy));
@@ -764,13 +767,10 @@ impl MusicApp {
             if let Some(error) = error.filter(|_| !loading) {
                 return failure(ui, &error);
             }
-            // As on every other page.
-            theme::inset_heading(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(language.text("Загружаем…", "Loading…"));
-                    ui.add(Spinner::new());
-                })
-            });
+            // Told after the title; a curator's page has a header instead.
+            if matches!(source, Some(ExploreSource::Curator { .. })) {
+                theme::inset_heading(ui, spinner::alone);
+            }
             return None;
         };
         let mut intent = None;
@@ -832,11 +832,8 @@ impl MusicApp {
         if let Some(error) = error.as_ref().filter(|_| more_failed) {
             ui.add_space(explore_ui::HEADING_GAP);
             intent = failure(ui, error).or(intent);
-        } else if goes_on {
-            let size = egui::vec2(ui.available_width(), spinner::END_HEIGHT);
-            let (room, _) = ui.allocate_exact_size(size, Sense::hover());
-            spinner::at_end(ui, room);
-        } else if page.next.is_some()
+        } else if !goes_on
+            && page.next.is_some()
             && ui.next_widget_position().y < ui.clip_rect().bottom() + AHEAD
         {
             intent = intent.or(Some(Intent::More));

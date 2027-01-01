@@ -1,4 +1,3 @@
-use crate::ui::spinner;
 use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, FontId, TextStyle};
 
 #[cfg(test)]
@@ -1290,16 +1289,13 @@ pub fn scroll_rows<R>(
 
 /// `scroll_rows` with `lead` points of other content (a control over the
 /// rows) above the first row, scrolling with them. `contents` also gets
-/// the lead's place while any of it is in view. `more`: the next rows are on
-/// their way, which the end of the list tells.
-#[allow(clippy::too_many_arguments)]
+/// the lead's place while any of it is in view.
 pub fn scroll_rows_led<R>(
     ui: &mut egui::Ui,
     area: egui::ScrollArea,
     lead: f32,
     row_height: f32,
     rows: usize,
-    more: bool,
     contents: impl FnOnce(&mut egui::Ui, std::ops::Range<usize>, Option<egui::Rect>) -> R,
 ) -> egui::scroll_area::ScrollAreaOutput<R> {
     scrollbar_scope(ui, |ui, content_style| {
@@ -1311,15 +1307,9 @@ pub fn scroll_rows_led<R>(
                 let spacing = ui.spacing().item_spacing.y;
                 let stride = row_height + spacing;
                 let start = if lead > 0.0 { lead + spacing } else { 0.0 };
-                let end = (start + stride * rows as f32 - spacing).max(0.0);
-                let room = if more { spinner::END_HEIGHT } else { 0.0 };
-                ui.set_height(end + room);
+                ui.set_height((start + stride * rows as f32 - spacing).max(0.0));
                 let top = ui.max_rect().top();
                 let x = ui.max_rect().x_range();
-                if more {
-                    let y = top + end;
-                    spinner::at_end(ui, egui::Rect::from_x_y_ranges(x, y..=y + room));
-                }
                 let lead_rect = (lead > 0.0 && viewport.min.y < lead)
                     .then(|| egui::Rect::from_x_y_ranges(x, top..=top + lead));
                 let mut min_row = ((viewport.min.y - start) / stride).floor().max(0.0) as usize;
@@ -1646,22 +1636,14 @@ mod tests {
                             .max_height(300.0)
                             .auto_shrink([false, false]);
                         let out = if led {
-                            scroll_rows_led(
-                                ui,
-                                area,
-                                40.0,
-                                row_height,
-                                rows,
-                                false,
-                                |ui, range, _| {
-                                    for _ in range {
-                                        ui.allocate_exact_size(
-                                            egui::vec2(360.0, row_height),
-                                            egui::Sense::hover(),
-                                        );
-                                    }
-                                },
-                            )
+                            scroll_rows_led(ui, area, 40.0, row_height, rows, |ui, range, _| {
+                                for _ in range {
+                                    ui.allocate_exact_size(
+                                        egui::vec2(360.0, row_height),
+                                        egui::Sense::hover(),
+                                    );
+                                }
+                            })
                         } else {
                             scroll_rows(ui, area, row_height, rows, |ui, range| {
                                 for _ in range {

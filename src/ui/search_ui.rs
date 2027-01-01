@@ -192,12 +192,12 @@ pub fn queries(
                 .selectable(false),
             );
             if loading {
-                ui.add(Spinner::new().size(15.0));
+                ui.add(Spinner::new());
             }
         });
         ui.add_space(2.0);
     } else if loading && queries.is_empty() {
-        ui.add(Spinner::new().size(15.0));
+        ui.add(Spinner::new());
     }
     if let Some(error) = error {
         ui.add(

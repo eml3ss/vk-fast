@@ -290,12 +290,7 @@ impl SearchResults {
                 self.lyrics.len() - before
             }
         };
-        let full = match kind {
-            SearchKind::Artists => self.artists.len(),
-            SearchKind::Albums => self.albums.len(),
-            SearchKind::Playlists => self.playlists.len(),
-            SearchKind::Lyrics => self.lyrics.len(),
-        } >= MAX_SEARCH_TAB;
+        let full = self.found(kind) >= MAX_SEARCH_TAB;
         // The section's first page repeats what the search showed already:
         // only a later page that adds nothing ends the tab.
         let first = *self.more.cursor(kind) == SearchCursor::Start;
@@ -304,6 +299,16 @@ impl SearchResults {
             _ => SearchCursor::Done,
         };
         added
+    }
+
+    /// How much its tab has so far.
+    pub fn found(&self, kind: SearchKind) -> usize {
+        match kind {
+            SearchKind::Artists => self.artists.len(),
+            SearchKind::Albums => self.albums.len(),
+            SearchKind::Playlists => self.playlists.len(),
+            SearchKind::Lyrics => self.lyrics.len(),
+        }
     }
 }
 

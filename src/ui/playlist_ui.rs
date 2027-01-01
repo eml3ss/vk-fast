@@ -356,7 +356,7 @@ pub fn show_sidebar(
             if loading {
                 let (rect, _) =
                     ui.allocate_exact_size(egui::vec2(ui.available_width(), 36.0), Sense::hover());
-                ui.put(rect, Spinner::new().size(16.0));
+                ui.put(rect, Spinner::new());
             } else if let Some(error) = error {
                 let (rect, response) =
                     ui.allocate_exact_size(egui::vec2(ui.available_width(), 36.0), Sense::click());
@@ -388,14 +388,7 @@ pub fn show_sidebar(
                     .color(theme::muted()),
             );
         } else if loading {
-            ui.horizontal(|ui| {
-                ui.add(Spinner::new().size(14.0));
-                ui.label(
-                    RichText::new(language.text("Загружаем библиотеку…", "Loading library…"))
-                        .small()
-                        .color(theme::muted()),
-                );
-            });
+            ui.add(Spinner::new());
         } else if error.is_none() {
             ui.add(
                 egui::Label::new(
@@ -2926,13 +2919,10 @@ mod tests {
                 1,
                 Vec::new(),
             );
-            assert!(
-                text_rect(
-                    &loading,
-                    language.text("Загружаем библиотеку…", "Loading library…")
-                )
-                .is_some()
-            );
+            let sign = |shape: &egui::epaint::ClippedShape| {
+                crate::ui::spinner::painted_sign(&shape.shape).is_some()
+            };
+            assert!(loading.shapes.iter().any(sign));
             assert!(
                 text_rect(
                     &loading,

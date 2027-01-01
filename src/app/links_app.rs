@@ -174,7 +174,7 @@ impl MusicApp {
                 self.start_link_handler_job(ctx, Some(enabled));
             }
             if busy {
-                ui.add(Spinner::new().size(14.0));
+                ui.add(Spinner::new());
             }
         });
         let browser = status

@@ -248,7 +248,7 @@ fn a_page_read_again_tells_it_after_its_title_only_when_that_takes_long() {
 }
 
 #[test]
-fn my_music_goes_on_at_the_end_of_its_list_and_keeps_its_number() {
+fn my_music_goes_on_without_a_spinner_and_keeps_its_number() {
     let ctx = egui::Context::default();
     let mut app = my_music(&ctx, 6);
     let (_wait, receiver) = mpsc::channel();
@@ -260,10 +260,5 @@ fn my_music_goes_on_at_the_end_of_its_list_and_keeps_its_number() {
     }
     let (output, shown) = spinners(&ctx, &mut app, &mut frame);
     assert!(account_ui_text_rect(&output, "705").is_some());
-    assert_eq!(shown.len(), 1, "{shown:?}");
-    // Under the last row, in the middle of the page.
-    let title = app.library.tracks[5].title.clone();
-    let last = account_ui_text_rect(&output, &title).unwrap();
-    assert!(shown[0].top() > last.bottom(), "{last:?} {shown:?}");
-    assert!(shown[0].left() > last.right() && shown[0].right() < SIZE.x - 200.0);
+    assert!(shown.is_empty(), "{shown:?}");
 }

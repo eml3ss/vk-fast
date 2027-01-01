@@ -334,7 +334,7 @@ fn lyrics_closed_while_loading_leave_as_they_were() {
     app.toggle_lyrics(&ctx);
     let output = account_ui_frame(&ctx, &mut app, SIZE, &mut frame, Vec::new());
     let output_text = |text: &str| account_ui_text_rect(&output, text).is_some();
-    assert!(output_text("Loading lyrics…"));
+    assert!(crate::app::tests::loading_ring(&output).is_some());
     assert!(!output_text("Play a track to see its lyrics."));
 }
 

@@ -703,7 +703,7 @@ impl MusicApp {
                             });
                         }
                         Some(Some(Added::Pending)) => {
-                            ui.add(Spinner::new().size(18.0));
+                            ui.add(Spinner::new());
                         }
                         Some(Some(Added::Failed)) | None => {
                             let failed = state == Some(Some(Added::Failed));

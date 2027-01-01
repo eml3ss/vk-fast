@@ -801,12 +801,7 @@ impl MusicApp {
         let shown = crate::ui::appear::share(ui, ("tracks", self.view_queue_origin()), ready);
         if !ready && !is_library {
             if artist_popular && self.artist_popular_request.is_some() {
-                theme::inset_heading(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(t("Загружаем треки…", "Loading tracks…"));
-                        ui.add(Spinner::new());
-                    })
-                });
+                // Told after the title.
             } else if !artist_popular || self.artist_popular_error.is_none() {
                 theme::inset_heading(ui, |ui| {
                     ui.label(if self.page == MusicPage::Recent {
@@ -842,12 +837,7 @@ impl MusicApp {
             if (self.pending.is_some() || self.library_tail_request.is_some())
                 && self.session.is_some()
             {
-                theme::inset_heading(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(t("Загружаем аудиозаписи…", "Loading tracks…"));
-                        ui.add(Spinner::new());
-                    })
-                });
+                // Told after the title.
             } else if self.audio_error.is_none() && self.session.is_some() {
                 theme::inset_heading(ui, |ui| {
                     ui.label(if self.library.total == Some(0) {
@@ -946,11 +936,11 @@ impl MusicApp {
             theme::inset_heading(ui, |ui| {
                 if more_to_load {
                     ui.horizontal(|ui| {
+                        ui.add(Spinner::new());
                         ui.label(t(
                             "Ищем среди остальных треков…",
                             "Searching the rest of your tracks…",
                         ));
-                        ui.add(Spinner::new());
                     })
                     .response
                 } else {
@@ -963,10 +953,6 @@ impl MusicApp {
         let mut track_action = None;
         let mut metadata_keys = Vec::new();
         let reorder = is_library && self.library_reorderable();
-        let more = is_library
-            && !visible.is_empty()
-            && ((self.pending.is_some() && self.library_continues)
-                || (tail_mode && self.library_tail_request.is_some()));
         let mut moves = std::mem::take(&mut self.row_moves);
         let scroll = ui
             .scope(|ui| {
@@ -995,7 +981,6 @@ impl MusicApp {
                     lead,
                     row_height,
                     visible.len(),
-                    more,
                     |ui, range, lead_rect| {
                         let stride = row_height + ui.spacing().item_spacing.y;
                         let origin_y = ui.max_rect().top() - range.start as f32 * stride;

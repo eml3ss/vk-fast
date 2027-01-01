@@ -3,7 +3,7 @@
 //! clicked, and a grey plate under the one the pointer is on.
 use eframe::egui::{self, Color32, FontId, Sense};
 
-use crate::ui::{flow, nav_pill, theme};
+use crate::ui::{flow, nav_pill, spinner, theme};
 
 const HEIGHT: f32 = 32.0;
 /// On each side of a name, and the least there is in a narrow window: the row
@@ -15,19 +15,27 @@ const GAP: f32 = 4.0;
 const FADE: f32 = 0.12;
 
 /// What the names are set in.
-pub fn font() -> FontId {
+fn font() -> FontId {
     FontId::new(15.0, theme::semibold())
 }
 
-/// The tabs in a row of their own.
-/// Returns whether another one was opened.
+/// The tabs in a row of their own, with the sign of loading after the last one
+/// while `busy`. Returns whether another one was opened.
 pub fn row<T: Copy + PartialEq>(
     ui: &mut egui::Ui,
     salt: &'static str,
     open: &mut T,
     tabs: &[(T, &str)],
+    busy: bool,
 ) -> bool {
-    ui.horizontal(|ui| items(ui, salt, open, tabs)).inner
+    let shown = spinner::late(ui, salt, busy);
+    ui.horizontal(|ui| {
+        let another = items(ui, salt, open, tabs);
+        let after = ui.min_rect().right_center() + egui::vec2(12.0, 0.0);
+        spinner::beside_title(ui, after, font(), shown);
+        another
+    })
+    .inner
 }
 
 /// The same in a row that has something else too.
@@ -134,7 +142,7 @@ mod tests {
                             ..Default::default()
                         },
                         |ui| {
-                            row(ui, "test", &mut 0, &[(0, "First"), (1, "Second")]);
+                            row(ui, "test", &mut 0, &[(0, "First"), (1, "Second")], false);
                         },
                     );
                 output.textures_delta.clear();
@@ -189,6 +197,7 @@ mod tests {
                         "test",
                         open,
                         &[(0, "First"), (1, "Second"), (2, "Third")],
+                        false,
                     )
                 },
             );

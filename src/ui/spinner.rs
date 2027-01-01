@@ -5,8 +5,9 @@ use std::f64::consts::TAU;
 
 use crate::ui::icons;
 
-/// As tall as the line of text it usually stands beside.
-const SIZE: f32 = 18.0;
+/// One size and one grey everywhere; only where it takes the place of an icon
+/// on a button does it have the icon's ([`Spinner::paint_at`]).
+const SIZE: f32 = 16.0;
 /// One stretch and one pull take this long, in seconds.
 const CYCLE: f64 = 1.4;
 /// And one even turn of the whole ring under them.
@@ -18,22 +19,14 @@ const REACH: f64 = 4.5;
 const PART: f64 = 0.65;
 
 #[must_use = "add it to a ui"]
+#[derive(Default)]
 pub struct Spinner {
-    size: f32,
     color: Option<Color32>,
 }
 
 impl Spinner {
     pub fn new() -> Self {
-        Self {
-            size: SIZE,
-            color: None,
-        }
-    }
-
-    pub fn size(mut self, size: f32) -> Self {
-        self.size = size;
-        self
+        Self::default()
     }
 
     pub fn color(mut self, color: Color32) -> Self {
@@ -46,9 +39,7 @@ impl Spinner {
             return;
         }
         ui.ctx().request_repaint();
-        let color = self
-            .color
-            .unwrap_or_else(|| ui.visuals().strong_text_color());
+        let color = self.color.unwrap_or_else(crate::ui::theme::muted);
         let size = rect.width().min(rect.height());
         let width = (size * 0.11).clamp(1.6, 3.0);
         let radius = (size - width) * 0.5 - 0.5;
@@ -72,13 +63,13 @@ impl Spinner {
     }
 }
 
-/// How long a page may be read again before its title tells it, in seconds,
-/// and how long the sign takes to come up.
+/// How long a page may be read before its title tells it, in seconds, and how
+/// long the sign takes to come up.
 const PATIENCE: f64 = 0.5;
 const FADE: f32 = 0.15;
 
-/// How visible the sign of a page being read again is: a quick answer is not
-/// told at all, so nothing blinks beside the title.
+/// How visible the sign of a page being read, for the first time or again, is:
+/// a quick answer is not told at all, so nothing blinks beside the title.
 pub fn late(ui: &Ui, salt: &'static str, busy: bool) -> f32 {
     let id = egui::Id::new(("spinner-late", salt));
     let now = ui.input(|input| input.time);
@@ -109,24 +100,31 @@ pub fn beside_title(ui: &Ui, at: egui::Pos2, font: egui::FontId, shown: f32) {
             .painter()
             .layout_no_wrap("x".to_owned(), font, Color32::PLACEHOLDER);
         let lower = letter.mesh_bounds.center().y - letter.size().y * 0.5;
-        let place = Rect::from_center_size(at + egui::vec2(8.0, lower), egui::Vec2::splat(16.0));
+        let place =
+            Rect::from_center_size(at + egui::vec2(SIZE * 0.5, lower), egui::Vec2::splat(SIZE));
         let color = crate::ui::theme::muted().gamma_multiply(shown);
-        Spinner::new().size(16.0).color(color).paint_at(ui, place);
+        Spinner::new().color(color).paint_at(ui, place);
     }
 }
 
-/// The room at the end of a list for what is on its way there.
-pub const END_HEIGHT: f32 = 56.0;
-
-/// The spinner in that room, where the next rows will be.
-pub fn at_end(ui: &Ui, room: Rect) {
-    let place = Rect::from_center_size(room.center(), egui::Vec2::splat(SIZE));
-    Spinner::new().paint_at(ui, place);
+/// The same sign where there is no title to stand beside: where the contents
+/// will be.
+pub fn alone(ui: &mut Ui) {
+    let (place, _) = ui.allocate_exact_size(egui::Vec2::splat(SIZE), Sense::hover());
+    let waited = shown_for(ui);
+    let shown = ((waited - PATIENCE) as f32 / FADE).clamp(0.0, 1.0);
+    if shown > 0.0 {
+        let color = crate::ui::theme::muted().gamma_multiply(shown);
+        Spinner::new().color(color).paint_at(ui, place);
+    } else {
+        let left = std::time::Duration::from_secs_f64((PATIENCE - waited).max(0.0));
+        ui.ctx().request_repaint_after(left);
+    }
 }
 
 impl egui::Widget for Spinner {
     fn ui(self, ui: &mut Ui) -> Response {
-        let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(self.size), Sense::hover());
+        let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(SIZE), Sense::hover());
         response.widget_info(|| egui::WidgetInfo::new(egui::WidgetType::ProgressIndicator));
         self.paint_at(ui, rect);
         response
@@ -186,6 +184,16 @@ pub(crate) fn painted_ring(shape: &egui::Shape) -> Option<(egui::Pos2, f32)> {
     let radius = (a - middle).length();
     let round = |point: &egui::Pos2| ((*point - middle).length() - radius).abs() < 0.1;
     (points.len() > 4 && points.iter().all(round)).then_some((middle, radius))
+}
+
+/// The middle of the sign every page has, if `shape` is it: told from the
+/// arcs of icons by its size.
+#[cfg(test)]
+pub(crate) fn painted_sign(shape: &egui::Shape) -> Option<egui::Pos2> {
+    let (middle, radius) = painted_ring(shape)?;
+    let width = (SIZE * 0.11).clamp(1.6, 3.0);
+    let own = (SIZE - width) * 0.5 - 0.5;
+    ((radius - own).abs() < 0.3).then_some(middle)
 }
 
 #[cfg(test)]
@@ -276,10 +284,10 @@ mod tests {
         for size in [14.0, SIZE, 28.0] {
             let mut place = Rect::NOTHING;
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                place = ui.add(Spinner::new().size(size)).rect;
+                place = Rect::from_min_size(egui::pos2(20.0, 20.0), egui::Vec2::splat(size));
+                Spinner::new().paint_at(ui, place);
             });
             output.textures_delta.clear();
-            assert_eq!(place.size(), egui::Vec2::splat(size));
             let (middle, radius) = output
                 .shapes
                 .iter()

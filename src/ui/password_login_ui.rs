@@ -292,9 +292,7 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Option<Action> {
                 let spinner = column.next(28.0, 16.0);
                 ui.put(
                     Rect::from_center_size(spinner.center(), Vec2::splat(28.0)),
-                    Spinner::new()
-                        .size(22.0)
-                        .color(theme::accent_light(SOFT_BLUE)),
+                    Spinner::new(),
                 );
                 let finishing = view.stage == Some(Stage::Finishing);
                 label(

@@ -832,24 +832,7 @@ pub fn show(
             }
         }
     } else if view.loading {
-        let center = content.center();
-        ui.put(
-            Rect::from_center_size(center - egui::vec2(0.0, 22.0), egui::vec2(24.0, 24.0)),
-            Spinner::new().size(20.0).color(theme::accent()),
-        );
-        ui.put(
-            Rect::from_center_size(
-                center + egui::vec2(0.0, 18.0),
-                egui::vec2(content.width(), 40.0),
-            ),
-            theme::wrapped_body(
-                ui,
-                t("Загружаем текст…", "Loading lyrics…"),
-                content.width(),
-                Align::Center,
-                theme::muted(),
-            ),
-        );
+        ui.put(content, Spinner::new());
     } else if let Some(error) = view.error {
         let center = content.center();
         ui.put(
@@ -924,7 +907,8 @@ pub fn compact(ui: &mut egui::Ui, state: &mut State, rect: Rect, view: View<'_>)
         } else if let Some(error) = view.error.filter(|_| !view.loading) {
             error.message(view.language)
         } else {
-            t("Загружаем текст…", "Loading lyrics…")
+            ui.put(rect, Spinner::new());
+            return None;
         };
         centered(ui, rect, text);
         return None;

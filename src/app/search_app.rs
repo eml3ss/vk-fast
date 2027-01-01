@@ -1,5 +1,5 @@
 use super::*;
-use crate::ui::spinner::{self, Spinner};
+use crate::ui::spinner;
 
 /// Tracks found by their lyrics that "All" shows, as many as VK does.
 const LYRICS_SHOWN: usize = 3;
@@ -678,11 +678,17 @@ impl MusicApp {
             .results
             .clone()
             .filter(|_| self.search.results_query == query);
-        // The search is made again, or goes on where the results end.
-        let again = self.search.results_request.as_ref();
-        let again = again.is_some_and(|request| request.offset == 0) && results.is_some();
-        let more =
-            !again && (self.search.results_request.is_some() || self.search.more_request.is_some());
+        // The search is made, or made again; what goes on at the end of the
+        // results just appears there, unless the tab has nothing yet.
+        let asked = self.search.results_request.as_ref();
+        let asked = asked.is_some_and(|request| request.offset == 0);
+        let first = self.search.more_request.is_some()
+            && self.search.category.kind().is_some_and(|kind| {
+                results
+                    .as_ref()
+                    .is_some_and(|results| results.found(kind) == 0)
+            });
+        let busy = asked || first;
         theme::fade_next_scroll_bar();
         let scroll = theme::scroll_area(
             ui,
@@ -722,16 +728,8 @@ impl MusicApp {
                         ),
                     ];
                     let open = &mut self.search.category;
-                    let late = spinner::late(ui, "search", again);
-                    let row = ui.horizontal(|ui| {
-                        let another = crate::ui::tabs::items(ui, "search", open, &tabs);
-                        // After the last tab: this page has no title.
-                        let after = ui.min_rect().right_center() + egui::vec2(12.0, 0.0);
-                        let font = crate::ui::tabs::font();
-                        spinner::beside_title(ui, after, font, late);
-                        another
-                    });
-                    if row.inner {
+                    // After the last tab: this page has no title.
+                    if crate::ui::tabs::row(ui, "search", open, &tabs, busy) {
                         self.search.swipe.start(
                             previous as usize,
                             self.search.category as usize,
@@ -753,22 +751,10 @@ impl MusicApp {
                     }
                 }
                 ui.set_opacity(opacity);
-                // A short page says that it searches, a full one shows it at its
-                // end.
-                let page_short = ui.min_rect().height() + 40.0 < ui.clip_rect().height();
                 // What is under the open tab comes up with it.
                 ui.multiply_opacity(self.search.swipe.share());
-                if more && !page_short {
-                    let size = egui::vec2(ui.available_width(), spinner::END_HEIGHT);
-                    let (room, _) = ui.allocate_exact_size(size, Sense::hover());
-                    spinner::at_end(ui, room);
-                } else if more {
-                    theme::inset_heading(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(language.text("Ищем музыку…", "Searching music…"));
-                            ui.add(Spinner::new());
-                        })
-                    });
+                if asked && results.is_none() {
+                    theme::inset_heading(ui, spinner::alone);
                 }
                 // A tab's next page that failed waits for the user.
                 if self.search.more_failed.is_some()

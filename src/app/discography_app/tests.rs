@@ -179,16 +179,17 @@ fn open_list_sits_like_show_all_and_opens_every_release_with_its_tracks() {
             })
             .collect()
     };
-    let note = texts("Загружаем…")
-        .into_iter()
-        .min_by(|a, b| a.left().total_cmp(&b.left()))
-        .expect("the waiting row");
+    for _ in 0..8 {
+        account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    }
+    let waiting = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+    let note = crate::app::tests::loading_ring(&waiting).expect("the waiting row");
     let columns = texts("НАЗВАНИЕ")
         .into_iter()
-        .filter(|header| header.bottom() < note.top())
+        .filter(|header| header.bottom() < note.y)
         .max_by(|a, b| a.top().total_cmp(&b.top()))
         .expect("its column header");
-    let below = note.center().y - columns.bottom();
+    let below = note.y - columns.bottom();
     assert!((20.0..40.0).contains(&below), "waiting row centre: {below}");
 
     // A track plays with its release as the queue.

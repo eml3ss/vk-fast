@@ -2,7 +2,7 @@
 //! clipboard; this module only emits actions after an explicit selection.
 use std::collections::HashSet;
 
-use eframe::egui::{self, Response, RichText, Sense};
+use eframe::egui::{self, Response, Sense};
 
 use crate::ui::spinner::Spinner;
 use crate::{
@@ -439,13 +439,7 @@ pub(crate) fn playlist_choices(
     ui.spacing_mut().item_spacing.y = 2.0;
     let mut action = None;
     if loading {
-        ui.horizontal(|ui| {
-            ui.add(Spinner::new().size(14.0));
-            ui.label(
-                RichText::new(language.text("Загружаем плейлисты…", "Loading playlists…"))
-                    .color(theme::muted()),
-            );
-        });
+        ui.add(Spinner::new());
     } else if playlists.is_empty() {
         // 6 px above and below, as around the playlists; 10 on the
         // left, where the rows' icons start (the frame adds 6).
@@ -649,7 +643,7 @@ pub(crate) fn row(
             egui::vec2(17.0, 17.0),
         );
         if pending {
-            ui.put(icon_rect, Spinner::new().size(14.0));
+            ui.put(icon_rect, Spinner::new());
         } else {
             let glyph_color = if matches!(icon, Icon::HeartFilled | Icon::DislikeFilled) {
                 theme::accent()

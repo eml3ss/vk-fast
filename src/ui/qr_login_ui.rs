@@ -400,9 +400,7 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Output {
                 );
                 ui.put(
                     Rect::from_center_size(center + egui::vec2(0.0, 72.0), Vec2::splat(18.0)),
-                    Spinner::new()
-                        .size(18.0)
-                        .color(theme::accent_light(SOFT_BLUE)),
+                    Spinner::new(),
                 );
                 let cancel = cancel_button(
                     ui,
@@ -442,9 +440,7 @@ pub fn show(ctx: &egui::Context, view: View<'_>) -> Output {
                 } else if view.pending && view.error.is_none() && !expired {
                     ui.put(
                         Rect::from_center_size(qr_rect.center(), Vec2::splat(28.0)),
-                        Spinner::new()
-                            .size(22.0)
-                            .color(theme::accent_light(SOFT_BLUE)),
+                        Spinner::new(),
                     );
                 } else {
                     icons::paint(

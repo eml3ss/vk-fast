@@ -3,7 +3,7 @@
 use crate::ui::dialog::Fading;
 use eframe::egui::{self, Align, Color32, FontId, Layout, RichText, Sense, Stroke};
 
-use crate::ui::spinner::Spinner;
+use crate::ui::spinner;
 use crate::{
     covers::cover_art::CoverCache,
     i18n::Language,
@@ -879,13 +879,7 @@ pub fn artist_releases(
     } else {
         &tabs[..]
     };
-    ui.horizontal(|ui| {
-        crate::ui::tabs::items(ui, "artist-releases", &mut tab, tabs);
-        if view.pending {
-            ui.add_space(4.0);
-            ui.add(Spinner::new());
-        }
-    });
+    crate::ui::tabs::row(ui, "artist-releases", &mut tab, tabs, view.pending);
     ui.ctx().data_mut(|data| data.insert_temp(id, tab));
     ui.add_space(10.0);
     if view.incomplete {
@@ -1034,14 +1028,25 @@ pub fn expand_button(ui: &mut egui::Ui, language: Language, expanded: bool) -> b
 
 /// Heading row for an artist's "Popular" track list: "Popular" on the left and
 /// a "Show all" link on the right (opening the full track list) when `show_all`
-/// is true. Returns true when "Show all" is clicked.
-pub fn popular_tracks_heading(ui: &mut egui::Ui, language: Language, show_all: bool) -> bool {
-    heading_with_link(
+/// is true. Returns where the heading stands and whether "Show all" is clicked.
+pub fn popular_tracks_heading(
+    ui: &mut egui::Ui,
+    language: Language,
+    show_all: bool,
+) -> (egui::Rect, bool) {
+    heading_row(
         ui,
         "popular-tracks-heading",
         language.text("Популярное", "Popular"),
         show_all.then(|| language.text("Показать все", "Show all")),
     )
+}
+
+/// The sign of a list on its way, after its `heading`.
+pub fn list_loads(ui: &egui::Ui, heading: egui::Rect, busy: bool) {
+    let after = heading.right_center() + egui::vec2(8.0, 0.0);
+    let font = egui::FontId::new(20.0, theme::semibold());
+    spinner::beside_title(ui, after, font, spinner::late(ui, "list", busy));
 }
 
 /// The "Tracks" heading above a track list, inset like the other headings,
@@ -1114,6 +1119,16 @@ pub fn heading_with_link(
     title: &str,
     link: Option<&str>,
 ) -> bool {
+    heading_row(ui, id_salt, title, link).1
+}
+
+/// The same, and where the heading's words stand.
+fn heading_row(
+    ui: &mut egui::Ui,
+    id_salt: &'static str,
+    title: &str,
+    link: Option<&str>,
+) -> (egui::Rect, bool) {
     let mut rect = ui.available_rect_before_wrap();
     rect.min.x = (rect.min.x + 8.0).min(rect.max.x);
     rect.max.x = (rect.max.x - 8.0).max(rect.min.x);
@@ -1129,7 +1144,7 @@ pub fn heading_with_link(
                         .selectable(false),
                 );
                 let Some(label) = link else {
-                    return false;
+                    return (heading.rect, false);
                 };
                 // The words stand on one line: with the lines' middles level,
                 // the smaller letters hang above the heading's. A whole number
@@ -1162,9 +1177,10 @@ pub fn heading_with_link(
                 response.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
                 });
-                response
+                let clicked = response
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
+                    .clicked();
+                (heading.rect, clicked)
             })
             .inner
         },

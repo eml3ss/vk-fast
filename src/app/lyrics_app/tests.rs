@@ -772,12 +772,19 @@ fn plain_lyrics_show_while_timed_ones_are_looked_for_and_give_way_to_them() {
             output
         };
         let output = frames(&mut app, 3);
-        assert!(account_ui_text_rect(&output, "Loading lyrics…").is_some());
+        let rings: Vec<_> = account_ui_shapes(&output)
+            .into_iter()
+            .filter_map(crate::ui::spinner::painted_ring)
+            .collect();
+        assert!(
+            crate::app::tests::loading_ring(&output).is_some(),
+            "{fullscreen} {rings:?}"
+        );
         app.receive_lyrics_event(&ctx, plain(&query, &Arc::new(lyrics::test_data(80, false))));
         assert_eq!(app.lyrics.pending, Some(8), "still searching");
         let output = frames(&mut app, 3);
         // From the top, with no sign of the search left.
-        assert!(account_ui_text_rect(&output, "Loading lyrics…").is_none());
+        assert!(crate::app::tests::loading_ring(&output).is_none());
         assert!(account_ui_text_rect(&output, "Synthetic lyric line 0").is_some());
         // Metadata filled in meanwhile does not lose the final answer.
         app.playing.as_mut().unwrap().artist = "Synthetic artist, credited".into();

@@ -194,13 +194,7 @@ fn grid(
             }
             if view.loading {
                 ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.add(Spinner::new());
-                    ui.label(
-                        RichText::new(t("Загружаем исполнителей…", "Loading artists…"))
-                            .color(theme::muted()),
-                    );
-                });
+                ui.add(Spinner::new());
             } else if view.picks.is_empty() {
                 ui.add_space(8.0);
                 ui.label(

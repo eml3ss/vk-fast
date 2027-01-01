@@ -710,8 +710,8 @@ fn a_long_playlist_shows_its_first_tracks_while_the_rest_load() {
     assert_eq!(first.len(), 5);
     // How many there are is known already, how long they play is not.
     assert!(says(&output, "23").is_some() && says(&output, "min").is_none());
-    let more = says(&output, "Loading").expect("the rest are on their way");
-    assert!(more.top() > first[4].1.bottom());
+    // The rest just appear: nothing turns at the end of the list.
+    assert!(crate::app::tests::loading_ring(&output).is_none());
     // Nothing can be moved or missed in a list that is not all here.
     assert!(!app.playlist_reorderable());
 
@@ -722,7 +722,7 @@ fn a_long_playlist_shows_its_first_tracks_while_the_rest_load() {
     let all = shown(&output);
     assert!(all.len() > 5);
     assert_eq!(all[..5], first[..], "the rows stay where they were");
-    assert!(says(&output, "min").is_some() && says(&output, "Loading").is_none());
+    assert!(says(&output, "min").is_some());
 }
 
 #[test]
@@ -730,14 +730,17 @@ fn a_sort_and_a_search_wait_for_all_tracks() {
     let ctx = egui::Context::default();
     let (mut app, sender) = opening(&ctx);
     let mut tick = 0;
+    let ring = crate::app::tests::loading_ring;
     app.set_sort(Column::Title);
-    frame(&ctx, &mut app, &mut tick, Vec::new());
+    for _ in 0..60 {
+        frame(&ctx, &mut app, &mut tick, Vec::new());
+    }
     let output = frame(&ctx, &mut app, &mut tick, Vec::new());
-    assert!(shown(&output).is_empty() && says(&output, "Loading").is_some());
+    assert!(shown(&output).is_empty() && ring(&output).is_some());
     app.track_sorts.clear();
     app.filter = "no such track yet".into();
     let output = frame(&ctx, &mut app, &mut tick, Vec::new());
-    assert!(says(&output, "No matching").is_none() && says(&output, "Loading").is_some());
+    assert!(says(&output, "No matching").is_none() && ring(&output).is_some());
 
     app.filter.clear();
     app.set_sort(Column::Title);

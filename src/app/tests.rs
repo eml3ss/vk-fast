@@ -2772,6 +2772,31 @@ fn avatar_refresh_uses_only_the_first_viewer_check_of_the_run() {
     }
 }
 
+/// The one sign of loading every page has, if it is on screen.
+pub(super) fn loading_ring(output: &egui::FullOutput) -> Option<egui::Pos2> {
+    account_ui_shapes(output)
+        .into_iter()
+        .find_map(crate::ui::spinner::painted_sign)
+}
+
+/// The header's settings button, found by the hole of its gear: at rest it has
+/// no circle.
+fn settings_button(shapes: &[&egui::Shape]) -> Option<egui::Rect> {
+    shapes.iter().find_map(|shape| match shape {
+        egui::Shape::Circle(circle)
+            if (circle.radius - 2.5).abs() < 0.01
+                && circle.stroke.width > 0.0
+                && circle.center.y < 90.0 =>
+        {
+            Some(egui::Rect::from_center_size(
+                circle.center,
+                egui::Vec2::splat(38.0),
+            ))
+        }
+        _ => None,
+    })
+}
+
 #[test]
 fn account_popup_opens_at_avatar_and_closes_without_starting_auth() {
     let id = egui::Id::new("account-popup");
@@ -2943,14 +2968,10 @@ fn signed_out_library_centers_login_actions_and_hides_legacy_connection_ui() {
                 cache_warning: false,
                 music: None,
             });
-            output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
-            assert!(
-                account_ui_text_rect(
-                    &output,
-                    language.text("Загружаем аудиозаписи…", "Loading tracks…"),
-                )
-                .is_some()
-            );
+            for _ in 0..8 {
+                output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+            }
+            assert!(loading_ring(&output).is_some());
             for label in [
                 language.text("Войти через VK", "Sign in with VK"),
                 language.text("Войти по QR-коду", "Sign in with QR code"),
@@ -6376,8 +6397,8 @@ fn singles_and_eps_are_named_so_on_their_page_and_in_search() {
 }
 
 #[test]
-fn a_short_search_page_says_it_is_searching_and_a_full_one_does_not() {
-    for (albums, short) in [(2, true), (90, false)] {
+fn an_empty_search_tab_says_it_is_searching_and_one_that_goes_on_does_not() {
+    for (albums, told) in [(0, true), (2, false), (90, false)] {
         let ctx = egui::Context::default();
         let mut app = search_test_app(&ctx);
         app.page = MusicPage::Search("query".into());
@@ -6407,13 +6428,11 @@ fn a_short_search_page_says_it_is_searching_and_a_full_one_does_not() {
         });
         let size = egui::vec2(1040.0, 720.0);
         let mut frame = 0;
-        account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        for _ in 0..8 {
+            account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        }
         let output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
-        assert_eq!(
-            account_ui_text_rect(&output, "Searching music…").is_some(),
-            short,
-            "{albums} albums"
-        );
+        assert_eq!(loading_ring(&output).is_some(), told, "{albums} albums");
         assert!(app.search.more_request.is_some());
     }
 }

@@ -1,7 +1,6 @@
 use super::*;
 use crate::ui::owner_ui::{self, Tab};
 use crate::ui::reveal;
-use crate::ui::spinner::Spinner;
 
 #[cfg(test)]
 mod tests;
@@ -12,16 +11,6 @@ fn owner_page(stored: Option<&Arc<DetailPage>>) -> Option<&crate::vk::api::Owner
         DetailPage::Owner(page) => Some(page),
         _ => None,
     }
-}
-
-/// More of the open list is on its way.
-fn loading_line(ui: &mut egui::Ui, language: Language) {
-    theme::inset_heading(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(language.text("Загружаем…", "Loading…"));
-            ui.add(Spinner::new());
-        })
-    });
 }
 
 impl MusicApp {
@@ -847,10 +836,15 @@ impl MusicApp {
                 ui.add_space(if artist.is_some() { 20.0 } else { 5.0 });
             }
             ui.set_opacity(opacity);
+            let first = loading && tracks.is_empty();
+            // Sorted or searched, the list waits for the rest of its tracks.
+            let waits = self.current_sort().active() || !self.filter.trim().is_empty();
+            let told = first || (loading && unfinished && waits);
             if artist.is_some() {
-                if detail_ui::popular_tracks_heading(ui, language, !tracks.is_empty()) {
-                    open_popular = true;
-                }
+                let (heading, all) =
+                    detail_ui::popular_tracks_heading(ui, language, !tracks.is_empty());
+                open_popular |= all;
+                detail_ui::list_loads(ui, heading, told);
             } else {
                 let total = match data {
                     Some(DetailPage::Album(album) | DetailPage::Playlist(album)) => {
@@ -863,6 +857,7 @@ impl MusicApp {
                     .then(|| release_info::total_length(tracks, language))
                     .flatten();
                 let heading = detail_ui::tracks_heading(ui, language, Some(count), length);
+                detail_ui::list_loads(ui, heading, told);
                 if !tracks.is_empty() {
                     self.search_in_list(ui, heading);
                 }
@@ -874,8 +869,8 @@ impl MusicApp {
             }
             ui.set_opacity(shown);
             ui.add_space(if under_heading { 3.0 } else { 8.0 });
-            if loading && tracks.is_empty() {
-                loading_line(ui, language);
+            if first {
+                // Told after the heading.
             } else if tracks.is_empty() && self.detail_error.is_none() {
                 let empty = matches!(data,Some(DetailPage::Album(album)|DetailPage::Playlist(album)) if album.confirmed_empty());
                 let text = match (&page, empty) {
@@ -966,10 +961,6 @@ impl MusicApp {
                     reorder,
                 )
             };
-            if rest {
-                ui.add_space(8.0);
-                loading_line(ui, language);
-            }
             if matches!(data, Some(DetailPage::Album(_) | DetailPage::Playlist(_))) {
                 ui.add_space(20.0);
                 self.hold_searched_page(ui, page_bottom);
@@ -1223,7 +1214,15 @@ impl MusicApp {
             |ui| {
                 let now = ui.input(|input| input.time);
                 let previous = tab;
-                if !owner_ui::top(ui, &mut self.covers, language, creator, page, &mut tab) {
+                if !owner_ui::top(
+                    ui,
+                    &mut self.covers,
+                    language,
+                    creator,
+                    page,
+                    &mut tab,
+                    loading,
+                ) {
                     return;
                 }
                 if tab != previous {

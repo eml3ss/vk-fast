@@ -330,7 +330,7 @@ fn error_label(ui: &mut egui::Ui, error: &str) {
 }
 fn status(ui: &mut egui::Ui, text: &str) {
     ui.horizontal(|ui| {
-        ui.add(Spinner::new().size(14.0));
+        ui.add(Spinner::new());
         label(ui, text);
     });
 }

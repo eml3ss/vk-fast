@@ -799,7 +799,7 @@ fn a_failed_page_offers_a_retry_and_a_failed_end_keeps_what_is_there() {
     let mut frame = 0;
     // Nothing yet: neither an error nor "nothing here".
     let output = settled(&ctx, &mut app, SIZE, &mut frame);
-    assert!(account_ui_text_rect(&output, "Loading…").is_some());
+    assert!(crate::app::tests::loading_ring(&output).is_some());
     assert!(account_ui_text_rect(&output, "Retry").is_none());
     answers(&mut app, &ctx, &one, false, Err(ApiError::Rejected));
     let output = settled(&ctx, &mut app, SIZE, &mut frame);
@@ -959,7 +959,7 @@ fn the_last_explore_stands_from_the_first_frame_and_gives_way_to_vks_answer() {
     settled(&ctx, &mut app, size, &mut frame);
     app.page = MusicPage::Explore(None);
     let first = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
-    assert!(account_ui_text_rect(&first, "Loading…").is_none());
+    assert!(crate::app::tests::loading_ring(&first).is_none());
     assert!(account_ui_text_rect(&first, "Song 4").is_some());
     let labels = [
         "Banner 1", "Song 4", "Cover 1", "Round 1", "Leads on", "Pop",
@@ -997,7 +997,7 @@ fn a_saved_explore_in_another_language_is_not_shown() {
 }
 
 #[test]
-fn a_page_that_goes_on_shows_it_at_its_end_and_a_refresh_beside_the_title() {
+fn a_page_that_goes_on_shows_nothing_and_a_refresh_a_sign_beside_the_title() {
     let ctx = egui::Context::default();
     let mut app = app(&ctx);
     let one = tab("One").source;
@@ -1012,27 +1012,13 @@ fn a_page_that_goes_on_shows_it_at_its_end_and_a_refresh_beside_the_title() {
             canceled: Arc::default(),
             receiver,
         });
-        let small = |output: &egui::FullOutput| -> Vec<egui::Rect> {
-            account_ui_shapes(output)
-                .into_iter()
-                .filter_map(|shape| match shape {
-                    egui::Shape::Mesh(mesh) => Some(mesh.calc_bounds()),
-                    _ => None,
-                })
-                .filter(|rect| (1.0..20.0).contains(&rect.width()))
-                .collect()
-        };
         settled(&ctx, &mut app, SIZE, &mut frame);
-        let before = small(&settled(&ctx, &mut app, SIZE, &mut frame));
-        let output = account_ui_frame(&ctx, &mut app, SIZE, &mut frame, Vec::new());
-        let turning: Vec<_> = small(&output)
-            .into_iter()
-            .filter(|rect| !before.contains(rect))
-            .collect();
+        let output = settled(&ctx, &mut app, SIZE, &mut frame);
         let song = account_ui_text_rect(&output, "Song 5").unwrap();
-        let under = turning.iter().filter(|rect| rect.top() > song.bottom());
-        let above = turning.iter().filter(|rect| rect.bottom() < song.top());
-        let expected = if more { (1, 0) } else { (0, 1) };
-        assert_eq!((under.count(), above.count()), expected);
+        let sign = crate::app::tests::loading_ring(&output);
+        assert_eq!(sign.is_some(), !more);
+        if let Some(sign) = sign {
+            assert!(sign.y < song.top() && sign.x > 252.0, "{sign:?}");
+        }
     }
 }

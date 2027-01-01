@@ -1,5 +1,4 @@
 //! Music publisher pages use the same artwork cache and theme as release pages.
-use crate::ui::spinner::Spinner;
 use crate::{
     covers::cover_art::CoverCache,
     i18n::Language,
@@ -52,6 +51,7 @@ pub fn top(
     reference: &PlaylistCreator,
     page: Option<&OwnerPage>,
     tab: &mut Tab,
+    loading: bool,
 ) -> bool {
     header(
         ui,
@@ -72,7 +72,7 @@ pub fn top(
         };
         (item, label)
     });
-    crate::ui::tabs::row(ui, "owner", tab, &tabs);
+    crate::ui::tabs::row(ui, "owner", tab, &tabs, loading && page.is_none());
     if let Some(closed) = page.and_then(|page| page.closed) {
         // Nothing to list in any tab: just why, under the tabs.
         ui.add_space(16.0);
@@ -119,10 +119,6 @@ pub fn playlists(
     }
     ui.multiply_opacity(shown);
     let Some(page) = page else {
-        if loading {
-            // Inset like the page's headings and messages.
-            theme::inset_heading(ui, |ui| ui.add(Spinner::new()));
-        }
         return action;
     };
     let limit = (tab == Tab::All).then_some(ALL_PLAYLIST_ROWS);
@@ -175,9 +171,11 @@ pub fn playlists(
     if page.next_offset.is_some() || loading {
         let (marker, _) =
             ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), Sense::hover());
-        if loading {
-            ui.put(marker, Spinner::new());
-        } else if page.playlists_error.is_none() && ui.is_rect_visible(marker) && action.is_none() {
+        if !loading
+            && page.playlists_error.is_none()
+            && ui.is_rect_visible(marker)
+            && action.is_none()
+        {
             action = Some(Action::More);
         }
     }
@@ -585,7 +583,7 @@ mod tests {
         playback: Playback,
         tab: &mut Tab,
     ) -> Option<Action> {
-        top(ui, covers, language, reference, page, tab)
+        top(ui, covers, language, reference, page, tab, loading)
             .then(|| playlists(ui, covers, language, page, loading, playback, *tab))
             .flatten()
     }
@@ -996,14 +994,14 @@ mod tests {
     }
 
     #[test]
-    fn the_loading_spinner_lines_up_with_the_playlists_heading() {
+    fn a_page_on_its_way_says_so_after_the_last_tab() {
         let ctx = egui::Context::default();
         theme::install(&ctx);
         let mut covers = CoverCache::new();
         let creator = page(0).creator;
         let mut tab = Tab::All;
         let mut output = egui::FullOutput::default();
-        for tick in 0..2 {
+        for tick in 0..10 {
             output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
@@ -1028,7 +1026,8 @@ mod tests {
             );
             output.textures_delta.clear();
         }
-        let heading = output
+        // The tab is above the section heading of the same name.
+        let tab = output
             .shapes
             .iter()
             .filter_map(|shape| match &shape.shape {
@@ -1037,24 +1036,18 @@ mod tests {
                 }
                 _ => None,
             })
-            .max_by(|a, b| a.top().total_cmp(&b.top()))
-            .expect("the Playlists heading");
-        // The spinner's arc moves each frame: its circle, found from three
-        // of its points, is what stays put.
-        let (centre, radius) = output
+            .min_by(|a, b| a.top().total_cmp(&b.top()))
+            .expect("the last tab");
+        let rings: Vec<_> = output
             .shapes
             .iter()
-            .filter_map(|shape| crate::ui::spinner::painted_ring(&shape.shape))
-            .find(|(centre, _)| centre.y > heading.bottom())
-            .expect("the spinner under the heading");
-        // Its circle starts where the heading's letters do, not at the page
-        // edge.
-        let left = centre.x - radius;
-        assert!(
-            (left - heading.left()).abs() < 2.5,
-            "spinner from {left}, heading from {}",
-            heading.left()
-        );
+            .filter_map(|shape| crate::ui::spinner::painted_sign(&shape.shape))
+            .collect();
+        let [centre] = rings[..] else {
+            panic!("one spinner, not {rings:?}");
+        };
+        assert!(centre.x > tab.right() && centre.x < tab.right() + 60.0);
+        assert!((centre.y - tab.center().y).abs() < 3.0);
     }
 
     #[test]

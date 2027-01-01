@@ -9,7 +9,7 @@ mod tests;
 
 use super::*;
 use crate::ui::discography_ui::{self, Filter};
-use crate::ui::spinner::Spinner;
+use crate::ui::spinner;
 use crate::vk::api::AlbumPage;
 use crate::vk::artist_releases::Release;
 
@@ -149,7 +149,7 @@ impl MusicApp {
                 egui::vec2(ui.available_width(), 36.0),
                 Layout::left_to_right(Align::Center),
                 |ui| {
-                    theme::inset_heading(ui, |ui| {
+                    let title = theme::inset_heading(ui, |ui| {
                         ui.add(
                             egui::Label::new(
                                 RichText::new(&heading).size(26.0).family(theme::semibold()),
@@ -157,8 +157,15 @@ impl MusicApp {
                             .truncate()
                             .selectable(false),
                         )
-                    })
-                    .on_hover_text(&heading);
+                    });
+                    let waits = artist_page.map_or(self.detail_error.is_none(), |page| {
+                        page.releases_pending && page.discography.is_empty()
+                    });
+                    let after = title.rect.right_center() + egui::vec2(8.0, 0.0);
+                    let font = egui::FontId::new(26.0, theme::semibold());
+                    let late = spinner::late(ui, "discography", waits);
+                    spinner::beside_title(ui, after, font, late);
+                    title.on_hover_text(&heading);
                 },
             );
         });
@@ -186,25 +193,12 @@ impl MusicApp {
             known.is_some_and(|page| !page.releases_pending || !page.discography.is_empty());
         let shown = crate::ui::appear::share(ui, ("discography", key.as_deref()), ready);
         let Some(artist_page) = artist_page else {
-            if self.detail_error.is_none() {
-                theme::inset_heading(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(language.text("Загружаем…", "Loading…"));
-                        ui.add(Spinner::new());
-                    })
-                });
-            }
             return;
         };
         let releases = discography_ui::arrange(&artist_page.discography, filter, oldest_first);
         if releases.is_empty() {
             theme::inset_heading(ui, |ui| {
-                if artist_page.releases_pending {
-                    ui.horizontal(|ui| {
-                        ui.label(language.text("Загружаем…", "Loading…"));
-                        ui.add(Spinner::new());
-                    });
-                } else {
+                if !artist_page.releases_pending {
                     ui.label(
                         RichText::new(match filter {
                             Filter::All => language.text("Релизов пока нет", "No releases yet"),
@@ -390,8 +384,7 @@ impl MusicApp {
                     }
                     None => {
                         note_row(&mut block, |ui| {
-                            ui.label(language.text("Загружаем…", "Loading…"));
-                            ui.add(Spinner::new());
+                            spinner::alone(ui);
                         });
                     }
                 }

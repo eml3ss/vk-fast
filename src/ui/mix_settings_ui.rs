@@ -250,10 +250,7 @@ pub fn show(ctx: &egui::Context, view: View<'_>, selection: &mut Vec<(String, St
             if line > 0.0 {
                 let mut ui = under_title(ui, "loading", BELOW_TITLE);
                 ui.multiply_opacity(line);
-                ui.horizontal(|ui| {
-                    ui.add(Spinner::new());
-                    ui.label(t("Загружаем настройки VK…", "Loading VK settings…"));
-                });
+                ui.add(Spinner::new());
                 height = BELOW_TITLE + ui.min_rect().height();
             }
             if !view.loading {
@@ -948,7 +945,11 @@ mod tests {
         let mut opened = Opened::new();
         let waiting = opened.frames(true, 60).pop().unwrap();
         let small = dialog(&waiting);
-        assert!(text(&waiting, "Loading VK settings…").is_some());
+        let turns = |shapes: &[egui::Shape]| {
+            let sign = |shape| crate::ui::spinner::painted_sign(shape).is_some();
+            shapes.iter().any(sign)
+        };
+        assert!(turns(&waiting));
         let frames = opened.frames(false, 60);
         // The frame they came in still looks like the ones before it.
         assert_eq!(dialog(&frames[0]), small);
@@ -975,7 +976,7 @@ mod tests {
             assert!(text(last, label).is_some(), "{label}");
             assert_eq!(text(last, label), text(&ready, label), "{label}");
         }
-        assert!(text(last, "Loading VK settings…").is_none());
+        assert!(!turns(last));
     }
 
     #[test]
