@@ -6,6 +6,7 @@ use vk_fast_core::{
     audio::{
         audio_cache::AudioCache,
         conductor::{Conductor, Library},
+        play_order::TrackKey,
         playback::Player,
     },
     diagnostics,
@@ -53,6 +54,10 @@ pub(crate) struct Signed {
     pub likes: Mutex<player::Likes>,
     /// The artists' pages on their way, to stop those that are left.
     pub artists_loading: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    /// Stops the search that is on its way.
+    pub searching: Mutex<Option<Arc<AtomicBool>>>,
+    /// What plays as it was last written down.
+    pub kept_place: Mutex<Option<(TrackKey, u64, usize)>>,
     /// The tracks whose menus were opened last.
     pub held: Mutex<HashMap<String, Track>>,
     /// What the listener chose for their own mix.
@@ -108,6 +113,8 @@ impl Signed {
             playing: Mutex::default(),
             likes: Mutex::default(),
             artists_loading: Mutex::default(),
+            searching: Mutex::default(),
+            kept_place: Mutex::default(),
             held: Mutex::default(),
             tuning: Mutex::default(),
             library_loading: AtomicBool::new(false),

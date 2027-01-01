@@ -144,6 +144,19 @@ pub enum Group {
     End,
 }
 
+/// What a later session needs to go on from here: for
+/// [`cue`](Conductor::cue), and the tracks added by hand after it.
+#[derive(Clone, Debug)]
+pub struct Left {
+    /// The list, with the current track at `at` even when it was added to it
+    /// by hand.
+    pub tracks: Vec<Track>,
+    pub at: usize,
+    pub position: f64,
+    pub added: Vec<Track>,
+    pub at_end: Vec<Track>,
+}
+
 /// A track being looked for.
 struct Search {
     number: u64,
@@ -309,6 +322,47 @@ impl Conductor {
             inner.from = Some(position.max(0.0));
             inner.current = inner.tracks.get(&key).cloned();
         });
+    }
+
+    /// Says something else whenever [`left`](Self::left) would, except for
+    /// the position moving on.
+    pub fn stamp(&self) -> Option<(TrackKey, u64, usize)> {
+        let inner = self.shared.lock();
+        let current = inner.current.as_ref()?.key();
+        Some((current, inner.order.revision(), inner.keys.len()))
+    }
+
+    /// Nothing has been started yet: what shows was [`cue`](Self::cue)d.
+    pub fn untouched(&self) -> bool {
+        self.shared.lock().starts == 0
+    }
+
+    /// Where playback is now, to be kept for a later session.
+    pub fn left(&self) -> Option<Left> {
+        let inner = self.shared.lock();
+        let current = inner.current.clone()?;
+        let key = current.key();
+        let known = |key: &TrackKey| inner.tracks.get(key).cloned();
+        let mut tracks: Vec<Track> = inner.keys.iter().filter_map(known).collect();
+        let place = |tracks: &[Track], key| tracks.iter().position(|track| track.key() == key);
+        let at = place(&tracks, key).unwrap_or_else(|| {
+            // Added by hand: it stands before what the list goes on with.
+            let back = inner.order.history_ahead(Some(key));
+            let next = inner.order.upcoming(Some(key), false).into_iter();
+            let next = next.skip(back).find(|next| next.queued_id.is_none());
+            let at = next.and_then(|next| place(&tracks, next.key));
+            let at = at.unwrap_or(tracks.len());
+            tracks.insert(at, current);
+            at
+        });
+        let by_hand = |entry: &crate::audio::play_order::Queued| known(&entry.key);
+        Some(Left {
+            tracks,
+            at,
+            position: inner.position(),
+            added: inner.order.queued().iter().filter_map(by_hand).collect(),
+            at_end: inner.order.tail().iter().filter_map(by_hand).collect(),
+        })
     }
 
     /// More of the same list; `more`: there is still some left after these. A

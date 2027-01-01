@@ -465,23 +465,9 @@ final class ReleasesController: UICollectionViewController {
         cards = artist[keyPath: pick]
         super.init(
             collectionViewLayout: UICollectionViewCompositionalLayout { _, room in
-                let gap: CGFloat = 12
-                let width = room.container.effectiveContentSize.width - 2 * Look.margin
-                let count = max(2, Int((width + gap) / (CoverCell.side + gap)))
-                let side = (width - gap * CGFloat(count - 1)) / CGFloat(count)
-                let group = NSCollectionLayoutGroup.horizontal(
-                    layoutSize: .init(
-                        widthDimension: .fractionalWidth(1), heightDimension: .absolute(side + 62)),
-                    repeatingSubitem: NSCollectionLayoutItem(
-                        layoutSize: .init(
-                            widthDimension: .absolute(side), heightDimension: .fractionalHeight(1))),
-                    count: count)
-                group.interItemSpacing = .fixed(gap)
-                let section = NSCollectionLayoutSection(group: group)
-                section.interGroupSpacing = 8
-                section.contentInsets = .init(
-                    top: 8, leading: Look.margin, bottom: 16, trailing: Look.margin)
-                return section
+                SearchController.grid(
+                    width: room.container.effectiveContentSize.width, side: CoverCell.side - 10,
+                    under: 62)
             })
         title = name
     }
@@ -694,7 +680,7 @@ private final class ArtistHeadCell: UICollectionViewCell, PlaybackCell {
 }
 
 /// A song in a row that scrolls aside.
-private final class SongTile: UICollectionViewCell, PlaybackCell {
+final class SongTile: UICollectionViewCell, PlaybackCell {
     let face = SongFace(margin: 0)
 
     override init(frame: CGRect) {
@@ -777,7 +763,7 @@ private final class LikedCell: UICollectionViewCell, PlaybackCell {
 }
 
 /// An artist like this one.
-private final class PersonCell: UICollectionViewCell {
+final class PersonCell: UICollectionViewCell {
     static let side: CGFloat = 116
 
     private let photo = Picture(side: side, radius: side / 2)
@@ -801,6 +787,12 @@ private final class PersonCell: UICollectionViewCell {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        // Round at any size.
+        photo.layer.cornerRadius = contentView.bounds.width / 2
+    }
+
     override var isHighlighted: Bool {
         didSet { contentView.alpha = isHighlighted ? 0.6 : 1 }
     }
@@ -812,7 +804,7 @@ private final class PersonCell: UICollectionViewCell {
 }
 
 /// The rest is on its way, or why it is not.
-private final class TailCell: UICollectionViewCell {
+final class TailCell: UICollectionViewCell {
     var again: (() -> Void)?
     private(set) lazy var state = StateView { [weak self] in self?.again?() }
 

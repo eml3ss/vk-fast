@@ -14,6 +14,8 @@ mod home;
 mod library;
 mod mix_setup;
 mod player;
+mod resume;
+mod search;
 mod settings;
 mod sign_in;
 mod song;

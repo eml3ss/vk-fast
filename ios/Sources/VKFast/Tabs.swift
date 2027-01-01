@@ -1,36 +1,42 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import UIKit
 
-/// The pages under the system's glass bar, with the mini player in it. The
-/// other tabs come with their pages.
+/// The pages under the system's glass bar, with the mini player over it and the
+/// search apart at its right.
 final class MainTabs: UITabBarController {
+    static let library = "library"
+
     let mini = MiniPlayer()
-    private lazy var accessory = UITabAccessory(contentView: mini)
 
     override func viewDidLoad() {
         super.viewDidLoad()
         tabBarMinimizeBehavior = .onScrollDown
-        let home = UINavigationController(rootViewController: HomeController())
-        home.tabBarItem = UITabBarItem(
-            title: say("Главная", "Home"), image: UIImage(systemName: "house.fill"), tag: 0)
-        let library = UINavigationController(rootViewController: LibraryController(style: .plain))
-        library.tabBarItem = UITabBarItem(
-            title: say("Библиотека", "Library"),
-            image: UIImage(systemName: "square.stack.fill"), tag: 1)
-        viewControllers = [home, library]
+        let search = UISearchTab { _ in
+            UINavigationController(rootViewController: SearchController())
+        }
+        // One tap to type; closing the search leads back to the tab before.
+        search.automaticallyActivatesSearch = true
+        tabs = [
+            UITab(
+                title: say("Главная", "Home"), image: UIImage(systemName: "house.fill"),
+                identifier: "home"
+            ) { _ in UINavigationController(rootViewController: HomeController()) },
+            UITab(
+                title: say("Библиотека", "Library"),
+                image: UIImage(systemName: "square.stack.fill"), identifier: Self.library
+            ) { _ in
+                UINavigationController(rootViewController: LibraryController(style: .plain))
+            },
+            search,
+        ]
+        // There with nothing to play too: the bar stands the same.
+        bottomAccessory = UITabAccessory(contentView: mini)
         NotificationCenter.default.addObserver(
             self, selector: #selector(showPlayback), name: .playbackChanged, object: nil)
         showPlayback()
     }
 
-    @objc private func showPlayback() {
-        let now = Store.shared.now
-        mini.show(now)
-        let wanted = now.song == nil ? nil : accessory
-        if bottomAccessory !== wanted {
-            setBottomAccessory(wanted, animated: viewIfLoaded?.window != nil)
-        }
-    }
+    @objc private func showPlayback() { mini.show(Store.shared.now) }
 }
 
 /// The playing track in the tab bar. A tap or a swipe up opens the player, a
@@ -120,7 +126,21 @@ final class MiniPlayer: UIView, UIGestureRecognizerDelegate {
     required init?(coder: NSCoder) { fatalError() }
 
     func show(_ now: Now) {
-        guard let song = now.song else { return }
+        for control in [button, forward] { control.isEnabled = now.song != nil }
+        guard let song = now.song else {
+            shown = nil
+            cover.show(nil)
+            name.text = say("Не воспроизводится", "Not playing")
+            name.textColor = .secondaryLabel
+            artist.text = nil
+            artist.isHidden = true
+            button.configuration?.image = UIImage(systemName: "play.fill")
+            showPosition()
+            follow(false)
+            return
+        }
+        name.textColor = .label
+        artist.isHidden = false
         // The old track is on its way out: the new one comes after it.
         if !turning {
             let fill = {
@@ -180,6 +200,7 @@ final class MiniPlayer: UIView, UIGestureRecognizerDelegate {
     /// Asked about the gestures of the bar around it too.
     override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
         guard gesture === pan else { return true }
+        guard Store.shared.now.song != nil else { return false }
         let way = pan.way(in: self)
         return abs(way.dx) > abs(way.dy) || way.dy < 0
     }

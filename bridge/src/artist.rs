@@ -80,7 +80,7 @@ impl Kept {
             .collect()
     }
 
-    fn artist_card(&mut self, artist: ArtistRef, image_url: Option<String>) -> Card {
+    pub fn artist_card(&mut self, artist: ArtistRef, image_url: Option<String>) -> Card {
         let card = Card {
             id: format!("artist:{}", artist.id),
             title: artist.name.clone(),

@@ -330,7 +330,7 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
         case .mix: Store.shared.play(.own, over: self)
         case .card(_, let card) where card.id == LibraryController.id:
             // It has a tab of its own.
-            tabBarController?.selectedIndex = 1
+            tabBarController.map { $0.selectedTab = $0.tab(forIdentifier: MainTabs.library) }
         case .card(_, let card): open(card, from: place)
         case .friend(let friend): open(friend.card, from: place)
         case .artist(let tile): Store.shared.play(.mix(tile.id), over: self)

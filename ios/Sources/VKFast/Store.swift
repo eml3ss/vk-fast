@@ -44,6 +44,12 @@ final class Store {
         let hearing = Hearing()
         core = VkFast(version: version, languageCode: isRussian ? "ru" : "en", events: hearing)
         now = core.now()
+        for name in [
+            UIApplication.didEnterBackgroundNotification, UIApplication.willTerminateNotification,
+        ] {
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(notePlace), name: name, object: nil)
+        }
     }
 
     func restore() {
@@ -74,7 +80,86 @@ final class Store {
                     MixPick(category: $0[0], option: $0[1], title: $0[2])
                 })
         }
+        goOn(as: found)
     }
+
+    // MARK: Where the music stopped
+
+    private var noting: Timer?
+
+    /// The last session's track, paused in its place.
+    private func goOn(as account: Account) {
+        let kept = Preferences.shared
+        let place = kept.place(of: account.id)
+        Task {
+            // Without it the player is just empty.
+            try? await core.resumeLast(
+                shuffle: kept.shuffle, repeat: kept.repeats, song: place?.song,
+                position: place?.position ?? 0)
+        }
+    }
+
+    /// The list is written down on the Rust side; here only how far the track
+    /// has come, often and cheaply.
+    @objc private func notePlace() {
+        guard case .signedIn(let account) = account else { return }
+        let now = core.now()
+        guard let song = now.song else { return }
+        Preferences.shared.keepPlace(song.id, now.position, of: account.id)
+    }
+
+    private func follow() {
+        guard now.song != nil else {
+            noting?.invalidate()
+            noting = nil
+            return
+        }
+        // A mix turns them off for itself alone.
+        if !now.endless {
+            let kept = Preferences.shared
+            if kept.shuffle != now.shuffle { kept.shuffle = now.shuffle }
+            if kept.repeats != now.`repeat` { kept.repeats = now.`repeat` }
+        }
+        notePlace()
+        guard now.status == .playing else {
+            noting?.invalidate()
+            noting = nil
+            return
+        }
+        guard noting == nil else { return }
+        let timer = Timer(timeInterval: 15, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.notePlace() }
+        }
+        timer.tolerance = 3
+        RunLoop.main.add(timer, forMode: .common)
+        noting = timer
+    }
+
+    // MARK: Searches
+
+    /// The last ones, newest first.
+    var searches: [String] {
+        guard case .signedIn(let account) = account else { return [] }
+        return Preferences.shared.searches(of: account.id)
+    }
+
+    private func changeSearches(_ change: (inout [String]) -> Void) {
+        guard case .signedIn(let account) = account else { return }
+        var new = searches
+        change(&new)
+        Preferences.shared.keepSearches(new, of: account.id)
+    }
+
+    func rememberSearch(_ text: String) {
+        changeSearches { all in
+            all.removeAll { $0.caseInsensitiveCompare(text) == .orderedSame }
+            all.insert(text, at: 0)
+        }
+    }
+
+    func forgetSearch(_ text: String) { changeSearches { $0.removeAll { $0 == text } } }
+
+    func forgetSearches() { changeSearches { $0 = [] } }
 
     // MARK: The listener's playlists, albums and artists
 
@@ -158,6 +243,7 @@ final class Store {
 
     fileprivate func refresh() {
         now = core.now()
+        follow()
         NotificationCenter.default.post(name: .playbackChanged, object: nil)
     }
 

@@ -63,6 +63,24 @@ final class Glass: UIVisualEffectView {
     required init?(coder: NSCoder) { fatalError() }
 }
 
+extension UIButton {
+    /// One of a row to choose from.
+    func show(chip title: String, on: Bool) {
+        var look: UIButton.Configuration = on ? .prominentGlass() : .glass()
+        look.title = title
+        look.cornerStyle = .capsule
+        look.contentInsets = .init(top: 0, leading: 15, bottom: 0, trailing: 15)
+        look.baseForegroundColor = on ? .white : .label
+        look.titleTextAttributesTransformer = .init { old in
+            var new = old
+            new.font = .rounded(15, .medium, style: .subheadline)
+            return new
+        }
+        configuration = look
+        accessibilityTraits = on ? [.button, .selected] : .button
+    }
+}
+
 /// The small title of a page that names itself further down: it comes as the
 /// page goes up under the bar.
 final class BarTitle: UIView {
@@ -155,6 +173,8 @@ final class FlyingTitle: UILabel {
 final class TopVeil: UIView {
     /// How far the page goes up before it comes.
     var start: CGFloat = 0
+    /// How far below the clock it reaches: under the row of the title.
+    var room: CGFloat = 52
     private let blur = FaintBlur()
     private let ground = UIView()
     private let shapes = [FadeDown(), FadeDown()]
@@ -186,7 +206,7 @@ final class TopVeil: UIView {
         isHidden = strength == 0
         guard strength > 0 else { return }
         // The row of the title, whatever else the bar holds under it.
-        let size = CGSize(width: scroll.bounds.width, height: scroll.clock + 52)
+        let size = CGSize(width: scroll.bounds.width, height: scroll.clock + room)
         frame = CGRect(origin: CGPoint(x: 0, y: scroll.contentOffset.y), size: size)
         for (view, shape) in zip([blur, ground], shapes) {
             view.frame = CGRect(origin: .zero, size: size)

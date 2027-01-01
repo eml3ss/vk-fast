@@ -347,3 +347,25 @@ fn a_shuffled_list_is_moved_too_and_later_tracks_join_it() {
     conductor.extend(list(&[6]), false);
     assert_eq!(next().len(), 5);
 }
+
+#[test]
+fn what_was_left_goes_on_in_a_later_session() {
+    let window = Window::new();
+    let conductor = &window.conductor;
+    assert!(conductor.left().is_none() && conductor.stamp().is_none());
+    conductor.cue(list(&[1, 2, 3]), 1, 61.0, false);
+    conductor.play_next(track(1, 11));
+    conductor.play_last(track(1, 21));
+    let ids = |tracks: &[Track]| tracks.iter().map(|track| track.id).collect::<Vec<_>>();
+    let left = conductor.left().unwrap();
+    assert_eq!((ids(&left.tracks), left.at), (vec![1, 2, 3], 1));
+    assert_eq!(left.position, 61.0);
+    assert_eq!((ids(&left.added), ids(&left.at_end)), (vec![11], vec![21]));
+    let stamp = conductor.stamp();
+    // One added by hand that plays stands where the list goes on.
+    conductor.next();
+    assert_ne!(conductor.stamp(), stamp);
+    let left = conductor.left().unwrap();
+    assert_eq!((ids(&left.tracks), left.at), (vec![1, 2, 11, 3], 2));
+    assert!(left.added.is_empty());
+}

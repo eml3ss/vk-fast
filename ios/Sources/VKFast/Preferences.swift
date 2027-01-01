@@ -64,6 +64,48 @@ final class Preferences {
         set { keep(newValue, "cache-limit") }
     }
 
+    // MARK: Where the music stopped
+
+    var shuffle: Bool {
+        get { saved.bool(forKey: "shuffle") }
+        set { saved.set(newValue, forKey: "shuffle") }
+    }
+
+    private static let repeats: [(Repeat, String)] = [(.off, "off"), (.all, "all"), (.one, "one")]
+
+    var repeats: Repeat {
+        get {
+            let name = saved.string(forKey: "repeat")
+            return Self.repeats.first { $0.1 == name }?.0 ?? .off
+        }
+        set { saved.set(Self.repeats.first { $0.0 == newValue }?.1, forKey: "repeat") }
+    }
+
+    func keepPlace(_ song: String, _ position: Double, of account: Int64) {
+        saved.set(["song": song, "position": position] as [String: Any], forKey: "place-\(account)")
+    }
+
+    func place(of account: Int64) -> (song: String, position: Double)? {
+        guard let kept = saved.dictionary(forKey: "place-\(account)"),
+            let song = kept["song"] as? String, let position = kept["position"] as? Double
+        else { return nil }
+        return (song, position)
+    }
+
+    // MARK: Searches
+
+    func searches(of account: Int64) -> [String] {
+        saved.stringArray(forKey: "searches-\(account)") ?? []
+    }
+
+    func keepSearches(_ new: [String], of account: Int64) {
+        if new.isEmpty {
+            saved.removeObject(forKey: "searches-\(account)")
+        } else {
+            saved.set(Array(new.prefix(10)), forKey: "searches-\(account)")
+        }
+    }
+
     var look: UIUserInterfaceStyle {
         get { UIUserInterfaceStyle(rawValue: saved.integer(forKey: "look")) ?? .unspecified }
         set { saved.set(newValue.rawValue, forKey: "look") }

@@ -510,18 +510,7 @@ private final class LibraryHeader: UIView {
             (all, say("Все", "All"), !chosen),
             (offline, say("Без интернета", "Offline"), chosen),
         ] {
-            var look: UIButton.Configuration = on ? .prominentGlass() : .glass()
-            look.title = title
-            look.cornerStyle = .capsule
-            look.contentInsets = .init(top: 0, leading: 15, bottom: 0, trailing: 15)
-            look.baseForegroundColor = on ? .white : .label
-            look.titleTextAttributesTransformer = .init { old in
-                var new = old
-                new.font = .rounded(15, .medium, style: .subheadline)
-                return new
-            }
-            chip.configuration = look
-            chip.accessibilityTraits = on ? [.button, .selected] : .button
+            chip.show(chip: title, on: on)
         }
     }
 }

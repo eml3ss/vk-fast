@@ -34,7 +34,7 @@ use crate::{
 };
 
 /// The id of the listener's own mix.
-const OWN_MIX: &str = "mix";
+pub(crate) const OWN_MIX: &str = "mix";
 /// A mix is asked for more once this many of its tracks are left.
 const LEFT: usize = 3;
 
@@ -178,6 +178,22 @@ pub(crate) fn song_id((owner, id): TrackKey) -> String {
     format!("{owner}_{id}")
 }
 
+pub(crate) fn song_key(id: &str) -> Option<TrackKey> {
+    let (owner, id) = id.split_once('_')?;
+    let key = (owner.parse().ok()?, id.parse().ok()?);
+    (key.0 != 0 && key.1 > 0).then_some(key)
+}
+
+impl From<Repeat> for RepeatMode {
+    fn from(repeat: Repeat) -> Self {
+        match repeat {
+            Repeat::Off => Self::Off,
+            Repeat::All => Self::All,
+            Repeat::One => Self::One,
+        }
+    }
+}
+
 impl Signed {
     pub fn liked(&self, track: &Track) -> bool {
         lock(&self.likes)
@@ -240,6 +256,35 @@ impl Signed {
         if playing.number != number {
             return;
         }
+        self.comes_from(&mut playing, from, title, &tracks, mix);
+        self.conductor.play(tracks, start, more);
+    }
+
+    /// Shows a list of the last session with its track at `at` paused.
+    pub fn cue_list(
+        &self,
+        from: &str,
+        title: String,
+        tracks: Vec<Track>,
+        at: usize,
+        position: f64,
+        mix: Option<MixSource>,
+    ) {
+        let mut playing = lock(&self.playing);
+        playing.number += 1;
+        let more = mix.is_some();
+        self.comes_from(&mut playing, from, title, &tracks, mix);
+        self.conductor.cue(tracks, at, position, more);
+    }
+
+    fn comes_from(
+        &self,
+        playing: &mut Playing,
+        from: &str,
+        title: String,
+        tracks: &[Track],
+        mix: Option<MixSource>,
+    ) {
         playing.from = from.to_owned();
         playing.title = title;
         playing.mix = mix.map(|source| Mix {
@@ -251,7 +296,12 @@ impl Signed {
             self.conductor.set_shuffle(false);
             self.conductor.set_repeat(RepeatMode::Off);
         }
-        self.conductor.play(tracks, start, more);
+    }
+
+    /// The id and the name of what plays.
+    pub fn plays_from(&self) -> (String, String) {
+        let playing = lock(&self.playing);
+        (playing.from.clone(), playing.title.clone())
     }
 
     pub fn start_mix(&self, id: &str, source: MixSource) -> Result<(), ApiError> {
@@ -269,7 +319,9 @@ impl Signed {
     /// again later.
     fn continue_mix(&self) -> Result<(), ApiError> {
         let now = self.conductor.now();
-        if now.track.is_none() || !(now.waits_for_more || now.left < LEFT) {
+        // One left from the last session asks nothing of VK until it plays.
+        let idle = now.state == PlaybackState::Paused && self.conductor.untouched();
+        if now.track.is_none() || idle || !(now.waits_for_more || now.left < LEFT) {
             return Ok(());
         }
         let (number, source) = {
@@ -325,6 +377,7 @@ pub(crate) fn keep_going(signed: Weak<Signed>, changes: Receiver<()>, events: Ar
                 && let Some(signed) = signed.upgrade()
             {
                 signed.note_recent();
+                signed.keep_place();
             }
             match heard {
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -490,11 +543,7 @@ impl VkFast {
     }
     pub fn set_repeat(&self, repeat: Repeat) {
         self.on_player(|signed| {
-            signed.conductor.set_repeat(match repeat {
-                Repeat::Off => RepeatMode::Off,
-                Repeat::All => RepeatMode::All,
-                Repeat::One => RepeatMode::One,
-            });
+            signed.conductor.set_repeat(repeat.into());
         });
     }
 

@@ -240,6 +240,8 @@ final class SectionHeader: UICollectionReusableView {
     private let name = UILabel()
     private let way = UIImageView(image: UIImage(systemName: "chevron.right"))
     private var open: (() -> Void)?
+    private let button = UIButton(configuration: .plain())
+    private var act: (() -> Void)?
     /// What the heading is over, as the screen counts it.
     var section: AnyHashable?
 
@@ -258,11 +260,17 @@ final class SectionHeader: UICollectionReusableView {
         way.preferredSymbolConfiguration = .init(pointSize: 15, weight: .semibold)
         way.tintColor = .tertiaryLabel
         way.isHidden = true
-        add(name, way)
+        button.configuration?.contentInsets = .init(top: 6, leading: 10, bottom: 6, trailing: 0)
+        button.isHidden = true
+        button.addAction(
+            UIAction { [weak self] _ in self?.act?() }, for: .primaryActionTriggered)
+        add(name, way, button)
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tap)))
         NSLayoutConstraint.activate([
             name.leadingAnchor.constraint(equalTo: leadingAnchor),
             name.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -20),
+            button.trailingAnchor.constraint(equalTo: trailingAnchor),
+            button.centerYAnchor.constraint(equalTo: name.centerYAnchor),
             way.leadingAnchor.constraint(equalTo: name.trailingAnchor, constant: 7),
             way.centerYAnchor.constraint(equalTo: name.centerYAnchor, constant: 1),
             name.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
@@ -271,8 +279,14 @@ final class SectionHeader: UICollectionReusableView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    /// With `open` the heading leads to all there is.
-    func show(_ title: String, open: (() -> Void)? = nil) {
+    /// With `open` the heading leads to all there is; `action` is a button at
+    /// its other end.
+    func show(
+        _ title: String, open: (() -> Void)? = nil, action: (title: String, act: () -> Void)? = nil
+    ) {
+        act = action?.act
+        button.isHidden = action == nil
+        button.configuration?.title = action?.title
         name.text = title
         self.open = open
         way.isHidden = open == nil

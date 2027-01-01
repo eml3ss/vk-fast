@@ -12,7 +12,7 @@ use vk_fast_core::{
     vk::{
         api::{
             AlbumPage, ApiError, ArtistMix, ArtistPage, CatalogMix, ExploreItems, ExploreTarget,
-            FollowedArtist, HomeCatalog, HomeCollection, MixTile,
+            FollowedArtist, HomeCatalog, HomeCollection, MixTile, SearchResults,
         },
         tokens,
     },
@@ -100,6 +100,8 @@ pub(crate) struct Kept {
     pub editable: Vec<Card>,
     pub artists: HashMap<String, FollowedArtist>,
     pub artist_pages: HashMap<String, ArtistPage>,
+    /// What was found, by what was searched for.
+    pub found: HashMap<String, SearchResults>,
     mixes: HashMap<String, CatalogMix>,
     /// What the cards of the mixes say.
     titles: HashMap<String, String>,
