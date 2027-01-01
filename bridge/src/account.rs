@@ -47,6 +47,8 @@ pub(crate) struct Signed {
     pub client: ApiClient,
     pub conductor: Conductor,
     pub home: Mutex<home::Kept>,
+    /// Held while VK is asked for Home.
+    pub home_loading: Mutex<()>,
     /// Where the music that played is kept.
     pub cache: Option<AudioCache>,
     /// What played lately, once it is read.
@@ -111,6 +113,7 @@ impl Signed {
             client,
             conductor,
             home: Mutex::default(),
+            home_loading: Mutex::default(),
             cache,
             recent: Mutex::default(),
             playing: Mutex::default(),
@@ -251,6 +254,7 @@ impl VkFast {
             self.events.clone(),
             &lock(&self.settings),
         )?;
+        signed.recall_home();
         // Dropped after the lock: an old player waits for its threads.
         let old = lock(&self.signed).replace(signed);
         drop(old);

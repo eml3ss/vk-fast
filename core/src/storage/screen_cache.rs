@@ -6,7 +6,14 @@ use std::io;
 
 use serde::{Deserialize, Serialize};
 
-use crate::storage::library_cache::{cache_path, load_private_bytes, save_private_bytes};
+use crate::{
+    model::{AlbumRef, ArtistRef, Track, valid_cover_url},
+    storage::library_cache::{cache_path, load_private_bytes, save_private_bytes},
+    vk::api::{
+        self, CatalogMix, EDITORIAL_ID, ExploreBlock, ExploreCard, ExploreItems, ExploreLook,
+        ExploreTarget, FriendPlaylist, HomeCatalog, HomeCollection, MixTile, order_collections,
+    },
+};
 
 const FORMAT_VERSION: u32 = 1;
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
@@ -217,6 +224,277 @@ pub struct Library {
 /// `"owner_id"_"playlist_id"` -> (track owner, track id, Unix seconds).
 pub type PlaylistDates = std::collections::HashMap<String, Vec<(i64, i64, i64)>>;
 
+/// What a saved screen keeps of a track.
+pub fn saved_track(track: &Track) -> FriendTrack {
+    FriendTrack {
+        owner_id: track.owner_id,
+        id: track.id,
+        title: track.title.clone(),
+        subtitle: track.subtitle.clone(),
+        artist: track.artist.clone(),
+        artists: track
+            .artists
+            .iter()
+            .map(|artist| (artist.id.clone(), artist.name.clone()))
+            .collect(),
+        duration: track.duration,
+        cover_url: track.cover_url.clone(),
+        explicit: track.explicit,
+        album: track.album.as_ref().map(|album| Playlist {
+            owner_id: album.owner_id,
+            playlist_id: album.id,
+            title: album.title.clone(),
+            cover_url: album.cover_url.clone(),
+        }),
+    }
+}
+
+/// A track from the snapshot: what is shown of it and no link; VK's fresh
+/// answer replaces it.
+pub fn friend_track(track: FriendTrack) -> Track {
+    Track {
+        id: track.id,
+        owner_id: track.owner_id,
+        artist: track.artist,
+        title: track.title,
+        subtitle: track.subtitle,
+        duration: track.duration,
+        url: None,
+        cover_url: track.cover_url,
+        artists: track
+            .artists
+            .into_iter()
+            .map(|(id, name)| ArtistRef { id, name })
+            .collect(),
+        album: track.album.map(|album| AlbumRef {
+            id: album.playlist_id,
+            owner_id: album.owner_id,
+            title: album.title,
+            access_key: None,
+            cover_url: album.cover_url,
+        }),
+        library_liked: None,
+        release_key: None,
+        library_source_key: None,
+        unavailable: None,
+        added: None,
+        explicit: track.explicit,
+    }
+}
+
+fn playlist_key(reference: &AlbumRef) -> String {
+    format!("{}_{}", reference.owner_id, reference.id)
+}
+
+pub fn tile(tile: &MixTile) -> Tile {
+    let (options, entity_id) = match &tile.mix {
+        CatalogMix::Common { options } => (options.clone(), None),
+        CatalogMix::Artist { entity_id } => (Vec::new(), Some(entity_id.clone())),
+    };
+    Tile {
+        id: tile.id.clone(),
+        title: tile.title.clone(),
+        options,
+        entity_id,
+        image_url: tile.image_url.clone(),
+    }
+}
+
+pub fn mix_tile(tile: Tile) -> MixTile {
+    MixTile {
+        id: tile.id,
+        title: tile.title,
+        image_url: tile.image_url.and_then(|url| valid_cover_url(&url)),
+        mix: match tile.entity_id {
+            Some(entity_id) => CatalogMix::Artist { entity_id },
+            None => CatalogMix::Common {
+                options: tile.options,
+            },
+        },
+    }
+}
+
+fn editorial_row(block: &ExploreBlock) -> Option<Row> {
+    let ExploreItems::Cards(_, cards) = &block.items else {
+        return None;
+    };
+    Some(Row {
+        title: block.title.clone(),
+        cards: cards
+            .iter()
+            .filter_map(|card| match &card.target {
+                ExploreTarget::Playlist(playlist) => Some(Card {
+                    id: playlist_key(playlist),
+                    owner_id: playlist.owner_id,
+                    playlist_id: playlist.id,
+                    title: card.title.clone(),
+                    subtitle: card.subtitle.clone(),
+                    cover_url: card.image_url.clone(),
+                }),
+                _ => None,
+            })
+            .collect(),
+    })
+}
+
+fn editorial_block(row: Row) -> ExploreBlock {
+    let cards = row.cards.into_iter().map(|card| {
+        let image_url = card.cover_url.and_then(|url| valid_cover_url(&url));
+        ExploreCard {
+            title: card.title.clone(),
+            subtitle: card.subtitle,
+            image_url: image_url.clone(),
+            target: ExploreTarget::Playlist(AlbumRef {
+                id: card.playlist_id,
+                owner_id: card.owner_id,
+                title: card.title,
+                access_key: None,
+                cover_url: image_url,
+            }),
+        }
+    });
+    ExploreBlock {
+        id: EDITORIAL_ID.into(),
+        title: row.title,
+        subtitle: String::new(),
+        all: None,
+        list: false,
+        items: ExploreItems::Cards(ExploreLook::Cover, cards.collect()),
+    }
+}
+
+impl Home {
+    /// What is kept of a page VK gave.
+    pub fn of(catalog: &HomeCatalog, collections: &[HomeCollection]) -> Self {
+        Self {
+            editorial: catalog.editorial.as_ref().and_then(editorial_row),
+            recent: catalog.recent.as_ref().map(|playlist| Playlist {
+                owner_id: playlist.owner_id,
+                playlist_id: playlist.id,
+                title: playlist.title.clone(),
+                cover_url: playlist.cover_url.clone(),
+            }),
+            cards: collections
+                .iter()
+                .map(|source| Card {
+                    id: source.id.clone(),
+                    owner_id: source.owner_id,
+                    playlist_id: source.playlist_id,
+                    title: source.title.clone(),
+                    subtitle: source.subtitle.clone(),
+                    cover_url: source.cover_url.clone(),
+                })
+                .collect(),
+            genres: catalog.genres.iter().map(tile).collect(),
+            moods: catalog.moods.iter().map(tile).collect(),
+            artist_mixes: catalog
+                .artist_mixes
+                .iter()
+                .filter_map(|mix| match &mix.mix {
+                    CatalogMix::Artist { entity_id } => Some(ArtistMix {
+                        title: mix.title.clone(),
+                        description: mix.description.clone(),
+                        photo_url: mix.photo_url.clone(),
+                        entity_id: entity_id.clone(),
+                        background_url: mix.background_url.clone(),
+                    }),
+                    CatalogMix::Common { .. } => None,
+                })
+                .collect(),
+            friends: catalog
+                .friends
+                .iter()
+                .map(|friend| Friend {
+                    owner_id: friend.playlist.owner_id,
+                    playlist_id: friend.playlist.id,
+                    title: friend.playlist.title.clone(),
+                    cover_url: friend.playlist.cover_url.clone(),
+                    owner_name: friend.owner_name.clone(),
+                    owner_photo: friend.owner_photo.clone(),
+                    match_percent: friend.match_percent,
+                    color: friend.color,
+                    tracks: friend
+                        .tracks
+                        .iter()
+                        .take(FRIEND_TRACKS)
+                        .map(saved_track)
+                        .collect(),
+                })
+                .collect(),
+        }
+    }
+
+    /// The page as it was, without access keys: they come with VK's answer.
+    pub fn restore(self) -> (HomeCatalog, Vec<HomeCollection>) {
+        let mut collections = self
+            .cards
+            .into_iter()
+            .map(|card| HomeCollection {
+                id: card.id,
+                owner_id: card.owner_id,
+                playlist_id: card.playlist_id,
+                title: card.title,
+                subtitle: card.subtitle,
+                cover_url: card.cover_url,
+                access_key: None,
+            })
+            .collect();
+        order_collections(&mut collections);
+        let catalog = HomeCatalog {
+            recent: self.recent.map(|playlist| AlbumRef {
+                id: playlist.playlist_id,
+                owner_id: playlist.owner_id,
+                title: playlist.title,
+                access_key: None,
+                cover_url: playlist.cover_url,
+            }),
+            editorial: self.editorial.map(editorial_block),
+            genres: self.genres.into_iter().map(mix_tile).collect(),
+            moods: self.moods.into_iter().map(mix_tile).collect(),
+            artist_mixes: self
+                .artist_mixes
+                .into_iter()
+                .map(|mix| api::ArtistMix {
+                    title: mix.title,
+                    description: mix.description,
+                    photo_url: mix.photo_url,
+                    background_url: mix.background_url.and_then(|url| valid_cover_url(&url)),
+                    mix: CatalogMix::Artist {
+                        entity_id: mix.entity_id,
+                    },
+                })
+                .collect(),
+            friends: self
+                .friends
+                .into_iter()
+                .map(|friend| FriendPlaylist {
+                    playlist: AlbumRef {
+                        id: friend.playlist_id,
+                        owner_id: friend.owner_id,
+                        title: friend.title,
+                        access_key: None,
+                        cover_url: friend.cover_url,
+                    },
+                    owner_name: friend.owner_name,
+                    owner_photo: friend.owner_photo,
+                    match_percent: friend.match_percent,
+                    color: friend.color,
+                    tracks: friend.tracks.into_iter().map(friend_track).collect(),
+                })
+                .collect(),
+            friends_all: None,
+        };
+        (catalog, collections)
+    }
+}
+
+/// The card of the listener's own music, as the phone's Home shows it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryCard {
+    pub count: Option<usize>,
+    pub cover_url: Option<String>,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Stored<T> {
     format_version: u32,
@@ -261,6 +539,16 @@ pub fn load_home(account_id: i64) -> io::Result<Option<Home>> {
 /// Write off the UI thread.
 pub fn save_home(account_id: i64, home: &Home) -> io::Result<()> {
     save(account_id, "home", home)
+}
+
+/// Read off the UI thread.
+pub fn load_library_card(account_id: i64) -> io::Result<Option<LibraryCard>> {
+    load(account_id, "card")
+}
+
+/// Write off the UI thread.
+pub fn save_library_card(account_id: i64, card: &LibraryCard) -> io::Result<()> {
+    save(account_id, "card", card)
 }
 
 /// Album and release names by album: (owner_id, album_id, title). Only
@@ -372,6 +660,47 @@ mod tests {
         assert_eq!(restored.data, home);
         assert_eq!(restored.account_id, 42);
         assert!(!String::from_utf8(bytes).unwrap().contains("access"));
+    }
+
+    #[test]
+    fn a_page_comes_back_as_it_was_but_for_its_keys() {
+        let playlist = |id: i64, access_key: Option<&str>| AlbumRef {
+            id,
+            owner_id: -7,
+            title: format!("Playlist {id}"),
+            access_key: access_key.map(str::to_owned),
+            cover_url: Some("https://example.com/cover.jpg".into()),
+        };
+        let mix = CatalogMix::Common {
+            options: vec![("additionals".into(), "rock".into())],
+        };
+        let catalog = HomeCatalog {
+            recent: Some(playlist(3, Some("secret"))),
+            genres: vec![MixTile {
+                id: "1".into(),
+                title: "Rock".into(),
+                image_url: None,
+                mix: mix.clone(),
+            }],
+            ..HomeCatalog::default()
+        };
+        let collections = [HomeCollection {
+            id: "-7_4".into(),
+            owner_id: -7,
+            playlist_id: 4,
+            title: "Synthetic".into(),
+            subtitle: "About".into(),
+            cover_url: None,
+            access_key: Some("secret".to_owned().into()),
+        }];
+        let saved = Home::of(&catalog, &collections);
+        assert!(!serde_json::to_string(&saved).unwrap().contains("secret"));
+        let (catalog, collections) = saved.clone().restore();
+        let recent = catalog.recent.as_ref().unwrap();
+        assert_eq!((recent.id, recent.title.as_str()), (3, "Playlist 3"));
+        assert!(recent.access_key.is_none() && collections[0].access_key.is_none());
+        assert_eq!(catalog.genres[0].mix, mix);
+        assert_eq!(Home::of(&catalog, &collections), saved);
     }
 
     #[test]

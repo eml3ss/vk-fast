@@ -18,10 +18,11 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
 
     private var home: Home?
     private var loading = false
+    private var asked = false
     private var loaded = Date.distantPast
     /// The listener's own music, known by its name until VK counts it.
     private var library = Card(
-        id: "library", title: say("Моя музыка", "My music"), subtitle: "", coverUrl: nil)
+        id: "library", title: say("Библиотека", "Library"), subtitle: "", coverUrl: nil)
     private lazy var list = UICollectionView(frame: .zero, collectionViewLayout: layout())
     private lazy var items = source()
     private var flying: FlyingTitle?
@@ -38,7 +39,7 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
         list.delegate = self
         list.alwaysBounceVertical = true
         let refresh = UIRefreshControl()
-        refresh.addAction(UIAction { [weak self] _ in self?.load() }, for: .valueChanged)
+        refresh.addAction(UIAction { [weak self] _ in self?.load(asked: true) }, for: .valueChanged)
         list.refreshControl = refresh
         view.add(list)
         list.fill(view)
@@ -52,6 +53,9 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
         NotificationCenter.default.addObserver(
             self, selector: #selector(comeBack),
             name: UIApplication.willEnterForegroundNotification, object: nil)
+        // The page of the last run stands until VK gives a new one.
+        home = Store.shared.core.knownHome()
+        if let card = Store.shared.core.knownLibraryCard() { library = card }
         fill()
         load()
     }
@@ -73,15 +77,21 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
         if Date().timeIntervalSince(loaded) > 3600 { load() }
     }
 
-    private func load() {
-        guard !loading else { return }
+    /// `asked`: pulled down by the listener, who is told when it fails.
+    private func load(asked: Bool = false) {
+        guard !loading else {
+            if asked { self.asked = true }
+            return
+        }
+        self.asked = asked
         loading = true
         Task { [weak self] in
             // Home does without the count if VK does not give it.
-            if let card = try? await Store.shared.core.libraryCard() {
-                self?.library = card
-                self?.fill()
-            }
+            guard let card = try? await Store.shared.core.libraryCard(), let self,
+                card != self.library
+            else { return }
+            self.library = card
+            self.fill()
         }
         Task { [weak self] in
             let result: Result<Home, Error>
@@ -93,15 +103,16 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
             self.list.refreshControl?.endRefreshing()
             switch result {
             case .success(let home):
-                self.home = home
                 self.loaded = Date()
+                guard home != self.home else { return }
+                self.home = home
                 self.fill()
             case .failure(let error):
                 if case Failure.SignedOut = error {
                     Store.shared.report(error, over: self)
                 } else if self.home == nil {
                     self.fill(problem: error.text)
-                } else {
+                } else if self.asked {
                     Store.shared.report(error, over: self)
                 }
             }

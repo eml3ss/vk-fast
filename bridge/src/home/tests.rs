@@ -110,3 +110,41 @@ fn for_you_stays_off_home() {
         .collect();
     assert_eq!(ids, ["playlist:7_-41", "playlist:7_-24"]);
 }
+
+#[test]
+fn home_of_the_last_run_stays_until_vk_answers_and_where_it_does_not() {
+    let card = |id: i64| HomeCollection {
+        id: format!("-7_{id}"),
+        owner_id: -7,
+        playlist_id: id,
+        title: "List".into(),
+        subtitle: String::new(),
+        cover_url: None,
+        access_key: None,
+    };
+    let recent = |id: i64| HomeCatalog {
+        recent: Some(playlist(id)),
+        ..HomeCatalog::default()
+    };
+    let song = |_: &Track| unreachable!("no songs here");
+    let mut kept = Kept::default();
+    assert_eq!(kept.known(song), None);
+    kept.recall(screen_cache::Home::of(&recent(3), &[card(4)]));
+    let home = kept.known(song).expect("the page of the last run");
+    let id = home.recent.expect("the recent playlist").id;
+    assert_eq!((id.as_str(), home.collections.len()), ("playlist:-7_3", 1));
+    // It can be opened, though its key is still to come.
+    assert!(kept.playlist(&id).unwrap().access_key.is_none() && !kept.fresh);
+    // VK gives one half: the other stays, on the disk too.
+    let saved = kept.renew(Some(recent(3)), None);
+    assert_eq!((saved.cards.len(), saved.recent.is_some()), (1, true));
+    assert!(
+        kept.known(song)
+            .is_some_and(|home| home.collections.len() == 1)
+    );
+    assert!(kept.playlist(&id).unwrap().access_key.is_some() && kept.fresh);
+    // A late reading of the disk does not bring the old page back.
+    kept.recall(screen_cache::Home::of(&recent(9), &[]));
+    let home = kept.known(song).expect("the new page");
+    assert_eq!(home.recent.unwrap().id, "playlist:-7_3");
+}

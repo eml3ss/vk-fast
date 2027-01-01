@@ -3,11 +3,13 @@
 //! and cursors are left out: a card that leads to one waits for the answer.
 use super::*;
 use crate::{
-    app::screen_cache_app::{friend_track, mix_tile, saved_track, tile},
     model::{clean_album_title, valid_cover_url},
     vk::api::{ArtistMix, CatalogMix, ExploreBlock, ExploreLook, PlaylistCreator},
 };
-use screen_cache::{Explore, Look, SavedBlock, SavedCard, SavedItems, SavedTarget};
+use screen_cache::{
+    Explore, Look, SavedBlock, SavedCard, SavedItems, SavedTarget, friend_track, mix_tile,
+    saved_track, tile,
+};
 
 const LOOKS: [(ExploreLook, Look); 5] = [
     (ExploreLook::Cover, Look::Cover),

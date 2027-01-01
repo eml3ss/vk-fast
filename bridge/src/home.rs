@@ -9,6 +9,7 @@ use vk_fast_core::{
     audio::play_order::TrackKey,
     i18n::Language,
     model::{AlbumRef, ArtistRef, Track},
+    storage::screen_cache,
     vk::{
         api::{
             AlbumPage, ApiError, ArtistMix, ArtistPage, CatalogMix, ExploreItems, ExploreTarget,
@@ -107,6 +108,12 @@ pub(crate) struct Kept {
     titles: HashMap<String, String>,
     /// The opened pages, to play from any of their tracks.
     pages: HashMap<String, Opened>,
+    /// Home as it is known, of the last run until VK answers.
+    catalog: Option<HomeCatalog>,
+    collections: Option<Vec<HomeCollection>>,
+    /// VK has answered in this run: the cards have their access keys.
+    fresh: bool,
+    library: Option<Card>,
 }
 
 /// The id of the listener's own music.
@@ -306,6 +313,40 @@ impl Kept {
             .collect()
     }
 
+    /// Home of the last run, unless a newer one is here.
+    pub fn recall(&mut self, home: screen_cache::Home) {
+        if self.catalog.is_none() && self.collections.is_none() {
+            let (catalog, collections) = home.restore();
+            self.catalog = Some(catalog);
+            self.collections = Some(collections);
+        }
+    }
+
+    /// Home as it is known, with no request.
+    pub fn known(&mut self, song: impl Fn(&Track) -> Song) -> Option<Home> {
+        if self.catalog.is_none() && self.collections.is_none() {
+            return None;
+        }
+        let catalog = self.catalog.clone().unwrap_or_default();
+        let collections = self.collections.clone().unwrap_or_default();
+        Some(self.take(catalog, collections, song))
+    }
+
+    /// VK's new answer. What it did not give this time stays as it was.
+    pub fn renew(
+        &mut self,
+        catalog: Option<HomeCatalog>,
+        collections: Option<Vec<HomeCollection>>,
+    ) -> screen_cache::Home {
+        self.fresh |= catalog.is_some();
+        self.catalog = catalog.or(self.catalog.take());
+        self.collections = collections.or(self.collections.take());
+        screen_cache::Home::of(
+            self.catalog.as_ref().unwrap_or(&HomeCatalog::default()),
+            self.collections.as_deref().unwrap_or_default(),
+        )
+    }
+
     /// Takes VK's answer apart: what the screen shows, and what stays here.
     pub fn take(
         &mut self,
@@ -411,6 +452,15 @@ pub(crate) fn songs_count(number: usize) -> String {
     )
 }
 
+fn library_card(saved: screen_cache::LibraryCard) -> Card {
+    Card {
+        id: LIBRARY.into(),
+        title: say("Библиотека", "Library"),
+        subtitle: saved.count.map(songs_count).unwrap_or_default(),
+        cover_url: saved.cover_url,
+    }
+}
+
 /// "950", "12 тыс.", "3,4 млн": how VK's own application shortens plays.
 fn short(language: Language, number: u64) -> String {
     let (unit, name) = match number {
@@ -462,6 +512,20 @@ impl Signed {
         }
     }
 
+    /// Reads Home of the last run, for the screen to open with it.
+    pub fn recall_home(&self) {
+        if vk_fast_core::TESTING {
+            return;
+        }
+        let home = screen_cache::load_home(self.owner).ok().flatten();
+        let library = screen_cache::load_library_card(self.owner).ok().flatten();
+        let mut kept = lock(&self.home);
+        if let Some(home) = home {
+            kept.recall(home);
+        }
+        kept.library = library.map(library_card);
+    }
+
     /// Loads a page: of the listener's own music only the first songs, while
     /// the rest comes from a thread of its own.
     pub fn load_page(self: &Arc<Self>, id: &str, events: &Arc<dyn Events>) -> Result<(), ApiError> {
@@ -503,7 +567,12 @@ impl Signed {
             lock(&self.home).keep_page(id, opened);
             return Ok(());
         }
-        let playlist = lock(&self.home).playlist(id).ok_or(ApiError::NoAlbum)?;
+        let mut playlist = lock(&self.home).playlist(id).ok_or(ApiError::NoAlbum)?;
+        if playlist.access_key.is_none() && !lock(&self.home).fresh {
+            // A card of the last run: its key is on the way with Home.
+            drop(lock(&self.home_loading));
+            playlist = lock(&self.home).playlist(id).unwrap_or(playlist);
+        }
         let page =
             self.ask(|client, owner, canceled| client.album_page(owner, &playlist, canceled))?;
         let opened = Opened {
@@ -584,8 +653,19 @@ impl Signed {
 
 #[uniffi::export]
 impl VkFast {
+    /// Home as it was last shown, in this run or the one before.
+    pub fn known_home(&self) -> Option<Home> {
+        let signed = self.signed()?;
+        lock(&signed.home).known(|track| signed.song(track))
+    }
+
+    pub fn known_library_card(&self) -> Option<Card> {
+        lock(&self.signed()?.home).library.clone()
+    }
+
     pub async fn home(&self) -> Result<Home, Failure> {
         self.with_account("vk-home", |signed| {
+            let _loading = lock(&signed.home_loading);
             let mut catalog = None;
             let collections = signed.ask(|client, owner, canceled| {
                 client.home(owner, canceled, canceled, |answer| catalog = answer.ok())
@@ -593,11 +673,16 @@ impl VkFast {
             // The collections take one more request: Home does without them.
             let (catalog, collections) = match (catalog, collections) {
                 (None, Err(error)) => return Err(error),
-                (catalog, collections) => {
-                    (catalog.unwrap_or_default(), collections.unwrap_or_default())
-                }
+                (catalog, collections) => (catalog, collections.ok()),
             };
-            Ok(lock(&signed.home).take(catalog, collections, |track| signed.song(track)))
+            let mut kept = lock(&signed.home);
+            let saved = kept.renew(catalog, collections);
+            let home = kept.known(|track| signed.song(track)).unwrap_or_default();
+            drop(kept);
+            if !vk_fast_core::TESTING {
+                let _ = screen_cache::save_home(signed.owner, &saved);
+            }
+            Ok(home)
         })
         .await
     }
@@ -606,12 +691,16 @@ impl VkFast {
     pub async fn library_card(&self) -> Result<Card, Failure> {
         self.with_account("vk-library-card", |signed| {
             let page = signed.ask(|client, owner, _| client.page_batch(owner, 0, 1))?;
-            Ok(Card {
-                id: LIBRARY.into(),
-                title: say("Библиотека", "Library"),
-                subtitle: page.count.map(songs_count).unwrap_or_default(),
+            let saved = screen_cache::LibraryCard {
+                count: page.count,
                 cover_url: page.items.into_iter().find_map(|track| track.cover_url),
-            })
+            };
+            if !vk_fast_core::TESTING {
+                let _ = screen_cache::save_library_card(signed.owner, &saved);
+            }
+            let card = library_card(saved);
+            lock(&signed.home).library = Some(card.clone());
+            Ok(card)
         })
         .await
     }

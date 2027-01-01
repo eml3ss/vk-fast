@@ -1,11 +1,8 @@
 //! Shows the last Home and library sidebar at once on startup, then lets the
 //! regular VK requests replace them. Reads and writes stay off the UI thread.
 use super::*;
-use crate::storage::screen_cache::{self, Card, Friend, SidebarArtist, SidebarItem, Tile};
-use crate::vk::api::{
-    CatalogMix, CollectionKind, ExploreBlock, ExploreCard, ExploreItems, ExploreLook,
-    ExploreTarget, FollowedArtist, FriendPlaylist, MixTile,
-};
+use crate::storage::screen_cache::{self, SidebarArtist, SidebarItem};
+use crate::vk::api::{CollectionKind, FollowedArtist};
 
 pub(super) type Snapshot = (
     Option<screen_cache::Home>,
@@ -26,147 +23,8 @@ pub(super) fn read_saved_screens(owner: i64) -> Snapshot {
     )
 }
 
-/// What a saved screen keeps of a track.
-pub(super) fn saved_track(track: &Track) -> screen_cache::FriendTrack {
-    screen_cache::FriendTrack {
-        owner_id: track.owner_id,
-        id: track.id,
-        title: track.title.clone(),
-        subtitle: track.subtitle.clone(),
-        artist: track.artist.clone(),
-        artists: track
-            .artists
-            .iter()
-            .map(|artist| (artist.id.clone(), artist.name.clone()))
-            .collect(),
-        duration: track.duration,
-        cover_url: track.cover_url.clone(),
-        explicit: track.explicit,
-        album: track.album.as_ref().map(|album| screen_cache::Playlist {
-            owner_id: album.owner_id,
-            playlist_id: album.id,
-            title: album.title.clone(),
-            cover_url: album.cover_url.clone(),
-        }),
-    }
-}
-
-/// A track from the snapshot: what is shown of it and no link; VK's fresh
-/// answer replaces it.
-pub(super) fn friend_track(track: screen_cache::FriendTrack) -> Track {
-    Track {
-        id: track.id,
-        owner_id: track.owner_id,
-        artist: track.artist,
-        title: track.title,
-        subtitle: track.subtitle,
-        duration: track.duration,
-        url: None,
-        cover_url: track.cover_url,
-        artists: track
-            .artists
-            .into_iter()
-            .map(|(id, name)| ArtistRef { id, name })
-            .collect(),
-        album: track.album.map(|album| AlbumRef {
-            id: album.playlist_id,
-            owner_id: album.owner_id,
-            title: album.title,
-            access_key: None,
-            cover_url: album.cover_url,
-        }),
-        library_liked: None,
-        release_key: None,
-        library_source_key: None,
-        unavailable: None,
-        added: None,
-        explicit: track.explicit,
-    }
-}
-
 fn playlist_key(reference: &AlbumRef) -> String {
     format!("{}_{}", reference.owner_id, reference.id)
-}
-
-pub(super) fn tile(tile: &MixTile) -> Tile {
-    let (options, entity_id) = match &tile.mix {
-        CatalogMix::Common { options } => (options.clone(), None),
-        CatalogMix::Artist { entity_id } => (Vec::new(), Some(entity_id.clone())),
-    };
-    Tile {
-        id: tile.id.clone(),
-        title: tile.title.clone(),
-        options,
-        entity_id,
-        image_url: tile.image_url.clone(),
-    }
-}
-
-pub(super) fn mix_tile(tile: Tile) -> MixTile {
-    MixTile {
-        id: tile.id,
-        title: tile.title,
-        image_url: tile
-            .image_url
-            .and_then(|url| crate::model::valid_cover_url(&url)),
-        mix: match tile.entity_id {
-            Some(entity_id) => CatalogMix::Artist { entity_id },
-            None => CatalogMix::Common {
-                options: tile.options,
-            },
-        },
-    }
-}
-
-fn editorial_row(block: &ExploreBlock) -> Option<screen_cache::Row> {
-    let ExploreItems::Cards(_, cards) = &block.items else {
-        return None;
-    };
-    Some(screen_cache::Row {
-        title: block.title.clone(),
-        cards: cards
-            .iter()
-            .filter_map(|card| match &card.target {
-                ExploreTarget::Playlist(playlist) => Some(Card {
-                    id: playlist_key(playlist),
-                    owner_id: playlist.owner_id,
-                    playlist_id: playlist.id,
-                    title: card.title.clone(),
-                    subtitle: card.subtitle.clone(),
-                    cover_url: card.image_url.clone(),
-                }),
-                _ => None,
-            })
-            .collect(),
-    })
-}
-
-fn editorial_block(row: screen_cache::Row) -> ExploreBlock {
-    let cards = row.cards.into_iter().map(|card| {
-        let image_url = card
-            .cover_url
-            .and_then(|url| crate::model::valid_cover_url(&url));
-        ExploreCard {
-            title: card.title.clone(),
-            subtitle: card.subtitle,
-            image_url: image_url.clone(),
-            target: ExploreTarget::Playlist(AlbumRef {
-                id: card.playlist_id,
-                owner_id: card.owner_id,
-                title: card.title,
-                access_key: None,
-                cover_url: image_url,
-            }),
-        }
-    });
-    ExploreBlock {
-        id: crate::vk::api::EDITORIAL_ID.into(),
-        title: row.title,
-        subtitle: String::new(),
-        all: None,
-        list: false,
-        items: ExploreItems::Cards(ExploreLook::Cover, cards.collect()),
-    }
 }
 
 impl MusicApp {
@@ -240,21 +98,9 @@ impl MusicApp {
             self.apply_playlist_dates();
         }
         if let Some(home) = home {
+            let (saved, sources) = home.restore();
             if self.home_sources.is_empty() {
-                self.home_sources = home
-                    .cards
-                    .into_iter()
-                    .map(|card| crate::vk::api::HomeCollection {
-                        id: card.id,
-                        owner_id: card.owner_id,
-                        playlist_id: card.playlist_id,
-                        title: card.title,
-                        subtitle: card.subtitle,
-                        cover_url: card.cover_url,
-                        access_key: None,
-                    })
-                    .collect();
-                crate::vk::api::order_collections(&mut self.home_sources);
+                self.home_sources = sources;
             }
             let catalog = &mut self.home_catalog;
             if catalog.genres.is_empty()
@@ -264,49 +110,11 @@ impl MusicApp {
                 && catalog.recent.is_none()
                 && catalog.editorial.is_none()
             {
-                catalog.recent = home.recent.map(|playlist| AlbumRef {
-                    id: playlist.playlist_id,
-                    owner_id: playlist.owner_id,
-                    title: playlist.title,
-                    access_key: None,
-                    cover_url: playlist.cover_url,
-                });
-                catalog.editorial = home.editorial.map(editorial_block);
-                catalog.genres = home.genres.into_iter().map(mix_tile).collect();
-                catalog.moods = home.moods.into_iter().map(mix_tile).collect();
-                catalog.artist_mixes = home
-                    .artist_mixes
-                    .into_iter()
-                    .map(|mix| crate::vk::api::ArtistMix {
-                        title: mix.title,
-                        description: mix.description,
-                        photo_url: mix.photo_url,
-                        background_url: mix
-                            .background_url
-                            .and_then(|url| crate::model::valid_cover_url(&url)),
-                        mix: CatalogMix::Artist {
-                            entity_id: mix.entity_id,
-                        },
-                    })
-                    .collect();
-                catalog.friends = home
-                    .friends
-                    .into_iter()
-                    .map(|friend| FriendPlaylist {
-                        playlist: AlbumRef {
-                            id: friend.playlist_id,
-                            owner_id: friend.owner_id,
-                            title: friend.title,
-                            access_key: None,
-                            cover_url: friend.cover_url,
-                        },
-                        owner_name: friend.owner_name,
-                        owner_photo: friend.owner_photo,
-                        match_percent: friend.match_percent,
-                        color: friend.color,
-                        tracks: friend.tracks.into_iter().map(friend_track).collect(),
-                    })
-                    .collect();
+                let friends_all = catalog.friends_all.take();
+                *catalog = crate::vk::api::HomeCatalog {
+                    friends_all,
+                    ..saved
+                };
             }
         }
         if let Some(library) = library {
@@ -451,67 +259,7 @@ impl MusicApp {
         if cfg!(test) || self.demo || self.home_sources.is_empty() {
             return;
         }
-        let catalog = &self.home_catalog;
-        let home = screen_cache::Home {
-            editorial: catalog.editorial.as_ref().and_then(editorial_row),
-            recent: catalog
-                .recent
-                .as_ref()
-                .map(|playlist| screen_cache::Playlist {
-                    owner_id: playlist.owner_id,
-                    playlist_id: playlist.id,
-                    title: playlist.title.clone(),
-                    cover_url: playlist.cover_url.clone(),
-                }),
-            cards: self
-                .home_sources
-                .iter()
-                .map(|source| Card {
-                    id: source.id.clone(),
-                    owner_id: source.owner_id,
-                    playlist_id: source.playlist_id,
-                    title: source.title.clone(),
-                    subtitle: source.subtitle.clone(),
-                    cover_url: source.cover_url.clone(),
-                })
-                .collect(),
-            genres: catalog.genres.iter().map(tile).collect(),
-            moods: catalog.moods.iter().map(tile).collect(),
-            artist_mixes: catalog
-                .artist_mixes
-                .iter()
-                .filter_map(|mix| match &mix.mix {
-                    CatalogMix::Artist { entity_id } => Some(screen_cache::ArtistMix {
-                        title: mix.title.clone(),
-                        description: mix.description.clone(),
-                        photo_url: mix.photo_url.clone(),
-                        entity_id: entity_id.clone(),
-                        background_url: mix.background_url.clone(),
-                    }),
-                    CatalogMix::Common { .. } => None,
-                })
-                .collect(),
-            friends: catalog
-                .friends
-                .iter()
-                .map(|friend| Friend {
-                    owner_id: friend.playlist.owner_id,
-                    playlist_id: friend.playlist.id,
-                    title: friend.playlist.title.clone(),
-                    cover_url: friend.playlist.cover_url.clone(),
-                    owner_name: friend.owner_name.clone(),
-                    owner_photo: friend.owner_photo.clone(),
-                    match_percent: friend.match_percent,
-                    color: friend.color,
-                    tracks: friend
-                        .tracks
-                        .iter()
-                        .take(screen_cache::FRIEND_TRACKS)
-                        .map(saved_track)
-                        .collect(),
-                })
-                .collect(),
-        };
+        let home = screen_cache::Home::of(&self.home_catalog, &self.home_sources);
         if let Ok(worker) = thread::Builder::new()
             .name("vk-screen-cache-save".into())
             .spawn(move || {
