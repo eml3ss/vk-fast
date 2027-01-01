@@ -107,6 +107,28 @@ final class Pictures {
     }
 }
 
+extension UIImage {
+    /// What is left of it in one point.
+    var average: UIColor? {
+        guard let cgImage else { return nil }
+        var point = [UInt8](repeating: 0, count: 4)
+        let drawn = point.withUnsafeMutableBytes { bytes -> Bool in
+            guard
+                let context = CGContext(
+                    data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
+                    bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { return false }
+            context.interpolationQuality = .medium
+            context.draw(cgImage, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            return true
+        }
+        guard drawn else { return nil }
+        let part = point.map { CGFloat($0) / 255 }
+        return UIColor(red: part[0], green: part[1], blue: part[2], alpha: 1)
+    }
+}
+
 extension Comparable {
     func clamped(_ range: ClosedRange<Self>) -> Self {
         min(max(self, range.lowerBound), range.upperBound)
@@ -117,6 +139,8 @@ extension Comparable {
 final class Picture: UIImageView {
     private var task: Task<Void, Never>?
     private(set) var address: String?
+    /// Called with each picture as it is shown.
+    var changed: ((UIImage?) -> Void)?
     private let side: CGFloat
     private let soft: Bool
     private let note = UIImageView(image: UIImage(systemName: "music.note"))
@@ -187,6 +211,7 @@ final class Picture: UIImageView {
 
     private func set(_ new: UIImage?) {
         image = new
+        changed?(new)
         note.isHidden = new != nil
     }
 }

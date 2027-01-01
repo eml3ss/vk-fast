@@ -106,6 +106,9 @@ pub(crate) struct Kept {
 
 /// The id of the listener's own music.
 pub(crate) const LIBRARY: &str = "library";
+/// VK's "For you": its name is a part of its picture, so it does not go with
+/// the other cards, and the listener's mix is much the same.
+const FOR_YOU: i64 = -21;
 /// Songs of it asked for at once.
 const BATCH: usize = 100;
 
@@ -255,6 +258,7 @@ impl Kept {
             .map(|playlist| self.card(playlist, say("Недавно слушали", "Recently played")));
         let collections = collections
             .into_iter()
+            .filter(|collection| collection.playlist_id != FOR_YOU)
             .map(|collection| self.card(collection.playlist(), collection.subtitle))
             .collect();
         let genres = self.tiles("genre", catalog.genres);

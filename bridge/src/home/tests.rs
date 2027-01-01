@@ -86,3 +86,27 @@ fn numbers_read_as_people_say_them() {
     assert_eq!(lengths, ["1 мин", "41 мин", "2 ч 5 мин"]);
     assert_eq!(short(Language::English, 1_200), "1.2K");
 }
+
+#[test]
+fn for_you_stays_off_home() {
+    let collection = |playlist_id: i64| HomeCollection {
+        id: format!("7_{playlist_id}"),
+        owner_id: 7,
+        playlist_id,
+        title: "List".into(),
+        subtitle: String::new(),
+        cover_url: None,
+        access_key: None,
+    };
+    let home = Kept::default().take(
+        HomeCatalog::default(),
+        vec![collection(-41), collection(-21), collection(-24)],
+        |_| unreachable!("no songs here"),
+    );
+    let ids: Vec<_> = home
+        .collections
+        .iter()
+        .map(|card| card.id.as_str())
+        .collect();
+    assert_eq!(ids, ["playlist:7_-41", "playlist:7_-24"]);
+}

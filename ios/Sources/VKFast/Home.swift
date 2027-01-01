@@ -155,6 +155,10 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
         let shortcut = UICollectionView.CellRegistration<ShortcutCell, Card> { cell, _, card in
             cell.show(card)
         }
+        let collection = UICollectionView.CellRegistration<CollectionCell, Card> {
+            [weak self] cell, _, card in
+            cell.show(card) { Store.shared.play(.page(card.id), over: self) }
+        }
         let card = UICollectionView.CellRegistration<CoverCell, Card> { [weak self] cell, _, card in
             cell.show(card) { Store.shared.play(.page(card.id), over: self) }
         }
@@ -182,6 +186,8 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
                 list.dequeueConfiguredReusableCell(using: mix, for: place, item: ())
             case .card(.shortcuts, let item):
                 list.dequeueConfiguredReusableCell(using: shortcut, for: place, item: item)
+            case .card(.collections, let item):
+                list.dequeueConfiguredReusableCell(using: collection, for: place, item: item)
             case .card(_, let item):
                 list.dequeueConfiguredReusableCell(using: card, for: place, item: item)
             case .friend(let item):
@@ -231,7 +237,10 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
             case .shortcuts:
                 let count = self.items.snapshot().numberOfItems(inSection: .shortcuts)
                 return Self.fixed(count: count, height: 64, top: 10)
-            case .collections, .editorial:
+            case .collections:
+                return Self.row(
+                    width: CollectionCell.size.width, height: CollectionCell.size.height)
+            case .editorial:
                 return Self.row(width: CoverCell.side, height: CoverCell.side + 62)
             case .artists:
                 return Self.row(width: ArtistCell.side, height: ArtistCell.side + 46)
@@ -326,6 +335,7 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
         page.preferredTransition = .zoom { [weak self] _ in
             switch self?.list.cellForItem(at: place) {
             case let cell as CoverCell: cell.cover
+            case let cell as CollectionCell: cell.contentView
             case let cell as FriendCell: cell.contentView
             case let cell as ShortcutCell: cell.cover
             default: nil
@@ -565,6 +575,91 @@ final class CoverCell: UICollectionViewCell, PlaybackCell {
     }
 
     func showPlayback() { button.follow(id) }
+}
+
+/// A playlist VK made for the listener: its picture over the whole card, the
+/// names at the top on a shade of the picture's own colour, as on the desktop.
+private final class CollectionCell: UICollectionViewCell, PlaybackCell {
+    static let size = CGSize(width: 188, height: 228)
+
+    private let picture = Picture(side: 228, radius: 20)
+    private let shade = TopShade()
+    private let name = UILabel()
+    private let about = UILabel()
+    private let button = PlayButton(points: 16)
+    private var id = ""
+    private var play: (() -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        contentView.clipsToBounds = true
+        contentView.layer.cornerRadius = 20
+        contentView.layer.cornerCurve = .continuous
+        picture.changed = { [weak self] in self?.shade.show($0?.average) }
+        name.font = .rounded(23, .bold, style: .title2)
+        name.numberOfLines = 2
+        name.textColor = .white
+        about.font = .rounded(13.5, .medium, style: .footnote)
+        about.numberOfLines = 3
+        about.textColor = .white.withAlphaComponent(0.9)
+        button.addAction(UIAction { [weak self] _ in self?.play?() }, for: .primaryActionTriggered)
+        contentView.add(picture, shade, name, about, button)
+        picture.fill(contentView)
+        shade.fill(contentView)
+        NSLayoutConstraint.activate([
+            name.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 14),
+            name.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
+            name.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -14),
+            about.topAnchor.constraint(equalTo: name.bottomAnchor, constant: 5),
+            about.leadingAnchor.constraint(equalTo: name.leadingAnchor),
+            about.trailingAnchor.constraint(equalTo: name.trailingAnchor),
+            button.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -11),
+            button.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -11),
+            button.widthAnchor.constraint(equalToConstant: 44),
+            button.heightAnchor.constraint(equalToConstant: 44),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(_ card: Card, play: @escaping () -> Void) {
+        id = card.id
+        self.play = play
+        picture.show(card.coverUrl)
+        name.text = card.title
+        about.text = card.subtitle
+        showPlayback()
+    }
+
+    func showPlayback() { button.follow(id) }
+}
+
+/// Dark at the top, in the picture's own colour, and gone over the lower
+/// third, which stays as vivid as it is.
+private final class TopShade: UIView {
+    override class var layerClass: AnyClass { CAGradientLayer.self }
+
+    /// Enough steps for an even S-curve.
+    private static let steps = (0...12).map { CGFloat($0) / 12 }
+
+    func show(_ color: UIColor?) {
+        var (red, green, blue): (CGFloat, CGFloat, CGFloat) = (0.09, 0.14, 0.22)
+        if let color {
+            color.getRed(&red, green: &green, blue: &blue, alpha: nil)
+            // A little of it over a nearly black ground.
+            (red, green, blue) = (0.05 + red * 0.23, 0.05 + green * 0.23, 0.06 + blue * 0.23)
+        }
+        guard let layer = layer as? CAGradientLayer else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.locations = Self.steps.map { NSNumber(value: $0) }
+        layer.colors = Self.steps.map { place in
+            let left = ((0.7 - place) / 0.7).clamped(0...1)
+            let strength = 0.72 * left * left * (3 - 2 * left)
+            return UIColor(red: red, green: green, blue: blue, alpha: strength).cgColor
+        }
+        CATransaction.commit()
+    }
 }
 
 /// A mix by an artist: a round photo with a glass button.
