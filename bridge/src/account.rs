@@ -51,6 +51,8 @@ pub(crate) struct Signed {
     pub recent: Mutex<Option<Vec<Track>>>,
     pub playing: Mutex<player::Playing>,
     pub likes: Mutex<player::Likes>,
+    /// The artists' pages on their way, to stop those that are left.
+    pub artists_loading: Mutex<HashMap<String, Arc<AtomicBool>>>,
     /// The tracks whose menus were opened last.
     pub held: Mutex<HashMap<String, Track>>,
     /// What the listener chose for their own mix.
@@ -105,6 +107,7 @@ impl Signed {
             recent: Mutex::default(),
             playing: Mutex::default(),
             likes: Mutex::default(),
+            artists_loading: Mutex::default(),
             held: Mutex::default(),
             tuning: Mutex::default(),
             library_loading: AtomicBool::new(false),

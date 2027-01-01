@@ -2,7 +2,7 @@
 import UIKit
 
 /// A playlist or an album.
-final class PageController: UITableViewController {
+final class PageController: UITableViewController, CardScreen {
     let card: Card
     private var songs: [Song] = []
     private var followed: Bool?
@@ -19,6 +19,7 @@ final class PageController: UITableViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         navigationItem.largeTitleDisplayMode = .never
+        tableView.topEdgeEffect.style = .soft
         view.backgroundColor = .systemBackground
         tableView.register(SongCell.self, forCellReuseIdentifier: "song")
         tableView.rowHeight = SongCell.height
@@ -271,6 +272,29 @@ private final class PageHeader: UIView {
 final class SongCell: UITableViewCell {
     static let height: CGFloat = 59
 
+    private let face = SongFace(margin: Look.margin)
+
+    override init(style: CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        backgroundColor = .clear
+        contentView.add(face)
+        face.fill(contentView)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(_ song: Song, playable: Bool = true, more act: @escaping () -> Void) {
+        face.show(song, playable: playable, more: act)
+    }
+
+    func showPlayback() { face.showPlayback() }
+}
+
+/// The cover, the names, the time and the three dots of a track.
+final class SongFace: UIView {
+    /// Fainter when VK does not let it be played.
+    private(set) var strength: CGFloat = 1
+
     private let cover = Picture(side: 50, radius: 7)
     private let veil = PlayingVeil(tall: 20)
     private let name = UILabel()
@@ -281,9 +305,9 @@ final class SongCell: UITableViewCell {
     private var id = ""
     private var act: (() -> Void)?
 
-    override init(style: CellStyle, reuseIdentifier: String?) {
-        super.init(style: style, reuseIdentifier: reuseIdentifier)
-        backgroundColor = .clear
+    /// `margin`: to both sides of it.
+    init(margin: CGFloat) {
+        super.init(frame: .zero)
         name.font = .rounded(15.5, .regular, style: .body)
         artist.font = .rounded(12.75, .regular, style: .footnote)
         artist.textColor = .secondaryLabel
@@ -308,27 +332,27 @@ final class SongCell: UITableViewCell {
         let tail = UIStackView(arrangedSubviews: [time, more])
         tail.alignment = .center
         tail.spacing = 2
-        contentView.add(cover, name, second, tail)
+        add(cover, name, second, tail)
         NSLayoutConstraint.activate([
             cover.leadingAnchor.constraint(
-                equalTo: contentView.leadingAnchor, constant: Look.margin),
-            cover.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+                equalTo: leadingAnchor, constant: margin),
+            cover.centerYAnchor.constraint(equalTo: centerYAnchor),
             cover.widthAnchor.constraint(equalToConstant: 50),
             cover.heightAnchor.constraint(equalToConstant: 50),
             name.leadingAnchor.constraint(equalTo: cover.trailingAnchor, constant: 12),
-            name.bottomAnchor.constraint(equalTo: contentView.centerYAnchor, constant: 1),
+            name.bottomAnchor.constraint(equalTo: centerYAnchor, constant: 1),
             name.trailingAnchor.constraint(
                 lessThanOrEqualTo: tail.leadingAnchor, constant: -10),
             second.leadingAnchor.constraint(equalTo: name.leadingAnchor),
-            second.topAnchor.constraint(equalTo: contentView.centerYAnchor, constant: 3),
+            second.topAnchor.constraint(equalTo: centerYAnchor, constant: 3),
             second.trailingAnchor.constraint(
                 lessThanOrEqualTo: tail.leadingAnchor, constant: -10),
             more.widthAnchor.constraint(equalToConstant: 38),
             more.heightAnchor.constraint(equalToConstant: 44),
             // The dots end level with the cards, not their touch area.
             tail.trailingAnchor.constraint(
-                equalTo: contentView.trailingAnchor, constant: -Look.margin + 10),
-            tail.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+                equalTo: trailingAnchor, constant: -margin + 10),
+            tail.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
     }
 
@@ -344,7 +368,8 @@ final class SongCell: UITableViewCell {
         artist.text = song.artist
         time.text = Look.time(Double(song.seconds))
         explicit.isHidden = !song.explicit
-        contentView.alpha = song.unavailable ? 0.4 : 1
+        strength = song.unavailable ? 0.4 : 1
+        alpha = strength
         showPlayback()
     }
 

@@ -11,11 +11,9 @@ final class MainTabs: UITabBarController {
         super.viewDidLoad()
         tabBarMinimizeBehavior = .onScrollDown
         let home = UINavigationController(rootViewController: HomeController())
-        home.navigationBar.prefersLargeTitles = true
         home.tabBarItem = UITabBarItem(
             title: say("Главная", "Home"), image: UIImage(systemName: "house.fill"), tag: 0)
         let library = UINavigationController(rootViewController: LibraryController(style: .plain))
-        library.navigationBar.prefersLargeTitles = true
         library.tabBarItem = UITabBarItem(
             title: say("Библиотека", "Library"),
             image: UIImage(systemName: "square.stack.fill"), tag: 1)

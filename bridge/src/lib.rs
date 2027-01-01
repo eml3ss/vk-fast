@@ -9,6 +9,7 @@
 //! return at once and may be made on the main thread.
 
 mod account;
+mod artist;
 mod home;
 mod library;
 mod mix_setup;

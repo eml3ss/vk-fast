@@ -8,10 +8,10 @@ use std::{
 use vk_fast_core::{
     audio::play_order::TrackKey,
     i18n::Language,
-    model::{AlbumRef, Track},
+    model::{AlbumRef, ArtistRef, Track},
     vk::{
         api::{
-            AlbumPage, ApiError, ArtistMix, CatalogMix, ExploreItems, ExploreTarget,
+            AlbumPage, ApiError, ArtistMix, ArtistPage, CatalogMix, ExploreItems, ExploreTarget,
             FollowedArtist, HomeCatalog, HomeCollection, MixTile,
         },
         tokens,
@@ -99,6 +99,7 @@ pub(crate) struct Kept {
     /// The playlists the listener may change, as VK says.
     pub editable: Vec<Card>,
     pub artists: HashMap<String, FollowedArtist>,
+    pub artist_pages: HashMap<String, ArtistPage>,
     mixes: HashMap<String, CatalogMix>,
     /// What the cards of the mixes say.
     titles: HashMap<String, String>,
@@ -125,6 +126,25 @@ pub(crate) struct Opened {
     pub more: bool,
 }
 
+impl Opened {
+    /// A list of an artist's songs.
+    pub fn of_artist(title: &str, cover_url: Option<String>, tracks: &[Track]) -> Self {
+        Self {
+            title: title.to_owned(),
+            cover_url,
+            tracks: tracks.to_vec(),
+            ..Self::default()
+        }
+    }
+
+    pub fn about(self, subtitle: &str) -> Self {
+        Self {
+            subtitle: subtitle.to_owned(),
+            ..self
+        }
+    }
+}
+
 #[cfg(test)]
 impl Opened {
     pub fn named(title: &str, tracks: Vec<Track>) -> Self {
@@ -137,11 +157,24 @@ impl Opened {
 }
 
 /// Opened pages remembered at once.
-const PAGES: usize = 16;
+const PAGES: usize = 64;
 
 impl Kept {
     pub fn mix(&self, id: &str) -> Option<CatalogMix> {
         self.mixes.get(id).cloned()
+    }
+
+    /// The id of VK's mix by the artist.
+    pub fn artist_mix(&mut self, artist: &ArtistRef) -> String {
+        let id = format!("artist-mix:{}", artist.id);
+        let entity_id = artist.id.clone();
+        self.mixes
+            .entry(id.clone())
+            .or_insert(CatalogMix::Artist { entity_id });
+        self.titles
+            .entry(id.clone())
+            .or_insert_with(|| format!("{} «{}»", say("Микс по", "Mix by"), artist.name));
+        id
     }
 
     pub fn playlist(&self, id: &str) -> Option<AlbumRef> {
@@ -441,6 +474,11 @@ impl Signed {
                 tracks,
                 ..Opened::default()
             };
+            lock(&self.home).keep_page(id, opened);
+            return Ok(());
+        }
+        if let Some(list) = self.artist_list(id, events) {
+            let opened = list?;
             lock(&self.home).keep_page(id, opened);
             return Ok(());
         }

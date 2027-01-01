@@ -168,8 +168,8 @@ final class Shell: UIViewController {
     /// it.
     func open(_ page: Card) {
         guard let pages = tabs.selectedViewController as? UINavigationController else { return }
-        if (pages.topViewController as? PageController)?.card.id != page.id {
-            pages.pushViewController(PageController(card: page), animated: !opened)
+        if (pages.topViewController as? CardScreen)?.card.id != page.id {
+            pages.pushViewController(screen(for: page), animated: !opened)
         }
         if opened { settle(open: false) }
     }

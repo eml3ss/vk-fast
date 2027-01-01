@@ -24,16 +24,21 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
         id: "library", title: say("Моя музыка", "My music"), subtitle: "", coverUrl: nil)
     private lazy var list = UICollectionView(frame: .zero, collectionViewLayout: layout())
     private lazy var items = source()
+    /// At the top the tab below says where this is.
+    private let barTitle = BarTitle()
 
     override func viewDidLoad() {
         super.viewDidLoad()
         title = say("Главная", "Home")
-        navigationItem.largeTitleDisplayMode = .always
+        barTitle.set(say("Главная", "Home"))
+        navigationItem.titleView = barTitle
         navigationItem.rightBarButtonItem = accountButton()
         view.backgroundColor = .systemBackground
         list.backgroundColor = .clear
         list.delegate = self
         list.alwaysBounceVertical = true
+        // The page melts away under the bar instead of being cut by it.
+        list.topEdgeEffect.style = .soft
         let refresh = UIRefreshControl()
         refresh.addAction(UIAction { [weak self] _ in self?.load() }, for: .valueChanged)
         list.refreshControl = refresh
@@ -272,10 +277,10 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
     }
 
     /// A named row that scrolls aside and stops at its cards.
-    static func row(width: CGFloat, height: CGFloat, rows: Int = 1, stops: Bool = true)
-        -> NSCollectionLayoutSection
-    {
-        let gap: CGFloat = 12
+    static func row(
+        width: CGFloat, height: CGFloat, rows: Int = 1, stops: Bool = true, gap: CGFloat = 12,
+        between: CGFloat? = nil
+    ) -> NSCollectionLayoutSection {
         let item = NSCollectionLayoutItem(
             layoutSize: .init(
                 widthDimension: .fractionalWidth(1), heightDimension: .absolute(height)))
@@ -286,13 +291,17 @@ final class HomeController: UIViewController, UICollectionViewDelegate {
             subitems: Array(repeating: item, count: rows))
         group.interItemSpacing = .fixed(gap)
         let section = NSCollectionLayoutSection(group: group)
-        section.interGroupSpacing = gap
+        section.interGroupSpacing = between ?? gap
         section.contentInsets = .init(
             top: 0, leading: Look.margin, bottom: 0, trailing: Look.margin)
         section.orthogonalScrollingBehavior =
             stops ? .continuousGroupLeadingBoundary : .continuous
         section.boundarySupplementaryItems = [SectionHeader.item()]
         return section
+    }
+
+    func scrollViewDidScroll(_ scroll: UIScrollView) {
+        barTitle.show(scroll.contentOffset.y + scroll.adjustedContentInset.top)
     }
 
     // MARK: Playing

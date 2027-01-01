@@ -22,6 +22,7 @@ final class LibraryController: UITableViewController, UISearchResultsUpdating {
     private static let orderKey = "library-order"
 
     private let header = LibraryHeader()
+    private let barTitle = BarTitle()
     private let search = UISearchController(searchResultsController: nil)
     private lazy var state = StateView { [weak self] in self?.load() }
     private var songs: [Song] = []
@@ -41,7 +42,9 @@ final class LibraryController: UITableViewController, UISearchResultsUpdating {
     override func viewDidLoad() {
         super.viewDidLoad()
         title = say("Библиотека", "Library")
-        navigationItem.largeTitleDisplayMode = .always
+        barTitle.set(say("Библиотека", "Library"))
+        navigationItem.titleView = barTitle
+        tableView.topEdgeEffect.style = .soft
         navigationItem.rightBarButtonItem = accountButton()
         view.backgroundColor = .systemBackground
         tableView.register(SongCell.self, forCellReuseIdentifier: "song")
@@ -100,6 +103,10 @@ final class LibraryController: UITableViewController, UISearchResultsUpdating {
             footer.frame.size.width = tableView.bounds.width
             tableView.tableFooterView = footer
         }
+    }
+
+    override func scrollViewDidScroll(_ scroll: UIScrollView) {
+        barTitle.show(scroll.contentOffset.y + scroll.adjustedContentInset.top)
     }
 
     // MARK: Loading
@@ -512,7 +519,7 @@ private final class LibraryHeader: UIView {
 }
 
 /// Scrolls by a finger that came down on a button too.
-private final class Strip: UIScrollView {
+final class Strip: UIScrollView {
     override func touchesShouldCancel(in view: UIView) -> Bool { true }
 }
 
@@ -613,7 +620,7 @@ final class ShelfController: UITableViewController, UISearchResultsUpdating {
     override func viewDidLoad() {
         super.viewDidLoad()
         title = shelf.name
-        navigationItem.largeTitleDisplayMode = .always
+        tableView.topEdgeEffect.style = .soft
         view.backgroundColor = .systemBackground
         tableView.register(CardCell.self, forCellReuseIdentifier: "card")
         tableView.rowHeight = CardCell.height
@@ -688,7 +695,7 @@ final class ShelfController: UITableViewController, UISearchResultsUpdating {
     override func tableView(_ table: UITableView, didSelectRowAt place: IndexPath) {
         table.deselectRow(at: place, animated: true)
         navigationController?.pushViewController(
-            PageController(card: cards[place.row]), animated: true)
+            screen(for: cards[place.row]), animated: true)
     }
 }
 

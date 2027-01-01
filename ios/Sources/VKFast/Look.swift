@@ -63,16 +63,43 @@ final class Glass: UIVisualEffectView {
     required init?(coder: NSCoder) { fatalError() }
 }
 
+/// The small title of a page whose top needs none: it comes as the page goes up
+/// under the bar.
+final class BarTitle: UIView {
+    /// In a view of its own: the bar fades its title view itself as pages
+    /// change.
+    private let label = UILabel()
+
+    init() {
+        super.init(frame: .zero)
+        label.font = .systemFont(ofSize: 17, weight: .semibold)
+        label.alpha = 0
+        label.accessibilityTraits = .header
+        add(label)
+        label.fill(self)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func set(_ new: String) { label.text = new }
+
+    /// `way`: how far the page has gone up; it shows `from` there on.
+    func show(_ way: CGFloat, from start: CGFloat = 8) {
+        label.alpha = ((way - start) / 28).clamped(0...1)
+    }
+}
+
 /// A round glass button that plays, pauses or waits.
 final class PlayButton: UIButton {
     enum Sign { case play, pause, loading }
 
     private let points: CGFloat
 
-    init(points: CGFloat, clear: Bool = true) {
+    init(points: CGFloat, clear: Bool = true, accent: Bool = false) {
         self.points = points
         super.init(frame: .zero)
-        var look: UIButton.Configuration = clear ? .clearGlass() : .glass()
+        var look: UIButton.Configuration = 
+            accent ? .prominentGlass() : clear ? .clearGlass() : .glass()
         look.cornerStyle = .capsule
         look.contentInsets = .zero
         look.preferredSymbolConfigurationForImage = .init(pointSize: points, weight: .semibold)

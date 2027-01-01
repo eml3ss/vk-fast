@@ -238,6 +238,10 @@ private final class ChipCell: UICollectionViewCell {
 /// The name of a section, level with its cards.
 final class SectionHeader: UICollectionReusableView {
     private let name = UILabel()
+    private let way = UIImageView(image: UIImage(systemName: "chevron.right"))
+    private var open: (() -> Void)?
+    /// What the heading is over, as the screen counts it.
+    var section: AnyHashable?
 
     static func item() -> NSCollectionLayoutBoundarySupplementaryItem {
         .init(
@@ -251,15 +255,29 @@ final class SectionHeader: UICollectionReusableView {
         name.font = .rounded(22, .bold, style: .title3)
         name.adjustsFontForContentSizeCategory = true
         accessibilityTraits = .header
-        add(name)
+        way.preferredSymbolConfiguration = .init(pointSize: 15, weight: .semibold)
+        way.tintColor = .tertiaryLabel
+        way.isHidden = true
+        add(name, way)
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tap)))
         NSLayoutConstraint.activate([
             name.leadingAnchor.constraint(equalTo: leadingAnchor),
-            name.trailingAnchor.constraint(equalTo: trailingAnchor),
+            name.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -20),
+            way.leadingAnchor.constraint(equalTo: name.trailingAnchor, constant: 7),
+            way.centerYAnchor.constraint(equalTo: name.centerYAnchor, constant: 1),
             name.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
         ])
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func show(_ title: String) { name.text = title }
+    /// With `open` the heading leads to all there is.
+    func show(_ title: String, open: (() -> Void)? = nil) {
+        name.text = title
+        self.open = open
+        way.isHidden = open == nil
+        accessibilityTraits = open == nil ? .header : [.header, .button]
+    }
+
+    @objc private func tap() { open?() }
 }
