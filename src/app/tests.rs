@@ -2825,18 +2825,7 @@ fn account_popup_opens_at_avatar_and_closes_without_starting_auth() {
                     _ => None,
                 })
                 .expect("Missing account avatar in header");
-            let settings = shapes
-                .iter()
-                .find_map(|shape| match shape {
-                    egui::Shape::Rect(rect)
-                        if rect.rect.center().y < 90.0
-                            && rect.rect.size() == egui::vec2(38.0, 38.0) =>
-                    {
-                        Some(rect.rect)
-                    }
-                    _ => None,
-                })
-                .expect("Missing settings button in header");
+            let settings = settings_button(&shapes).expect("Missing settings button in header");
             assert!(avatar.left() > settings.right());
             assert!((avatar.center().y - settings.center().y).abs() <= 1.0);
 
@@ -5999,19 +5988,8 @@ fn shell_has_full_height_navigation_compact_toolbar_and_only_player_separator() 
                 _ => None,
             })
             .expect("Global search frame");
-        let settings = shapes
-            .iter()
-            .find_map(|shape| match shape {
-                egui::Shape::Rect(rect)
-                    if (rect.rect.width() - 38.0).abs() < 0.5
-                        && (rect.rect.height() - 38.0).abs() < 0.5
-                        && header.contains_rect(rect.rect) =>
-                {
-                    Some(rect.rect)
-                }
-                _ => None,
-            })
-            .expect("Settings button");
+        let settings = settings_button(&shapes).expect("Settings button");
+        assert!(header.contains_rect(settings));
         let avatar = shapes
             .iter()
             .find_map(|shape| match shape {

@@ -1234,7 +1234,10 @@ pub fn compact_button(
             );
             let radius = rect.width() * 0.5 + PLAY_GROWTH * grown;
             ui.painter().circle_filled(rect.center(), radius, fill);
-        } else if !matches!(icon, Icon::Previous | Icon::Next)
+        } else if primary
+            // On VK Mix's colours the button would be lost without it; the
+            // others have their circle only under the pointer.
+            || matches!(icon, Icon::Sliders)
             || response.hovered()
             || response.has_focus()
             || response.is_pointer_button_down_on()
@@ -2491,6 +2494,55 @@ mod tests {
                 last = next;
             }
             assert_eq!(last, end);
+        }
+    }
+
+    #[test]
+    fn a_plain_round_button_has_its_circle_only_under_the_pointer() {
+        for (icon, primary, always) in [
+            (Icon::Settings, false, false),
+            (Icon::Plus, false, false),
+            (Icon::Settings, true, true),
+            (Icon::Sliders, false, true),
+        ] {
+            let ctx = egui::Context::default();
+            let mut time = 0.0;
+            let mut circle = |events: Vec<egui::Event>| {
+                time += 0.1;
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let rect = Rect::from_min_size(egui::pos2(20.0, 20.0), Vec2::splat(38.0));
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                            compact_button(ui, icon, "synthetic", true, primary);
+                        });
+                    },
+                );
+                output.textures_delta.clear();
+                output.shapes.iter().any(|shape| {
+                    matches!(&shape.shape, egui::Shape::Rect(rect)
+                        if rect.rect.size() == Vec2::splat(38.0) && rect.fill.a() > 0)
+                })
+            };
+            let (away, over) = (egui::pos2(200.0, 200.0), egui::pos2(39.0, 39.0));
+            let button = |pressed| egui::Event::PointerButton {
+                pos: over,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            circle(vec![egui::Event::PointerMoved(away)]);
+            assert_eq!(circle(Vec::new()), always, "{icon:?} at rest");
+            circle(vec![egui::Event::PointerMoved(over)]);
+            assert!(circle(Vec::new()), "{icon:?} under the pointer");
+            circle(vec![button(true)]);
+            circle(vec![button(false)]);
+            circle(vec![egui::Event::PointerMoved(away)]);
+            assert_eq!(circle(Vec::new()), always, "{icon:?} after a click");
         }
     }
 

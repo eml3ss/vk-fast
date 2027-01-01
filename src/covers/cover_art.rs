@@ -1408,13 +1408,12 @@ pub(crate) fn avatar_button(
             );
         }
     }
-    let stroke = if response.has_focus() {
-        egui::Stroke::new(2.0, theme::accent())
-    } else if response.hovered() {
-        egui::Stroke::new(1.5, theme::accent())
+    let color = if response.has_focus() || response.hovered() {
+        theme::accent()
     } else {
-        visuals.bg_stroke
+        visuals.bg_stroke.color
     };
+    let stroke = egui::Stroke::new(2.0, color);
     ui.painter()
         .circle_stroke(rect.center(), (size - stroke.width) * 0.5, stroke);
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
