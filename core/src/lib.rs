@@ -7,6 +7,7 @@ pub mod audio;
 pub mod diagnostics;
 pub mod i18n;
 pub mod links;
+pub mod lyrics;
 pub mod model;
 pub mod storage;
 pub mod vk;

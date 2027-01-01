@@ -11,7 +11,7 @@ class CellsController: UITableViewController {
 
     var parts: [Part] = []
     /// What a tap on a cell does.
-    private var acts: [UITableViewCell: () -> Void] = [:]
+    fileprivate var acts: [UITableViewCell: () -> Void] = [:]
 
     init() { super.init(style: .insetGrouped) }
 
@@ -64,6 +64,38 @@ class CellsController: UITableViewController {
         return cell
     }
 
+    /// A row that opens a page of its own, with what is chosen there.
+    func link(
+        _ title: String, _ symbol: String, _ value: String?, _ page: @escaping () -> UIViewController
+    ) -> UITableViewCell {
+        let cell = cell(title, symbol)
+        if var content = cell.contentConfiguration as? UIListContentConfiguration {
+            content.secondaryText = value
+            content.secondaryTextProperties.color = .secondaryLabel
+            content.secondaryTextProperties.font = content.textProperties.font
+            content.prefersSideBySideTextAndSecondaryText = true
+            cell.contentConfiguration = content
+        }
+        cell.accessoryType = .disclosureIndicator
+        on(cell) { [weak self] in
+            self?.navigationController?.pushViewController(page(), animated: true)
+        }
+        return cell
+    }
+
+    func value(_ text: String) -> UILabel {
+        let label = UILabel()
+        label.text = text
+        label.textColor = .secondaryLabel
+        label.font = .preferredFont(forTextStyle: .body)
+        label.sizeToFit()
+        return label
+    }
+
+    static func size(_ bytes: UInt64) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .memory)
+    }
+
     /// An accessory would keep the width of its first words.
     func pin(_ button: UIButton, to cell: UITableViewCell) {
         cell.add(button)
@@ -102,50 +134,90 @@ class CellsController: UITableViewController {
     }
 }
 
+/// The sections, each with what is chosen in it.
 final class SettingsController: CellsController {
-    private lazy var used = cell(say("Занято музыкой", "Used by music"), "internaldrive")
-    private lazy var clear = cell(say("Очистить", "Clear"), "trash")
-    private lazy var equalizer = cell(say("Эквалайзер", "Equalizer"), "slider.vertical.3")
-
     override func viewDidLoad() {
         super.viewDidLoad()
         title = say("Настройки", "Settings")
         navigationItem.rightBarButtonItem = UIBarButtonItem(
             systemItem: .done,
             primaryAction: UIAction { [weak self] _ in self?.dismiss(animated: true) })
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        // Before the table lets go of the row that was tapped.
+        fill()
+        super.viewWillAppear(animated)
+    }
+
+    private func fill() {
+        acts = [:]
         let chosen = Preferences.shared
-
-        equalizer.accessoryType = .disclosureIndicator
-        on(equalizer) { [weak self] in
-            self?.navigationController?.pushViewController(EqualizerController(), animated: true)
-        }
-        if var content = clear.contentConfiguration as? UIListContentConfiguration {
-            content.textProperties.color = .systemRed
-            content.imageProperties.tintColor = .systemRed
-            clear.contentConfiguration = content
-        }
-        on(clear) { [weak self] in self?.askToClear() }
-
-        let names: [(SoundQuality, String)] = [
-            (.lossless, say("Без потерь", "Lossless")), (.high, say("Высокое", "High")),
-            (.medium, say("Среднее", "Medium")), (.low, say("Низкое", "Low")),
-        ]
+        let quality = SoundController.qualities.first { $0.0 == chosen.quality }?.1
+        let look = AppearanceController.looks.first { $0.0 == chosen.look }?.1
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
         let about = cell(say("Версия", "Version"), "info.circle")
         about.accessoryView = value("\(version) (\(build))")
         parts = [
+            Part(cells: [
+                link(say("Звук", "Sound"), "waveform", quality) { SoundController() },
+                link(
+                    say("Тексты песен", "Lyrics"), "quote.bubble",
+                    chosen.lyricsAsked.first?.name ?? say("Выключены", "Off")
+                ) { LyricsSettingsController() },
+            ]),
+            Part(cells: [
+                link(say("Оформление", "Appearance"), "circle.lefthalf.filled", look) {
+                    AppearanceController()
+                },
+                link(
+                    say("Память телефона", "Storage"), "internaldrive",
+                    say("до ", "up to ") + Self.size(UInt64(chosen.cacheLimit) * 1024 * 1024)
+                ) { StorageController() },
+            ]),
+            Part(cells: [about]),
+        ]
+        tableView.reloadData()
+    }
+}
+
+private final class SoundController: CellsController {
+    static let qualities: [(SoundQuality, String)] = [
+        (.lossless, say("Без потерь", "Lossless")), (.high, say("Высокое", "High")),
+        (.medium, say("Среднее", "Medium")), (.low, say("Низкое", "Low")),
+    ]
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = say("Звук", "Sound")
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        fill()
+        super.viewWillAppear(animated)
+    }
+
+    private func fill() {
+        acts = [:]
+        let chosen = Preferences.shared
+        parts = [
             Part(
-                title: say("Звук", "Sound"), note: note(chosen.quality),
+                note: note(chosen.quality),
                 cells: [
                     choice(
-                        say("Качество", "Quality"), "waveform", names, now: chosen.quality
+                        say("Качество", "Quality"), "waveform", Self.qualities, now: chosen.quality
                     ) { [weak self] in
                         chosen.quality = $0
                         self?.showNote($0)
-                    },
-                    equalizer,
+                    }
                 ]),
+            Part(cells: [
+                link(
+                    say("Эквалайзер", "Equalizer"), "slider.vertical.3",
+                    chosen.equalizerOn ? say("Включён", "On") : say("Выключен", "Off")
+                ) { EqualizerController() }
+            ]),
             Part(
                 note: say(
                     "Все треки звучат примерно одинаково громко. Включается со следующего трека.",
@@ -156,68 +228,8 @@ final class SettingsController: CellsController {
                         "speaker.wave.2", on: chosen.evenLoudness
                     ) { chosen.evenLoudness = $0 }
                 ]),
-            Part(
-                title: say("Память телефона", "Storage"),
-                note: say(
-                    "Сыгранные треки остаются в телефоне и играют без интернета. Когда место кончается, уходят самые старые.",
-                    "Tracks you play stay on the phone and work offline. The oldest go when the room runs out."
-                ),
-                cells: [
-                    used,
-                    choice(
-                        say("Не больше", "At most"), "gauge.with.dots.needle.50percent",
-                        Preferences.cacheLimits.map { ($0, Self.size(UInt64($0) * 1024 * 1024)) },
-                        now: chosen.cacheLimit
-                    ) { [weak self] in
-                        chosen.cacheLimit = $0
-                        self?.work { try await $0.applyCacheLimit() }
-                    },
-                    clear,
-                ]),
-            Part(
-                title: say("Оформление", "Appearance"),
-                cells: [
-                    choice(
-                        say("Тема", "Theme"), "circle.lefthalf.filled",
-                        [
-                            (UIUserInterfaceStyle.unspecified, say("Как в системе", "System")),
-                            (.light, say("Светлая", "Light")), (.dark, say("Тёмная", "Dark")),
-                        ], now: chosen.look
-                    ) { [weak self] look in
-                        chosen.look = look
-                        guard let window = self?.view.window else { return }
-                        UIView.transition(
-                            with: window, duration: 0.3, options: .transitionCrossDissolve
-                        ) { window.overrideUserInterfaceStyle = look }
-                    }
-                ]),
-            Part(title: say("О приложении", "About"), cells: [about]),
         ]
-        measure()
-    }
-
-    override func viewWillAppear(_ animated: Bool) {
-        super.viewWillAppear(animated)
-        equalizer.accessoryView = nil
-        if var content = equalizer.contentConfiguration as? UIListContentConfiguration {
-            content.secondaryText =
-                Preferences.shared.equalizerOn ? say("Включён", "On") : say("Выключен", "Off")
-            content.prefersSideBySideTextAndSecondaryText = true
-            equalizer.contentConfiguration = content
-        }
-    }
-
-    private func value(_ text: String) -> UILabel {
-        let label = UILabel()
-        label.text = text
-        label.textColor = .secondaryLabel
-        label.font = .preferredFont(forTextStyle: .body)
-        label.sizeToFit()
-        return label
-    }
-
-    private static func size(_ bytes: UInt64) -> String {
-        ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .memory)
+        tableView.reloadData()
     }
 
     private func note(_ quality: SoundQuality) -> String {
@@ -254,8 +266,69 @@ final class SettingsController: CellsController {
             tableView.endUpdates()
         }
     }
+}
 
-    // MARK: Storage
+private final class AppearanceController: CellsController {
+    static let looks: [(UIUserInterfaceStyle, String)] = [
+        (.unspecified, say("Как в системе", "System")), (.light, say("Светлая", "Light")),
+        (.dark, say("Тёмная", "Dark")),
+    ]
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = say("Оформление", "Appearance")
+        let chosen = Preferences.shared
+        parts = [
+            Part(cells: [
+                choice(
+                    say("Тема", "Theme"), "circle.lefthalf.filled", Self.looks, now: chosen.look
+                ) { [weak self] look in
+                    chosen.look = look
+                    guard let window = self?.view.window else { return }
+                    UIView.transition(
+                        with: window, duration: 0.3, options: .transitionCrossDissolve
+                    ) { window.overrideUserInterfaceStyle = look }
+                }
+            ])
+        ]
+    }
+}
+
+private final class StorageController: CellsController {
+    private lazy var used = cell(say("Занято музыкой", "Used by music"), "internaldrive")
+    private lazy var clear = cell(say("Очистить", "Clear"), "trash")
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = say("Память телефона", "Storage")
+        let chosen = Preferences.shared
+        if var content = clear.contentConfiguration as? UIListContentConfiguration {
+            content.textProperties.color = .systemRed
+            content.imageProperties.tintColor = .systemRed
+            clear.contentConfiguration = content
+        }
+        on(clear) { [weak self] in self?.askToClear() }
+        parts = [
+            Part(
+                note: say(
+                    "Сыгранные треки остаются в телефоне и играют без интернета. Когда место кончается, уходят самые старые.",
+                    "Tracks you play stay on the phone and work offline. The oldest go when the room runs out."
+                ),
+                cells: [
+                    used,
+                    choice(
+                        say("Не больше", "At most"), "gauge.with.dots.needle.50percent",
+                        Preferences.cacheLimits.map { ($0, Self.size(UInt64($0) * 1024 * 1024)) },
+                        now: chosen.cacheLimit
+                    ) { [weak self] in
+                        chosen.cacheLimit = $0
+                        self?.work { try await $0.applyCacheLimit() }
+                    },
+                ]),
+            Part(cells: [clear]),
+        ]
+        measure()
+    }
 
     private func measure() {
         Task { [weak self] in

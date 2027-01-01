@@ -2,7 +2,9 @@
 import UIKit
 
 /// What plays next, in the player itself.
-final class QueuePane: UIView, UICollectionViewDelegate, UIGestureRecognizerDelegate {
+final class QueuePane: UIView, UICollectionViewDelegate, UIGestureRecognizerDelegate,
+    PlayerPane
+{
     weak var host: UIViewController?
     private let lines = UICollectionViewFlowLayout()
     private(set) lazy var list = UICollectionView(frame: .zero, collectionViewLayout: lines)
@@ -18,8 +20,7 @@ final class QueuePane: UIView, UICollectionViewDelegate, UIGestureRecognizerDele
     }
 
     private let count = UILabel()
-    private let frameView = UIView()
-    private let fade = CAGradientLayer()
+    private let frameView = FadingView()
     private var coming: [Upcoming] = []
     private var places: [String: Int] = [:]
     private lazy var rows = makeRows()
@@ -47,9 +48,6 @@ final class QueuePane: UIView, UICollectionViewDelegate, UIGestureRecognizerDele
         grab.addTarget(self, action: #selector(grabbed))
         list.addGestureRecognizer(grab)
         list.panGestureRecognizer.require(toFail: grab)
-        // The rows melt away at the edges instead of being cut.
-        fade.colors = [UIColor.clear, .black, .black, .clear].map(\.cgColor)
-        frameView.layer.mask = fade
         frameView.add(list)
         list.fill(frameView)
         add(name, count, frameView)
@@ -72,12 +70,6 @@ final class QueuePane: UIView, UICollectionViewDelegate, UIGestureRecognizerDele
         frameView.layoutIfNeeded()
         let size = CGSize(width: frameView.bounds.width, height: SongCell.height)
         if size.width > 0, lines.itemSize != size { lines.itemSize = size }
-        let tall = max(frameView.bounds.height, 1)
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        fade.frame = frameView.bounds
-        fade.locations = [0, NSNumber(value: 8 / tall), NSNumber(value: 1 - 44 / tall), 1]
-        CATransaction.commit()
     }
 
     /// At its start a swipe down is for the player.

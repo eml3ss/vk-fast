@@ -12,6 +12,7 @@ mod account;
 mod artist;
 mod home;
 mod library;
+mod lyrics;
 mod mix_setup;
 mod player;
 mod resume;
@@ -102,6 +103,8 @@ pub trait Events: Send + Sync {
     fn playback_changed(&self);
     /// An opened page has more songs, or all of them: `VkFast::page`.
     fn page_changed(&self, id: String);
+    /// `VkFast::lyrics` says something else.
+    fn lyrics_changed(&self);
     /// VK ended the sign-in.
     fn signed_out(&self, text: String);
 }

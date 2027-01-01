@@ -19,7 +19,7 @@ final class Preferences {
             settings: Settings(
                 quality: quality, evenLoudness: evenLoudness,
                 equalizer: equalizerOn ? gains : nil,
-                cacheLimit: UInt64(cacheLimit) * 1024 * 1024))
+                cacheLimit: UInt64(cacheLimit) * 1024 * 1024, lyrics: lyricsAsked))
     }
 
     static let qualities: [(SoundQuality, String)] = [
@@ -62,6 +62,34 @@ final class Preferences {
             return Self.cacheLimits.contains(found) ? found : 1024
         }
         set { keep(newValue, "cache-limit") }
+    }
+
+    // MARK: Lyrics
+
+    /// All the sources, the most wanted first. One that has come with an
+    /// update joins at the end.
+    var lyricsOrder: [LyricsSource] {
+        get {
+            let all = Store.shared.core.lyricsSources()
+            let names = saved.stringArray(forKey: "lyrics-order") ?? []
+            let kept = names.compactMap { name in all.first { $0.name == name } }
+            return kept + all.filter { !kept.contains($0) }
+        }
+        set { keep(newValue.map(\.name), "lyrics-order") }
+    }
+
+    /// Those that are not asked.
+    var lyricsOff: Set<LyricsSource> {
+        get {
+            let names = saved.stringArray(forKey: "lyrics-off") ?? []
+            return Set(Store.shared.core.lyricsSources().filter { names.contains($0.name) })
+        }
+        set { keep(newValue.map(\.name), "lyrics-off") }
+    }
+
+    var lyricsAsked: [LyricsSource] {
+        let off = lyricsOff
+        return lyricsOrder.filter { !off.contains($0) }
     }
 
     // MARK: Where the music stopped

@@ -5,7 +5,6 @@
 //! answer is dropped. Fetches take one coalesced latest-track slot, so
 //! rapid skips do not fan out HTTP.
 use super::{Error, Lyrics, Provider, Query, Source, Status, store};
-use crate::ui::repaint_target::RepaintTarget;
 use std::{
     collections::VecDeque,
     sync::{
@@ -60,6 +59,9 @@ struct Fetch {
     fresh: bool,
     /// The only source to ask, instead of those chosen in the settings.
     picked: Option<Source>,
+    /// The sources to ask one after another, for an application that keeps
+    /// their order itself.
+    order: Option<Vec<Source>>,
 }
 #[derive(Default)]
 struct Jobs {
@@ -86,7 +88,8 @@ struct Shared {
     latest: AtomicU64,
     canceled: AtomicBool,
     reply: Mutex<Sender<Event>>,
-    repaint: RepaintTarget,
+    /// Told of every event: there is something to `poll`.
+    told: Box<dyn Fn() + Send + Sync>,
 }
 
 impl Shared {
@@ -94,7 +97,7 @@ impl Shared {
         if let Ok(reply) = self.reply.lock() {
             let _ = reply.send(event);
         }
-        self.repaint.request_repaint();
+        (self.told)();
     }
 
     fn status(&self) -> Option<Result<Status, Error>> {
@@ -138,11 +141,11 @@ impl Drop for Service {
     }
 }
 impl Service {
-    pub fn new(ctx: &eframe::egui::Context) -> Result<Self, Error> {
+    /// `told` is called, from any thread, when there is an event to
+    /// [`poll`](Self::poll).
+    pub fn new(told: impl Fn() + Send + Sync + 'static) -> Result<Self, Error> {
         let (wake, wakes) = mpsc::sync_channel(1);
         let (reply, replies) = mpsc::channel();
-        let repaint = RepaintTarget::default();
-        repaint.set_context(ctx);
         let shared = Arc::new(Shared {
             jobs: Mutex::new(Jobs::default()),
             ready: Condvar::new(),
@@ -151,7 +154,7 @@ impl Service {
             latest: AtomicU64::new(0),
             canceled: AtomicBool::new(false),
             reply: Mutex::new(reply),
-            repaint,
+            told: Box::new(told),
         });
         let worker = shared.clone();
         thread::Builder::new()
@@ -165,9 +168,6 @@ impl Service {
         })
     }
 
-    pub fn rebind(&self, ctx: &eframe::egui::Context) {
-        self.shared.repaint.set_context(ctx);
-    }
     pub fn configure(&self, action: ConfigAction) {
         self.shared.latest.fetch_add(1, Ordering::AcqRel);
         if let Ok(mut jobs) = self.shared.jobs.lock() {
@@ -188,6 +188,29 @@ impl Service {
         fresh: bool,
         picked: Option<Source>,
     ) -> u64 {
+        self.ask(query, vk, fresh, picked, None)
+    }
+
+    /// Looks for lyrics in the sources of `order` and in no other: timed ones
+    /// first, then the first plain ones.
+    pub fn fetch_in_order(
+        &self,
+        query: Query,
+        vk: Option<VkSession>,
+        fresh: bool,
+        order: Vec<Source>,
+    ) -> u64 {
+        self.ask(query, vk, fresh, None, Some(order))
+    }
+
+    fn ask(
+        &self,
+        query: Query,
+        vk: Option<VkSession>,
+        fresh: bool,
+        picked: Option<Source>,
+        order: Option<Vec<Source>>,
+    ) -> u64 {
         let id = self.shared.latest.fetch_add(1, Ordering::AcqRel) + 1;
         let mut spawn = false;
         if let Ok(mut jobs) = self.shared.jobs.lock() {
@@ -203,6 +226,7 @@ impl Service {
                 cancel,
                 fresh: fresh || picked.is_some(),
                 picked,
+                order,
             });
             // Every thread still waits on an older search: one more starts
             // this one at once.
@@ -372,8 +396,16 @@ fn run_fetch(
             .unwrap_or(Err(Error::Storage));
         match (provider, config) {
             (Ok(provider), Ok(mut config)) => {
-                let (source, fallbacks) = asked_sources(&config.status(), request.picked);
-                let result = resolve_sources(source, fallbacks, &stop, provisional, |source| {
+                let order = request.order.clone().unwrap_or_else(|| {
+                    let (source, fallbacks) = asked_sources(&config.status(), request.picked);
+                    order_of(source, fallbacks)
+                });
+                // Genius stands last in the settings' order even when chosen.
+                let main = match request.order {
+                    Some(_) => order.first().copied(),
+                    None => Some(asked_sources(&config.status(), request.picked).0),
+                };
+                let result = resolve_in_order(&order, main, &stop, provisional, |source| {
                     fetch_source(
                         provider,
                         &mut config,
@@ -458,43 +490,54 @@ fn answer(
     displayed
 }
 
-/// Timed lyrics first, plain ones only when no source has timing: the
-/// chosen source, then VK, Musixmatch, LRCLIB and NetEase as enabled, each asked
-/// once and kept if its lyrics are timed (or an instrumental). With none
-/// timed, the first plain lyrics in that order, and only then Genius, which
-/// never has timing. With nothing found, the chosen source's error is kept.
-/// The first plain lyrics go to `provisional` at once, unless no source is
-/// left to ask: only timed ones (or an instrumental) can still replace them.
-fn resolve_sources(
-    source: Source,
-    fallbacks: [bool; 5],
+/// The chosen source, then VK, Musixmatch, LRCLIB and NetEase as enabled, and
+/// Genius, chosen or not, after every source that may have timing.
+fn order_of(source: Source, fallbacks: [bool; 5]) -> Vec<Source> {
+    let enabled = |other: Source| other != source && fallbacks[other.index()];
+    let mut order: Vec<Source> = std::iter::once(source)
+        .chain(Source::ALL.into_iter().filter(|other| enabled(*other)))
+        .filter(|asked| *asked != Source::Genius)
+        .collect();
+    if source == Source::Genius || enabled(Source::Genius) {
+        order.push(Source::Genius);
+    }
+    order
+}
+
+/// Timed lyrics first, plain ones only when no source has timing: each source
+/// is asked once and kept if its lyrics are timed (or an instrumental). With
+/// none timed, the first plain lyrics in that order. Genius never has timing:
+/// it is not asked when plain lyrics have been found already. With nothing
+/// found, the error of `main` is kept, or else the first one. The first plain
+/// lyrics go to `provisional` at once, unless no source is left to ask: only
+/// timed ones (or an instrumental) can still replace them.
+fn resolve_in_order(
+    order: &[Source],
+    main: Option<Source>,
     canceled: &impl Fn() -> bool,
     provisional: &dyn Fn(Arc<Lyrics>),
     mut fetch: impl FnMut(Source) -> Result<Arc<Lyrics>, Error>,
 ) -> Result<Arc<Lyrics>, Error> {
-    let enabled = |other: Source| other != source && fallbacks[other.index()];
-    // Genius, chosen or not, comes after every source that may have timing.
-    let order: Vec<Source> = std::iter::once(source)
-        .chain(Source::ALL.into_iter().filter(|other| enabled(*other)))
-        .filter(|asked| *asked != Source::Genius)
-        .collect();
-    let genius = source == Source::Genius || enabled(Source::Genius);
-    let mut first = None;
+    let mut failure = None;
     let mut plain = None;
-    let mut left = order.into_iter();
-    while let Some(source) = left.next() {
+    for (index, source) in order.iter().copied().enumerate() {
+        if source == Source::Genius && plain.is_some() {
+            continue;
+        }
         if canceled() {
             return Err(Error::Canceled);
         }
         match fetch(source) {
             Err(Error::Canceled) => return Err(Error::Canceled),
+            Err(error) if Some(source) == main => failure = Some(error),
             Err(error) => {
-                first.get_or_insert(error);
+                failure.get_or_insert(error);
             }
             Ok(lyrics) if lyrics.synced || lyrics.instrumental => return Ok(lyrics),
             Ok(lyrics) => {
                 if plain.is_none() {
-                    if left.len() > 0 {
+                    let left = &order[index + 1..];
+                    if left.iter().any(|source| *source != Source::Genius) {
                         provisional(lyrics.clone());
                     }
                     plain = Some(lyrics);
@@ -502,24 +545,7 @@ fn resolve_sources(
             }
         }
     }
-    if let Some(lyrics) = plain {
-        return Ok(lyrics);
-    }
-    if genius {
-        if canceled() {
-            return Err(Error::Canceled);
-        }
-        match fetch(Source::Genius) {
-            Err(Error::Canceled) => return Err(Error::Canceled),
-            // The chosen source's own error is the one to show.
-            Err(error) if source == Source::Genius => return Err(error),
-            Err(error) => {
-                first.get_or_insert(error);
-            }
-            found => return found,
-        }
-    }
-    Err(first.unwrap_or(Error::NotFound))
+    plain.ok_or(failure.unwrap_or(Error::NotFound))
 }
 
 /// Where to look: the chosen source with its fallbacks, or the one picked for
@@ -594,7 +620,7 @@ fn fetch_source_now(
             canceled,
             |config| prepare(provider, config, shutdown, persist),
             |config| {
-                let delays: &[Duration] = if cfg!(test) {
+                let delays: &[Duration] = if crate::TESTING {
                     &[]
                 } else {
                     &MUSIXMATCH_RETRY_DELAYS
@@ -612,7 +638,7 @@ fn fetch_source_now(
             Err(Error::NotFound)
         }
         Source::Vk => request.vk.as_ref().ok_or(Error::NoSession).and_then(|vk| {
-            if cfg!(test) {
+            if crate::TESTING {
                 return Err(Error::NotFound);
             }
             vk.client
@@ -780,6 +806,63 @@ fn configure(config: &mut store::Config, action: ConfigAction) -> Result<Status,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// As the settings of the desktop ask.
+    fn resolve_sources(
+        source: Source,
+        fallbacks: [bool; 5],
+        canceled: &impl Fn() -> bool,
+        provisional: &dyn Fn(Arc<Lyrics>),
+        fetch: impl FnMut(Source) -> Result<Arc<Lyrics>, Error>,
+    ) -> Result<Arc<Lyrics>, Error> {
+        let order = order_of(source, fallbacks);
+        resolve_in_order(&order, Some(source), canceled, provisional, fetch)
+    }
+
+    #[test]
+    fn an_order_of_ones_own_decides_which_lyrics_are_taken() {
+        use Source::{Genius, Lrclib, NetEase, Vk};
+        let plain = || Arc::new(crate::lyrics::test_data(3, false));
+        let timed = || Arc::new(crate::lyrics::test_data(3, true));
+        let search = |order: &[Source], has: &dyn Fn(Source) -> Result<Arc<Lyrics>, Error>| {
+            let mut asked = Vec::new();
+            let result = resolve_in_order(
+                order,
+                order.first().copied(),
+                &|| false,
+                &|_| (),
+                |source| {
+                    asked.push(source);
+                    let mut found = has(source)?;
+                    Arc::make_mut(&mut found).source = Some(source);
+                    Ok(found)
+                },
+            );
+            (result.map(|lyrics| lyrics.source), asked)
+        };
+        // The highest with timing, and nobody after it is asked.
+        let all_timed = search(&[NetEase, Lrclib, Vk], &|_| Ok(timed()));
+        assert_eq!(all_timed, (Ok(Some(NetEase)), vec![NetEase]));
+        // Timing counts for more than the order; without any, the order does.
+        let order = [Genius, Vk, Lrclib];
+        let one_timed = search(&order, &|source| {
+            Ok(if source == Lrclib { timed() } else { plain() })
+        });
+        assert_eq!(one_timed, (Ok(Some(Lrclib)), order.to_vec()));
+        assert_eq!(search(&order, &|_| Ok(plain())).0, Ok(Some(Genius)));
+        // Genius below plain lyrics has nothing better to offer.
+        let below = search(&[Vk, Genius], &|_| Ok(plain()));
+        assert_eq!(below, (Ok(Some(Vk)), vec![Vk]));
+        assert_eq!(search(&[], &|_| Ok(timed())).0, Err(Error::NotFound));
+        let refused = |source| {
+            Err(if source == Vk {
+                Error::NoSession
+            } else {
+                Error::Network
+            })
+        };
+        assert_eq!(search(&[Vk, Lrclib], &refused).0, Err(Error::NoSession));
+    }
     #[test]
     fn musixmatch_failures_that_may_pass_are_asked_again_but_refusals_are_not() {
         let delays = [Duration::ZERO; 2];
@@ -997,6 +1080,7 @@ mod tests {
             cancel: Arc::new(AtomicBool::new(false)),
             fresh,
             picked: None,
+            order: None,
         };
         let stop = || shared.latest.load(Ordering::Acquire) != request.id;
         answer(shared, &request, &stop, |provisional| {
@@ -1033,7 +1117,7 @@ mod tests {
             latest: AtomicU64::new(1),
             canceled: AtomicBool::new(false),
             reply: Mutex::new(reply),
-            repaint: RepaintTarget::default(),
+            told: Box::new(|| ()),
         };
         (shared, replies)
     }
@@ -1197,7 +1281,7 @@ mod tests {
             latest: AtomicU64::new(0),
             canceled: AtomicBool::new(false),
             reply: Mutex::new(reply),
-            repaint: RepaintTarget::default(),
+            told: Box::new(|| ()),
         });
         let jobs = &shared.jobs;
         let service = Service {
@@ -1232,7 +1316,7 @@ mod tests {
     }
     #[test]
     fn a_search_stuck_on_its_source_holds_up_neither_settings_nor_the_next_search() {
-        let service = Service::new(&eframe::egui::Context::default()).unwrap();
+        let service = Service::new(|| ()).unwrap();
         let wait = |until: &dyn Fn(&Event) -> bool| {
             let deadline = Instant::now() + Duration::from_secs(5);
             while Instant::now() < deadline {
@@ -1358,7 +1442,7 @@ mod tests {
     /// Two switches changed while the settings thread is busy: both count.
     #[test]
     fn settings_changed_one_right_after_another_all_apply() {
-        let service = Service::new(&eframe::egui::Context::default()).unwrap();
+        let service = Service::new(|| ()).unwrap();
         let until = Instant::now() + Duration::from_secs(5);
         while service.shared.config.lock().unwrap().is_none() && Instant::now() < until {
             thread::sleep(Duration::from_millis(5));

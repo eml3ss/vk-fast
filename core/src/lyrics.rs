@@ -163,7 +163,7 @@ struct Provider {
 }
 impl Provider {
     fn record_display(&self, lyrics: &Lyrics, canceled: &impl Fn() -> bool) {
-        if cfg!(test) || canceled() {
+        if crate::TESTING || canceled() {
             return;
         }
         if let Some(url) = &lyrics.tracking_url {
@@ -193,7 +193,7 @@ impl Provider {
             return Err(Error::Canceled);
         }
         // Test fixtures exercise the parser and worker without real services.
-        if cfg!(test) {
+        if crate::TESTING {
             return Err(Error::NotFound);
         }
         let response = self
@@ -602,7 +602,7 @@ fn normalized_name(name: &str) -> String {
     result.trim().to_owned()
 }
 
-pub(crate) fn same_title(left: &str, right: &str) -> bool {
+pub fn same_title(left: &str, right: &str) -> bool {
     let left = normalized_name(left);
     let right = normalized_name(right);
     if left.is_empty() || right.is_empty() {
@@ -641,7 +641,7 @@ pub(crate) fn same_title(left: &str, right: &str) -> bool {
         })
 }
 
-pub(crate) fn same_artist(left: &str, right: &str) -> bool {
+pub fn same_artist(left: &str, right: &str) -> bool {
     let left = normalized_name(left);
     let right = normalized_name(right);
     !left.is_empty()
@@ -840,8 +840,8 @@ fn parse_macro(value: &Value, query: &Query) -> Result<Lyrics, Error> {
     Err(subtitle_error.unwrap_or(Error::NotFound))
 }
 
-#[cfg(test)]
-pub(crate) fn test_data(count: usize, synced: bool) -> Lyrics {
+#[cfg(any(test, feature = "testing"))]
+pub fn test_data(count: usize, synced: bool) -> Lyrics {
     Lyrics {
         lines: (0..count)
             .map(|index| Line {

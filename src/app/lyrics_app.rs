@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     lyrics::{self, ConfigAction, Error, Event, Query, Service, Source, Status, VkSession},
-    ui::lyrics_ui,
+    ui::{lyrics_ui, repaint_target::RepaintTarget},
 };
 
 #[cfg(test)]
@@ -19,6 +19,8 @@ pub(super) struct State {
     previous_fullscreen: bool,
     previous_maximized: bool,
     service: Option<Service>,
+    /// The window the service wakes.
+    repaint: RepaintTarget,
     query: Option<Query>,
     pending: Option<u64>,
     data: Option<Arc<lyrics::Lyrics>>,
@@ -136,9 +138,7 @@ impl State {
         self.full_view.reset();
     }
     pub(super) fn rebind(&mut self, ctx: &egui::Context) {
-        if let Some(service) = &self.service {
-            service.rebind(ctx);
-        }
+        self.repaint.set_context(ctx);
         self.reset_views();
         // Its textures went with the old window.
         self.backdrop = crate::covers::backdrop::Backdrop::default();
@@ -193,7 +193,8 @@ impl MusicApp {
 
     fn ensure_lyrics_service(&mut self, ctx: &egui::Context) {
         if self.lyrics.service.is_none() && self.lyrics.settings_error.is_none() {
-            match Service::new(ctx) {
+            let repaint = self.lyrics.repaint.with_context(ctx);
+            match Service::new(move || repaint.request_repaint()) {
                 Ok(service) => self.lyrics.service = Some(service),
                 Err(error) => {
                     self.lyrics.error = Some(error);

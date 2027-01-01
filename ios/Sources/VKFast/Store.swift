@@ -8,6 +8,7 @@ extension Notification.Name {
     static let pageChanged = Notification.Name("pageChanged")
     /// `Store.shelves` came anew, or did not.
     static let shelvesChanged = Notification.Name("shelvesChanged")
+    static let lyricsChanged = Notification.Name("lyricsChanged")
     static let accountChanged = Notification.Name("accountChanged")
 }
 
@@ -346,6 +347,12 @@ private final class Hearing: Events {
     func pageChanged(id: String) {
         DispatchQueue.main.async {
             NotificationCenter.default.post(name: .pageChanged, object: id)
+        }
+    }
+
+    func lyricsChanged() {
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: .lyricsChanged, object: nil)
         }
     }
 

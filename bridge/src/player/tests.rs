@@ -8,6 +8,7 @@ struct Quiet;
 impl Events for Quiet {
     fn playback_changed(&self) {}
     fn page_changed(&self, _: String) {}
+    fn lyrics_changed(&self) {}
     fn signed_out(&self, _: String) {}
 }
 

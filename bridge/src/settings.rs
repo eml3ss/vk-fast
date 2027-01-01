@@ -11,6 +11,7 @@ use vk_fast_core::{
 use crate::{
     Failure, VkFast,
     account::{CACHE, Signed, lock},
+    lyrics::{LyricsSource, ORDER},
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, uniffi::Enum)]
@@ -31,6 +32,8 @@ pub struct Settings {
     pub equalizer: Option<Vec<f32>>,
     /// How much of the phone saved music may take, in bytes.
     pub cache_limit: u64,
+    /// Where lyrics are looked for, the most wanted source first.
+    pub lyrics: Vec<LyricsSource>,
 }
 
 impl Default for Settings {
@@ -40,6 +43,7 @@ impl Default for Settings {
             even_loudness: false,
             equalizer: None,
             cache_limit: CACHE,
+            lyrics: ORDER.to_vec(),
         }
     }
 }
@@ -65,6 +69,7 @@ impl Signed {
             SoundQuality::Low => Quality::Low,
         });
         self.conductor.set_normalization(settings.even_loudness);
+        self.words.set_order(&settings.lyrics);
         let values = settings.equalizer.as_deref();
         let enabled = values.is_some();
         self.conductor
@@ -144,6 +149,7 @@ mod tests {
             even_loudness: true,
             equalizer: Some(vec![1.0; 10]),
             cache_limit: 5,
+            lyrics: vec![LyricsSource::Vk],
         };
         app.set_settings(settings.clone());
         assert_eq!(quality::current(), Quality::Lossless);

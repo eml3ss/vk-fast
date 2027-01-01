@@ -20,7 +20,7 @@ use vk_fast_core::{
 };
 
 use crate::{
-    Account, Events, Failure, ends_sign_in, home, language, off, other, player, say,
+    Account, Events, Failure, ends_sign_in, home, language, lyrics::Words, off, other, player, say,
     settings::Settings,
 };
 
@@ -54,6 +54,7 @@ pub(crate) struct Signed {
     pub playing: Mutex<player::Playing>,
     pub likes: Mutex<player::Likes>,
     pub pulse: Mutex<Pulse>,
+    pub words: Words,
     /// The artists' pages on their way, to stop those that are left.
     pub artists_loading: Mutex<HashMap<String, Arc<AtomicBool>>>,
     /// Stops the search that is on its way.
@@ -115,6 +116,7 @@ impl Signed {
             playing: Mutex::default(),
             likes: Mutex::default(),
             pulse: Mutex::default(),
+            words: Words::new(events.clone()),
             artists_loading: Mutex::default(),
             searching: Mutex::default(),
             kept_place: Mutex::default(),

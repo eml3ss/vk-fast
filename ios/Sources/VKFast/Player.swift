@@ -22,11 +22,11 @@ final class PlayerController: UIViewController {
     /// Of the cover that is shown: the large one, or the small one over the
     /// queue.
     var coversAlpha: CGFloat = 1 {
-        didSet { queueOpen ? (small.alpha = coversAlpha) : (covers.alpha = coversAlpha) }
+        didSet { side != nil ? (small.alpha = coversAlpha) : (covers.alpha = coversAlpha) }
     }
     /// The playing cover, in the view.
-    var coverPlace: CGRect { queueOpen ? head.layoutFrame : largePlace }
-    var coverRadius: CGFloat { queueOpen ? Self.smallRadius : CoverPager.radius }
+    var coverPlace: CGRect { side != nil ? head.layoutFrame : largePlace }
+    var coverRadius: CGFloat { side != nil ? Self.smallRadius : CoverPager.radius }
 
     private let ground = LiveGround()
     private let front = UIView()
@@ -63,6 +63,7 @@ final class PlayerController: UIViewController {
     private let shuffle = UIButton(configuration: .plain())
     private let again = UIButton(configuration: .plain())
     private let queue = UIButton(configuration: .plain())
+    private let lyrics = UIButton(configuration: .plain())
     private static let smallSide: CGFloat = 64
     private static let smallRadius: CGFloat = 10
     /// The queue takes the place of the large cover, which flies up into a
@@ -71,7 +72,10 @@ final class PlayerController: UIViewController {
     private let small = Picture(side: CoverPager.cover, radius: CoverPager.radius)
     /// The small cover's place.
     private let head = UILayoutGuide()
-    private var queueOpen = false
+    private let words = LyricsPane()
+    private enum Side { case queue, lyrics }
+    /// What is open in place of the large cover.
+    private var side: Side?
     private var underCover: [NSLayoutConstraint] = []
     private var besideCover: [NSLayoutConstraint] = []
     private var switching: UIViewPropertyAnimator?
@@ -185,7 +189,12 @@ final class PlayerController: UIViewController {
         setUp(queue, "list.bullet", 20, say("Очередь", "Queue")) { [weak self] in
             guard let self else { return }
             buzz(.light)
-            self.showQueue(!self.queueOpen)
+            self.open(self.side == .queue ? nil : .queue)
+        }
+        setUp(lyrics, "quote.bubble", 20, say("Текст", "Lyrics")) { [weak self] in
+            guard let self else { return }
+            buzz(.light)
+            self.open(self.side == .lyrics ? nil : .lyrics)
         }
         covers.turned = { forward in
             let core = Store.shared.core
@@ -193,25 +202,30 @@ final class PlayerController: UIViewController {
         }
 
         let transport = UIStackView(arrangedSubviews: [shuffle, back, play, forward, again])
-        let tools = UIStackView(arrangedSubviews: [route, queue])
+        let tools = UIStackView(arrangedSubviews: [lyrics, route, queue])
         for row in [transport, tools] {
             row.alignment = .center
             row.distribution = .equalSpacing
         }
-        queue.configuration?.cornerStyle = .fixed
-        queue.configuration?.background.cornerRadius = 13
-        view.add(ground, covers, pane, chevron, from, more, text, like, seek, passed, quality, left, transport, tools)
+        for button in [lyrics, queue] {
+            button.configuration?.cornerStyle = .fixed
+            button.configuration?.background.cornerRadius = 13
+        }
+        view.add(ground, covers, pane, words, chevron, from, more, text, like, seek, passed, quality, left, transport, tools)
         ground.fill(view)
         small.isHidden = true
         small.isUserInteractionEnabled = true
         small.addGestureRecognizer(
-            UITapGestureRecognizer(target: self, action: #selector(closeQueue)))
-        view.insertSubview(small, aboveSubview: pane)
+            UITapGestureRecognizer(target: self, action: #selector(closeSide)))
+        view.insertSubview(small, aboveSubview: words)
         pane.host = self
-        pane.isHidden = true
-        pane.alpha = 0
+        for pane in [pane, words] as [UIView] {
+            pane.isHidden = true
+            pane.alpha = 0
+        }
         // At its start the list leaves a swipe down to the player.
         pane.list.panGestureRecognizer.require(toFail: pull)
+        words.scroll.panGestureRecognizer.require(toFail: pull)
         let frontShade = UIView()
         frontShade.backgroundColor = .black.withAlphaComponent(LiveGround.shade)
         front.isUserInteractionEnabled = false
@@ -285,6 +299,10 @@ final class PlayerController: UIViewController {
                 equalTo: safe.trailingAnchor, constant: Look.margin - margin),
             pane.topAnchor.constraint(equalTo: head.bottomAnchor, constant: 18),
             pane.bottomAnchor.constraint(equalTo: seek.topAnchor, constant: -8),
+            words.leadingAnchor.constraint(equalTo: pane.leadingAnchor),
+            words.trailingAnchor.constraint(equalTo: pane.trailingAnchor),
+            words.topAnchor.constraint(equalTo: pane.topAnchor),
+            words.bottomAnchor.constraint(equalTo: pane.bottomAnchor),
             below.heightAnchor.constraint(equalTo: above.heightAnchor),
             text.trailingAnchor.constraint(equalTo: like.leadingAnchor, constant: -12),
             like.centerYAnchor.constraint(equalTo: text.centerYAnchor),
@@ -308,7 +326,7 @@ final class PlayerController: UIViewController {
         ])
         for (control, side) in [
             (chevron as UIView, 44.0), (more, 44), (like, 46), (back, 60), (play, 84),
-            (forward, 60), (shuffle, 46), (again, 46), (route, 46), (queue, 46),
+            (forward, 60), (shuffle, 46), (again, 46), (route, 46), (queue, 46), (lyrics, 46),
         ] {
             control.widthAnchor.constraint(equalToConstant: side).isActive = true
             control.heightAnchor.constraint(equalToConstant: side).isActive = true
@@ -365,6 +383,7 @@ final class PlayerController: UIViewController {
         if shown != song.id, !small.isHidden { change(small, to: song.coverUrl) }
         shown = song.id
         pane.show()
+        words.refresh()
         ground.show(song.coverUrl)
         ground.plays = now.status == .playing
         frontPicture.show(song.coverUrl)
@@ -411,6 +430,7 @@ final class PlayerController: UIViewController {
         let position = Store.shared.core.now().position
         seek.value = Float(position)
         showTimes(position)
+        words.follow(position)
     }
 
     private func showTimes(_ position: Double) {
@@ -457,7 +477,7 @@ final class PlayerController: UIViewController {
         ground.seen = false
         tick(false)
         // It opens with the cover again.
-        showQueue(false, animated: false)
+        open(nil, animated: false)
     }
 
     override func accessibilityPerformEscape() -> Bool {
@@ -467,11 +487,39 @@ final class PlayerController: UIViewController {
 
     @objc private func panned() { pulled?(Pull(pull)) }
 
-    // MARK: The queue
+    // MARK: The queue and the lyrics
 
-    @objc private func closeQueue() {
+    @objc private func closeSide() {
         buzz(.light)
-        showQueue(false)
+        open(nil)
+    }
+
+    private func pane(of side: Side) -> any PlayerPane { side == .queue ? pane : words }
+
+    private func light() {
+        for (button, own) in [(queue, Side.queue), (lyrics, .lyrics)] {
+            button.configuration?.background.backgroundColor =
+                side == own ? .white.withAlphaComponent(0.2) : .clear
+        }
+    }
+
+    /// One gives its place to the other; the small cover stands.
+    private func turn(from old: Side, to new: Side) {
+        side = new
+        light()
+        let (from, to) = (pane(of: old), pane(of: new))
+        from.active = false
+        to.active = true
+        to.transform = .identity
+        to.isHidden = false
+        UIView.animate(
+            withDuration: 0.25, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState]
+        ) {
+            from.alpha = 0
+            to.alpha = 1
+        } completion: { _ in
+            if self.side != old { from.isHidden = true }
+        }
     }
 
     private func change(_ picture: Picture, to address: String?) {
@@ -488,8 +536,11 @@ final class PlayerController: UIViewController {
         way.preferredSymbolConfiguration = .init(pointSize: small ? 10 : 12, weight: .semibold)
     }
 
-    private func showQueue(_ open: Bool, animated: Bool = true) {
-        guard open != queueOpen else { return }
+    private func open(_ new: Side?, animated: Bool = true) {
+        guard new != side else { return }
+        if let side, let new { return turn(from: side, to: new) }
+        guard let pane = (new ?? side).map(pane(of:)) else { return }
+        let open = new != nil
         // Turned round on its way, it goes on from where it is.
         switching?.stopAnimation(true)
         switching = nil
@@ -501,9 +552,8 @@ final class PlayerController: UIViewController {
             small.alpha = 1
             small.isHidden = false
         }
-        queueOpen = open
-        queue.configuration?.background.backgroundColor =
-            open ? .white.withAlphaComponent(0.2) : .clear
+        side = new
+        light()
         pane.active = open
         if open {
             if pane.isHidden { pane.transform = .init(translationX: 0, y: 36) }
@@ -524,19 +574,19 @@ final class PlayerController: UIViewController {
             self.view.layoutIfNeeded()
             self.small.frame = self.coverPlace
             self.small.layer.cornerRadius = self.coverRadius
-            self.pane.transform = open ? .identity : .init(translationX: 0, y: 36)
+            pane.transform = open ? .identity : .init(translationX: 0, y: 36)
         }
         guard animated else {
             move()
             pane.alpha = open ? 1 : 0
             covers.alpha = open ? 0 : 1
-            settleQueue()
+            settleSide()
             return
         }
         UIView.animate(
             withDuration: open ? 0.3 : 0.15, delay: open ? 0.12 : 0,
             options: [.allowUserInteraction, .beginFromCurrentState]
-        ) { self.pane.alpha = open ? 1 : 0 }
+        ) { pane.alpha = open ? 1 : 0 }
         if open {
             // The neighbours go; the one that plays is the small one now.
             UIView.animate(withDuration: 0.15) { self.covers.alpha = 0 }
@@ -547,11 +597,11 @@ final class PlayerController: UIViewController {
         animator.addCompletion { [weak self] _ in
             guard let self else { return }
             self.switching = nil
-            guard !self.queueOpen else { return }
+            guard self.side == nil else { return }
             UIView.animate(withDuration: 0.15, delay: 0, options: .allowUserInteraction) {
                 self.covers.alpha = self.coversAlpha
             } completion: { _ in
-                if self.switching == nil { self.settleQueue() }
+                if self.switching == nil { self.settleSide() }
             }
         }
         switching = animator
@@ -559,15 +609,16 @@ final class PlayerController: UIViewController {
         animator.startAnimation()
     }
 
-    private func settleQueue() {
-        guard !queueOpen else { return }
+    private func settleSide() {
+        guard side == nil else { return }
         small.isHidden = true
         pane.isHidden = true
+        words.isHidden = true
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        if queueOpen, switching == nil { small.frame = head.layoutFrame }
+        if side != nil, switching == nil { small.frame = head.layoutFrame }
     }
 }
 
@@ -602,14 +653,14 @@ extension PlayerController: UIGestureRecognizerDelegate {
     func gestureRecognizer(
         _ gesture: UIGestureRecognizer, shouldReceive touch: UITouch
     ) -> Bool {
-        if queueOpen, pane.movesRow(touch) { return false }
+        if side == .queue, pane.movesRow(touch) { return false }
         return touch.view?.isDescendant(of: seek) != true
     }
 
     func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
         guard pull.way(in: view).isDown else { return false }
-        let inList = pane.bounds.contains(pull.location(in: pane))
-        return !queueOpen || !inList || pane.atTop
+        guard let open = side.map(pane(of:)) else { return true }
+        return !open.bounds.contains(pull.location(in: open)) || open.atTop
     }
 }
 

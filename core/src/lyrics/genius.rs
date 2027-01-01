@@ -17,7 +17,7 @@ impl Provider {
         if canceled() {
             return Err(Error::Canceled);
         }
-        if cfg!(test) {
+        if crate::TESTING {
             return Err(Error::NotFound);
         }
         let response = self

@@ -385,13 +385,13 @@ fn save_at(path: &Path, config: &Config) -> Result<(), Error> {
 }
 
 pub(super) fn load() -> Result<Config, Error> {
-    if cfg!(test) {
+    if crate::TESTING {
         return Ok(Config::default());
     }
     load_at(&path()?)
 }
 pub(super) fn save(config: &Config) -> Result<(), Error> {
-    if cfg!(test) {
+    if crate::TESTING {
         return Ok(());
     }
     save_at(&path()?, config)

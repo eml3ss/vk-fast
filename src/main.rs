@@ -6,14 +6,13 @@
 mod app;
 mod audio;
 mod covers;
-mod lyrics;
 mod platform;
 mod storage;
 mod ui;
 mod vk;
 
 use eframe::egui;
-use vk_fast_core::{diagnostics, i18n, model};
+use vk_fast_core::{diagnostics, i18n, lyrics, model};
 
 fn main() -> eframe::Result {
     // Before any other thread exists.
