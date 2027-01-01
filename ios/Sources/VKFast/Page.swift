@@ -1,16 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import UIKit
 
-/// A playlist or an album.
+/// A playlist or an album under its cover, or a plain list of an artist's songs.
 final class PageController: UITableViewController, CardScreen {
     let card: Card
     private var songs: [Song] = []
     private var followed: Bool?
     private let header: PageHeader
+    private let glow = CoverGlow()
+    /// The bar names it, and there is no cover of its own to show.
+    private let plain: Bool
 
     init(card: Card) {
         self.card = card
-        header = PageHeader(card: card)
+        plain = card.id.hasPrefix("popular:") || card.id.hasPrefix("liked:")
+        header = PageHeader(card: card, plain: plain)
         super.init(style: .plain)
     }
 
@@ -38,6 +42,12 @@ final class PageController: UITableViewController, CardScreen {
             UIAction { [weak self] _ in self?.toggleFollow() }, for: .primaryActionTriggered)
         tableView.tableHeaderView = header
         tableView.tableFooterView = UIView()
+        if plain {
+            title = card.title
+        } else {
+            tableView.insertSubview(glow, at: 0)
+            header.colored = { [weak self] in self?.glow.show($0) }
+        }
         NotificationCenter.default.addObserver(
             self, selector: #selector(pageChanged), name: .pageChanged, object: nil)
         NotificationCenter.default.addObserver(
@@ -48,6 +58,11 @@ final class PageController: UITableViewController, CardScreen {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         fit(header)
+        if !plain { glow.lay(in: tableView, height: header.frame.height) }
+    }
+
+    override func scrollViewDidScroll(_ scroll: UIScrollView) {
+        if !plain { glow.lay(in: scroll, height: header.frame.height) }
     }
 
     private func load() {
@@ -74,7 +89,7 @@ final class PageController: UITableViewController, CardScreen {
 
     private func show(_ page: Page) {
         songs = page.songs
-        header.show(page)
+        if plain { navigationItem.subtitle = page.subtitle } else { header.show(page) }
         tableView.reloadData()
         view.setNeedsLayout()
     }
@@ -166,14 +181,24 @@ private final class PageHeader: UIView {
     private let details = UILabel()
     private let name = UILabel()
     private let about = UILabel()
+    /// Told the colour of the cover once it is here.
+    var colored: ((UIColor?) -> Void)? {
+        didSet { colored?(cover.image?.mainColor) }
+    }
 
-    init(card: Card) {
-        super.init(frame: CGRect(x: 0, y: 0, width: 390, height: 420))
+    init(card: Card, plain: Bool) {
+        super.init(frame: CGRect(x: 0, y: 0, width: 390, height: plain ? 72 : 420))
+        guard !plain else {
+            buildPlain()
+            return
+        }
+        cover.changed = { [weak self] in self?.colored?($0?.mainColor) }
         name.font = .rounded(20, .bold, style: .title3)
         about.font = .rounded(15, .regular, style: .subheadline)
         about.textColor = .secondaryLabel
         details.font = .rounded(12.75, .regular, style: .footnote)
-        details.textColor = .tertiaryLabel
+        // Fainter it would be lost on the cover's colour.
+        details.textColor = .secondaryLabel
         for label in [name, about, details] {
             label.textAlignment = .center
             label.numberOfLines = 2
@@ -231,6 +256,35 @@ private final class PageHeader: UIView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    /// One button over the songs.
+    private func buildPlain() {
+        shuffle.configuration?.title = say("Перемешать", "Shuffle")
+        shuffle.configuration?.image = UIImage(systemName: "shuffle")
+        shuffle.configuration?.imagePadding = 8
+        shuffle.configuration?.cornerStyle = .capsule
+        shuffle.configuration?.baseForegroundColor = Look.accent
+        shuffle.configuration?.preferredSymbolConfigurationForImage = .init(
+            pointSize: 15, weight: .semibold)
+        shuffle.configuration?.titleTextAttributesTransformer = .init { old in
+            var new = old
+            new.font = .rounded(16, .semibold, style: .body)
+            return new
+        }
+        shuffle.isEnabled = false
+        add(shuffle, wheel)
+        let foot = shuffle.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12)
+        let end = shuffle.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Look.margin)
+        for late in [foot, end] { late.priority = .init(999) }
+        NSLayoutConstraint.activate([
+            shuffle.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+            shuffle.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Look.margin),
+            shuffle.heightAnchor.constraint(equalToConstant: 48),
+            end, foot,
+            wheel.centerXAnchor.constraint(equalTo: centerXAnchor),
+            wheel.topAnchor.constraint(equalTo: bottomAnchor, constant: 30),
+        ])
+    }
 
     func show(_ page: Page) {
         show(title: page.title, about: page.subtitle, cover: page.coverUrl)

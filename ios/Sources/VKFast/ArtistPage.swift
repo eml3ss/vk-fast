@@ -260,6 +260,10 @@ final class ArtistController: UIViewController, UICollectionViewDelegate, CardSc
                 Store.shared.play(.mix(mix), over: self)
             }
             cell.follow = { [weak self] in self?.toggleFollow() }
+            cell.shuffle = { [weak self] in
+                guard let self else { return }
+                Store.shared.shuffle(page: self.card.id, over: self)
+            }
             cell.share = { [weak self] from in self?.share(from: from) }
             self.show(head: cell)
         }
@@ -554,11 +558,13 @@ private final class ArtistHeadCell: UICollectionViewCell, PlaybackCell {
     var play: (() -> Void)?
     var mix: (() -> Void)?
     var follow: (() -> Void)?
+    var shuffle: (() -> Void)?
     var share: ((UIView) -> Void)?
 
     private let name = UILabel()
     private let button = PlayButton(points: 21, accent: true)
     private let followChip = UIButton(configuration: .clearGlass())
+    private let shuffleChip = UIButton(configuration: .clearGlass())
     private let mixChip = UIButton(configuration: .clearGlass())
     private let shareChip = UIButton(configuration: .clearGlass())
     private var page = ""
@@ -580,6 +586,11 @@ private final class ArtistHeadCell: UICollectionViewCell, PlaybackCell {
             }, for: .primaryActionTriggered)
         followChip.addAction(
             UIAction { [weak self] _ in self?.follow?() }, for: .primaryActionTriggered)
+        shuffleChip.addAction(
+            UIAction { [weak self] _ in
+                buzz(.medium)
+                self?.shuffle?()
+            }, for: .primaryActionTriggered)
         mixChip.addAction(
             UIAction { [weak self] _ in
                 buzz(.light)
@@ -589,7 +600,7 @@ private final class ArtistHeadCell: UICollectionViewCell, PlaybackCell {
             UIAction { [weak self] _ in
                 if let self { self.share?(self.shareChip) }
             }, for: .primaryActionTriggered)
-        for chip in [followChip, mixChip, shareChip] {
+        for chip in [followChip, shuffleChip, mixChip, shareChip] {
             chip.configuration?.cornerStyle = .capsule
             chip.configuration?.baseForegroundColor = .white
             chip.configuration?.imagePadding = 6
@@ -602,9 +613,11 @@ private final class ArtistHeadCell: UICollectionViewCell, PlaybackCell {
                 return new
             }
         }
+        shuffleChip.configuration?.title = say("Перемешать", "Shuffle")
+        shuffleChip.configuration?.image = UIImage(systemName: "shuffle")
         shareChip.configuration?.title = say("Поделиться", "Share")
         shareChip.configuration?.image = UIImage(systemName: "square.and.arrow.up")
-        let chips = UIStackView(arrangedSubviews: [followChip, mixChip, shareChip])
+        let chips = UIStackView(arrangedSubviews: [followChip, shuffleChip, mixChip, shareChip])
         chips.spacing = 8
         let strip = Strip()
         strip.showsHorizontalScrollIndicator = false
@@ -647,6 +660,7 @@ private final class ArtistHeadCell: UICollectionViewCell, PlaybackCell {
         self.page = page
         mixId = mix
         button.isEnabled = ready
+        shuffleChip.isEnabled = ready
         mixChip.isHidden = mix == nil
         shareChip.isHidden = !link
         followChip.isHidden = followed == nil
