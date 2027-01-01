@@ -6,6 +6,8 @@ import UIKit
 final class MainTabs: UITabBarController {
     private let mini = MiniPlayer()
     private lazy var accessory = UITabAccessory(contentView: mini)
+    /// Made before it is asked for: building it would hold up its opening.
+    private var nextPlayer: PlayerController?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -27,21 +29,38 @@ final class MainTabs: UITabBarController {
         let wanted = now.song == nil ? nil : accessory
         if bottomAccessory !== wanted {
             setBottomAccessory(wanted, animated: viewIfLoaded?.window != nil)
+            if wanted != nil { preparePlayer() }
         }
     }
 
     private func openPlayer() {
         guard presentedViewController == nil, Store.shared.now.song != nil else { return }
+        let player = nextPlayer ?? makePlayer()
+        nextPlayer = nil
+        FullRate.shared.hold(for: 1)
+        present(player, animated: true)
+    }
+
+    /// Once nothing moves on the screen.
+    private func preparePlayer() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            guard let self, nextPlayer == nil, presentedViewController == nil else { return }
+            nextPlayer = makePlayer()
+            nextPlayer?.loadViewIfNeeded()
+        }
+    }
+
+    private func makePlayer() -> PlayerController {
         let player = PlayerController()
         player.modalPresentationStyle = .fullScreen
         // Grows out of the mini player and is pulled back into it.
         let options = UIViewController.Transition.ZoomOptions()
-        // Down only: a swipe aside turns the covers.
-        options.interactiveDismissShouldBegin = { swipe in
-            swipe.willBegin && swipe.velocity.dy > abs(swipe.velocity.dx)
+        options.interactiveDismissShouldBegin = { [weak player] swipe in
+            player?.takes(swipe) ?? swipe.willBegin
         }
         player.preferredTransition = .zoom(options: options) { [weak self] _ in self?.mini }
-        present(player, animated: true)
+        player.closed = { [weak self] in self?.preparePlayer() }
+        return player
     }
 }
 
@@ -79,7 +98,7 @@ final class MiniPlayer: UIView, UIGestureRecognizerDelegate {
         button.addAction(
             UIAction { _ in Store.shared.toggle() }, for: .primaryActionTriggered)
         forward.addAction(
-            UIAction { _ in Store.shared.core.next() }, for: .primaryActionTriggered)
+            UIAction { [weak self] _ in self?.turn(forward: true) }, for: .primaryActionTriggered)
         let text = UIStackView(arrangedSubviews: [name, artist])
         text.axis = .vertical
         moving.add(cover, text)
@@ -126,10 +145,22 @@ final class MiniPlayer: UIView, UIGestureRecognizerDelegate {
 
     func show(_ now: Now) {
         guard let song = now.song else { return }
-        shown = song.id
-        cover.show(song.coverUrl)
-        name.text = song.title
-        artist.text = now.error ?? song.artist
+        // The old track is on its way out: the new one comes after it.
+        if !turning {
+            let fill = {
+                self.cover.show(song.coverUrl)
+                self.name.text = song.title
+                self.artist.text = now.error ?? song.artist
+            }
+            if let shown, shown != song.id, window != nil {
+                UIView.transition(
+                    with: moving, duration: 0.3,
+                    options: [.transitionCrossDissolve, .allowUserInteraction], animations: fill)
+            } else {
+                fill()
+            }
+            shown = song.id
+        }
         let plays = now.status == .playing || now.status == .loading
         button.configuration?.image = UIImage(systemName: plays ? "pause.fill" : "play.fill")
         button.accessibilityLabel = plays ? say("Пауза", "Pause") : say("Слушать", "Play")
@@ -177,6 +208,7 @@ final class MiniPlayer: UIView, UIGestureRecognizerDelegate {
     }
 
     private var aside = false
+    private var turning = false
 
     @objc private func panned(_ pan: UIPanGestureRecognizer) {
         let moved = pan.translation(in: self)
@@ -190,6 +222,7 @@ final class MiniPlayer: UIView, UIGestureRecognizerDelegate {
                 open?()
             }
         case .changed where aside:
+            FullRate.shared.hold(for: 0.3)
             moving.transform = .init(translationX: moved.x, y: 0)
             moving.alpha = 1 - (abs(moved.x) / bounds.width).clamped(0...0.8)
         case .ended where aside:
@@ -202,8 +235,9 @@ final class MiniPlayer: UIView, UIGestureRecognizerDelegate {
     }
 
     private func settle() {
+        FullRate.shared.hold(for: 0.6)
         UIView.animate(
-            withDuration: 0.35, delay: 0, usingSpringWithDamping: 0.85, initialSpringVelocity: 0,
+            withDuration: 0.45, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0,
             options: [.allowUserInteraction]
         ) {
             self.moving.transform = .identity
@@ -212,17 +246,23 @@ final class MiniPlayer: UIView, UIGestureRecognizerDelegate {
     }
 
     private func turn(forward: Bool) {
+        let core = Store.shared.core
+        // Pressed again while one is leaving: that one is enough to see.
+        guard !turning else { return forward ? core.next() : core.playBefore() }
+        turning = true
         let way: CGFloat = forward ? -1 : 1
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        FullRate.shared.hold(for: 0.6)
         UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseIn]) {
             self.moving.transform = .init(translationX: way * self.bounds.width * 0.6, y: 0)
             self.moving.alpha = 0
         } completion: { _ in
-            let core = Store.shared.core
-            forward ? core.next() : core.playBefore()
+            self.turning = false
+            self.shown = nil
             self.show(core.now())
             self.moving.transform = .init(translationX: -way * self.bounds.width * 0.4, y: 0)
             self.settle()
         }
+        DispatchQueue.main.async { forward ? core.next() : core.playBefore() }
     }
 }

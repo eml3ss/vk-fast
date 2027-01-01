@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import CoreImage
 import ImageIO
 import UIKit
 
@@ -25,16 +26,19 @@ final class Pictures {
         session = URLSession(configuration: settings)
     }
 
-    func ready(_ address: String, side: CGFloat) -> UIImage? {
-        memory.object(forKey: key(address, side) as NSString)
+    func ready(_ address: String, side: CGFloat, soft: Bool = false) -> UIImage? {
+        memory.object(forKey: key(address, side, soft) as NSString)
     }
 
-    private func key(_ address: String, _ side: CGFloat) -> String { "\(Int(side))|\(address)" }
+    private func key(_ address: String, _ side: CGFloat, _ soft: Bool) -> String {
+        "\(Int(side))\(soft ? "~" : "|")\(address)"
+    }
 
-    /// `side`: the longer one it is shown at, in points.
-    func load(_ address: String, side: CGFloat) async -> UIImage? {
-        if let ready = ready(address, side: side) { return ready }
-        let key = key(address, side)
+    /// `side`: the longer one it is shown at, in points. `soft`: blurred, for
+    /// a ground the screen does not have to blur anew in every frame.
+    func load(_ address: String, side: CGFloat, soft: Bool = false) async -> UIImage? {
+        if let ready = ready(address, side: side, soft: soft) { return ready }
+        let key = key(address, side, soft)
         if let running = loading[key] { return await running.value }
         guard let url = URL(string: address), url.scheme == "https" else { return nil }
         let pixels = side * UITraitCollection.current.displayScale.clamped(2...3)
@@ -43,7 +47,8 @@ final class Pictures {
             guard let (data, answer) = try? await session.data(from: url),
                 (answer as? HTTPURLResponse)?.statusCode == 200
             else { return nil }
-            return Self.small(data, pixels: pixels)
+            let image = Self.small(data, pixels: pixels)
+            return soft ? image.flatMap(Self.blurred) : image
         }
         loading[key] = task
         let image = await task.value
@@ -53,6 +58,18 @@ final class Pictures {
             memory.setObject(image, forKey: key as NSString, cost: cost)
         }
         return image
+    }
+
+    nonisolated private static let painter = CIContext(options: [.cacheIntermediates: false])
+
+    nonisolated private static func blurred(_ image: UIImage) -> UIImage? {
+        guard let plain = image.cgImage else { return nil }
+        let whole = CIImage(cgImage: plain)
+        let soft = whole.clampedToExtent()
+            .applyingGaussianBlur(sigma: whole.extent.width * 0.09)
+            .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1.35])
+            .cropped(to: whole.extent)
+        return painter.createCGImage(soft, from: whole.extent).map(UIImage.init(cgImage:))
     }
 
     /// VK's mood icons are Lottie files around one picture, kept in them as
@@ -101,6 +118,7 @@ final class Picture: UIImageView {
     private var task: Task<Void, Never>?
     private(set) var address: String?
     private let side: CGFloat
+    private let soft: Bool
     private let note = UIImageView(image: UIImage(systemName: "music.note"))
 
     /// An icon as it is, with nothing in its place until it comes.
@@ -111,8 +129,16 @@ final class Picture: UIImageView {
         note.alpha = 0
     }
 
-    init(side: CGFloat, radius: CGFloat) {
+    /// A blurred ground: the old one stays until the new one melts into it.
+    convenience init(softly side: CGFloat) {
+        self.init(side: side, radius: 0, soft: true)
+        backgroundColor = .clear
+        note.alpha = 0
+    }
+
+    init(side: CGFloat, radius: CGFloat, soft: Bool = false) {
         self.side = side
+        self.soft = soft
         super.init(frame: .zero)
         contentMode = .scaleAspectFill
         clipsToBounds = true
@@ -140,18 +166,23 @@ final class Picture: UIImageView {
             set(nil)
             return
         }
-        if let ready = Pictures.shared.ready(new, side: side) {
-            set(ready)
+        if let ready = Pictures.shared.ready(new, side: side, soft: soft) {
+            soft && window != nil ? melt(into: ready) : set(ready)
             return
         }
-        set(nil)
-        task = Task { [weak self, side] in
-            let image = await Pictures.shared.load(new, side: side)
+        if !soft { set(nil) }
+        task = Task { [weak self, side, soft] in
+            let image = await Pictures.shared.load(new, side: side, soft: soft)
             guard let self, !Task.isCancelled, self.address == new, let image else { return }
-            UIView.transition(
-                with: self, duration: 0.2, options: [.transitionCrossDissolve, .allowUserInteraction]
-            ) { self.set(image) }
+            self.melt(into: image)
         }
+    }
+
+    private func melt(into image: UIImage) {
+        UIView.transition(
+            with: self, duration: soft ? 0.5 : 0.2,
+            options: [.transitionCrossDissolve, .allowUserInteraction]
+        ) { self.set(image) }
     }
 
     private func set(_ new: UIImage?) {

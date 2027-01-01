@@ -276,8 +276,7 @@ final class SongCell: UITableViewCell {
     static let height: CGFloat = 59
 
     private let cover = Picture(side: 50, radius: 7)
-    private let veil = UIView()
-    private let sign = UIImageView(image: UIImage(systemName: "waveform"))
+    private let veil = PlayingVeil(tall: 20)
     private let name = UILabel()
     private let artist = UILabel()
     private let time = UILabel()
@@ -295,9 +294,6 @@ final class SongCell: UITableViewCell {
         time.textColor = .secondaryLabel
         explicit.tintColor = .tertiaryLabel
         explicit.preferredSymbolConfiguration = .init(pointSize: 11)
-        veil.backgroundColor = .black.withAlphaComponent(0.45)
-        sign.tintColor = .white
-        sign.contentMode = .center
         let second = UIStackView(arrangedSubviews: [explicit, artist])
         second.spacing = 4
         second.alignment = .center
@@ -307,8 +303,6 @@ final class SongCell: UITableViewCell {
         }
         cover.add(veil)
         veil.fill(cover)
-        veil.add(sign)
-        sign.fill(veil)
         more.configuration?.image = UIImage(systemName: "ellipsis")
         more.configuration?.baseForegroundColor = .secondaryLabel
         more.configuration?.contentInsets = .zero
@@ -361,10 +355,6 @@ final class SongCell: UITableViewCell {
         let now = Store.shared.now
         let current = !id.isEmpty && now.song?.id == id
         name.textColor = current ? Look.accent : .label
-        veil.isHidden = !current
-        sign.removeAllSymbolEffects()
-        if current, now.status == .playing {
-            sign.addSymbolEffect(.variableColor.iterative, options: .repeating)
-        }
+        veil.show(current, of: id)
     }
 }

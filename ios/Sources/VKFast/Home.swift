@@ -494,6 +494,7 @@ private final class MixCell: UICollectionViewCell, PlaybackCell {
 /// The listener's own music, or what was played lately.
 private final class ShortcutCell: UICollectionViewCell, PlaybackCell {
     let cover = Picture(side: 48, radius: 10)
+    private let veil = PlayingVeil(tall: 20)
     private let name = UILabel()
     private let about = UILabel()
 
@@ -511,6 +512,8 @@ private final class ShortcutCell: UICollectionViewCell, PlaybackCell {
         contentView.add(glass)
         glass.fill(contentView)
         glass.contentView.add(cover, text)
+        cover.add(veil)
+        veil.fill(cover)
         NSLayoutConstraint.activate([
             cover.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 8),
             cover.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
@@ -545,7 +548,9 @@ private final class ShortcutCell: UICollectionViewCell, PlaybackCell {
     }
 
     func showPlayback() {
-        name.textColor = Store.shared.now.from == id ? Look.accent : .label
+        let current = Store.shared.now.from == id
+        name.textColor = current ? Look.accent : .label
+        veil.show(current, of: id)
     }
 }
 
@@ -753,7 +758,7 @@ private final class FriendCell: UICollectionViewCell, PlaybackCell {
 
     func showPlayback() {
         button.follow(id)
-        for row in rows { row.follow(id) }
+        for row in rows { row.showPlayback() }
     }
 }
 
@@ -765,6 +770,7 @@ private final class SongRow: UIView {
     var tapped: ((Song) -> Void)?
     private var song: Song?
     private let cover = Picture(side: 42, radius: 8)
+    private let veil = PlayingVeil(tall: 18)
     private let name = UILabel()
     private let artist = UILabel()
 
@@ -777,6 +783,8 @@ private final class SongRow: UIView {
         text.axis = .vertical
         text.spacing = 1
         add(cover, text)
+        cover.add(veil)
+        veil.fill(cover)
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tap)))
         isAccessibilityElement = true
         accessibilityTraits = .button
@@ -829,10 +837,10 @@ private final class SongRow: UIView {
         accessibilityLabel = song.map { "\($0.title), \($0.artist)" }
     }
 
-    func follow(_ page: String) {
-        let now = Store.shared.now
-        let current = song != nil && now.from == page && now.song?.id == song?.id
+    func showPlayback() {
+        let current = song != nil && Store.shared.now.song?.id == song?.id
         name.textColor = current ? Look.accent : .label
+        veil.show(current, of: song?.id ?? "")
     }
 }
 

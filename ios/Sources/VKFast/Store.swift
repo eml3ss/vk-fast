@@ -149,10 +149,11 @@ final class Store {
         core.toggle()
     }
 
-    /// Plays a playlist from one of its songs, or pauses that song.
+    /// Plays a playlist from one of its songs. The song that plays already is
+    /// paused, wherever it was started.
     func play(_ song: Song, of page: String, over controller: UIViewController?) {
         guard !song.unavailable else { return }
-        if now.from == page, now.song?.id == song.id, starting == nil {
+        if now.song?.id == song.id, starting == nil {
             toggle()
             return
         }
