@@ -763,6 +763,25 @@ fn complete_timed_metadata(
     }
 }
 
+/// Whether timed lines have the words of the plain lyrics: most of them are
+/// there as they are. Musixmatch may name two languages for one text, a rare
+/// one for the plain lyrics of a Russian song; a translation shares hardly
+/// any line.
+fn same_words(timed: &Lyrics, plain: &Lyrics) -> bool {
+    let words = |lyrics: &Lyrics| -> Vec<String> {
+        lyrics
+            .lines
+            .iter()
+            .map(|line| normalized_name(&line.text))
+            .filter(|line| !line.is_empty())
+            .collect()
+    };
+    let plain: std::collections::HashSet<_> = words(plain).into_iter().collect();
+    let timed = words(timed);
+    let shared = timed.iter().filter(|line| plain.contains(*line)).count();
+    shared > 0 && shared * 10 >= timed.len() * 7
+}
+
 fn parse_macro(value: &Value, query: &Query) -> Result<Lyrics, Error> {
     let calls = value.get("macro_calls").ok_or(Error::Format)?;
     let track_data = body(
@@ -796,15 +815,22 @@ fn parse_macro(value: &Value, query: &Query) -> Result<Lyrics, Error> {
                     .filter_map(|entry| entry.get("subtitle"))
                     .chain(data.get("subtitle"));
                 for subtitle in subtitles {
-                    if let (Some(original), Some(actual)) = (
-                        original_language,
-                        language(subtitle.get("subtitle_language")),
-                    ) && !original.eq_ignore_ascii_case(actual)
-                    {
-                        subtitle_error = Some(Error::NotFound);
-                        continue;
-                    }
+                    let other_language = matches!(
+                        (
+                            original_language,
+                            language(subtitle.get("subtitle_language")),
+                        ),
+                        (Some(original), Some(actual)) if !original.eq_ignore_ascii_case(actual)
+                    );
                     match parse_subtitle(subtitle) {
+                        Ok(lyrics)
+                            if other_language
+                                && !plain_value
+                                    .and_then(|plain| parse_plain(plain).ok())
+                                    .is_some_and(|plain| same_words(&lyrics, &plain)) =>
+                        {
+                            subtitle_error = Some(Error::NotFound);
+                        }
                         Ok(mut lyrics) => {
                             let length = subtitle.get("subtitle_length").and_then(number);
                             complete_timed_metadata(&mut lyrics, Some(track), length, query);
@@ -1038,6 +1064,39 @@ mod tests {
             "Approve Please, Genie!"
         ));
         assert!(same_title("Song (Instrumental)", "Song - Instrumental"));
+    }
+
+    /// One text under two languages is still the song's own.
+    #[test]
+    fn timed_lines_with_the_words_of_the_plain_lyrics_are_no_translation() {
+        let words = ["Первая строка,", "вторая строка", "Третья", "Четвёртая!"];
+        let answer = |timed: [&str; 4]| {
+            let lines: Vec<_> = timed
+                .iter()
+                .enumerate()
+                .map(|(index, text)| json!({"text":text,"time":{"total":index as f64 + 1.0}}))
+                .collect();
+            json!({"macro_calls":{
+                "matcher.track.get":call(json!({"track":{"track_name":"Synthetic song","artist_name":"Synthetic artist","track_length":180}})),
+                "track.lyrics.get":call(json!({"lyrics":{"lyrics_language":"tt","lyrics_body":words.join("\n\n")}})),
+                "track.subtitles.get":call(json!({"subtitle_list":[{"subtitle":{
+                    "subtitle_language":"ru",
+                    "subtitle_body":serde_json::to_string(&lines).unwrap()
+                }}]}))
+            }})
+        };
+        let synced = |timed| parse_macro(&answer(timed), &query()).unwrap().synced;
+        assert!(synced(words));
+        // Written a little differently here and there.
+        assert!(synced(["первая строка", "Вторая строка", "третья…", "4"]));
+        assert!(!synced(["First line", "second line", "Third", "Fourth"]));
+        // The chorus alone is not translated.
+        assert!(!synced([
+            "First line",
+            "second line",
+            "Third",
+            "Четвёртая!"
+        ]));
     }
 
     #[test]
