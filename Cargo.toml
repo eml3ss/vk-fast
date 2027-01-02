@@ -29,6 +29,8 @@ raw-window-handle = "0.6.2"
 tempfile = "3"
 skrifa = "=0.44.0"
 sys-locale = "0.3.2"
+# What this computer is called among the user's devices (src/app/remote_app.rs).
+gethostname = "1.1"
 # Theme files added, edited or removed by hand show at once (src/ui/themes.rs).
 notify = { version = "9.0.0", default-features = false }
 

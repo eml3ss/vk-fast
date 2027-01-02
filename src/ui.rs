@@ -10,6 +10,7 @@ pub(crate) mod carousel;
 pub(crate) mod cover_flight;
 pub(crate) mod cover_play;
 pub(crate) mod detail_ui;
+pub(crate) mod devices_ui;
 pub(crate) mod dialog;
 pub(crate) mod discography_ui;
 pub(crate) mod equalizer_ui;

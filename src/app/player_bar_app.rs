@@ -488,15 +488,19 @@ impl MusicApp {
                 self.repeat_button(ui, ready, 38.0);
             },
         );
+        // The other devices have a button only while they are wanted.
+        let devices = if self.remote.enabled() { 36.0 } else { 0.0 };
+        let wanted = side_row.right() - 288.0 - devices;
         let volume_left = if self.compact_seek_bar {
-            (side_row.right() - 288.0).max(seek_row.right() + PLAYER_COLUMN_GAP)
+            wanted.max(seek_row.right() + PLAYER_COLUMN_GAP)
         } else {
-            (side_row.right() - 288.0).max(transport.right() + PLAYER_COLUMN_GAP)
+            wanted.max(transport.right() + PLAYER_COLUMN_GAP)
         };
         let volume_rect = egui::Rect::from_min_max(
             egui::pos2(volume_left.min(side_row.right()), side_row.top()),
             side_row.max,
         );
+        let mut buttons_left = side_row.right();
         ui.scope_builder(
             egui::UiBuilder::new()
                 .id_salt("player-volume")
@@ -506,12 +510,19 @@ impl MusicApp {
                 ui.set_clip_rect(ui.clip_rect().intersect(volume_rect));
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let mut volume = snapshot.volume;
-                let volume_width = (volume_rect.width() - 160.0).clamp(17.0, 120.0);
-                let response =
-                    seek_bar::volume(ui, &mut volume, volume_width, t("Громкость", "Volume"));
+                let volume_width = (volume_rect.width() - 160.0 - devices).clamp(17.0, 120.0);
+                let has_volume = self.has_volume();
+                let label = t("Громкость", "Volume");
+                let response = if has_volume {
+                    seek_bar::volume(ui, &mut volume, volume_width, label)
+                } else {
+                    ui.add_enabled_ui(false, |ui| {
+                        seek_bar::volume(ui, &mut volume, volume_width, label)
+                    })
+                    .inner
+                };
                 if response.changed() {
-                    self.player.set_volume(volume);
-                    self.volume_save_at = Some(Instant::now() + Duration::from_millis(500));
+                    self.set_volume(volume);
                 }
                 release_pointer_focus(&response);
                 response.on_hover_text(if self.volume_save_failed {
@@ -531,14 +542,16 @@ impl MusicApp {
                     } else {
                         t("Включить звук", "Unmute")
                     },
-                    true,
+                    has_volume,
                     false,
                     32.0,
                 );
                 release_pointer_focus(&mute);
                 if mute.clicked() {
-                    self.player.toggle_mute();
-                    self.volume_save_at = Some(Instant::now() + Duration::from_millis(500));
+                    self.toggle_mute();
+                }
+                if devices > 0.0 {
+                    self.devices_button(ui);
                 }
                 let queue = icons::toggle_button_sized(
                     ui,
@@ -562,6 +575,7 @@ impl MusicApp {
                     32.0,
                 );
                 release_pointer_focus(&lyrics);
+                buttons_left = lyrics.rect.left();
                 if lyrics.clicked() {
                     self.toggle_lyrics(&ctx);
                 }
@@ -576,12 +590,27 @@ impl MusicApp {
                         32.0,
                     );
                     release_pointer_focus(&mini);
+                    buttons_left = mini.rect.left();
                     if mini.clicked() {
                         self.set_mini_player(&ctx, true);
                     }
                 }
             },
         );
+        // Under the buttons, in line with the seek bar and as far right as the
+        // volume goes; beside them where the seek bar takes the whole width.
+        let room = if self.compact_seek_bar {
+            egui::Rect::from_x_y_ranges(
+                seek_row.right() + PLAYER_COLUMN_GAP..=side_row.right() - 8.0,
+                seek_row.y_range(),
+            )
+        } else {
+            egui::Rect::from_x_y_ranges(
+                transport.right() + PLAYER_COLUMN_GAP..=buttons_left - 8.0,
+                side_row.y_range(),
+            )
+        };
+        self.elsewhere_pill(ui, room);
         ui.scope_builder(
             egui::UiBuilder::new()
                 .id_salt("player-position")

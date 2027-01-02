@@ -26,6 +26,7 @@ pub(super) enum Ask {
 impl MusicApp {
     pub(super) fn stop_playback(&mut self) {
         self.listening_position();
+        self.remote.elsewhere = None;
         let ctx = self.ui_context.clone();
         self.set_lyrics_fullscreen(&ctx, false);
         self.lyrics.clear_track();
@@ -158,6 +159,9 @@ impl MusicApp {
     }
 
     pub(super) fn playback_snapshot(&self) -> crate::audio::playback::Snapshot {
+        if let Some(snapshot) = self.elsewhere_snapshot() {
+            return snapshot;
+        }
         let mut snapshot = self.player.snapshot();
         if let Some(position) = self.resume_position.filter(|_| self.playing.is_some()) {
             snapshot.position = position;
@@ -188,7 +192,9 @@ impl MusicApp {
             self.drop_preload();
         }
         self.system_media.position_changed();
-        if self.resume_position.is_some() {
+        if self.plays_elsewhere() {
+            self.seek_elsewhere(position);
+        } else if self.resume_position.is_some() {
             self.resume_position = Some(position);
         } else {
             self.player.seek(position);
@@ -207,7 +213,7 @@ impl MusicApp {
         }
         let position = self
             .resume_position
-            .unwrap_or_else(|| self.player.snapshot().position);
+            .unwrap_or_else(|| self.playback_snapshot().position);
         if !position.is_finite() || position < 0.0 {
             return None;
         }
@@ -298,6 +304,20 @@ impl MusicApp {
             self.skipping_blocked = true;
             self.reject_unavailable_track(ctx, key, false);
             self.skipping_blocked = false;
+            return;
+        }
+        if self.plays_elsewhere() {
+            // A file of this computer is passed over there.
+            if crate::audio::local_music::is_local_key(key) {
+                self.skipping_blocked = true;
+                self.reject_unavailable_track(ctx, key, false);
+                self.skipping_blocked = false;
+                return;
+            }
+            let keys = self.playback_keys();
+            self.play_order.sync(&keys, Some(key));
+            self.play_order.record_played(key);
+            self.play_elsewhere(ctx, track, position);
             return;
         }
         crate::diagnostics::event("playback", "play_request: resolve_start");
@@ -615,6 +635,7 @@ impl MusicApp {
     pub(super) fn playback_ready(&self) -> bool {
         !self.demo
             && (self.session.is_some()
+                || self.plays_elsewhere()
                 || self.play_order.has_added()
                 || self
                     .playing
@@ -797,6 +818,9 @@ impl MusicApp {
     /// The previous track, or the start of this one past its third second,
     /// wherever it is asked from.
     pub(super) fn previous_track(&mut self, ctx: &egui::Context) {
+        if self.step_elsewhere(false) {
+            return;
+        }
         if self.restart_track_after_three_seconds() {
             return;
         }
@@ -859,6 +883,10 @@ impl MusicApp {
         self.mix_advance = false;
         self.playlist_controls.cancel_play();
         self.advance_on_load = false;
+        if self.toggle_elsewhere() {
+            ctx.request_repaint();
+            return;
+        }
         if let Some(position) = self.playback_retry.give_up() {
             self.resume_position = Some(position);
             return;
@@ -967,6 +995,7 @@ impl MusicApp {
     /// or the mix to load, or the mix that starts when the queue ends.
     pub(super) fn next_available(&self) -> bool {
         self.adjacent_track(true).is_some()
+            || self.plays_elsewhere()
             // Next then repeats the list, which has no end.
             || (self.play_order.repeat() == RepeatMode::One && self.playing.is_some())
             || (self.library_queue_active() && !self.library.exhausted)
@@ -979,6 +1008,9 @@ impl MusicApp {
     }
 
     pub(super) fn next_track(&mut self, ctx: &egui::Context) {
+        if self.step_elsewhere(true) {
+            return;
+        }
         self.unavailable_playback.clear();
         self.leave_repeat_one();
         self.advance_track(ctx, false);
@@ -1196,6 +1228,9 @@ impl MusicApp {
     }
 
     pub(super) fn poll_playback(&mut self, ctx: &egui::Context) {
+        if self.plays_elsewhere() {
+            return;
+        }
         self.poll_resolved(ctx);
         self.poll_quality_switch(ctx);
         self.preload_next(ctx);
@@ -1543,11 +1578,10 @@ impl MusicApp {
 
     /// Changes VK Fast's own volume by `delta` and saves it shortly after.
     pub(super) fn nudge_volume(&mut self, delta: f32) {
-        let previous = self.player.snapshot().volume;
+        let previous = self.playback_snapshot().volume;
         let value = (previous + delta).clamp(0.0, 1.0);
         if value != previous {
-            self.player.set_volume(value);
-            self.volume_save_at = Some(Instant::now() + Duration::from_millis(500));
+            self.set_volume(value);
         }
     }
 

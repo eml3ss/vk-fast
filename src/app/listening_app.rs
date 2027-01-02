@@ -147,6 +147,10 @@ impl MusicApp {
     }
 
     fn listening_now(&self) -> Now {
+        // The device that plays counts it.
+        if self.plays_elsewhere() {
+            return Now::Silent(Reason::Stop);
+        }
         let Some(track) = self.playing.as_ref().map(Track::key) else {
             return Now::Silent(Reason::Stop);
         };

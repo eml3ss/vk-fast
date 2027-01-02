@@ -37,6 +37,7 @@ mod detail_app;
 mod discography_app;
 mod discord_rpc_app;
 mod download_app;
+mod elsewhere;
 mod explore_app;
 mod home_app;
 mod left_panel_app;
@@ -69,6 +70,7 @@ mod playlist_removal;
 mod quality_app;
 mod queue_app;
 mod recommendations_app;
+mod remote_app;
 #[cfg(test)]
 mod reveal_tests;
 mod right_panel_app;
@@ -1223,7 +1225,7 @@ type QrWindowLayout = (
     [egui::Rect; 2],
 );
 
-fn time_label(seconds: f64) -> String {
+pub(crate) fn time_label(seconds: f64) -> String {
     let seconds = if seconds.is_finite() {
         seconds.max(0.0) as u64
     } else {
@@ -1451,7 +1453,7 @@ const MINUS: char = '−';
 /// Pointer changes are only previews; keyboard and accessibility changes can
 /// commit immediately. An unpaired release outside the control still finishes
 /// a captured gesture, while losing focus/capture cancels it.
-fn seek_commit(
+pub(crate) fn seek_commit(
     preview: &mut Option<f64>,
     position: f64,
     duration: f64,
@@ -1804,6 +1806,7 @@ pub struct MusicApp {
     logging_runtime_failed: bool,
     discord_rpc: discord_rpc_app::State,
     discord_rpc_enabled: bool,
+    remote: remote_app::State,
     discord_rpc_save_failed: bool,
     /// The system link handler as last read; None until Settings load it.
     link_handler: Option<crate::platform::link_router::Status>,
@@ -2543,6 +2546,7 @@ impl MusicApp {
             logging_runtime_failed: prefs.logging_enabled() && !crate::diagnostics::enabled(),
             discord_rpc: discord_rpc_app::State::default(),
             discord_rpc_enabled: prefs.discord_rpc_enabled(),
+            remote: remote_app::State::new(prefs.local_remote()),
             discord_rpc_save_failed: false,
             link_handler: None,
             link_handler_pending: None,
@@ -3622,6 +3626,7 @@ impl MusicApp {
             self.release_hidden_window(ctx, frame);
             self.poll_system_tray(ctx, frame);
             self.poll_system_media(ctx, frame);
+            self.poll_remote(ctx);
         }
         self.save_session_cookies();
         crate::ui::ui_fonts::refresh(ctx);
@@ -3753,6 +3758,8 @@ impl MusicApp {
         self.poll_theme_files(ctx);
         self.follow_vk_hold(ctx);
         self.publish_system_media();
+        self.tell_elsewhere();
+        self.publish_remote();
         self.publish_discord_rpc();
         if self.qr_open || self.password_login.pending.is_some() {
             ctx.request_repaint_after(Duration::from_millis(100));
@@ -3794,8 +3801,17 @@ impl MusicApp {
         if self.restoring {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
+        // Another device wakes the app itself when something changes there;
+        // only what is seen of its track moves on here.
         let in_tray = self.in_tray();
-        let snapshot = self.player.snapshot();
+        let elsewhere = self.plays_elsewhere();
+        if elsewhere && in_tray {
+            self.player.set_watched(false);
+            return;
+        }
+        let snapshot = self
+            .elsewhere_snapshot()
+            .unwrap_or_else(|| self.player.snapshot());
         self.player.set_watched(!in_tray);
         let paused_buffering = snapshot.state == PlaybackState::Paused
             && !in_tray
@@ -3978,6 +3994,7 @@ impl Drop for MusicApp {
         self.tray.detach();
         self.system_media.detach();
         self.discord_rpc.detach();
+        self.remote.detach();
         // Capture committed media time before Stop resets the engine snapshot.
         let resume = self.playback_resume_snapshot();
         self.cancel_qr();

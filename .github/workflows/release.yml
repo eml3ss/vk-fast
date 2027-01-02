@@ -260,6 +260,8 @@ jobs:
             <key>CFBundleVersion</key><string>$version</string>
             <key>LSMinimumSystemVersion</key><string>11.0</string>
             <key>NSHighResolutionCapable</key><true/>
+            <key>NSLocalNetworkUsageDescription</key><string>VK Fast находит ваши устройства в этой сети, чтобы управлять воспроизведением на них.</string>
+            <key>NSBonjourServices</key><array><string>_vkfast._tcp</string></array>
             <key>CFBundleURLTypes</key><array><dict>
               <key>CFBundleURLName</key><string>io.github.eml3ss.VkFast</string>
               <key>CFBundleURLSchemes</key><array><string>vkfast</string></array>

@@ -434,6 +434,10 @@ impl MusicApp {
     /// The speaker, which mutes. Under the pointer its circle slides down
     /// into a volume slider.
     fn mini_volume(&mut self, ui: &mut egui::Ui, center: egui::Pos2) {
+        // The device that plays keeps its volume to itself.
+        if !self.has_volume() {
+            return;
+        }
         let ctx = ui.ctx().clone();
         let id = volume_id();
         let button = egui::Rect::from_center_size(center, egui::Vec2::splat(28.0));
@@ -466,8 +470,7 @@ impl MusicApp {
         let mute = icons::panel_button_untold(ui, button, speaker, label);
         release_pointer_focus(&mute);
         if mute.clicked() {
-            self.player.toggle_mute();
-            self.volume_save_at = Some(Instant::now() + Duration::from_millis(500));
+            self.toggle_mute();
         }
         if open {
             let turned = seek_bar::take_volume_wheel(&ctx);
@@ -487,8 +490,7 @@ impl MusicApp {
                 .translate(egui::vec2(0.0, -4.0));
             let label = self.language.text("Громкость", "Volume");
             if seek_bar::volume_column(ui, id, rect, &mut volume, label).changed() {
-                self.player.set_volume(volume);
-                self.volume_save_at = Some(Instant::now() + Duration::from_millis(500));
+                self.set_volume(volume);
             }
         });
     }

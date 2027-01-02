@@ -455,6 +455,7 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         logging_runtime_failed: false,
         discord_rpc: discord_rpc_app::State::default(),
         discord_rpc_enabled: false,
+        remote: remote_app::State::default(),
         discord_rpc_save_failed: false,
         link_handler: None,
         link_handler_pending: None,

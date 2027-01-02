@@ -8,6 +8,7 @@ pub mod diagnostics;
 pub mod i18n;
 pub mod links;
 pub mod model;
+pub mod remote;
 pub mod storage;
 pub mod vk;
 

@@ -269,7 +269,7 @@ impl PlaybackOrder {
             // The only row is the repeated current track: play it again.
             return (position == 0).then_some(key);
         }
-        let target = *self.upcoming_after(current, allow_wrap).get(position)?;
+        let target = *self.following(current, allow_wrap).get(position)?;
         let future = if current.is_some_and(|key| self.history.get(self.cursor) == Some(&key)) {
             self.history.len() - self.cursor - 1
         } else {
@@ -342,10 +342,11 @@ impl PlaybackOrder {
                 at_end: false,
             }];
         }
-        self.upcoming_after(current, allow_wrap)
+        self.following(current, allow_wrap)
     }
 
-    fn upcoming_after(&self, current: Option<TrackKey>, allow_wrap: bool) -> Vec<Upcoming> {
+    /// The same as if one track were not repeated.
+    pub fn following(&self, current: Option<TrackKey>, allow_wrap: bool) -> Vec<Upcoming> {
         let mut result = Vec::new();
         let mut anchor = current.and_then(|key| self.anchor(key));
         if current.is_some_and(|key| self.history.get(self.cursor) == Some(&key)) {

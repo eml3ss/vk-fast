@@ -95,6 +95,9 @@ struct Preferences {
     logging_enabled: bool,
     #[serde(deserialize_with = "deserialize_on")]
     discord_rpc_enabled: bool,
+    /// Other devices of this network may be found and paired with.
+    #[serde(deserialize_with = "deserialize_off")]
+    local_remote: bool,
     #[serde(deserialize_with = "deserialize_on")]
     auto_updates: bool,
     #[serde(deserialize_with = "deserialize_update_channel")]
@@ -254,6 +257,7 @@ impl Default for Preferences {
             minimize_to_tray: DEFAULT_MINIMIZE_TO_TRAY,
             logging_enabled: DEFAULT_LOGGING_ENABLED,
             discord_rpc_enabled: DEFAULT_DISCORD_RPC_ENABLED,
+            local_remote: false,
             auto_updates: DEFAULT_AUTO_UPDATES,
             update_channel: UpdateChannel::Stable,
             start_page: StartPage::default(),
@@ -1223,6 +1227,10 @@ impl Snapshot {
         self.prefs.logging_enabled
     }
 
+    pub fn local_remote(&self) -> bool {
+        self.prefs.local_remote
+    }
+
     pub fn discord_rpc_enabled(&self) -> bool {
         self.prefs.discord_rpc_enabled
     }
@@ -1448,6 +1456,12 @@ pub fn save_minimize_to_tray(enabled: bool) -> io::Result<()> {
 
 pub fn save_logging_enabled(enabled: bool) -> io::Result<()> {
     save_logging_at(&preferences_path()?, enabled)
+}
+
+pub fn save_local_remote(enabled: bool) -> io::Result<()> {
+    update_at(&preferences_path()?, |preferences| {
+        preferences.local_remote = enabled
+    })
 }
 
 pub fn save_discord_rpc_enabled(enabled: bool) -> io::Result<()> {

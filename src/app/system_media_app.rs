@@ -217,11 +217,10 @@ impl MusicApp {
             Command::Quit => self.request_quit(ctx),
             Command::SetVolume(volume) => {
                 if volume.is_finite() {
-                    let previous = self.player.snapshot().volume;
+                    let previous = self.playback_snapshot().volume;
                     let volume = volume.clamp(0.0, 1.0) as f32;
                     if previous != volume {
-                        self.player.set_volume(volume);
-                        self.volume_save_at = Some(Instant::now() + Duration::from_millis(500));
+                        self.set_volume(volume);
                     }
                 }
             }
@@ -294,6 +293,11 @@ impl MusicApp {
     }
 
     fn system_media_pause(&mut self) {
+        if self.plays_elsewhere() {
+            self.cancel_delayed_advance();
+            self.pause_elsewhere(true);
+            return;
+        }
         if let Some(position) = self.playback_retry.give_up() {
             self.cancel_delayed_advance();
             self.resume_position = Some(position);
@@ -323,6 +327,10 @@ impl MusicApp {
     }
 
     fn system_media_stop(&mut self) {
+        if self.plays_elsewhere() {
+            self.system_media_pause();
+            return;
+        }
         self.playback_retry.give_up();
         self.cancel_delayed_advance();
         if let Some(cancel) = self.playback_cancel.take() {
@@ -353,8 +361,11 @@ impl MusicApp {
     }
 
     fn system_media_adjacent(&mut self, ctx: &egui::Context, navigation: Navigation) {
-        let state = self.playback_snapshot().state;
         let next = navigation != Navigation::Previous;
+        if self.step_elsewhere(next) {
+            return;
+        }
+        let state = self.playback_snapshot().state;
         if navigation == Navigation::SeekPastEnd && self.restart_repeated_track(ctx) {
             return;
         }

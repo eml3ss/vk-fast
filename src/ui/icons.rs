@@ -57,6 +57,10 @@ pub enum Icon {
     Lyrics,
     Expand,
     Collapse,
+    /// A computer and a phone before it: the other devices.
+    Devices,
+    Computer,
+    Phone,
     /// A window with a small one in its corner: the mini player.
     MiniPlayer,
     PlaylistAdd,
@@ -813,6 +817,47 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(16.0, 3.0), (16.0, 8.0), (21.0, 8.0)]);
             line(&[(21.0, 16.0), (16.0, 16.0), (16.0, 21.0)]);
             line(&[(8.0, 21.0), (8.0, 16.0), (3.0, 16.0)]);
+        }
+        Icon::Devices => {
+            // The screen's outline stops short of the phone.
+            line(&[
+                (11.0, 16.5),
+                (2.5, 16.5),
+                (2.5, 4.5),
+                (20.0, 4.5),
+                (20.0, 6.5),
+            ]);
+            line(&[(7.0, 20.0), (11.0, 20.0)]);
+            line(&[
+                (18.0, 9.5),
+                (21.5, 9.5),
+                (21.5, 20.5),
+                (14.5, 20.5),
+                (14.5, 9.5),
+                (18.0, 9.5),
+            ]);
+        }
+        Icon::Computer => {
+            line(&[
+                (12.0, 4.0),
+                (21.5, 4.0),
+                (21.5, 16.5),
+                (2.5, 16.5),
+                (2.5, 4.0),
+                (12.0, 4.0),
+            ]);
+            line(&[(8.0, 20.0), (16.0, 20.0)]);
+        }
+        Icon::Phone => {
+            line(&[
+                (12.0, 2.5),
+                (18.0, 2.5),
+                (18.0, 21.5),
+                (6.0, 21.5),
+                (6.0, 2.5),
+                (12.0, 2.5),
+            ]);
+            line(&[(10.5, 18.0), (13.5, 18.0)]);
         }
         Icon::MiniPlayer => {
             // The window's outline stops short of the small one.
@@ -2965,6 +3010,9 @@ mod tests {
             Icon::Expand,
             Icon::Collapse,
             Icon::MiniPlayer,
+            Icon::Devices,
+            Icon::Computer,
+            Icon::Phone,
             Icon::PlaylistAdd,
             Icon::PlaylistRemove,
             Icon::Radio,

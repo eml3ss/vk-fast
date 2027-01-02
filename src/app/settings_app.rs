@@ -583,6 +583,7 @@ impl MusicApp {
                 Setting::MinimizeToTray,
                 Setting::LinkHandler,
                 Setting::DiscordRpc,
+                Setting::LocalRemote,
                 Setting::Broadcast,
                 Setting::ShareListening,
                 Setting::Logging,
@@ -686,6 +687,7 @@ impl MusicApp {
                         || query.matches(Setting::MinimizeToTray)
                         || query.matches(Setting::LinkHandler)
                         || query.matches(Setting::DiscordRpc)
+                        || query.matches(Setting::LocalRemote)
                         || query.matches(Setting::Broadcast)
                         || query.matches(Setting::ShareListening)
                         || query.matches(Setting::Logging)
@@ -700,6 +702,7 @@ impl MusicApp {
                     if query.matches(Setting::MinimizeToTray)
                         || query.matches(Setting::LinkHandler)
                         || query.matches(Setting::DiscordRpc)
+                        || query.matches(Setting::LocalRemote)
                         || query.matches(Setting::Broadcast)
                         || query.matches(Setting::ShareListening)
                         || query.matches(Setting::Logging)
@@ -745,6 +748,7 @@ impl MusicApp {
                     }
                     if query.matches(Setting::LinkHandler)
                         || query.matches(Setting::DiscordRpc)
+                        || query.matches(Setting::LocalRemote)
                         || query.matches(Setting::Broadcast)
                         || query.matches(Setting::ShareListening)
                         || query.matches(Setting::Logging)
@@ -757,6 +761,7 @@ impl MusicApp {
                 if query.matches(Setting::LinkHandler) {
                     self.link_handler_settings(ui, &ctx);
                     if query.matches(Setting::DiscordRpc)
+                        || query.matches(Setting::LocalRemote)
                         || query.matches(Setting::Broadcast)
                         || query.matches(Setting::ShareListening)
                         || query.matches(Setting::Logging)
@@ -788,6 +793,18 @@ impl MusicApp {
                             ),
                         );
                     }
+                    if query.matches(Setting::LocalRemote)
+                        || query.matches(Setting::Broadcast)
+                        || query.matches(Setting::ShareListening)
+                        || query.matches(Setting::Logging)
+                        || query.matches(Setting::DownloadFolder)
+                        || query.matches(Setting::LocalMusic)
+                    {
+                        ui.add_space(16.0);
+                    }
+                }
+                if query.matches(Setting::LocalRemote) {
+                    self.remote_settings(ui);
                     if query.matches(Setting::Broadcast)
                         || query.matches(Setting::ShareListening)
                         || query.matches(Setting::Logging)

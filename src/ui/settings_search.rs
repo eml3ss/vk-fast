@@ -45,6 +45,7 @@ pub enum Setting {
     DownloadFolder,
     LocalMusic,
     DiscordRpc,
+    LocalRemote,
     CacheLimit,
     CacheClear,
     CacheStatus,
@@ -196,6 +197,9 @@ impl Query {
             }
             Setting::Logging => {
                 "общие логи логирование журнал диагностика отладка запись файла ошибки general logs logging log diagnostic diagnostics debug file errors"
+            }
+            Setting::LocalRemote => {
+                "общие управление пульт локальная сеть wi-fi вай-фай устройства телефон айфон компьютер связать general remote control local network devices phone iphone computer pair"
             }
             Setting::DiscordRpc => {
                 "общие дискорд активность статус музыка general discord rpc rich presence status activity music"

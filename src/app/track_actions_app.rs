@@ -76,6 +76,10 @@ impl MusicApp {
     }
 
     pub(super) fn play_from_view(&mut self, ctx: &egui::Context, key: (i64, i64)) {
+        // A file of this computer sounds only here.
+        if self.plays_elsewhere() && crate::audio::local_music::is_local_key(key) {
+            self.come_back(ctx, false);
+        }
         self.unavailable_playback.clear();
         self.leave_mix();
         self.prepare_view_queue();

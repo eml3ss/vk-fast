@@ -52,6 +52,8 @@ VK Fast.app/Contents/
 
 Схему `vkfast://` приложение принимает и само (`Info.plist`). Меню Dock, клик по значку и приём ссылок добавлены в делегат приложения winit патчем `vendor/eframe` (`VK_FAST_PATCH.md`).
 
+Для управления по локальной сети (`docs/features/remote.md`) в `Info.plist` указаны `NSLocalNetworkUsageDescription` и `NSBonjourServices`: новые macOS спрашивают разрешение при первом включении.
+
 ## Обновления
 
 Как на Windows: приложение проверяет GitHub Releases и предлагает установить `VK-Fast-X.Y.Z-macos-universal.dmg`. DMG монтируется (`hdiutil attach`), бандл копируется `ditto` и проверяется: ровно ожидаемые файлы (`BUNDLE_FILES` в `src/platform/updater/macos.rs`) без ссылок, исполняемые файлы Mach-O, `codesign --verify --strict`. Затем копия текущего приложения заменяет весь бандл рядом с ним (прежний сохраняется до подтверждения, при ошибке возвращается) и перезапускает его. Папка с приложением должна быть доступна для записи. Первый выпуск с macOS — 0.14.0; обновление на настоящем релизе пока не проверено.

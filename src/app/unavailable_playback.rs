@@ -201,6 +201,15 @@ impl MusicApp {
                 .filter(|track| track.key() != key && self.blocked_artists.blocks(track))
                 .map(Track::key),
         );
+        // So are this computer's files while another device plays.
+        if self.plays_elsewhere() {
+            rejected.extend(
+                tracks
+                    .iter()
+                    .map(Track::key)
+                    .filter(|key| crate::audio::local_music::is_local_key(*key)),
+            );
+        }
         let next = next_candidate(&mut self.play_order, tracks, key, allow_wrap, &rejected);
         let more_mix = self.mix_active
             && self.mix_has_more
