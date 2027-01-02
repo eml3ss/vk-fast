@@ -723,6 +723,7 @@ impl MusicApp {
                     .unwrap_or_default(),
                 Arc::new(DetailPage::Album(crate::vk::api::AlbumPage {
                     unfinished: false,
+                    next_track: None,
                     kind: Default::default(),
                     album: album.clone(),
                     artists: vec![artist.clone()],

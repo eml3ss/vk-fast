@@ -7,7 +7,7 @@ use crate::ui::icons;
 
 /// One size and one grey everywhere; only where it takes the place of an icon
 /// on a button does it have the icon's ([`Spinner::paint_at`]).
-const SIZE: f32 = 16.0;
+pub const SIZE: f32 = 16.0;
 /// One stretch and one pull take this long, in seconds.
 const CYCLE: f64 = 1.4;
 /// And one even turn of the whole ring under them.

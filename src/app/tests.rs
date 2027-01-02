@@ -398,6 +398,7 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         playlist_error: None,
         detail_request: None,
         detail_behind: None,
+        list_tail: list_tail::State::default(),
         detail_quiet: false,
         detail_error: None,
         metadata_request: None,
@@ -4591,6 +4592,7 @@ fn my_music_dates_are_when_the_copy_was_added_not_the_sources() {
         MusicPage::Playlist(album.clone()).detail_key().unwrap(),
         Arc::new(DetailPage::Playlist(crate::vk::api::AlbumPage {
             unfinished: false,
+            next_track: None,
             kind: Default::default(),
             album,
             artists: Vec::new(),
@@ -6568,6 +6570,7 @@ fn singles_and_eps_are_named_so_on_their_page_and_in_search() {
             key,
             Arc::new(DetailPage::Album(crate::vk::api::AlbumPage {
                 unfinished: false,
+                next_track: None,
                 kind: data,
                 album: album(id),
                 artists: Vec::new(),
@@ -7045,6 +7048,7 @@ fn playlists_open_their_own_page_without_replacing_the_playing_queue() {
         key.clone(),
         Arc::new(DetailPage::Playlist(crate::vk::api::AlbumPage {
             unfinished: false,
+            next_track: None,
             kind: Default::default(),
             album: reference.clone(),
             artists: Vec::new(),
@@ -7179,6 +7183,7 @@ fn playlists_open_their_own_page_without_replacing_the_playing_queue() {
             tracks: Vec::new(),
             track_total: None,
             tracks_error: None,
+            next_track: None,
         })),
     );
     account_ui_frame(
@@ -7332,6 +7337,7 @@ fn release_information_is_under_the_tracks_heading_and_only_on_release_pages() {
         MusicPage::Album(album.clone()).detail_key().unwrap(),
         Arc::new(DetailPage::Album(crate::vk::api::AlbumPage {
             unfinished: false,
+            next_track: None,
             kind: Default::default(),
             album: album.clone(),
             artists: vec![artist.clone()],
@@ -8195,6 +8201,7 @@ fn valid_empty_release_and_playlist_pages_remain_open() {
         let key = app.page.detail_key().unwrap();
         let data = crate::vk::api::AlbumPage {
             unfinished: false,
+            next_track: None,
             kind: Default::default(),
             album,
             artists: Vec::new(),
@@ -8369,6 +8376,7 @@ fn detail_history_keeps_queue_and_cancels_a_different_pending_page_even_when_tar
         MusicPage::Album(album.clone()).detail_key().unwrap(),
         Arc::new(DetailPage::Album(crate::vk::api::AlbumPage {
             unfinished: false,
+            next_track: None,
             kind: Default::default(),
             album: album.clone(),
             artists: vec![artist.clone()],
@@ -9171,6 +9179,7 @@ fn shuffle_is_offered_once_on_every_page_with_tracks() {
     };
     let data = crate::vk::api::AlbumPage {
         unfinished: false,
+        next_track: None,
         kind: Default::default(),
         album: reference.clone(),
         artists: Vec::new(),
@@ -9255,6 +9264,7 @@ fn the_clock_is_centred_over_the_times_on_every_list() {
         MusicPage::Playlist(reference.clone()).detail_key().unwrap(),
         Arc::new(DetailPage::Playlist(crate::vk::api::AlbumPage {
             unfinished: false,
+            next_track: None,
             kind: Default::default(),
             album: reference.clone(),
             artists: Vec::new(),

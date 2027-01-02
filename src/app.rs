@@ -47,6 +47,7 @@ mod library_membership_tests;
 mod links_app;
 #[cfg(test)]
 mod list_search_tests;
+mod list_tail;
 mod listening_app;
 mod local_music_app;
 mod lyrics_app;
@@ -446,14 +447,24 @@ impl DetailPage {
         }
     }
 
-    /// An album or playlist with only its first tracks yet.
+    /// A list with only its first tracks yet.
     fn list_unfinished(&self) -> bool {
-        matches!(self, Self::Album(page) | Self::Playlist(page) if page.unfinished)
+        match self {
+            Self::Album(page) | Self::Playlist(page) => {
+                page.unfinished || page.next_track.is_some()
+            }
+            Self::Owner(page) => page.next_track.is_some(),
+            Self::Artist(_) => false,
+        }
     }
 
-    /// Shown already, with more of it on the way.
+    /// Shown already, with more of it on the way by the same request.
     fn unfinished(&self) -> bool {
-        self.list_unfinished() || matches!(self, Self::Artist(page) if page.releases_pending)
+        match self {
+            Self::Album(page) | Self::Playlist(page) => page.unfinished,
+            Self::Artist(page) => page.releases_pending,
+            Self::Owner(_) => false,
+        }
     }
 }
 
@@ -1717,6 +1728,7 @@ pub struct MusicApp {
     detail_request: Option<DetailRequest>,
     /// The rest of a list left before it came, which still plays.
     detail_behind: Option<DetailRequest>,
+    list_tail: list_tail::State,
     detail_error: Option<ApiError>,
     /// The open page is only being read anew behind what it shows.
     detail_quiet: bool,
@@ -2470,6 +2482,7 @@ impl MusicApp {
             details: HashMap::new(),
             detail_request: None,
             detail_behind: None,
+            list_tail: list_tail::State::default(),
             detail_quiet: false,
             detail_error: None,
             metadata_request: None,
@@ -3646,6 +3659,7 @@ impl MusicApp {
         self.poll_local_music(ctx);
         self.refresh_library_view();
         self.poll_detail(ctx);
+        self.poll_list_tail(ctx);
         self.poll_artist_popular(ctx);
         self.poll_discography(ctx);
         self.poll_metadata(ctx);
@@ -3973,6 +3987,7 @@ impl Drop for MusicApp {
         self.explore = explore_app::State::default();
         self.detail_request = None;
         self.detail_behind = None;
+        self.list_tail = list_tail::State::default();
         self.playlist_request = None;
         self.metadata_request = None;
         // It reads the whole of My music at a background pace: many seconds.

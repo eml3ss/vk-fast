@@ -37,6 +37,7 @@ fn own_playlist() -> AlbumRef {
 fn playlist(tracks: Vec<Track>) -> DetailPage {
     DetailPage::Playlist(AlbumPage {
         unfinished: false,
+        next_track: None,
         kind: Default::default(),
         album: own_playlist(),
         artists: Vec::new(),
@@ -65,6 +66,7 @@ fn owner(tracks: Vec<Track>, offset: usize) -> DetailPage {
         track_total: Some(tracks.len()),
         tracks,
         tracks_error: None,
+        next_track: None,
         playlists: Vec::new(),
         total: Some(0),
         offset,
@@ -511,6 +513,7 @@ fn a_header_s_menu_copies_the_artist_s_name_or_the_title() {
     };
     let record_page = DetailPage::Album(AlbumPage {
         unfinished: false,
+        next_track: None,
         kind: Default::default(),
         album: record.clone(),
         artists: vec![artist.clone()],
@@ -710,8 +713,13 @@ fn a_long_playlist_shows_its_first_tracks_while_the_rest_load() {
     assert_eq!(first.len(), 5);
     // How many there are is known already, how long they play is not.
     assert!(says(&output, "23").is_some() && says(&output, "min").is_none());
-    // The rest just appear: nothing turns at the end of the list.
-    assert!(crate::app::tests::loading_ring(&output).is_none());
+    // A sign under them says that more is coming.
+    let end = first.last().unwrap().1.bottom();
+    let signs = account_ui_shapes(&output);
+    let mut signs = signs
+        .into_iter()
+        .filter_map(crate::ui::spinner::painted_sign);
+    assert!(signs.any(|sign| sign.y > end));
     // Nothing can be moved or missed in a list that is not all here.
     assert!(!app.playlist_reorderable());
 
@@ -723,6 +731,7 @@ fn a_long_playlist_shows_its_first_tracks_while_the_rest_load() {
     assert!(all.len() > 5);
     assert_eq!(all[..5], first[..], "the rows stay where they were");
     assert!(says(&output, "min").is_some());
+    assert!(crate::app::tests::loading_ring(&output).is_none());
 }
 
 #[test]

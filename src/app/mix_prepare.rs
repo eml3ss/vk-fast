@@ -39,6 +39,7 @@ impl MusicApp {
             || self.session.is_none()
             || self.adjacent_track(true).is_some()
             || (self.library_queue_active() && !self.library.exhausted)
+            || self.list_tail.queue_goes_on()
         {
             return None;
         }

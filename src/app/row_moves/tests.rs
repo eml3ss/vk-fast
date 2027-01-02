@@ -57,6 +57,7 @@ impl Window {
         if let MusicPage::Playlist(album) = &route {
             let data = DetailPage::Playlist(AlbumPage {
                 unfinished: false,
+                next_track: None,
                 kind: Default::default(),
                 album: album.clone(),
                 artists: Vec::new(),

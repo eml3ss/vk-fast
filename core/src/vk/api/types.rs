@@ -360,8 +360,11 @@ pub struct AlbumPage {
     pub stats: AlbumStats,
     /// Album, single or EP, as VK marks the release (`album.type`).
     pub kind: crate::vk::artist_releases::Kind,
-    /// Only the first of `tracks` are here yet; the rest are on their way.
+    /// Only the first of `tracks` are here yet; more are on their way.
     pub unfinished: bool,
+    /// Where the tracks after these begin, in VK's rows, if there are more
+    /// that nobody has asked for yet (`ApiClient::collection_tracks`).
+    pub next_track: Option<usize>,
 }
 
 impl AlbumPage {

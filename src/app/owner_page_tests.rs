@@ -17,6 +17,7 @@ pub(super) fn page(id: i64, offset: usize, items: &[i64]) -> OwnerPage {
         tracks: Vec::new(),
         track_total: None,
         tracks_error: None,
+        next_track: None,
         playlists: items
             .iter()
             .map(|item| UserPlaylist {
@@ -74,6 +75,7 @@ fn owner_links_navigate_inside_the_player_and_back_without_changing_playback() {
             source.detail_key().unwrap(),
             Arc::new(DetailPage::Playlist(AlbumPage {
                 unfinished: false,
+                next_track: None,
                 kind: Default::default(),
                 album,
                 artists: Vec::new(),

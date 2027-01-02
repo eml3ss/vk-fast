@@ -370,6 +370,7 @@ mod tests {
             app.page.detail_key().unwrap(),
             Arc::new(DetailPage::Playlist(AlbumPage {
                 unfinished: false,
+                next_track: None,
                 kind: Default::default(),
                 album: album.clone(),
                 artists: Vec::new(),

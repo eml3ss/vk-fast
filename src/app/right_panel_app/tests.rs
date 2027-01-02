@@ -580,6 +580,7 @@ fn a_playlist_glides_beside_the_sliding_panels() {
     let page = MusicPage::Playlist(record(1, "Playlist"));
     let data = DetailPage::Playlist(crate::vk::api::AlbumPage {
         unfinished: false,
+        next_track: None,
         kind: Default::default(),
         album: record(1, "Playlist"),
         artists: Vec::new(),

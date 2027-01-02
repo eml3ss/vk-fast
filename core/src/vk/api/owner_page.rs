@@ -2,6 +2,8 @@
 use super::*;
 
 const MAX_PLAYLISTS: usize = 10_000;
+/// Tracks that come with the page itself.
+pub const OWNER_TRACKS: usize = 100;
 
 /// Why VK shows none of a page's music to this viewer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +38,45 @@ pub struct OwnerPage {
     /// How many tracks the owner has in all, as VK counts them.
     pub track_total: Option<usize>,
     pub tracks_error: Option<ApiError>,
+    /// Where the tracks after these begin, in VK's rows, if there are more.
+    pub next_track: Option<usize>,
+}
+
+/// A part of an owner's tracks, or of an album's or playlist's.
+pub struct OwnerTracks {
+    pub tracks: Vec<Track>,
+    /// Rows VK sent, those left out of `tracks` too.
+    pub given: usize,
+    pub total: Option<usize>,
+}
+
+impl OwnerTracks {
+    /// Where the part after this one begins, which itself began at `offset`.
+    pub fn next(&self, offset: usize) -> Option<usize> {
+        // A short reply is not the end: VK may limit it.
+        let next = offset + self.given;
+        (self.given > 0 && next < MAX_QUEUED_TRACKS && self.total.is_none_or(|total| next < total))
+            .then_some(next)
+    }
+
+    fn read(value: &Value) -> Result<Self, ApiError> {
+        let rows = value
+            .get("items")
+            .and_then(Value::as_array)
+            .ok_or(ApiError::Format)?;
+        let mut tracks = home_tracks(rows)?.0;
+        for track in &mut tracks {
+            track.url = None;
+        }
+        Ok(Self {
+            tracks,
+            given: rows.len(),
+            total: value
+                .get("count")
+                .and_then(Value::as_u64)
+                .and_then(|count| usize::try_from(count).ok()),
+        })
+    }
 }
 
 impl OwnerPage {
@@ -78,6 +119,25 @@ impl OwnerPage {
 }
 
 impl ApiClient {
+    /// The owner's own tracks from `offset`, after those of the page.
+    pub fn owner_tracks(
+        &self,
+        viewer: i64,
+        owner: i64,
+        offset: usize,
+        limit: usize,
+        canceled: &AtomicBool,
+    ) -> Result<OwnerTracks, ApiError> {
+        if owner == 0 || !(1..=1000).contains(&limit) {
+            return Err(ApiError::Pagination);
+        }
+        let generation = self.home_owner(viewer, canceled)?;
+        let params = owner_tracks_params(owner, offset, limit);
+        let value = self.detail_request(viewer, generation, "audio.get", params, canceled)?;
+        self.commit_home_streams(viewer, generation, HashMap::new(), canceled)?;
+        OwnerTracks::read(&value)
+    }
+
     pub fn owner_page(
         &self,
         viewer: i64,
@@ -131,6 +191,7 @@ impl ApiClient {
             tracks: Vec::new(),
             track_total: None,
             tracks_error: None,
+            next_track: None,
         };
         if offset == 0 {
             let (method, params) = if id > 0 {
@@ -203,28 +264,13 @@ impl ApiClient {
             let result = request(
                 generation,
                 "audio.get",
-                vec![
-                    ("owner_id", id.to_string()),
-                    ("count", "100".into()),
-                    ("offset", "0".into()),
-                ],
+                owner_tracks_params(id, 0, OWNER_TRACKS),
             );
             self.commit_home_streams(viewer, generation, HashMap::new(), canceled)?;
-            match result.and_then(|value| {
-                let rows = value
-                    .get("items")
-                    .and_then(Value::as_array)
-                    .ok_or(ApiError::Format)?;
-                let total = value
-                    .get("count")
-                    .and_then(Value::as_u64)
-                    .and_then(|count| usize::try_from(count).ok());
-                Ok((home_tracks(rows)?.0, total))
-            }) {
-                Ok((mut tracks, total)) => {
-                    for track in &mut tracks {
-                        track.url = None;
-                    }
+            match result.and_then(|value| OwnerTracks::read(&value)) {
+                Ok(part) => {
+                    page.next_track = part.next(0);
+                    let OwnerTracks { tracks, total, .. } = part;
                     // Never fewer than the tracks already read.
                     page.track_total = total.map(|total| total.max(tracks.len()));
                     page.tracks = tracks;
@@ -241,6 +287,14 @@ impl ApiClient {
         }
         Ok(page)
     }
+}
+
+fn owner_tracks_params(owner: i64, offset: usize, limit: usize) -> Vec<(&'static str, String)> {
+    vec![
+        ("owner_id", owner.to_string()),
+        ("count", limit.to_string()),
+        ("offset", offset.to_string()),
+    ]
 }
 
 /// What the profile itself says about reaching its music. Only explicit
@@ -379,6 +433,36 @@ mod tests {
             assert_eq!(cached.next_offset, Some(200));
             assert!(cached.image_url.is_some());
         }
+    }
+
+    #[test]
+    fn a_part_of_the_tracks_counts_the_rows_left_out_too() {
+        let song = |id: i64| json!({"id":id,"owner_id":-71,"title":"Song","artist":"Band","duration":120,"url":"https://cs.example.test/private.mp3"});
+        let part =
+            OwnerTracks::read(&json!({"count":205,"items":[song(1),song(1),{"odd":true},song(2)]}))
+                .unwrap();
+        assert_eq!(part.tracks.len(), 2);
+        assert!(part.tracks.iter().all(|track| track.url.is_none()));
+        assert_eq!((part.given, part.total), (4, Some(205)));
+        assert!(OwnerTracks::read(&json!({"count":1})).is_err());
+    }
+
+    #[test]
+    fn a_part_tells_where_the_next_one_begins() {
+        let part = |given, total| OwnerTracks {
+            tracks: Vec::new(),
+            given,
+            total,
+        };
+        assert_eq!(part(100, Some(5000)).next(0), Some(100));
+        // Fewer rows than asked for are not the end, as long as VK has more.
+        assert_eq!(part(40, Some(5000)).next(4900), Some(4940));
+        assert_eq!(part(100, Some(5000)).next(4900), None);
+        assert_eq!(part(0, Some(5000)).next(4000), None);
+        // Without a count the list ends at an empty part.
+        assert_eq!(part(7, None).next(100), Some(107));
+        assert_eq!(part(0, None).next(107), None);
+        assert_eq!(part(100, None).next(MAX_QUEUED_TRACKS - 1), None);
     }
 
     #[test]

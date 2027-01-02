@@ -129,6 +129,7 @@ impl MusicApp {
         self.details.clear();
         self.detail_request = None;
         self.detail_behind = None;
+        self.list_tail = list_tail::State::default();
         self.detail_error = None;
         self.metadata_request = None;
         self.metadata_attempted.clear();

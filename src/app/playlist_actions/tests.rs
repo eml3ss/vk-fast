@@ -69,7 +69,10 @@ fn managed_reply(
 
 fn play_reply(owner: i64, reference: AlbumRef, shuffle: bool) -> PlayRequest {
     let (sender, receiver) = mpsc::sync_channel(1);
-    sender.send(Ok(page(2, &[4, 5]).items)).ok().unwrap();
+    sender
+        .send(Ok((page(2, &[4, 5]).items, None)))
+        .ok()
+        .unwrap();
     PlayRequest {
         owner,
         page: MusicPage::Playlist(reference.clone()),
@@ -83,6 +86,7 @@ fn play_reply(owner: i64, reference: AlbumRef, shuffle: bool) -> PlayRequest {
 fn detail(reference: AlbumRef, album: bool) -> Arc<DetailPage> {
     let page = AlbumPage {
         unfinished: false,
+        next_track: None,
         kind: Default::default(),
         album: reference,
         artists: Vec::new(),
@@ -486,7 +490,7 @@ fn delayed_playlist_play_is_account_bound_cancelable_and_superseded_by_manual_pl
     });
     app.play_track(&ctx, old.key());
     assert!(canceled.load(Ordering::Acquire));
-    assert!(sender.send(Ok(page(2, &[4, 5]).items)).is_err());
+    assert!(sender.send(Ok((page(2, &[4, 5]).items, None))).is_err());
     assert!(!app.playlist_controls.loading_play());
     app.playlist_controls.autoplay = Some(play_reply(42, reference(5), true));
     app.poll_playlist_actions(&ctx);
@@ -627,6 +631,7 @@ fn saved_playlist_refreshes_the_active_album_alias_and_cancels_reads_started_bef
         old_sender
             .send(Ok(DetailPage::Album(AlbumPage {
                 unfinished: false,
+                next_track: None,
                 kind: Default::default(),
                 album: reference,
                 artists: Vec::new(),

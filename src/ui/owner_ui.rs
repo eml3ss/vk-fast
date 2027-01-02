@@ -43,7 +43,7 @@ pub const TAB_GAP: f32 = 10.0;
 const ALL_PLAYLIST_ROWS: usize = 2;
 
 /// The header and the tabs. Returns whether the tabs have contents to show:
-/// a closed page only says why it is closed.
+/// a closed page only says why it is closed. `loading` turns after the tabs.
 pub fn top(
     ui: &mut egui::Ui,
     covers: &mut CoverCache,
@@ -72,7 +72,7 @@ pub fn top(
         };
         (item, label)
     });
-    crate::ui::tabs::row(ui, "owner", tab, &tabs, loading && page.is_none());
+    crate::ui::tabs::row(ui, "owner", tab, &tabs, loading);
     if let Some(closed) = page.and_then(|page| page.closed) {
         // Nothing to list in any tab: just why, under the tabs.
         ui.add_space(16.0);
@@ -583,9 +583,17 @@ mod tests {
         playback: Playback,
         tab: &mut Tab,
     ) -> Option<Action> {
-        top(ui, covers, language, reference, page, tab, loading)
-            .then(|| playlists(ui, covers, language, page, loading, playback, *tab))
-            .flatten()
+        top(
+            ui,
+            covers,
+            language,
+            reference,
+            page,
+            tab,
+            loading && page.is_none(),
+        )
+        .then(|| playlists(ui, covers, language, page, loading, playback, *tab))
+        .flatten()
     }
 
     fn page(count: usize) -> OwnerPage {
@@ -600,6 +608,7 @@ mod tests {
             tracks: Vec::new(),
             track_total: Some(88),
             tracks_error: None,
+            next_track: None,
             playlists: (0..count)
                 .map(|index| UserPlaylist {
                     release: Default::default(),

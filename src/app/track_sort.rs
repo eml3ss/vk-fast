@@ -1086,6 +1086,7 @@ mod tests {
         // not something else holds the page then.
         let mut page = Arc::new(DetailPage::Album(crate::vk::api::AlbumPage {
             unfinished: false,
+            next_track: None,
             kind: Default::default(),
             album: AlbumRef {
                 id: 1,

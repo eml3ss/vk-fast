@@ -58,7 +58,7 @@ pub use hold::*;
 pub use home_catalog::MixTile;
 pub use home_catalog::{ArtistMix, CatalogMix, FriendPlaylist, HomeCatalog, order_collections};
 pub use listening::{ListeningEvent, Reason};
-pub use owner_page::{OwnerClosed, OwnerPage};
+pub use owner_page::{OWNER_TRACKS, OwnerClosed, OwnerPage, OwnerTracks};
 pub use playlist_follow::PlaylistFollowChange;
 pub use playlist_manage::{
     PLAYLIST_DESCRIPTION_MAX_CHARS, PlaylistCoverChange, PlaylistEditDetails, PlaylistEditUpdate,

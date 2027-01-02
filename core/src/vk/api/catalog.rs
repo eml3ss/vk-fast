@@ -369,6 +369,7 @@ pub(super) fn parse_album_page(value: &Value, reference: &AlbumRef) -> Result<Al
     album.cover_url = album.cover_url.or_else(|| reference.cover_url.clone());
     Ok(AlbumPage {
         unfinished: false,
+        next_track: None,
         album,
         artists: artists_from_object(source),
         year: source
@@ -842,8 +843,45 @@ impl ApiClient {
         reference: &AlbumRef,
         canceled: &AtomicBool,
     ) -> Result<AlbumPage, ApiError> {
-        self.collection_page(expected_owner, reference, canceled, None)
+        self.collection_page(expected_owner, reference, canceled, usize::MAX, None)
             .map(|(page, _)| page)
+    }
+
+    /// Up to `limit` tracks of an album or playlist from `offset`, as
+    /// `AlbumPage::next_track` tells it.
+    pub fn collection_tracks(
+        &self,
+        expected_owner: i64,
+        reference: &AlbumRef,
+        offset: usize,
+        limit: usize,
+        canceled: &AtomicBool,
+    ) -> Result<OwnerTracks, ApiError> {
+        if !(1..=COLLECTION_ROWS).contains(&limit) {
+            return Err(ApiError::Pagination);
+        }
+        let generation = self.home_owner(expected_owner, canceled)?;
+        let mut params = collection_identity(reference);
+        params.extend([("count", limit.to_string()), ("offset", offset.to_string())]);
+        let value =
+            self.detail_request(expected_owner, generation, "audio.get", params, canceled)?;
+        let rows = value
+            .get("items")
+            .and_then(Value::as_array)
+            .ok_or(ApiError::Format)?;
+        let (mut tracks, streams) = home_tracks(rows)?;
+        self.commit_home_streams(expected_owner, generation, streams, canceled)?;
+        for track in &mut tracks {
+            track.url = None;
+        }
+        Ok(OwnerTracks {
+            tracks,
+            given: rows.len(),
+            total: value
+                .get("count")
+                .and_then(Value::as_u64)
+                .and_then(|count| usize::try_from(count).ok()),
+        })
     }
 
     /// Only a release's own title, as its page shows it. Track rows can
@@ -896,12 +934,15 @@ impl ApiClient {
 
     /// Like `album_page`, plus whether VK calls the collection an album or
     /// single: a `/music/playlist/` link can point at either. `first` gets the
-    /// page with its first tracks while the rest of a longer list load.
+    /// page with its first tracks while the rest of a longer list load. Of a
+    /// list too long for one more reply only about `enough` tracks are read:
+    /// `AlbumPage::next_track` tells where the others begin.
     pub fn collection_page(
         &self,
         expected_owner: i64,
         reference: &AlbumRef,
         canceled: &AtomicBool,
+        enough: usize,
         mut first: Option<&mut dyn FnMut(AlbumPage, CollectionKind)>,
     ) -> Result<(AlbumPage, CollectionKind), ApiError> {
         if reference.owner_id == 0 || reference.id == 0 {
@@ -929,22 +970,22 @@ impl ApiClient {
             expected_owner,
             generation,
             &mut page,
-            canceled,
+            (enough, canceled),
             |params| self.detail_request(expected_owner, generation, "audio.get", params, canceled),
             first.as_mut().map(|first| |page| first(page, kind)),
         )?;
         Ok((page, kind))
     }
 
-    /// Reads every track of the album or playlist into `page`, however many
-    /// rows VK puts in one reply. With `first`, a longer list starts with a
+    /// Reads the tracks of the album or playlist into `page`, however many
+    /// rows VK puts in one reply: all of them, or of a long list `enough`. With `first`, a longer list starts with a
     /// few rows, handed over as an unfinished page.
     pub(super) fn collection_tracks_request(
         &self,
         expected_owner: i64,
         generation: u64,
         page: &mut AlbumPage,
-        canceled: &AtomicBool,
+        (enough, canceled): (usize, &AtomicBool),
         mut request: impl FnMut(Vec<(&'static str, String)>) -> Result<Value, ApiError>,
         mut first: Option<impl FnMut(AlbumPage)>,
     ) -> Result<(), ApiError> {
@@ -1014,6 +1055,21 @@ impl ApiClient {
                     unfinished: true,
                     ..page.clone()
                 });
+                asked = COLLECTION_ROWS;
+            }
+            // What is left fits in one reply, or there is more of it than
+            // anybody may ever look at.
+            let left = count.map_or(usize::MAX, |count| count as usize - offset);
+            if left > COLLECTION_ROWS {
+                let wanted = enough.saturating_sub(page.tracks.len());
+                if wanted == 0 {
+                    page.next_track = Some(offset);
+                    return Ok(());
+                }
+                if asked > COLLECTION_ROWS_SMALL {
+                    asked = wanted.clamp(COLLECTION_ROWS_SMALL, COLLECTION_ROWS);
+                }
+            } else if asked > COLLECTION_ROWS_SMALL {
                 asked = COLLECTION_ROWS;
             }
         }

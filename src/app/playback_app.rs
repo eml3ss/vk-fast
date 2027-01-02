@@ -47,6 +47,7 @@ impl MusicApp {
         self.queue_ui = queue_app::PanelState::default();
         self.play_order.reset_source(&[], None);
         self.queue_origin = None;
+        self.list_tail.set_queue(None);
         self.queue_place = None;
         self.playback_error = None;
         self.seek_position = None;
@@ -518,7 +519,9 @@ impl MusicApp {
             self.name_queue(&origin, &self.page.clone());
         }
         self.play_queue = queue;
-        self.queue_unfinished = origin == self.view_queue_origin() && self.list_unfinished();
+        self.queue_unfinished = origin == self.view_queue_origin() && self.list_arrives();
+        let rest = self.rest_of_queue(&origin, self.play_queue.as_deref());
+        self.list_tail.set_queue(rest);
         self.queue_origin = Some(origin);
         let keys = self.playback_keys();
         if same_source {
@@ -544,7 +547,8 @@ impl MusicApp {
         if self.mix_active {
             !self.mix_has_more
         } else {
-            !self.library_queue_active() || self.library.exhausted
+            (!self.library_queue_active() || self.library.exhausted)
+                && !self.list_tail.queue_goes_on()
         }
     }
 
@@ -966,6 +970,7 @@ impl MusicApp {
             // Next then repeats the list, which has no end.
             || (self.play_order.repeat() == RepeatMode::One && self.playing.is_some())
             || (self.library_queue_active() && !self.library.exhausted)
+            || self.list_tail.queue_goes_on()
             || (self.mix_active && self.mix_has_more)
             || (self.mix_after_queue
                 && !self.mix_active
@@ -1165,6 +1170,12 @@ impl MusicApp {
             if self.pending.is_none() {
                 self.load_page(ctx, false);
             }
+        } else if self.list_tail.queue_goes_on() {
+            if !self.unavailable_playback.allow_continuation() {
+                self.stop_unavailable_recovery();
+                return;
+            }
+            self.wait_for_queue(ctx);
         } else if self.mix_after_queue
             && !self.mix_active
             && let Some(last) = self.playing.as_ref().map(Track::key)

@@ -29,6 +29,7 @@ fn album_page(release: &Release, titles: &[&str], first_id: i64) -> crate::vk::a
     }
     crate::vk::api::AlbumPage {
         unfinished: false,
+        next_track: None,
         kind: Default::default(),
         album: release.album.clone(),
         artists: Vec::new(),
@@ -249,6 +250,7 @@ fn a_release_growing_above_the_view_moves_the_view_with_it() {
     // Above the view: the view follows by the rows it gained.
     let page = crate::vk::api::AlbumPage {
         unfinished: false,
+        next_track: None,
         kind: Default::default(),
         album: AlbumRef {
             id: 1,

@@ -214,13 +214,16 @@ impl MusicApp {
                 .session
                 .as_ref()
                 .is_some_and(|session| session.music.is_some());
+        let more_list = self.list_tail.queue_goes_on();
         if let Some(next) = next {
             self.play_track(ctx, next);
-        } else if more_mix || more_library {
+        } else if more_mix || more_library || more_list {
             if self.unavailable_playback.allow_continuation() {
                 if more_mix {
                     self.mix_advance = true;
                     self.load_mix(ctx, false);
+                } else if more_list {
+                    self.wait_for_queue(ctx);
                 } else {
                     self.advance_on_load = true;
                     if self.pending.is_none() {

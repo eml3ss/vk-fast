@@ -53,6 +53,7 @@ impl Window {
         };
         let data = |id| AlbumPage {
             unfinished: false,
+            next_track: None,
             kind: Default::default(),
             album: reference(id),
             artists: Vec::new(),

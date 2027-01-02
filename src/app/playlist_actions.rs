@@ -75,6 +75,9 @@ struct ManageRequest {
     canceled: Arc<AtomicBool>,
     receiver: Receiver<Result<Managed, ApiError>>,
 }
+/// The tracks a list starts with, and what is left of a long one.
+type Beginning = (Vec<Track>, Option<list_tail::Rest>);
+
 struct PlayRequest {
     owner: i64,
     /// The album or playlist, unless an artist is started.
@@ -83,7 +86,7 @@ struct PlayRequest {
     page: MusicPage,
     shuffle: bool,
     canceled: Arc<AtomicBool>,
-    receiver: Receiver<Result<Vec<Track>, ApiError>>,
+    receiver: Receiver<Result<Beginning, ApiError>>,
 }
 fn key(reference: &AlbumRef) -> Key {
     (reference.owner_id, reference.id)
@@ -295,7 +298,7 @@ impl MusicApp {
                             self.playlist_controls.pins.retain(|pin| *pin != removed);
                             let _ = write_pins(request.owner, &self.playlist_controls.pins);
                             self.repoint_unfollowed_playlist(removed, &change.original);
-                            if self.list_unfinished() && self.detail_request.is_none() {
+                            if self.list_arrives() && self.detail_request.is_none() {
                                 self.ensure_detail(ctx, false);
                             }
                             // The page is the original's now: so is the heart
@@ -378,6 +381,7 @@ impl MusicApp {
                 self.page = replacement.clone();
                 self.leave_detail_request();
             }
+            self.list_tail.repoint(&old_key, original);
             // The queue it plays from opens the original as well.
             if let Some(place) = &mut self.queue_place
                 && place.opens().and_then(|page| page.detail_key()).as_ref() == Some(&old_key)
@@ -838,7 +842,7 @@ impl MusicApp {
         self.cancel_delayed_advance();
         let page_key = page.detail_key().unwrap();
         if let Some(data) = self.details.get(&page_key)
-            && !data.list_unfinished()
+            && !data.unfinished()
         {
             let tracks = data.tracks().to_vec();
             self.start_sidebar_playlist(ctx, page, tracks, shuffle);
@@ -856,6 +860,7 @@ impl MusicApp {
             return;
         };
         let target = (page.clone(), reference.clone());
+        let origin = page_key;
         let canceled = Arc::new(AtomicBool::new(false));
         let worker_cancel = canceled.clone();
         let repaint = self.repaint_target.with_context(ctx);
@@ -865,11 +870,15 @@ impl MusicApp {
             .spawn(move || {
                 let result = match &target {
                     (_, Some(album)) => client
-                        .album_page(owner, album, &worker_cancel)
-                        .map(|page| page.tracks),
-                    (MusicPage::Artist(artist), None) => {
-                        client.artist_tracks(owner, artist, &worker_cancel)
-                    }
+                        .collection_page(owner, album, &worker_cancel, list_tail::PART, None)
+                        .map(|(page, _)| {
+                            let page = DetailPage::Playlist(page);
+                            let rest = list_tail::Rest::of(&origin, &page);
+                            (page.tracks().to_vec(), rest)
+                        }),
+                    (MusicPage::Artist(artist), None) => client
+                        .artist_tracks(owner, artist, &worker_cancel)
+                        .map(|tracks| (tracks, None)),
                     _ => Err(ApiError::Format),
                 };
                 let _ = sender.send(result);
@@ -1205,13 +1214,17 @@ impl MusicApp {
             return;
         }
         match result {
-            Ok(tracks) => {
+            Ok((tracks, rest)) => {
                 if tracks.is_empty()
                     && let Some(reference) = &request.reference
                 {
                     self.collection_refused(ctx, reference, None);
                 }
-                self.start_sidebar_playlist(ctx, request.page.clone(), tracks, request.shuffle)
+                let starts = !tracks.is_empty();
+                self.start_sidebar_playlist(ctx, request.page.clone(), tracks, request.shuffle);
+                if starts {
+                    self.list_tail.set_queue(rest);
+                }
             }
             Err(ApiError::Canceled) => {}
             Err(error @ (ApiError::Rejected | ApiError::Format))
