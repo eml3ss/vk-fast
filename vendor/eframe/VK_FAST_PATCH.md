@@ -200,3 +200,11 @@ cargo test --manifest-path vendor/eframe/Cargo.toml --target-dir target \
 - macOS: an app started from its `.app` bundle keeps the bundle's icon in the
   Dock (`set_title_and_icon_mac`); the window icon is not applied over it, so
   macOS shapes the icon like every other app icon.
+
+- `native/dark_text.glsl` is given to `egui_glow::Painter` as its shader
+  prefix. The font atlas holds thickened coverage, which suits light text on a
+  dark page; dark text (a selected tab, accent buttons, light themes) gets its
+  own coverage back in the shader, by the colour of its vertices, so that its
+  edges stay smooth. Pictures of text drawn smaller than they are, marked by
+  texture coordinates that begin at 2, get the mean of all that a pixel covers
+  (`src/ui/soft_text.rs`, the lyrics). Should a driver refuse the shader, egui's own is used.

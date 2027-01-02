@@ -299,12 +299,19 @@ impl<'app> GlowWinitApp<'app> {
             }))
         };
 
-        let painter = egui_glow::Painter::new(
-            gl,
-            "",
-            native_options.glow_options.shader_version,
-            native_options.dithering,
-        )?;
+        let painter = |prefix| {
+            egui_glow::Painter::new(
+                Arc::clone(&gl),
+                prefix,
+                native_options.glow_options.shader_version,
+                native_options.dithering,
+            )
+        };
+        let painter = painter(include_str!("dark_text.glsl")).or_else(|err| {
+            // Nicer letters are not worth a window that does not open.
+            log::warn!("The shader for dark text is not taken: {err}");
+            painter("")
+        })?;
 
         Ok((glutin_window_context, painter))
     }
