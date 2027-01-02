@@ -5,6 +5,8 @@ use eframe::egui::{self, Color32, Rect, Response, Sense, Stroke, Vec2};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Icon {
+    /// The handle of a row that is dragged into its place.
+    Grip,
     Home,
     /// A compass: VK's music catalog.
     Compass,
@@ -726,6 +728,12 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             if matches!(icon, Icon::LoopOne) {
                 let one = modes::ONE.map(|at| point(at.x, at.y)).to_vec();
                 rounded_stroke(painter, one, pen, 0.5 * scale);
+            }
+        }
+        Icon::Grip => {
+            for (x, y) in [(9.0, 6.0), (9.0, 12.0), (9.0, 18.0)] {
+                painter.circle_filled(point(x, y), 1.5 * scale, color);
+                painter.circle_filled(point(x + 6.0, y), 1.5 * scale, color);
             }
         }
         Icon::More => {

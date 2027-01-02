@@ -152,6 +152,12 @@ struct Preferences {
     track_buttons_player: u16,
     #[serde(deserialize_with = "deserialize_list_buttons")]
     track_buttons_lists: u16,
+    /// Their order, where it is not `Button::ALL`.
+    #[serde(
+        deserialize_with = "crate::storage::choice_order::read",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    track_button_order: Vec<crate::ui::track_buttons::Button>,
     /// Where downloaded tracks go; empty for the system's Downloads folder.
     #[serde(
         deserialize_with = "deserialize_download_dir",
@@ -267,6 +273,7 @@ impl Default for Preferences {
             deezer_covers: true,
             track_buttons_player: crate::ui::track_buttons::Set::PLAYER.bits(),
             track_buttons_lists: crate::ui::track_buttons::Set::LISTS.bits(),
+            track_button_order: Vec::new(),
             download_dir: String::new(),
             local_music: false,
             local_music_dir: String::new(),
@@ -1251,6 +1258,13 @@ impl Snapshot {
         )
     }
 
+    pub fn track_button_order(&self) -> crate::ui::track_buttons::Order {
+        crate::storage::choice_order::complete(
+            self.prefs.track_button_order.iter().copied(),
+            crate::ui::track_buttons::Button::ALL,
+        )
+    }
+
     pub fn download_dir(&self) -> String {
         self.prefs.download_dir.clone()
     }
@@ -1485,6 +1499,16 @@ pub fn save_track_buttons(
     update_at(&preferences_path()?, |preferences| {
         preferences.track_buttons_player = player.bits();
         preferences.track_buttons_lists = lists.bits();
+    })
+}
+
+pub fn save_track_button_order(order: crate::ui::track_buttons::Order) -> io::Result<()> {
+    update_at(&preferences_path()?, |preferences| {
+        preferences.track_button_order = if order == crate::ui::track_buttons::Button::ALL {
+            Vec::new()
+        } else {
+            order.to_vec()
+        };
     })
 }
 
@@ -2204,7 +2228,7 @@ mod tests {
     #[test]
     fn track_buttons_and_the_download_folder_have_defaults_and_survive_bad_values() {
         let preferences: Preferences = serde_json::from_str(
-            r#"{"track_buttons_player":"x","track_buttons_lists":70000,"download_dir":"relative/dir"}"#,
+            r#"{"track_buttons_player":"x","track_buttons_lists":70000,"download_dir":"relative/dir","track_button_order":["mix","unknown",3,"mix"]}"#,
         )
         .unwrap();
         assert_eq!(
@@ -2215,6 +2239,11 @@ mod tests {
             preferences.track_buttons_lists,
             crate::ui::track_buttons::Set::LISTS.bits()
         );
+        use crate::ui::track_buttons::Button;
+        assert_eq!(preferences.track_button_order, [Button::Mix, Button::Mix]);
+        let order =
+            crate::storage::choice_order::complete(preferences.track_button_order, Button::ALL);
+        assert_eq!(order[..3], [Button::Mix, Button::Like, Button::Dislike]);
         let default = crate::ui::track_buttons::Set::PLAYER.bits();
         assert!(preferences.download_dir.is_empty());
         let directory = TestDirectory::new();

@@ -113,12 +113,24 @@ pub(super) fn current_neighbour<T, K: Copy>(
     }
 }
 
+/// Where a list's rows are.
+#[derive(Clone, Copy)]
+pub(super) struct Rows {
+    /// The top of row 0.
+    pub origin_y: f32,
+    pub stride: f32,
+    pub height: f32,
+    /// How far beside the list the pointer still holds a row in it.
+    pub reach: f32,
+}
+
 /// One frame of a reorderable list of equally tall rows.
 pub(super) struct Lane {
     id: egui::Id,
     origin_y: f32,
     stride: f32,
     height: f32,
+    reach: f32,
     left: f32,
     width: f32,
     clip: egui::Rect,
@@ -153,6 +165,28 @@ impl Lane {
         scope: u64,
         place: impl Fn(u64) -> Option<(usize, std::ops::RangeInclusive<usize>)>,
     ) -> Self {
+        let rows = Rows {
+            origin_y,
+            stride,
+            height,
+            reach: 8.0,
+        };
+        Self::begin_rows(ui, id, rows, scope, place)
+    }
+
+    pub(super) fn begin_rows(
+        ui: &mut egui::Ui,
+        id: egui::Id,
+        rows: Rows,
+        scope: u64,
+        place: impl Fn(u64) -> Option<(usize, std::ops::RangeInclusive<usize>)>,
+    ) -> Self {
+        let Rows {
+            origin_y,
+            stride,
+            height,
+            reach,
+        } = rows;
         let ctx = ui.ctx().clone();
         let mut memory = ctx
             .data_mut(|data| data.get_temp::<Memory>(id))
@@ -179,6 +213,7 @@ impl Lane {
             origin_y,
             stride,
             height,
+            reach,
             left,
             width,
             clip,
@@ -204,7 +239,7 @@ impl Lane {
         }
         memory.scope = scope;
         let inside = pointer
-            .is_some_and(|point| point.x >= clip.left() - 8.0 && point.x <= clip.right() + 8.0);
+            .is_some_and(|point| point.x >= clip.left() - reach && point.x <= clip.right() + reach);
         if let Some(drag) = &mut memory.active {
             match place(drag.key) {
                 Some((from, slots)) => {
@@ -420,7 +455,8 @@ impl Lane {
             ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
             let clip = self.clip;
             let edge = 32.0_f32.min(clip.height() * 0.25);
-            let inside = pointer.x >= clip.left() - 8.0 && pointer.x <= clip.right() + 8.0;
+            let inside =
+                pointer.x >= clip.left() - self.reach && pointer.x <= clip.right() + self.reach;
             if edge > 0.0 && inside {
                 let speed = if pointer.y < clip.top() + edge {
                     ((clip.top() + edge - pointer.y) / edge).clamp(0.0, 1.0) * 360.0

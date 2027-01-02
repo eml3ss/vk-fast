@@ -27,6 +27,8 @@ pub enum ConfigAction {
     Source(Source),
     /// Whether a source is asked when the chosen one has nothing.
     Fallback(Source, bool),
+    /// The order fallbacks are asked in: every source.
+    Order([Source; 5]),
 }
 pub enum Event {
     Settings {
@@ -373,7 +375,7 @@ fn run_fetch(
         match (provider, config) {
             (Ok(provider), Ok(mut config)) => {
                 let (source, fallbacks) = asked_sources(&config.status(), request.picked);
-                let result = resolve_sources(source, fallbacks, &stop, provisional, |source| {
+                let result = resolve_sources(source, &fallbacks, &stop, provisional, |source| {
                     fetch_source(
                         provider,
                         &mut config,
@@ -458,43 +460,44 @@ fn answer(
     displayed
 }
 
-/// Timed lyrics first, plain ones only when no source has timing: the
-/// chosen source, then VK, Musixmatch, LRCLIB and NetEase as enabled, each asked
-/// once and kept if its lyrics are timed (or an instrumental). With none
-/// timed, the first plain lyrics in that order, and only then Genius, which
-/// never has timing. With nothing found, the chosen source's error is kept.
+/// The chosen source, then its `fallbacks` in turn. Timed lyrics (or an
+/// instrumental) end the search; plain ones are kept while the rest are asked
+/// for timed ones, and the first of them is taken when nobody has any. Genius
+/// never has timing, so whoever puts it above the others wants its lyrics
+/// rather than timed ones: they end the search too. It is not asked once there
+/// are plain ones. With nothing found, the chosen source's error is kept.
 /// The first plain lyrics go to `provisional` at once, unless no source is
 /// left to ask: only timed ones (or an instrumental) can still replace them.
 fn resolve_sources(
     source: Source,
-    fallbacks: [bool; 5],
+    fallbacks: &[Source],
     canceled: &impl Fn() -> bool,
     provisional: &dyn Fn(Arc<Lyrics>),
     mut fetch: impl FnMut(Source) -> Result<Arc<Lyrics>, Error>,
 ) -> Result<Arc<Lyrics>, Error> {
-    let enabled = |other: Source| other != source && fallbacks[other.index()];
-    // Genius, chosen or not, comes after every source that may have timing.
-    let order: Vec<Source> = std::iter::once(source)
-        .chain(Source::ALL.into_iter().filter(|other| enabled(*other)))
-        .filter(|asked| *asked != Source::Genius)
-        .collect();
-    let genius = source == Source::Genius || enabled(Source::Genius);
-    let mut first = None;
+    let others = fallbacks.iter().copied().filter(|other| *other != source);
+    let mut failure = None;
     let mut plain = None;
-    let mut left = order.into_iter();
-    while let Some(source) = left.next() {
+    let mut left = std::iter::once(source).chain(others);
+    while let Some(asked) = left.next() {
+        if asked == Source::Genius && plain.is_some() {
+            continue;
+        }
         if canceled() {
             return Err(Error::Canceled);
         }
-        match fetch(source) {
+        match fetch(asked) {
             Err(Error::Canceled) => return Err(Error::Canceled),
+            // The first is the chosen source's own: the one to show.
             Err(error) => {
-                first.get_or_insert(error);
+                failure.get_or_insert(error);
             }
-            Ok(lyrics) if lyrics.synced || lyrics.instrumental => return Ok(lyrics),
+            Ok(lyrics) if lyrics.synced || lyrics.instrumental || asked == Source::Genius => {
+                return Ok(lyrics);
+            }
             Ok(lyrics) => {
                 if plain.is_none() {
-                    if left.len() > 0 {
+                    if left.clone().any(|other| other != Source::Genius) {
                         provisional(lyrics.clone());
                     }
                     plain = Some(lyrics);
@@ -502,32 +505,15 @@ fn resolve_sources(
             }
         }
     }
-    if let Some(lyrics) = plain {
-        return Ok(lyrics);
-    }
-    if genius {
-        if canceled() {
-            return Err(Error::Canceled);
-        }
-        match fetch(Source::Genius) {
-            Err(Error::Canceled) => return Err(Error::Canceled),
-            // The chosen source's own error is the one to show.
-            Err(error) if source == Source::Genius => return Err(error),
-            Err(error) => {
-                first.get_or_insert(error);
-            }
-            found => return found,
-        }
-    }
-    Err(first.unwrap_or(Error::NotFound))
+    plain.ok_or(failure.unwrap_or(Error::NotFound))
 }
 
 /// Where to look: the chosen source with its fallbacks, or the one picked for
 /// this track with none.
-fn asked_sources(status: &Status, picked: Option<Source>) -> (Source, [bool; 5]) {
+fn asked_sources(status: &Status, picked: Option<Source>) -> (Source, Vec<Source>) {
     match picked {
-        Some(source) => (source, [false; 5]),
-        None => (status.source, status.fallbacks),
+        Some(source) => (source, Vec::new()),
+        None => (status.source, status.asked()),
     }
 }
 
@@ -773,6 +759,12 @@ fn configure(config: &mut store::Config, action: ConfigAction) -> Result<Status,
             store::save(&candidate)?;
             *config = candidate;
         }
+        ConfigAction::Order(order) => {
+            let mut candidate = config.clone();
+            candidate.set_order(order);
+            store::save(&candidate)?;
+            *config = candidate;
+        }
     }
     Ok(config.status())
 }
@@ -839,11 +831,10 @@ mod tests {
         assert_eq!((calls, result.unwrap_err()), (1, Error::Canceled));
     }
 
-    /// Fallbacks by `Source::ALL`: VK, Musixmatch, LRCLIB, NetEase, Genius.
-    fn only(genius: bool) -> [bool; 5] {
-        [false, false, false, false, genius]
+    fn only(genius: bool) -> &'static [Source] {
+        if genius { &[Source::Genius] } else { &[] }
     }
-    const ALL: [bool; 5] = [true; 5];
+    const ALL: &[Source] = &Source::ALL;
 
     #[test]
     fn genius_fallback_is_opt_in_runs_once_and_respects_cancellation() {
@@ -961,7 +952,12 @@ mod tests {
         let mut calls = Vec::new();
         let _ = resolve_sources(
             Source::Vk,
-            [true, true, false, true, true],
+            &[
+                Source::Vk,
+                Source::Musixmatch,
+                Source::NetEase,
+                Source::Genius,
+            ],
             &|| false,
             &|_| {},
             |asked| {
@@ -1159,7 +1155,7 @@ mod tests {
             // What it has is shown, timed or not, and nothing in its place.
             for answer in [Some(false), Some(true), None] {
                 let mut calls = Vec::new();
-                let found = resolve_sources(source, fallbacks, &|| false, &|_| {}, |asked| {
+                let found = resolve_sources(source, &fallbacks, &|| false, &|_| {}, |asked| {
                     calls.push(asked);
                     answer
                         .map(|synced| Arc::new(super::super::test_data(2, synced)))
@@ -1169,7 +1165,73 @@ mod tests {
                 assert_eq!(found.ok().map(|lyrics| lyrics.synced), answer);
             }
         }
-        assert_eq!(asked_sources(&status, None), (chosen, ALL));
+        let mut others = Source::ALL.to_vec();
+        others.retain(|other| *other != chosen);
+        assert_eq!(asked_sources(&status, None), (chosen, others));
+    }
+
+    #[test]
+    fn fallbacks_are_asked_in_the_users_order_and_genius_ends_the_search_where_it_stands() {
+        use Source::*;
+        let order = [Genius, NetEase, Lrclib, Vk, Musixmatch];
+        let mut config = store::Config::default();
+        configure(&mut config, ConfigAction::Order(order)).unwrap();
+        configure(&mut config, ConfigAction::Fallback(Vk, false)).unwrap();
+        let (source, fallbacks) = asked_sources(&config.status(), None);
+        assert_eq!(source, Lrclib);
+        assert_eq!(fallbacks, [Genius, NetEase, Musixmatch]);
+        // Who has lyrics, timed or not, who is asked, and whose are shown.
+        for (has, asks, shown) in [
+            (
+                &[(Genius, false), (NetEase, true)][..],
+                &[Lrclib, Genius][..],
+                Genius,
+            ),
+            (&[(NetEase, true)], &[Lrclib, Genius, NetEase], NetEase),
+            // The chosen source's plain lyrics give way only to timed ones.
+            (
+                &[(Lrclib, false), (Genius, false), (Musixmatch, true)],
+                &[Lrclib, NetEase, Musixmatch],
+                Musixmatch,
+            ),
+            (
+                &[(Lrclib, false), (Genius, false)],
+                &[Lrclib, NetEase, Musixmatch],
+                Lrclib,
+            ),
+        ] {
+            let mut calls = Vec::new();
+            let found = resolve_sources(source, &fallbacks, &|| false, &|_| {}, |asked| {
+                calls.push(asked);
+                let (_, synced) = has
+                    .iter()
+                    .find(|(who, _)| *who == asked)
+                    .ok_or(Error::NotFound)?;
+                let lines = 2 + asked as usize;
+                Ok(Arc::new(super::super::test_data(lines, *synced)))
+            })
+            .unwrap();
+            assert_eq!(calls, asks);
+            assert_eq!(found.lines.len(), 2 + shown as usize);
+        }
+        // Chosen, Genius comes before everyone's timed lyrics as well.
+        configure(&mut config, ConfigAction::Source(Genius)).unwrap();
+        let (source, fallbacks) = asked_sources(&config.status(), None);
+        for (has, asks) in [
+            (&[Genius, NetEase][..], &[Genius][..]),
+            (&[NetEase], &[Genius, NetEase]),
+        ] {
+            let mut calls = Vec::new();
+            let found = resolve_sources(source, &fallbacks, &|| false, &|_| {}, |asked| {
+                calls.push(asked);
+                let has = has.contains(&asked).then_some(asked != Genius);
+                let synced = has.ok_or(Error::NotFound)?;
+                Ok(Arc::new(super::super::test_data(2, synced)))
+            })
+            .unwrap();
+            assert_eq!(calls, asks);
+            assert_eq!(found.synced, asks.len() > 1);
+        }
     }
 
     #[test]

@@ -462,8 +462,8 @@ impl MusicApp {
         ui.label(RichText::new(language.text("Кнопки у трека", "Track buttons")).strong());
         ui.label(
             RichText::new(language.text(
-                "Какие кнопки показывать справа от названия трека.",
-                "Which buttons to show beside a track's title.",
+                "Какие кнопки показывать справа от названия трека. Порядок меняется перетаскиванием.",
+                "Which buttons to show beside a track's title. Drag to change the order.",
             ))
             .small()
             .color(theme::muted()),
@@ -487,7 +487,7 @@ impl MusicApp {
                 })
                 .fold(0.0, f32::max)
         });
-        let names = 16.0 + 10.0 + names + 20.0;
+        let names = (16.0 + 10.0 + names + 20.0).round();
         let places = [
             (
                 language.text("В плеере", "In the player"),
@@ -512,9 +512,10 @@ impl MusicApp {
                 theme::muted(),
             );
         }
-        for button in Button::ALL {
-            let (row, _) =
-                ui.allocate_exact_size(egui::vec2(names + PLACE * 2.0, ROW), egui::Sense::hover());
+        let size = egui::vec2(names + PLACE * 2.0 + order_list::GRIP_ROOM, ROW);
+        let order = self.track_button_order;
+        let moved = order_list::show(ui, "track-buttons", &order, size, |ui, button| {
+            let row = ui.max_rect();
             crate::ui::icons::paint(
                 ui.painter(),
                 egui::Rect::from_center_size(
@@ -551,6 +552,11 @@ impl MusicApp {
                     *set = set.with(button, shown);
                 }
             }
+        });
+        if let Some(moved) = moved {
+            self.track_button_order = order_list::after(order, &order, moved);
+            self.track_buttons_save_failed = !cfg!(test)
+                && preferences::save_track_button_order(self.track_button_order).is_err();
         }
         if (player, lists) != (self.track_buttons_player, self.track_buttons_lists) {
             self.track_buttons_player = player;
@@ -663,7 +669,7 @@ impl MusicApp {
             chosen.with(Button::RemoveFromPlaylist, removable)
         };
         // The row's number, cover, gaps and time, and the least of a title.
-        set.fitting(width - 160.0 - 80.0)
+        set.fitting(self.track_button_order, width - 160.0 - 80.0)
     }
 }
 

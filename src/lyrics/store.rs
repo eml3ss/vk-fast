@@ -9,7 +9,7 @@ use std::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum Source {
     Musixmatch,
@@ -21,8 +21,8 @@ pub enum Source {
     NetEase,
 }
 impl Source {
-    /// Every source, in the order fallbacks are asked (Genius, which never
-    /// has timing, last).
+    /// Every source, in the order fallbacks are asked until the user changes
+    /// it (Genius, which never has timing, last).
     pub const ALL: [Self; 5] = [
         Self::Vk,
         Self::Musixmatch,
@@ -80,6 +80,13 @@ pub(super) struct Config {
     /// LRCLIB, an open database with timed lyrics. On by default.
     #[serde(default = "genius_fallback_default")]
     pub fallback_to_lrclib: bool,
+    /// The order fallbacks are asked in, where it is not `Source::ALL`.
+    #[serde(
+        default,
+        deserialize_with = "crate::storage::choice_order::read",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    fallback_order: Vec<Source>,
     #[serde(default)]
     pub genius_retry_after: u64,
     #[serde(default)]
@@ -157,6 +164,7 @@ impl Default for Config {
             fallback_to_vk: None,
             fallback_to_musixmatch: None,
             fallback_to_lrclib: genius_fallback_default(),
+            fallback_order: Vec::new(),
             genius_retry_after: 0,
             lrclib_retry_after: 0,
             fallback_to_netease: genius_fallback_default(),
@@ -187,6 +195,8 @@ pub struct Status {
     /// Whether each source is asked when the chosen one has nothing, by
     /// `Source::index`.
     pub fallbacks: [bool; 5],
+    /// Every source, in the order fallbacks are asked.
+    pub order: [Source; 5],
     pub request_retry_after: u64,
 }
 /// What a new install has, shown until the saved settings are read.
@@ -202,12 +212,18 @@ impl Status {
     pub fn set_fallback(&mut self, source: Source, enabled: bool) {
         self.fallbacks[source.index()] = enabled;
     }
+    /// The sources to ask after the chosen one, in turn.
+    pub(super) fn asked(&self) -> Vec<Source> {
+        let asked = |other: &Source| *other != self.source && self.fallback(*other);
+        self.order.into_iter().filter(asked).collect()
+    }
 }
 impl Config {
     pub fn status(&self) -> Status {
         Status {
             source: self.source,
             fallbacks: Source::ALL.map(|source| self.fallback(source)),
+            order: self.order(),
             request_retry_after: {
                 let mut retry = self.source_retry_after();
                 for source in Source::ALL {
@@ -235,6 +251,18 @@ impl Config {
             Source::NetEase => self.fallback_to_netease,
             Source::Genius => self.fallback_to_genius,
         }
+    }
+
+    fn order(&self) -> [Source; 5] {
+        crate::storage::choice_order::complete(self.fallback_order.iter().copied(), Source::ALL)
+    }
+
+    pub fn set_order(&mut self, order: [Source; 5]) {
+        self.fallback_order = if order == Source::ALL {
+            Vec::new()
+        } else {
+            order.to_vec()
+        };
     }
 
     pub fn set_fallback(&mut self, source: Source, enabled: bool) {
@@ -449,10 +477,21 @@ mod tests {
             user_token: "synthetic-token".into(),
             token_app_id: super::super::APP_ID.into(),
             token_retry_after: 123,
+            fallback_order: vec![Source::Genius, Source::NetEase],
             ..Default::default()
         };
         save_at(&path, &config).unwrap();
         let restored = load_at(&path).unwrap();
+        // Sources the saved order does not name come after it.
+        let order = [
+            Source::Genius,
+            Source::NetEase,
+            Source::Vk,
+            Source::Musixmatch,
+            Source::Lrclib,
+        ];
+        assert_eq!(restored.status().order, order);
+        assert_eq!(Config::default().status().order, Source::ALL);
         assert_eq!(restored.user_token, "synthetic-token");
         assert!(restored.has_current_token());
         assert_eq!(restored.source, Source::Vk);

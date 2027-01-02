@@ -1237,3 +1237,52 @@ fn a_long_source_name_never_reaches_the_buttons_of_the_narrowest_panel() {
         "{name:?}"
     );
 }
+
+#[test]
+fn a_fallback_dragged_to_the_top_of_its_list_is_the_first_one_asked() {
+    use lyrics::Source;
+    let ctx = egui::Context::default();
+    let mut app = prepared(&ctx, Language::English);
+    app.settings_open = true;
+    app.settings_section = SettingsSection::Playback;
+    app.settings_query = "musixmatch".into();
+    let size = egui::vec2(1040.0, 720.0);
+    let mut frame = 0;
+    let mut output = egui::FullOutput::default();
+    for _ in 0..60 {
+        output = account_ui_frame(&ctx, &mut app, size, &mut frame, Vec::new());
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let order = app.lyrics.status.unwrap().order;
+    assert_eq!(order, Source::ALL);
+    let centre = |label| account_ui_text_rect(&output, label).unwrap().center();
+    let (from, to) = (centre("Genius"), centre("VK") - egui::vec2(0.0, 4.0));
+    let press = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    for events in [
+        vec![egui::Event::PointerMoved(from)],
+        vec![press(from, true)],
+        vec![egui::Event::PointerMoved(from - egui::vec2(0.0, 20.0))],
+        vec![egui::Event::PointerMoved(to)],
+        vec![press(to, false)],
+    ] {
+        account_ui_frame(&ctx, &mut app, size, &mut frame, events);
+    }
+    let status = app.lyrics.status.unwrap();
+    let asked = [
+        Source::Genius,
+        Source::Vk,
+        Source::Musixmatch,
+        Source::Lrclib,
+        Source::NetEase,
+    ];
+    assert_eq!(status.order, asked);
+    assert!(
+        asked.iter().all(|source| status.fallback(*source)),
+        "no box changed"
+    );
+}

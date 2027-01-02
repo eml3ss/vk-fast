@@ -2,7 +2,8 @@
 //! track lists, chosen separately in the Interface settings.
 use crate::{i18n::Language, ui::icons::Icon};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Button {
     Like,
     Dislike,
@@ -21,9 +22,9 @@ pub enum Button {
 
 impl Button {
     /// The track menu's items, but for "Show in folder" and its links to the
-    /// artist and album (the row has those itself): in the settings, and in the player from
-    /// left to right. A list row runs the other way, so the heart stays next
-    /// to the time. The order is also the bits': add new ones at the end.
+    /// artist and album (the row has those itself), in the order they stand until
+    /// the user changes it ([`Order`]). It is also the bits': add new ones at
+    /// the end.
     pub const ALL: [Self; 10] = [
         Self::Like,
         Self::Dislike,
@@ -82,6 +83,11 @@ impl Button {
     }
 }
 
+/// The user's order of the buttons: in the settings from top to bottom, in the
+/// player from left to right. A list row runs the other way, so the first one
+/// (the heart, at first) stays next to the time.
+pub type Order = [Button; 10];
+
 /// A choice of buttons, kept in the preferences as bits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Set(u16);
@@ -120,11 +126,11 @@ impl Set {
             .fold(self, |set, button| set.with(button, false))
     }
 
-    /// The first buttons that fit into `width` at 28 px each, at least one:
+    /// The first buttons of `order` that fit into `width` at 28 px each, at least one:
     /// with many chosen, a narrow place keeps room for the title.
-    pub fn fitting(self, width: f32) -> Self {
+    pub fn fitting(self, order: Order, width: f32) -> Self {
         let most = (width / 28.0).max(1.0) as usize;
-        Button::ALL
+        order
             .into_iter()
             .filter(|button| self.has(*button))
             .take(most)
@@ -164,8 +170,16 @@ mod tests {
         assert!(local.has(Button::CopyDetails) && local.has(Button::Like));
         assert!(!local.has(Button::Download) && !local.has(Button::CopyLink));
         assert_eq!(all.for_track(false), all);
-        assert_eq!(all.fitting(1000.0), all);
-        assert_eq!(all.fitting(60.0), Set::PLAYER, "the first two");
-        assert_eq!(all.fitting(-5.0), Set::LISTS, "the heart always stays");
+        assert_eq!(all.fitting(Button::ALL, 1000.0), all);
+        assert_eq!(all.fitting(Button::ALL, 60.0), Set::PLAYER, "the first two");
+        assert_eq!(
+            all.fitting(Button::ALL, -5.0),
+            Set::LISTS,
+            "the heart always stays"
+        );
+        let mut order = Button::ALL;
+        order.swap(0, 9);
+        let first = all.fitting(order, 30.0);
+        assert!(first.has(Button::CopyLink) && first.count() == 1);
     }
 }

@@ -150,7 +150,7 @@ impl Query {
                 "интерфейс скрывать скрыть плеер панель плеера полноэкранный полный экран текст interface hide player bar fullscreen full screen lyrics"
             }
             Setting::TrackButtons => {
-                "интерфейс кнопки у трека справа плеер списки сердечко лайк нравится не нравится дизлайк микс по треку скачать загрузить воспроизвести следующим добавить в очередь в плейлист удалить из плейлиста копировать данные ссылку контекстное меню показывать скрыть interface track buttons player lists heart like dislike mix download play next add to queue playlist remove copy details link context menu show hide"
+                "интерфейс кнопки у трека справа плеер списки сердечко лайк нравится не нравится дизлайк микс по треку скачать загрузить воспроизвести следующим добавить в очередь в плейлист удалить из плейлиста копировать данные ссылку контекстное меню показывать скрыть порядок сортировка перетащить interface track buttons player lists heart like dislike mix download play next add to queue playlist remove copy details link context menu show hide order sort drag"
             }
             Setting::LocalMusic => {
                 "общие локальная музыка локальные файлы треки с компьютера папка путь сканировать mp3 flac диск general local music files tracks computer folder path scan disk library"
@@ -174,7 +174,7 @@ impl Query {
                 "общие учитывать прослушивания рекомендации вк vk микс статистика слушаю скип пропуск отправлять general listening history recommendations share send statistics skip"
             }
             Setting::Lyrics => {
-                "воспроизведение текст тексты песни слова синхронизация мусиксматч музиксматч playback lyrics musixmatch vk genius lrclib лрклиб netease нетиз 163 sources fallback synced источники источник запасные запасной резервный таймкоды"
+                "воспроизведение текст тексты песни слова синхронизация мусиксматч музиксматч playback lyrics musixmatch vk genius lrclib лрклиб netease нетиз 163 sources fallback synced источники источник запасные запасной резервный таймкоды порядок сортировка перетащить order sort drag"
             }
             Setting::Crossfade => {
                 "воспроизведение кроссфейд плавный переход между треками затухание наложение смена следующий трек длительность секунды playback crossfade cross fade smooth transition between tracks fade overlap next track length seconds gapless"

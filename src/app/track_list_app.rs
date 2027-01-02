@@ -1680,7 +1680,7 @@ impl MusicApp {
                     );
                 }
                 let row_buttons = buttons.for_track(crate::audio::local_music::is_local(track));
-                for button in crate::ui::track_buttons::Button::ALL.into_iter().rev() {
+                for button in self.track_button_order.into_iter().rev() {
                     if !buttons.has(button) {
                         continue;
                     }

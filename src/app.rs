@@ -55,6 +55,7 @@ mod mix_app;
 mod mix_prepare;
 mod nav_tabs;
 mod notice_fade;
+mod order_list;
 #[cfg(test)]
 mod owner_page_tests;
 mod page_age;
@@ -1862,6 +1863,7 @@ pub struct MusicApp {
     /// The buttons beside a track in the player and in track lists.
     track_buttons_player: crate::ui::track_buttons::Set,
     track_buttons_lists: crate::ui::track_buttons::Set,
+    track_button_order: crate::ui::track_buttons::Order,
     /// Tracks from a folder on this computer (`local_music_app`).
     local: local_music_app::LocalMusic,
     track_buttons_save_failed: bool,
@@ -2589,6 +2591,11 @@ impl MusicApp {
             search_history_writer: Default::default(),
             track_buttons_player: track_buttons.0,
             track_buttons_lists: track_buttons.1,
+            track_button_order: if cfg!(test) {
+                crate::ui::track_buttons::Button::ALL
+            } else {
+                prefs.track_button_order()
+            },
             local: local_music_app::LocalMusic::load_from(prefs),
             track_buttons_save_failed: false,
             download_dir,

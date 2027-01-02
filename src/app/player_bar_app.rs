@@ -189,6 +189,7 @@ impl MusicApp {
                 let action_gap = 6.0;
                 // Many buttons in a narrow window leave the title 60 px.
                 let player_buttons = player_buttons.fitting(
+                    self.track_button_order,
                     metadata.width() - artwork_size - cover_gap - heart_gap - 60.0 + action_gap,
                 );
                 let shown = player_buttons.count() as f32;
@@ -401,7 +402,7 @@ impl MusicApp {
                             .layout(Layout::left_to_right(Align::Center)),
                         |ui| {
                             ui.spacing_mut().item_spacing.x = action_gap;
-                            for button in TrackButton::ALL {
+                            for button in self.track_button_order {
                                 if player_buttons.has(button)
                                     && let (_, Some(action)) = self.track_button(ui, track, button)
                                 {

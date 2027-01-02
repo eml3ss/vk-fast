@@ -907,17 +907,43 @@ impl MusicApp {
             RichText::new(t("Запасные источники текстов", "Fallback lyrics sources"))
                 .family(theme::semibold()),
         );
-        for other in Source::ALL {
-            if other == source {
-                continue;
-            }
-            let mut enabled = status.fallback(other);
-            if theme::check_row(ui, &mut enabled, other.name()).changed() {
-                let mut changed = self.lyrics.status.unwrap_or(status);
-                changed.set_fallback(other, enabled);
-                self.lyrics.status = Some(changed);
-                self.configure_lyrics(&ctx, ConfigAction::Fallback(other, enabled));
-            }
+        ui.label(
+            RichText::new(t(
+                "Спрашиваются сверху вниз. Порядок меняется перетаскиванием.",
+                "Asked from top to bottom. Drag to change the order.",
+            ))
+            .small()
+            .color(theme::muted()),
+        );
+        let shown: Vec<_> = status
+            .order
+            .into_iter()
+            .filter(|other| *other != source)
+            .collect();
+        let mut turned = None;
+        let moved = order_list::show(
+            ui,
+            "lyrics-fallbacks",
+            &shown,
+            egui::vec2(200.0, 28.0),
+            |ui, other| {
+                let mut enabled = status.fallback(other);
+                if theme::check_row(ui, &mut enabled, other.name()).changed() {
+                    turned = Some((other, enabled));
+                }
+            },
+        );
+        if let Some((other, enabled)) = turned {
+            let mut changed = self.lyrics.status.unwrap_or(status);
+            changed.set_fallback(other, enabled);
+            self.lyrics.status = Some(changed);
+            self.configure_lyrics(&ctx, ConfigAction::Fallback(other, enabled));
+        }
+        if let Some(moved) = moved {
+            let mut changed = self.lyrics.status.unwrap_or(status);
+            changed.order = order_list::after(status.order, &shown, moved);
+            self.lyrics.status = Some(changed);
+            self.configure_lyrics(&ctx, ConfigAction::Order(changed.order));
         }
         if let Some(error) = self.lyrics.settings_error {
             ui.label(RichText::new(error.message(language)).color(theme::error()));

@@ -504,6 +504,7 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         search_history_writer: Default::default(),
         track_buttons_player: crate::ui::track_buttons::Set::PLAYER,
         track_buttons_lists: crate::ui::track_buttons::Set::LISTS,
+        track_button_order: crate::ui::track_buttons::Button::ALL,
         local: local_music_app::LocalMusic::default(),
         track_buttons_save_failed: false,
         download_dir: String::new(),

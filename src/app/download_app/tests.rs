@@ -366,3 +366,77 @@ fn the_application_exits_without_finishing_a_download() {
     drop(app);
     assert!(stop.is_canceled());
 }
+
+#[test]
+fn a_row_dragged_in_settings_changes_the_order_of_the_buttons_and_clicks_still_check() {
+    let ctx = egui::Context::default();
+    let mut app = search_test_app(&ctx);
+    let mut tick = 0;
+    let mut frame = |app: &mut MusicApp, at: egui::Pos2, pressed: Option<bool>| {
+        tick += 1;
+        let mut events = vec![egui::Event::PointerMoved(at)];
+        events.extend(pressed.map(|pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }));
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(640.0, 700.0),
+            )),
+            time: Some(f64::from(tick) * 0.1),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| app.track_buttons_settings(ui));
+        output.textures_delta.clear();
+        output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some((
+                    text.galley.text().to_owned(),
+                    egui::Rect::from_min_size(text.pos, text.galley.size()).center(),
+                )),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let text = |rows: &[(String, egui::Pos2)], label: &str| {
+        rows.iter().find(|(text, _)| text == label).unwrap().1
+    };
+    let nowhere = egui::pos2(600.0, 690.0);
+    let rows = frame(&mut app, nowhere, None);
+    let (from, first) = (text(&rows, "Download"), text(&rows, "Add to My music"));
+    frame(&mut app, from, None);
+    frame(&mut app, from, Some(true));
+    // Aside of the list too: the row stays in the hand.
+    let over = egui::pos2(600.0, first.y - 4.0);
+    frame(&mut app, from - egui::vec2(0.0, 20.0), None);
+    let rows = frame(&mut app, over, None);
+    assert!(
+        (text(&rows, "Download").y - over.y).abs() < 2.0,
+        "it follows"
+    );
+    frame(&mut app, over, Some(false));
+    let mut expected = vec![Button::Download];
+    expected.extend(
+        Button::ALL
+            .into_iter()
+            .filter(|button| *button != Button::Download),
+    );
+    assert_eq!(app.track_button_order.to_vec(), expected);
+    assert_eq!(app.track_buttons_player, Set::PLAYER, "nothing was checked");
+    let mut rows = frame(&mut app, nowhere, None);
+    for _ in 0..4 {
+        rows = frame(&mut app, nowhere, None);
+    }
+    assert!((text(&rows, "Download").y - first.y).abs() < 1.0);
+    assert!(text(&rows, "Add to My music").y > first.y + 20.0);
+    // What fits a narrow list follows the order.
+    app.track_buttons_lists = Set::from_bits(u16::MAX);
+    assert!(app.list_buttons(270.0).has(Button::Download));
+    assert_eq!(app.list_buttons(270.0).count(), 1);
+}
