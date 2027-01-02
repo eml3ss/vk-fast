@@ -398,11 +398,32 @@ fn stops_mesh(
     mesh
 }
 
+const SOFT_MOST: f32 = 160.0;
 const REGULAR_WEIGHT: f32 = 400.0;
 const SEMIBOLD_WEIGHT: f32 = 600.0;
 
 pub fn semibold() -> FontFamily {
     FontFamily::Name("Inter Semibold".into())
+}
+
+/// The letters of text drawn without the atlas's thickening (`soft_text`) on
+/// a screen of so many pixels per point: light ones are a little heavier, by
+/// what they lose with it, which is more the smaller they are. Dark ones are
+/// not thickened anywhere (`eframe`'s shader).
+pub fn soft_text(size: f32, pixels: f32) -> egui::TextFormat {
+    /// Measured: with it a line has as much ink as one from the atlas.
+    const LOST: f32 = 2150.0;
+    let more = if is_light() {
+        0.0
+    } else {
+        (LOST / (size * pixels)).min(SOFT_MOST)
+    };
+    egui::TextFormat {
+        font_id: FontId::proportional(size),
+        color: Color32::PLACEHOLDER,
+        coords: egui::epaint::text::VariationCoords::new([(b"wght", REGULAR_WEIGHT + more)]),
+        ..Default::default()
+    }
 }
 
 /// Text on its way from the regular weight (0) to the semibold one (1).

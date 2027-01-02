@@ -6,9 +6,10 @@ use crate::{
     lyrics::{Error, Lyrics, Source},
     model::{ArtistRef, Track},
     ui::icons::{self, Icon},
+    ui::soft_text::Picture,
     ui::theme,
 };
-use eframe::egui::{self, Align, Color32, FontId, Rect, Sense};
+use eframe::egui::{self, Align, Color32, FontId, Rect, Sense, emath::GuiRounding as _};
 use std::sync::Arc;
 
 #[derive(Debug, PartialEq)]
@@ -64,6 +65,9 @@ pub struct View<'a> {
 }
 struct Row {
     galley: Arc<egui::Galley>,
+    /// What is drawn of it, made once the line comes into view and dropped
+    /// far out of it.
+    picture: Option<Picture>,
     top: f32,
     height: f32,
     gap: bool,
@@ -71,7 +75,9 @@ struct Row {
 pub struct State {
     scroll_epoch: u64,
     scroll_ids: [Option<egui::Id>; 2],
-    stamp: Option<(usize, u32, u32)>,
+    /// The lyrics, the width and size they are laid out for, the pixels per
+    /// point and whether the theme is light.
+    stamp: Option<(usize, u32, u32, u32, bool)>,
     rows: Vec<Row>,
     height: f32,
     follow: bool,
@@ -95,6 +101,8 @@ pub struct State {
     /// Where the fullscreen cover last came from, logged when it changes.
     cover_source: Option<&'static str>,
     highlight: Highlight,
+    /// The view moves to the current line.
+    glide: Option<Glide>,
     /// The view's `entrance` this frame.
     entrance: Option<f32>,
     /// Fullscreen, the first frames stand at the current line without
@@ -132,10 +140,6 @@ struct Centring {
 /// (At the default length of the fullscreen lyrics animations.)
 const CENTRING_TIME: f64 = 0.45;
 
-/// How long the lines take to move to the next one while following the
-/// song (egui's own scroll took about 0.1 s for a line: too fast to read).
-const FOLLOW_SCROLL_SECONDS: f32 = 0.4;
-
 /// Moves the fullscreen cover towards the middle when there are no lines
 /// (`centred`), or back; how far it is, eased.
 fn centring(ctx: &egui::Context, slot: &mut Option<Centring>, centred: bool) -> f32 {
@@ -169,69 +173,144 @@ fn centring(ctx: &egui::Context, slot: &mut Option<Centring>, centred: bool) -> 
     egui::emath::easing::cubic_in_out(centring.position)
 }
 
+/// A line begins to come up this much before its words are sung: the soft
+/// start of the movement would make it late. Seconds.
+const AHEAD: f64 = 0.2;
+
+/// What is left of a way of 1 after `t` seconds, and how fast that changes.
+/// `speed` is how fast it changed at the start. It is the spring the lines move by in the iPhone's
+/// application (0.6 s long, bounce 0.05), measured there frame by frame: a
+/// quick start and a long soft end, with no stop when the next line comes
+/// halfway.
+fn spring(t: f64, speed: f64) -> (f64, f64) {
+    const DURATION: f64 = 0.6;
+    const DAMPING: f64 = 0.95;
+    let natural = std::f64::consts::TAU / DURATION;
+    let decay = DAMPING * natural;
+    let swing = natural * (1.0 - DAMPING * DAMPING).sqrt();
+    let (sin, cos) = (swing * t).sin_cos();
+    let second = (speed + decay) / swing;
+    let fall = (-decay * t).exp();
+    let left = fall * (cos + second * sin);
+    let change = fall * (swing * (second * cos - sin)) - decay * left;
+    (left, change)
+}
+
+/// The view on its way to the line that is current now.
+#[derive(Clone, Copy)]
+struct Glide {
+    target: f32,
+    /// How far it was from there, and how fast it moved, at `since`.
+    from: f64,
+    speed: f64,
+    since: f64,
+}
+
+impl Glide {
+    /// From where the view stands, or goes on moving, to `target`.
+    fn to(target: f32, offset: f32, before: Option<Self>, now: f64) -> Self {
+        let (offset, speed) = before.map_or((f64::from(offset), 0.0), |before| before.at(now));
+        Self {
+            target,
+            from: offset - f64::from(target),
+            speed,
+            since: now,
+        }
+    }
+
+    /// The offset at `now`, and its speed in points per second.
+    fn at(&self, now: f64) -> (f64, f64) {
+        let t = (now - self.since).max(0.0);
+        // The two halves of the movement are added up, for a way of no length
+        // may still have a speed.
+        let (left, change) = spring(t, 0.0);
+        let (pushed, push) = {
+            let (with, rate) = spring(t, 1.0);
+            (with - left, rate - change)
+        };
+        (
+            f64::from(self.target) + self.from * left + self.speed * pushed,
+            self.from * change + self.speed * push,
+        )
+    }
+
+    /// The offset at `now`, or `None` once it stands.
+    fn moving(&self, now: f64) -> Option<f32> {
+        let (offset, speed) = self.at(now);
+        ((offset - f64::from(self.target)).abs() > 0.05 || speed.abs() > 1.0)
+            .then_some(offset as f32)
+    }
+}
+
 /// Which lines are lit as the current one: the current line fades in while
-/// the one before it fades out; every other line is plain. Kept here rather
+/// those before it fade out; every other line is plain. Kept here rather
 /// than as egui animations per line, which only advance while a line is
 /// drawn: a line that left the view still lit (a seek, a replay, other
 /// lyrics) kept that value and flashed lit when it scrolled back in.
 #[derive(Default)]
 struct Highlight {
-    current: Option<usize>,
-    previous: Option<usize>,
-    /// How lit `previous` was when `current` took over.
-    previous_from: f32,
-    /// When `current` took over; `None` lights it at once.
+    current: Option<Lit>,
+    /// More than one when lines follow each other quickly.
+    fading: Vec<Lit>,
+}
+
+struct Lit {
+    index: usize,
+    /// How lit it was at `since`; it goes on from there, by the spring the
+    /// view moves by. No `since` is at once.
+    from: f32,
     since: Option<f64>,
 }
-impl Highlight {
-    /// As long as the lines take to move to it, and eased the same way at
-    /// both ends: a linear quarter second against the slower scroll looked
-    /// jerky.
-    const FADE: f64 = FOLLOW_SCROLL_SECONDS as f64;
 
+impl Lit {
     fn progress(&self, now: f64) -> f32 {
-        self.since.map_or(1.0, |since| {
-            let t = ((now - since) / Self::FADE).clamp(0.0, 1.0) as f32;
-            t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
-        })
+        let done = self.since.map_or(1.0, |since| {
+            1.0 - spring((now - since).max(0.0), 0.0).0 as f32
+        });
+        // What is left is less than a step of a colour.
+        if done > 0.996 { 1.0 } else { done.max(0.0) }
     }
+}
 
+impl Highlight {
     /// Follows `active` at `now`; `animate` false lights it at once.
     fn update(&mut self, active: Option<usize>, now: f64, animate: bool) {
-        if active == self.current {
+        if active == self.current.as_ref().map(|lit| lit.index) {
             return;
         }
-        let lit = self.level(self.current, now);
-        *self = if animate {
-            Self {
-                current: active,
-                previous: self.current,
-                previous_from: lit,
-                since: Some(now),
-            }
-        } else {
-            Self {
-                current: active,
-                ..Self::default()
-            }
-        };
+        let since = animate.then_some(now);
+        let next = active.map(|index| Lit {
+            index,
+            from: self.level(Some(index), now),
+            since,
+        });
+        let left = std::mem::replace(&mut self.current, next).map(|lit| Lit {
+            from: lit.from + (1.0 - lit.from) * lit.progress(now),
+            index: lit.index,
+            since,
+        });
+        self.fading
+            .retain(|lit| animate && lit.progress(now) < 1.0 && Some(lit.index) != active);
+        self.fading.extend(left.filter(|_| animate));
     }
 
     /// How lit the line at `index` is, from 0 to 1.
     fn level(&self, index: Option<usize>, now: f64) -> f32 {
         let Some(index) = index else { return 0.0 };
-        let progress = self.progress(now);
-        if Some(index) == self.current {
-            progress
-        } else if Some(index) == self.previous {
-            self.previous_from * (1.0 - progress)
-        } else {
-            0.0
+        if let Some(lit) = self.current.as_ref().filter(|lit| lit.index == index) {
+            return lit.from + (1.0 - lit.from) * lit.progress(now);
         }
+        self.fading
+            .iter()
+            .find(|lit| lit.index == index)
+            .map_or(0.0, |lit| lit.from * (1.0 - lit.progress(now)))
     }
 
     fn animating(&self, now: f64) -> bool {
-        self.progress(now) < 1.0
+        self.current
+            .iter()
+            .chain(&self.fading)
+            .any(|lit| lit.progress(now) < 1.0)
     }
 }
 
@@ -326,6 +405,7 @@ impl Default for State {
             artwork: None,
             cover_source: None,
             highlight: Highlight::default(),
+            glide: None,
             entrance: None,
             jump: JUMP_FRAMES,
             jump_line: None,
@@ -384,6 +464,11 @@ impl GapClock {
 
 /// How much the current lyric line grows.
 const ACTIVE_SCALE: f32 = 1.06;
+/// So many lines on each side of those in view have their pictures made
+/// together with theirs, and so many keep them.
+const PICTURES_AHEAD: usize = 4;
+const PICTURES_KEPT: usize = 12;
+
 /// Opening fullscreen lyrics, each visible line rises this far into place
 /// and fades in, the next one a moment after it.
 const ENTRANCE_RISE: f32 = 36.0;
@@ -1147,7 +1232,7 @@ fn lines(
     if manually_scrolling {
         state.follow = false;
     }
-    let active = data.active_at(position);
+    let active = data.active_at(position + AHEAD);
     let gap = active.filter(|index| {
         data.lines
             .get(*index)
@@ -1164,6 +1249,7 @@ fn lines(
             .lines
             .iter()
             .filter_map(|line| line.at)
+            .map(|at| at - AHEAD)
             .find(|at| *at > position);
         if let Some(next) = next {
             ui.ctx()
@@ -1173,17 +1259,26 @@ fn lines(
         }
     }
     let should_follow = state.follow && state.followed != Some(active);
+    let now = ui.input(|input| input.time);
+    // Scrolled by hand, or held still for a selection, it stops where it is.
+    state.glide = state.glide.filter(|_| state.follow);
+    let offset = state
+        .glide
+        .map(|glide| glide.moving(now).unwrap_or(glide.target));
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
         ui.set_clip_rect(ui.clip_rect().intersect(rect));
         fade_bar(ui, rect);
         // A fresh identity also discards the previous track's animated target
         // and kinetic scrolling, which setting only the offset would retain.
+        let mut area = egui::ScrollArea::vertical();
+        if let Some(offset) = offset {
+            area = area.vertical_scroll_offset(offset);
+        }
         let shown = theme::scroll_viewport(
             ui,
             // Dragging the lines selects their text; the wheel and the bar
             // scroll them.
-            egui::ScrollArea::vertical()
-                .id_salt(("lyric-lines", fullscreen, state.scroll_epoch))
+            area.id_salt(("lyric-lines", fullscreen, state.scroll_epoch))
                 .scroll_source(
                     egui::scroll_area::ScrollSource::SCROLL_BAR
                         | egui::scroll_area::ScrollSource::MOUSE_WHEEL,
@@ -1195,27 +1290,28 @@ fn lines(
                     data as *const Lyrics as usize,
                     width.to_bits(),
                     size.to_bits(),
+                    ui.ctx().pixels_per_point().to_bits(),
+                    theme::is_light(),
                 );
                 let changed = state.stamp != Some(stamp);
                 if changed {
                     state.selection = Selection::default();
                     state.rows.clear();
                     state.height = 12.0;
-                    let font = FontId::proportional(size);
+                    let format = theme::soft_text(size, ui.ctx().pixels_per_point());
                     for line in &data.lines {
                         let gap = gap_marker(&line.text);
                         let text = if gap { "•••" } else { line.text.as_str() };
+                        let mut job =
+                            egui::text::LayoutJob::single_section(text.to_owned(), format.clone());
                         // Narrower by the active line's growth, so it keeps
                         // the same line breaks when it grows.
-                        let galley = ui.painter().layout(
-                            text.into(),
-                            font.clone(),
-                            Color32::WHITE,
-                            ((width - 8.0) / ACTIVE_SCALE).max(1.0),
-                        );
+                        job.wrap.max_width = ((width - 8.0) / ACTIVE_SCALE).max(1.0);
+                        let galley = ui.painter().layout_job(job);
                         let height = galley.size().y + if fullscreen { 24.0 } else { 16.0 };
                         state.rows.push(Row {
                             galley,
+                            picture: None,
                             top: state.height,
                             height,
                             gap,
@@ -1228,7 +1324,6 @@ fn lines(
                 }
                 // Other lyrics light their current line at once; within the
                 // same lyrics it fades in as the last one fades out.
-                let now = ui.input(|input| input.time);
                 let lit = active.filter(|_| data.synced);
                 if changed {
                     state.highlight = Highlight::default();
@@ -1268,42 +1363,65 @@ fn lines(
                 // and so it does in a panel still sliding in.
                 let resized = (resized || (changed && state.moving)) && state.follow;
                 if should_follow || (changed && state.follow) || jump || resized {
-                    let animation = if jump || resized {
-                        egui::style::ScrollAnimation::none()
-                    } else {
-                        // Slow enough for the eyes to follow the line.
-                        egui::style::ScrollAnimation::duration(FOLLOW_SCROLL_SECONDS)
-                    };
-                    match active {
-                        Some(index) => {
-                            if let Some(row) = state.rows.get(index) {
-                                let target = Rect::from_min_size(
-                                    whole.min + egui::vec2(0.0, row.top),
-                                    egui::vec2(width, row.height),
-                                );
-                                ui.scroll_to_rect_animation(target, Some(Align::Center), animation);
-                                state.followed = Some(active);
-                            }
-                        }
+                    let target = match active {
+                        Some(index) => state
+                            .rows
+                            .get(index)
+                            .map(|row| row.top + (row.height - viewport.height()) * 0.5),
                         // Before the first timed line, such as after seeking
                         // back to the start: the top of the lyrics.
-                        None if data.synced => {
-                            ui.scroll_to_rect_animation(
-                                Rect::from_min_size(whole.min, egui::vec2(width, 1.0)),
-                                Some(Align::Min),
-                                animation,
-                            );
-                            state.followed = Some(None);
+                        None => data.synced.then_some(0.0),
+                    };
+                    if let Some(target) = target {
+                        let most = (whole.height() - viewport.height()).max(0.0);
+                        // Where the lines stand on whole pixels: they are not
+                        // shifted to them once they have arrived.
+                        let pixel = 1.0 / ui.ctx().pixels_per_point();
+                        let top =
+                            (rect.top() - target.clamp(0.0, most)).round_to_pixels(1.0 / pixel);
+                        let target = rect.top() - top;
+                        let target = if target > most {
+                            target - pixel
+                        } else {
+                            target
                         }
-                        None => {}
+                        .max(0.0);
+                        state.followed = Some(active);
+                        if jump || resized {
+                            state.glide = None;
+                            ui.scroll_to_rect_animation(
+                                Rect::from_min_size(
+                                    whole.min + egui::vec2(0.0, target),
+                                    egui::vec2(width, viewport.height()),
+                                ),
+                                Some(Align::Center),
+                                egui::style::ScrollAnimation::none(),
+                            );
+                        } else {
+                            let from = viewport.top();
+                            state.glide = Some(Glide::to(target, from, state.glide, now));
+                        }
                     }
                 }
+                if let Some(glide) = state.glide {
+                    if glide.moving(now).is_none() {
+                        state.glide = None;
+                    } else {
+                        ui.ctx().request_repaint();
+                    }
+                }
+                // The view itself stands on whole pixels; on its way the lines
+                // are drawn where it really is, or its last steps would show.
+                let drift = offset.map_or(0.0, |_| {
+                    (rect.top() - viewport.top() - whole.top()).clamp(-1.0, 1.0)
+                });
                 let start = state
                     .rows
                     .partition_point(|row| row.top + row.height < viewport.top());
                 let end = state
                     .rows
                     .partition_point(|row| row.top < viewport.bottom());
+                draw_pictures(ui.ctx(), &mut state.rows, start..end, size);
                 for index in start..end {
                     let row = &state.rows[index];
                     let line = Rect::from_min_size(
@@ -1328,6 +1446,7 @@ fn lines(
                         theme::tone(Color32::from_gray(124))
                     };
                     let color = resting.lerp_to_gamma(theme::accent(), current);
+                    let line = line.translate(egui::vec2(0.0, drift));
                     let scale = 1.0 + (ACTIVE_SCALE - 1.0) * current;
                     paint_selection(ui, state, index, line, scale);
                     // Opening fullscreen: still rising into place.
@@ -1341,6 +1460,7 @@ fn lines(
                     } else {
                         line
                     };
+                    let row = &state.rows[index];
                     if row.gap {
                         let animated = data.synced && active == Some(index);
                         let center = line.min
@@ -1358,21 +1478,13 @@ fn lines(
                         if animated && playing {
                             ui.ctx().request_repaint();
                         }
-                    } else if scale > 1.001 {
-                        // The laid-out line is scaled as a shape, from its
-                        // left edge and middle: laying it out again at each
-                        // size would move its glyphs and could rewrap it.
-                        let origin = line.min + egui::vec2(4.0, 2.0);
-                        let anchor = origin + egui::vec2(0.0, row.galley.size().y * 0.5);
-                        let mut shape =
-                            egui::epaint::TextShape::new(origin, row.galley.clone(), color)
-                                .with_override_text_color(color);
-                        shape.transform(egui::emath::TSTransform::new(
-                            anchor.to_vec2() * (1.0 - scale),
-                            scale,
-                        ));
-                        painter.add(shape);
+                    } else if let Some(picture) = &row.picture {
+                        let lower = drift + ENTRANCE_RISE * (1.0 - rise);
+                        let origin = line.min + egui::vec2(4.0, 2.0 - lower);
+                        let origin = origin.round_to_pixels(painter.pixels_per_point());
+                        picture.paint(&painter, origin, (current, ACTIVE_SCALE), lower, color);
                     } else {
+                        // A line too large for a texture.
                         painter.galley_with_override_text_color(
                             line.min + egui::vec2(4.0, 2.0),
                             row.galley.clone(),
@@ -1493,6 +1605,38 @@ fn select_text(ui: &egui::Ui, state: &mut State, data: &Lyrics, rect: Rect, whol
         } else {
             ui.ctx().request_repaint();
         }
+    }
+}
+
+/// Draws the pictures of the lines in view that have none, and of some around
+/// them: the font's atlas is read once for all of those.
+fn draw_pictures(ctx: &egui::Context, rows: &mut [Row], seen: std::ops::Range<usize>, size: f32) {
+    let pixels = ctx.pixels_per_point();
+    let missing = |row: &Row| {
+        !row.gap
+            && row
+                .picture
+                .as_ref()
+                .is_none_or(|picture| !picture.fits(pixels))
+    };
+    for (index, row) in rows.iter_mut().enumerate() {
+        if index + PICTURES_KEPT < seen.start || index > seen.end + PICTURES_KEPT {
+            row.picture = None;
+        }
+    }
+    if !rows[seen.clone()].iter().any(missing) {
+        return;
+    }
+    let first = seen.start.saturating_sub(PICTURES_AHEAD);
+    let last = (seen.end + PICTURES_AHEAD).min(rows.len());
+    let rows: Vec<_> = rows[first..last]
+        .iter_mut()
+        .filter(|row| missing(row))
+        .collect();
+    let texts: Vec<_> = rows.iter().map(|row| row.galley.clone()).collect();
+    let pictures = Picture::all(ctx, &texts, &theme::soft_text(size, pixels), ACTIVE_SCALE);
+    for (row, picture) in rows.into_iter().zip(pictures) {
+        row.picture = picture;
     }
 }
 
@@ -2484,7 +2628,11 @@ mod tests {
             output.textures_delta.clear();
         }
         let delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
-        assert!((delay.as_secs_f64() - 7.0).abs() < 0.05, "{delay:?}");
+        // A little before its words.
+        assert!(
+            (delay.as_secs_f64() - 7.0 + AHEAD).abs() < 0.05,
+            "{delay:?}"
+        );
     }
 
     #[test]
@@ -2530,6 +2678,219 @@ mod tests {
                 assert_eq!(offset, 0.0);
             }
         }
+    }
+
+    /// The offset of the lines `seconds` after the start of a run, and how
+    /// lit each of `watched` is.
+    fn glide_frame(
+        ctx: &egui::Context,
+        state: &mut State,
+        position: f64,
+        seconds: f64,
+        watched: &[usize],
+    ) -> (f32, Vec<f32>) {
+        let data = WATCHED.get_or_init(|| crate::lyrics::test_data(40, true));
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(300.0, 260.0),
+                )),
+                time: Some(seconds),
+                ..Default::default()
+            },
+            |ui| {
+                let rect = ui.available_rect_before_wrap();
+                lines(ui, state, rect, data, position, 18.0, false, true);
+            },
+        );
+        output.textures_delta.clear();
+        let id = state.scroll_ids[0].unwrap();
+        let offset = egui::scroll_area::State::load(ctx, id).unwrap().offset.y;
+        let lit = watched
+            .iter()
+            .map(|index| state.highlight.level(Some(*index), seconds))
+            .collect();
+        (offset, lit)
+    }
+
+    static WATCHED: std::sync::OnceLock<Lyrics> = std::sync::OnceLock::new();
+
+    /// How much of its way a line had passed in a recording of the iPhone's
+    /// application, `seconds` after it set off.
+    const MEASURED: [(f64, f32); 8] = [
+        (0.05, 0.097),
+        (0.10, 0.286),
+        (0.15, 0.477),
+        (0.20, 0.636),
+        (0.30, 0.844),
+        (0.40, 0.941),
+        (0.50, 0.980),
+        (0.60, 0.995),
+    ];
+
+    #[test]
+    fn a_line_comes_up_as_in_the_recording_and_lights_up_with_it() {
+        let ctx = egui::Context::default();
+        let mut state = State::default();
+        // Lines begin every ten seconds.
+        for tick in 0..100 {
+            glide_frame(&ctx, &mut state, 155.0, f64::from(tick) * 0.02, &[]);
+        }
+        let (rest, _) = glide_frame(&ctx, &mut state, 155.0, 3.0, &[]);
+        // On whole pixels, where the lines stand.
+        let middle = |state: &State, index: usize| {
+            let row = &state.rows[index];
+            (row.top + row.height * 0.5 - 130.0).round()
+        };
+        assert!((rest - middle(&state, 15)).abs() < 0.01);
+        // Not yet, and then a little before the words.
+        let (waits, _) = glide_frame(&ctx, &mut state, 159.75, 4.0, &[]);
+        assert_eq!(waits, rest);
+        let (first, lit) = glide_frame(&ctx, &mut state, 159.85, 5.0, &[15, 16]);
+        assert_eq!((first, lit), (rest, vec![1.0, 0.0]));
+        let way = middle(&state, 16) - rest;
+        for (seconds, passed) in MEASURED {
+            let (offset, lit) = glide_frame(&ctx, &mut state, 160.0, 5.0 + seconds, &[15, 16]);
+            let part = (offset - rest) / way;
+            assert!((part - passed).abs() < 0.01, "{seconds}: {part} {passed}");
+            assert!((lit[1] - passed).abs() < 0.01, "{seconds}: {lit:?}");
+            assert!((lit[0] + lit[1] - 1.0).abs() < 0.001);
+        }
+        glide_frame(&ctx, &mut state, 161.0, 6.5, &[]);
+        let (end, lit) = glide_frame(&ctx, &mut state, 161.0, 6.6, &[15, 16]);
+        assert!((end - rest - way).abs() < 0.01);
+        assert_eq!(lit, [0.0, 1.0]);
+        // Then nothing is drawn for it any more.
+        assert!(state.glide.is_none() && !state.highlight.animating(6.6));
+    }
+
+    /// A line that had gone back to its size jumped by a pixel or two at the
+    /// very end, and its letters blurred on the way: each is one picture now,
+    /// whose place and size change by less and less.
+    #[test]
+    fn no_line_jumps_or_is_drawn_anew_as_it_comes_or_goes() {
+        for scale in [1.0, 1.25, 1.5] {
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            ctx.set_pixels_per_point(scale);
+            let mut data = crate::lyrics::test_data(40, true);
+            for line in &mut data.lines {
+                line.text += " with words enough for a second row of them";
+            }
+            let mut state = State::default();
+            let mut frame = |position: f64, seconds: f64| {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(310.0, 430.0),
+                        )),
+                        time: Some(seconds),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let rect = ui.available_rect_before_wrap();
+                        let rect = rect.translate(egui::vec2(0.0, 0.3));
+                        lines(ui, &mut state, rect, &data, position, 18.0, false, true);
+                    },
+                );
+                output.textures_delta.clear();
+                // The pictures, in pixels, by their textures.
+                let shapes: std::collections::HashMap<_, Vec<_>> = output
+                    .shapes
+                    .iter()
+                    .filter_map(|clipped| match &clipped.shape {
+                        egui::Shape::Mesh(mesh) if mesh.texture_id != Default::default() => {
+                            let corners = mesh.vertices.iter();
+                            Some((
+                                mesh.texture_id,
+                                corners.map(|at| at.pos.to_vec2() * scale).collect(),
+                            ))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let of = |line: usize| {
+                    let picture = state.rows[line].picture.as_ref()?;
+                    shapes.get(&picture.texture_id()).cloned()
+                };
+                [15, 16, 18].map(of)
+            };
+            for tick in 0..120 {
+                frame(155.0, f64::from(tick) * 0.02);
+            }
+            let mut way = vec![frame(155.0, 4.0)];
+            for tick in 0..150 {
+                way.push(frame(160.0, 5.0 + f64::from(tick) / 60.0));
+            }
+            // The line that goes, the one that comes and one that only moves
+            // along.
+            for line in 0..3 {
+                let steps: Vec<f32> = way
+                    .windows(2)
+                    .map(|pair| {
+                        let [from, to] = [0, 1].map(|at| {
+                            let corners = pair[at][line].as_ref();
+                            corners.expect("a line in view has its picture")
+                        });
+                        from.iter()
+                            .zip(to)
+                            .map(|(from, to)| (*to - *from).length())
+                            .fold(0.0, f32::max)
+                    })
+                    .collect();
+                assert!(steps.iter().any(|step| *step > 1.0), "{steps:?}");
+                for pair in steps[15..].windows(2) {
+                    assert!(pair[1] <= pair[0] + 0.06, "{scale} {line}: {steps:?}");
+                }
+                assert!(steps[50..].iter().all(|step| *step < 0.1), "{steps:?}");
+                assert_eq!(steps[149], 0.0);
+            }
+        }
+    }
+
+    /// Quick words: the next line comes while the view still moves.
+    #[test]
+    fn a_line_that_comes_halfway_does_not_stop_the_movement() {
+        let ctx = egui::Context::default();
+        let mut state = State::default();
+        for tick in 0..100 {
+            glide_frame(&ctx, &mut state, 155.0, f64::from(tick) * 0.02, &[]);
+        }
+        let frame = 1.0 / 120.0;
+        let mut offsets = Vec::new();
+        let mut levels: Vec<Vec<f32>> = Vec::new();
+        for tick in 0..240 {
+            // Three lines within a third of a second.
+            let position = match tick {
+                0..20 => 160.0,
+                20..40 => 170.0,
+                _ => 180.0,
+            };
+            // Further than a seek goes, as the lines of this text stand apart.
+            state.last_position = Some(position);
+            let seconds = 5.0 + f64::from(tick) * frame;
+            let (offset, lit) = glide_frame(&ctx, &mut state, position, seconds, &[15, 16, 17, 18]);
+            offsets.push(offset);
+            levels.push(lit);
+        }
+        let speeds: Vec<_> = offsets.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        let fastest = speeds.iter().copied().fold(0.0, f32::max);
+        // It never halts on the way, nor jerks.
+        assert!(speeds[5..60].iter().all(|speed| *speed > fastest * 0.05));
+        for pair in speeds.windows(2) {
+            assert!((pair[1] - pair[0]).abs() < fastest * 0.2, "{speeds:?}");
+        }
+        for pair in levels.windows(2) {
+            for (before, after) in pair[0].iter().zip(&pair[1]) {
+                assert!((before - after).abs() < 0.06, "{before} {after}");
+            }
+        }
+        let row = &state.rows[18];
+        let target = (row.top + row.height * 0.5 - 130.0).round();
+        assert!((offsets[239] - target).abs() < 0.01);
+        assert_eq!(levels[239], [0.0, 0.0, 0.0, 1.0]);
     }
 
     #[test]
