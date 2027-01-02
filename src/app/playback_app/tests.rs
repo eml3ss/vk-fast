@@ -108,7 +108,7 @@ fn the_next_track_opens_before_the_end_and_starts_right_at_it() {
     assert_eq!(commands.names(), ["play"]);
     assert_eq!(app.player.snapshot().state, PlaybackState::Loading);
     assert_eq!(playing(&app), Some(keys[1]));
-    assert_eq!(app.recent.first().map(Track::key), Some(keys[1]));
+    assert!(app.recent.is_empty(), "the history is VK's to keep");
     assert_eq!(
         app.broadcast_pending.map(|(key, _)| key),
         Some(Some(keys[1]))

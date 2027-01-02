@@ -1,4 +1,5 @@
-//! Small, account-bound Recently Played metadata. Kept outside the audio budget;
+//! What the account listened to last, as VK last told it: shown until VK answers
+//! again, and without a network. Kept outside the audio budget;
 //! the library codec strips stream URLs and album access keys before writing.
 use std::{
     collections::HashSet,
@@ -8,8 +9,8 @@ use std::{
 
 use crate::{model::Track, storage::library_cache};
 
-pub const MAX_RECENT: usize = 32;
-const MAX_BYTES: u64 = 256 * 1024;
+pub const MAX_RECENT: usize = 100;
+const MAX_BYTES: u64 = 1024 * 1024;
 
 pub fn state_path(account_id: i64) -> io::Result<PathBuf> {
     account_state_path("recent", account_id)
@@ -155,14 +156,14 @@ mod tests {
         fs::create_dir_all(application.join("library")).unwrap();
         fs::write(application.join("audio/unchanged"), b"audio").unwrap();
         fs::write(application.join("library/unchanged"), b"library").unwrap();
-        let input: Vec<_> = std::iter::once(track(40))
-            .chain((1..=40).map(track))
+        let input: Vec<_> = std::iter::once(track(140))
+            .chain((1..=140).map(track))
             .collect();
         save_at(&path, 42, &input).unwrap();
         let rows = load_at(&path, 42).unwrap();
         assert_eq!(rows.len(), MAX_RECENT);
-        assert_eq!(rows[0].id, 40);
-        assert_eq!(rows[31].id, 31);
+        assert_eq!(rows[0].id, 140);
+        assert_eq!(rows[99].id, 99);
         assert_eq!(
             fs::read(application.join("audio/unchanged")).unwrap(),
             b"audio"
@@ -194,7 +195,13 @@ mod tests {
                 name: "a".repeat(4096),
             })
             .collect();
-        assert!(save_at(&path, 42, &[large]).is_err());
+        let large: Vec<_> = (2..8)
+            .map(|id| Track {
+                id,
+                ..large.clone()
+            })
+            .collect();
+        assert!(save_at(&path, 42, &large).is_err());
         assert_eq!(fs::read(&path).unwrap(), previous);
         assert!(save_at(&path, -42, &[track(1)]).is_err());
         assert_eq!(fs::read(&path).unwrap(), previous);

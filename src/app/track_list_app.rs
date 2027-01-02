@@ -531,6 +531,7 @@ impl MusicApp {
                     || (is_library && first && self.library_tail_request.is_some())
             }
             MusicPage::ArtistPopular(_) => self.artist_popular_request.is_some(),
+            MusicPage::Recent => self.recents.request.is_some(),
             _ => false,
         };
         let late = spinner::late(ui, "tracks", busy);
@@ -856,17 +857,29 @@ impl MusicApp {
             let text = error.localized(language);
             self.page_error(ui, text);
         }
+        let recent = self.page == MusicPage::Recent;
+        if recent && let Some(error) = &self.recents.error {
+            let text = error.localized(language);
+            self.page_error(ui, text);
+        }
         let ready = !self.view_tracks().is_empty();
         let shown = crate::ui::appear::share(ui, ("tracks", self.view_queue_origin()), ready);
         if !ready && !is_library {
-            if artist_popular && self.artist_popular_request.is_some() {
-                // Told after the title.
+            if artist_popular && self.artist_popular_request.is_some()
+                || recent && (self.recents.request.is_some() || self.recents.error.is_some())
+            {
+                // Told after the title, or above.
             } else if !artist_popular || self.artist_popular_error.is_none() {
                 theme::inset_heading(ui, |ui| {
-                    ui.label(if self.page == MusicPage::Recent {
+                    ui.label(if recent && !self.share_listening {
                         t(
-                            "Здесь появятся треки, которые вы слушаете в VK Fast.",
-                            "Tracks you listen to in VK Fast will appear here.",
+                            "Историю хранит VK. Чтобы в неё попадали треки из VK Fast, включите в настройках «Учитывать прослушивания в рекомендациях VK».",
+                            "VK keeps this history. For tracks played in VK Fast to get there, turn on \"Use my listening for VK recommendations\" in the settings.",
+                        )
+                    } else if recent {
+                        t(
+                            "Здесь появятся треки, которые вы слушаете в VK.",
+                            "Tracks you listen to in VK will appear here.",
                         )
                     } else if artist_library {
                         t(

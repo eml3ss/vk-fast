@@ -23,6 +23,10 @@ const BLOCK_PAGE: usize = 100;
 /// Pictures sharp on a 2× screen.
 const CARD_IMAGE: i64 = 400;
 const BANNER_IMAGE: i64 = 1200;
+/// So many of the tracks listened to last are shown, in no more answers than
+/// that.
+const RECENT_TRACKS: usize = crate::storage::recent_cache::MAX_RECENT;
+const RECENT_PARTS: usize = 4;
 
 /// Where a page of the catalog is read from. Ids and cursors are VK's opaque
 /// tokens: they live in memory only and are never logged (no Debug).
@@ -1185,6 +1189,69 @@ impl ApiClient {
         };
         self.explore_page(owner, source, None, canceled)
             .map(|page| library_tiles(page, tabs))
+    }
+
+    /// What the account listened to last, in any of VK's applications, as VK
+    /// keeps it: the newest first.
+    pub fn recent_tracks(&self, owner: i64, canceled: &AtomicBool) -> Result<Vec<Track>, ApiError> {
+        // By the addresses VK itself links to «Недавно слушали» with: on its
+        // «Моя музыка» and on its Home.
+        let ask = |url: String| {
+            self.recent_tracks_with(url, |source, cursor| {
+                self.explore_page(owner, source, cursor, canceled)
+            })
+        };
+        match ask(format!("https://vk.ru/audios{owner}?section=recent")) {
+            Err(ApiError::Format) => ask("https://vk.ru/audio?section=recent".into()),
+            answer => answer,
+        }
+    }
+
+    fn recent_tracks_with(
+        &self,
+        url: String,
+        ask: impl Fn(&ExploreSource, Option<&str>) -> Result<ExplorePage, ApiError>,
+    ) -> Result<Vec<Track>, ApiError> {
+        let mut page = ask(&ExploreSource::Url(url), None)?;
+        // A short row with "Show all" is not all of it.
+        let whole = recent_block(&page)
+            .filter(|block| !block.list)
+            .and_then(|block| block.all.as_ref())
+            .map(|all| all.source.clone());
+        if let Some(whole) = whole {
+            page = ask(&whole, None)?;
+        }
+        for _ in 1..RECENT_PARTS {
+            let enough = recent_block(&page).is_none_or(|block| block.items.len() >= RECENT_TRACKS);
+            let Some(cursor) = page.next.clone().filter(|_| !enough) else {
+                break;
+            };
+            // What came already is worth showing without the rest.
+            match ask(&page.source, Some(&cursor)) {
+                Ok(more) => page.extend(more),
+                Err(error @ ApiError::Canceled) => return Err(error),
+                Err(_) => break,
+            };
+        }
+        let Some(block) = recent_block(&page) else {
+            // Nothing was listened to yet, or VK shows it in a way the
+            // application does not know: that must not pass for an empty list.
+            return if page.blocks.is_empty() {
+                Ok(Vec::new())
+            } else {
+                Err(ApiError::Format)
+            };
+        };
+        let ExploreItems::Tracks(tracks) = &block.items else {
+            return Err(ApiError::Format);
+        };
+        let mut seen = std::collections::HashSet::new();
+        Ok(tracks
+            .iter()
+            .filter(|track| seen.insert(track.key()))
+            .take(RECENT_TRACKS)
+            .cloned()
+            .collect())
     }
 
     /// The tabs of VK's music catalog, without their blocks.

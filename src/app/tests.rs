@@ -343,6 +343,7 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         search_tabs: Default::default(),
         page_age: Default::default(),
         recent: Vec::new(),
+        recents: recent_app::State::default(),
         recent_save_pending: None,
         recent_save_current: None,
         recent_save_queue: HashMap::new(),

@@ -1044,13 +1044,6 @@ fn late_playback_resolve_keeps_the_large_album_cover_fetched_meanwhile() {
             .and_then(|a| a.cover_url.as_deref()),
         Some(large_url),
     );
-    assert_eq!(
-        app.recent
-            .first()
-            .and_then(|t| t.album.as_ref())
-            .and_then(|a| a.cover_url.as_deref()),
-        Some(large_url),
-    );
 }
 
 #[test]

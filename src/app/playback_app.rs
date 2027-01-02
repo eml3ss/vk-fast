@@ -741,6 +741,7 @@ impl MusicApp {
             MusicPage::Home => {
                 if self.home_request.is_none() && self.catalog_request.is_none() {
                     self.load_home(ctx);
+                    self.load_recent(ctx);
                     if self.pending.is_none() {
                         self.load_page(ctx, true);
                     }
@@ -786,7 +787,7 @@ impl MusicApp {
                     self.restart_local_scan();
                 }
             }
-            MusicPage::Recent => {}
+            MusicPage::Recent => self.load_recent(ctx),
         }
     }
 
@@ -1298,12 +1299,7 @@ impl MusicApp {
                             resolved.track.library_liked =
                                 Some(self.track_is_liked(&resolved.track));
                         }
-                        self.recent
-                            .retain(|track| track.key() != resolved.track.key());
-                        self.track_view_cache.invalidate();
-                        self.recent.insert(0, resolved.track.clone());
-                        self.recent.truncate(recent_cache::MAX_RECENT);
-                        self.save_recent(ctx);
+                        self.recent_played(resolved.track.key());
                         if self.broadcast {
                             let key = resolved.track.key();
                             self.schedule_broadcast(

@@ -21,12 +21,12 @@ const KEPT_PAGES: usize = 24;
 /// How far below the window the page is already being continued.
 const AHEAD: f32 = 700.0;
 
-struct Request<T> {
-    owner: i64,
+pub(super) struct Request<T> {
+    pub(super) owner: i64,
     /// It continues the page rather than replaces it.
-    more: bool,
-    canceled: Arc<AtomicBool>,
-    receiver: Receiver<Result<T, ApiError>>,
+    pub(super) more: bool,
+    pub(super) canceled: Arc<AtomicBool>,
+    pub(super) receiver: Receiver<Result<T, ApiError>>,
 }
 
 impl<T> Drop for Request<T> {
@@ -36,7 +36,7 @@ impl<T> Drop for Request<T> {
 }
 
 impl<T> Request<T> {
-    fn answer(&self) -> Option<Result<T, ApiError>> {
+    pub(super) fn answer(&self) -> Option<Result<T, ApiError>> {
         match self.receiver.try_recv() {
             Ok(result) => Some(result),
             Err(TryRecvError::Empty) => None,
@@ -140,7 +140,7 @@ impl MusicApp {
         }
     }
 
-    fn explore_request<T: Send + 'static>(
+    pub(super) fn explore_request<T: Send + 'static>(
         &mut self,
         ctx: &egui::Context,
         more: bool,

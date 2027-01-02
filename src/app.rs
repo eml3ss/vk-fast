@@ -69,6 +69,7 @@ mod playlist_add_app;
 mod playlist_removal;
 mod quality_app;
 mod queue_app;
+mod recent_app;
 mod recommendations_app;
 mod remote_app;
 #[cfg(test)]
@@ -346,8 +347,6 @@ struct StorageInfo {
     covers: Option<u64>,
     covers_path: Option<std::path::PathBuf>,
     audio_path: Option<std::path::PathBuf>,
-    history: Option<u64>,
-    history_path: Option<std::path::PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1660,6 +1659,7 @@ pub struct MusicApp {
     search_tabs: nav_tabs::SearchTabs,
     page_age: page_age::PageAge,
     recent: Vec<Track>,
+    recents: recent_app::State,
     recent_save_pending: Option<Receiver<bool>>,
     recent_save_current: Option<(i64, Arc<Vec<Track>>)>,
     recent_save_queue: HashMap<i64, Arc<Vec<Track>>>,
@@ -2430,6 +2430,7 @@ impl MusicApp {
             search_tabs: nav_tabs::SearchTabs::default(),
             page_age: page_age::PageAge::default(),
             recent: Vec::new(),
+            recents: recent_app::State::default(),
             recent_save_pending: None,
             recent_save_current: None,
             recent_save_queue: HashMap::new(),
@@ -3652,6 +3653,8 @@ impl MusicApp {
         self.poll_home_catalog();
         self.poll_explore(ctx);
         self.drive_explore(ctx);
+        self.poll_recent(ctx);
+        self.drive_recent(ctx);
         self.poll_playlists(ctx);
         self.poll_library_artists(ctx);
         if !self.playlists_requested && self.playlist_ready() {
@@ -4002,6 +4005,7 @@ impl Drop for MusicApp {
         self.pending = None;
         self.home_request = None;
         self.explore = explore_app::State::default();
+        self.recents = recent_app::State::default();
         self.detail_request = None;
         self.detail_behind = None;
         self.list_tail = list_tail::State::default();

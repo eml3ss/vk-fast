@@ -62,6 +62,7 @@ impl MusicApp {
         let failed = match &self.page {
             MusicPage::Home => self.home_error.is_some(),
             MusicPage::Library => self.audio_error.is_some(),
+            MusicPage::Recent => self.recents.error.is_some(),
             MusicPage::Explore(_)
             | MusicPage::Artist(_)
             | MusicPage::Album(_)

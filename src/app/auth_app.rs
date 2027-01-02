@@ -93,6 +93,7 @@ impl MusicApp {
         self.library = Library::default();
         self.track_view_cache = track_view_cache::TrackViewCache::default();
         self.recent.clear();
+        self.recents = recent_app::State::default();
         self.scrolling.stop();
         self.back_history.clear();
         self.forward_history.clear();

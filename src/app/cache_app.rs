@@ -131,14 +131,13 @@ impl MusicApp {
         }
     }
 
-    /// Measure artwork and history, or clear artwork, off the UI thread.
+    /// Measure artwork, or clear it, off the UI thread.
     /// Runs when Settings open and after a change, never on a timer.
     pub(super) fn start_storage_job(&mut self, ctx: &egui::Context, action: StorageAction) {
         if self.storage_pending.is_some() {
             return;
         }
         let disk = self.covers.disk();
-        let owner = self.session.as_ref().map(|session| session.profile.id);
         let (sender, receiver) = mpsc::sync_channel(1);
         let ctx = self.repaint_target.with_context(ctx);
         self.workers.retain(|worker| !worker.is_finished());
@@ -148,7 +147,6 @@ impl MusicApp {
                 if action == StorageAction::ClearCovers {
                     let _ = disk.clear();
                 }
-                let history_path = owner.and_then(|owner| recent_cache::state_path(owner).ok());
                 let info = StorageInfo {
                     covers: disk.usage().ok(),
                     covers_path: disk.root().map(std::path::Path::to_owned),
@@ -157,11 +155,6 @@ impl MusicApp {
                     } else {
                         crate::audio::audio_cache::root_path().ok()
                     },
-                    history: history_path
-                        .as_ref()
-                        .filter(|_| !cfg!(test))
-                        .map(|path| std::fs::metadata(path).map_or(0, |metadata| metadata.len())),
-                    history_path,
                 };
                 let _ = sender.send(info);
                 ctx.request_repaint();
@@ -241,20 +234,6 @@ impl MusicApp {
                 t("Очистить", "Clear"),
                 self.audio_cache.is_some() && self.cache_pending.is_none(),
             ),
-            (
-                format!(
-                    "{} · {}",
-                    t("История прослушиваний", "Play history"),
-                    size(self.storage.history)
-                ),
-                format!(
-                    "{} {}",
-                    t("Хранится в", "Stored in"),
-                    place(&self.storage.history_path)
-                ),
-                t("Очистить", "Clear"),
-                self.session.is_some() && !self.recent.is_empty(),
-            ),
         ];
         // The text column ends before the widest button, plus a gap, so long
         // paths wrap instead of running under the buttons.
@@ -316,15 +295,8 @@ impl MusicApp {
         match clicked {
             Some(0) => self.start_storage_job(ctx, StorageAction::ClearCovers),
             Some(1) => self.start_cache_job(ctx, CacheAction::Clear),
-            Some(2) => self.clear_history(ctx),
             _ => {}
         }
-    }
-
-    fn clear_history(&mut self, ctx: &egui::Context) {
-        self.recent.clear();
-        self.save_recent(ctx);
-        self.storage.history = Some(0);
     }
 
     pub(super) fn poll_cache(&mut self, ctx: &egui::Context) {

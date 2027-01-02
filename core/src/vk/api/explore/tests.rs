@@ -688,3 +688,66 @@ fn pages_are_asked_for_by_section_block_and_address() {
     let odd = client.explore_page_with(42, &tab, None, &canceled, |_, _, _| Ok(json!({})));
     assert!(matches!(odd, Err(ApiError::Format)));
 }
+
+#[test]
+fn the_tracks_listened_to_last_come_in_parts_and_from_their_own_list() {
+    let client = ApiClient::synthetic_for(42);
+    let asked = RefCell::new(Vec::new());
+    let list = |ids: std::ops::Range<i64>, next: Option<&str>| {
+        let all: Vec<Value> = ids.clone().map(audio).collect();
+        let keys: Vec<String> = ids.map(|id| format!("-7_{id}")).collect();
+        let mut value = section(
+            json!([{"id": format!("list{}", keys.len()), "data_type": "music_audios",
+                    "layout": {"name": "list"}, "audios_ids": keys}]),
+            next,
+        );
+        value["audios"] = json!(all);
+        page(&value)
+    };
+    // A short row of them with "Show all", and something else.
+    let row = json!([
+        header("Lately", Some("whole")),
+        {"id": "row", "data_type": "music_audios", "layout": {"name": "slider"},
+         "audios_ids": ["-7_1", "-7_2"]},
+        {"id": "cards", "data_type": "music_playlists", "layout": {"name": "large_slider"},
+         "playlists_ids": ["-7_10", "-7_11"]},
+    ]);
+    let recent = client
+        .recent_tracks_with(
+            "https://vk.ru/audios42?section=recent".into(),
+            |source, cursor| {
+                asked
+                    .borrow_mut()
+                    .push((source.clone(), cursor.map(str::to_owned)));
+                Ok(match asked.borrow().len() {
+                    1 => page(&section(row.clone(), None)),
+                    2 => list(1..41, Some("a")),
+                    // One of them again.
+                    3 => list(40..90, Some("b")),
+                    4 => list(90..200, Some("c")),
+                    _ => panic!("enough came already"),
+                })
+            },
+        )
+        .unwrap();
+    let ids: Vec<i64> = recent.iter().map(|track| track.id).collect();
+    assert_eq!(ids, (1..101).collect::<Vec<_>>());
+    let asked = asked.into_inner();
+    assert!(asked[0].0 == ExploreSource::Url("https://vk.ru/audios42?section=recent".into()));
+    assert!(asked[1].0 == ExploreSource::Section("whole".into()));
+    let cursors: Vec<_> = asked.iter().map(|(_, cursor)| cursor.as_deref()).collect();
+    assert_eq!(cursors, [None, None, Some("a"), Some("b")]);
+
+    let once = |value: Value| client.recent_tracks_with(String::new(), |_, _| Ok(page(&value)));
+    assert!(once(section(json!([]), None)).unwrap().is_empty());
+    // Cards alone are not the history: what was known is not to be lost.
+    let cards = json!([{"id": "cards", "data_type": "music_playlists",
+                        "layout": {"name": "large_slider"}, "playlists_ids": ["-7_10", "-7_11"]}]);
+    assert!(matches!(once(section(cards, None)), Err(ApiError::Format)));
+    // A continuation that fails leaves what came.
+    let broken = client.recent_tracks_with(String::new(), |_, cursor| match cursor {
+        None => Ok(list(1..5, Some("a"))),
+        Some(_) => Err(ApiError::Network),
+    });
+    assert_eq!(broken.unwrap().len(), 4);
+}
