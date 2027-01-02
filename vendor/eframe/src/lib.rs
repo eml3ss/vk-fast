@@ -220,11 +220,11 @@ pub mod mapped_file;
 #[cfg(not(target_arch = "wasm32"))]
 pub use mapped_file::MappedFile;
 
-/// Returning freed memory to the system (glibc).
+/// Returning freed memory to the system.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod heap;
 #[cfg(not(target_arch = "wasm32"))]
-pub use heap::return_freed_memory;
+pub use heap::{return_freed_memory, trim_free_memory};
 
 pub(crate) mod stopwatch;
 

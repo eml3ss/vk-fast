@@ -331,7 +331,10 @@ impl MusicApp {
     /// the exception: their cover loads with or without focus. Their
     /// backdrop is made ahead of time too, from the same file.
     pub(super) fn preload_fullscreen_cover(&mut self, ctx: &egui::Context) {
-        if self.demo || !(ctx.input(|input| input.focused) || self.lyrics.fullscreen) {
+        if self.demo
+            || self.in_tray()
+            || !(ctx.input(|input| input.focused) || self.lyrics.fullscreen)
+        {
             return;
         }
         let Some(url) = self

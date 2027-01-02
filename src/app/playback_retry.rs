@@ -82,13 +82,18 @@ impl MusicApp {
         let snapshot = self.player.snapshot();
         if snapshot.state == PlaybackState::Playing {
             self.playback_retry.skipped = 0;
-            // The try helped: the track gets another one if it breaks again.
-            if self.playback_retry.retried
-                && snapshot.position > self.playback_retry.broke_at + PLAYED_ON
-            {
-                self.playback_retry.retried = false;
-                self.playback_retry.settled = false;
-            }
+        }
+        // The try helped: the track gets another one if it breaks again. In
+        // the tray the break itself may be the first thing seen since.
+        let broke_again = matches!(snapshot.state, PlaybackState::Failed(_))
+            && self.playback_pending.is_none()
+            && self.playback_error.is_none();
+        if (snapshot.state == PlaybackState::Playing || broke_again)
+            && self.playback_retry.retried
+            && snapshot.position > self.playback_retry.broke_at + PLAYED_ON
+        {
+            self.playback_retry.retried = false;
+            self.playback_retry.settled = false;
         }
         if let Some((key, position, at)) = self.playback_retry.due {
             let now = Instant::now();

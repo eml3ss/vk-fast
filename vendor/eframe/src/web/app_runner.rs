@@ -138,6 +138,7 @@ impl AppRunner {
 
             #[cfg(feature = "wgpu_no_default_features")]
             wgpu_render_state,
+            release_hidden_ui: Default::default(),
         };
 
         let needs_repaint: Arc<NeedRepaint> = Arc::new(NeedRepaint::new(web_options.max_fps));

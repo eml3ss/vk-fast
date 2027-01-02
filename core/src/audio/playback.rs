@@ -25,6 +25,11 @@ const TICK: Duration = Duration::from_millis(20);
 /// And at one that is paused or over, where only a command changes anything
 /// at once. With no track at all it sleeps until a command.
 const SETTLED_TICK: Duration = Duration::from_secs(1);
+/// How often it looks at a playing track nobody watches
+/// (`Player::set_watched`), until `UNWATCHED_END` seconds are left of it:
+/// preloads, crossfades and the end keep their exact time.
+const UNWATCHED_TICK: Duration = Duration::from_millis(200);
+const UNWATCHED_END: f64 = 30.0;
 /// How long the decoder sleeps once it is `BUFFER_SECONDS` ahead. The audio
 /// callback cannot wake it, so it looks by itself for what was played; this
 /// much less in the buffer still covers the longest crossfade.
@@ -141,6 +146,8 @@ struct Control {
     paused: Arc<AtomicBool>,
     /// Called when a track ends or fails (`Player::on_end`).
     ended: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// Nobody sees the position (`Player::set_watched`).
+    unwatched: AtomicBool,
     /// How many times the controller looked at its track.
     #[cfg(any(test, feature = "testing"))]
     looks: AtomicU64,
@@ -346,6 +353,12 @@ impl Player {
     /// failed, so the next one starts without waiting for a poll. Set once.
     pub fn on_end(&self, wake: impl Fn() + Send + Sync + 'static) {
         let _ = self.control.ended.set(Box::new(wake));
+    }
+    /// Whether the position is shown anywhere. While it is not (the window is
+    /// in the tray), a playing track is looked at less often; its sound and
+    /// its end stay as they are.
+    pub fn set_watched(&self, watched: bool) {
+        self.control.unwatched.store(!watched, Ordering::Relaxed);
     }
     fn update_failure(&self, error: PlaybackError) {
         if let Ok(mut s) = self.state.lock() {
@@ -2754,6 +2767,14 @@ fn controller(
             } else {
                 PlaybackState::Loading
             };
+            if resting
+                && !eof
+                && s == PlaybackState::Playing
+                && f64::from(r.duration) - position > UNWATCHED_END
+                && control.unwatched.load(Ordering::Relaxed)
+            {
+                wait = Some(UNWATCHED_TICK);
+            }
             publish(&state, &control, active, s, (position, buffered_until));
         }
     }
@@ -4741,6 +4762,46 @@ mod tests {
         player.stop();
         wait_until(|| outputs.closed_at(0).is_some());
         seldom();
+    }
+
+    #[test]
+    fn a_playing_track_nobody_watches_is_looked_at_seldom_until_its_end_nears() {
+        let directory = CacheDirectory::new();
+        let outputs = Outputs::default();
+        let mut player = outputs.player(None);
+        let control = player.control.clone();
+        let looks = |time| {
+            let before = control.looks.load(Ordering::Relaxed);
+            thread::sleep(Duration::from_millis(time));
+            control.looks.load(Ordering::Relaxed) - before
+        };
+        let (key, link) = long_local_track(&directory, 1, 60, |_| 8_192);
+        player.play_cached(key, Some(link), 0.0);
+        wait_until(|| outputs.count() > 0);
+        let pcm = outputs.opened.lock().unwrap()[0].clone();
+        wait_until(|| {
+            quantum(&pcm);
+            player.snapshot().state == PlaybackState::Playing
+        });
+        player.set_watched(false);
+        thread::sleep(Duration::from_millis(100));
+        let seldom = looks(600);
+        assert!((1..=5).contains(&seldom), "{seldom} looks");
+        // Seen again, it is followed closely at once.
+        player.set_watched(true);
+        thread::sleep(Duration::from_millis(250));
+        assert!(looks(600) > seldom * 2);
+        // So is its end, seen or not.
+        player.set_watched(false);
+        player.seek(40.0);
+        wait_until(|| {
+            for pcm in outputs.opened.lock().unwrap().iter() {
+                quantum(pcm);
+            }
+            let snapshot = player.snapshot();
+            snapshot.state == PlaybackState::Playing && snapshot.position >= 40.0
+        });
+        assert!(looks(600) > seldom * 2);
     }
 
     #[test]

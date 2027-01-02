@@ -1,6 +1,15 @@
 use super::*;
 
 #[test]
+fn in_the_tray_playing_wakes_for_the_track_end_or_seldom() {
+    let secs = |duration: std::time::Duration| duration.as_secs_f64();
+    assert_eq!(secs(unseen_wake(10.2, 180.0)), UNSEEN_WAKE);
+    assert_eq!(secs(unseen_wake(10.2, 0.0)), UNSEEN_WAKE);
+    assert!((secs(unseen_wake(179.5, 180.0)) - 0.52).abs() < 1e-9);
+    assert_eq!(secs(unseen_wake(181.0, 180.0)), 0.05);
+}
+
+#[test]
 fn playing_wakes_only_for_visible_changes_and_the_track_end() {
     let secs = |wait: std::time::Duration| wait.as_secs_f64();
     // A 3-minute track on a wide bar: the next second, at most twice a

@@ -2,13 +2,21 @@
 
 pub(super) struct FirstFrame {
     reveal_pending: bool,
+    presented: bool,
 }
 
 impl FirstFrame {
     pub(super) fn new(requested_visible: Option<bool>) -> Self {
         Self {
             reveal_pending: requested_visible != Some(false),
+            presented: false,
         }
+    }
+
+    /// Whether a window the system says is hidden was hidden on purpose,
+    /// rather than still waiting for its first frame to be shown.
+    pub(super) fn hidden_since(&self, visible: Option<bool>) -> bool {
+        self.presented && visible == Some(false)
     }
 
     pub(super) fn present<E>(
@@ -17,6 +25,7 @@ impl FirstFrame {
         reveal: impl FnOnce(),
     ) -> Result<(), E> {
         present()?;
+        self.presented = true;
         if core::mem::take(&mut self.reveal_pending) {
             reveal();
         }
@@ -54,6 +63,10 @@ mod tests {
             .present(|| Ok::<_, ()>(()), || visible.set(true))
             .expect("synthetic presentation succeeds");
         assert!(!visible.get(), "a later present must not undo hiding");
+        assert!(first_frame.hidden_since(Some(visible.get())));
+        assert!(!first_frame.hidden_since(Some(true)));
+        // Wayland does not say.
+        assert!(!first_frame.hidden_since(None));
     }
 
     #[test]
@@ -66,6 +79,10 @@ mod tests {
                 .is_err()
         );
         assert_eq!(shown.get(), 0);
+        assert!(
+            !first_frame.hidden_since(Some(false)),
+            "the first frame is still to be painted"
+        );
         first_frame
             .present(|| Ok::<_, ()>(()), || shown.set(shown.get() + 1))
             .expect("synthetic presentation succeeds");

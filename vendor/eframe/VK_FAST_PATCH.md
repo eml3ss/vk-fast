@@ -38,6 +38,23 @@ Changes:
   It acts only while the process has a single thread, so `main` calls it
   first; with another allocator it does nothing.
 
+- A safe `trim_free_memory()` beside it gives the heap's free pages back:
+  glibc's `malloc_trim(0)`, `HeapSetInformation(HeapOptimizeResources)` on
+  Windows and `malloc_zone_pressure_relief` on macOS. VK Fast calls it once
+  after its window has closed to the tray.
+
+- Glow runs no UI pass for a root window hidden after its first frame
+  (`EpiIntegration::is_hidden`), only `App::logic`. egui's own notion of
+  visibility covers minimized and occluded windows, so on Windows one hidden
+  in the tray was laid out and painted at every wake. A window shown again by
+  a command from `App::logic` is repainted at once.
+
+- `Frame::release_hidden_ui()` asks for the memory the UI needs only to be
+  drawn. After the next logic run with the window hidden, one empty pass with
+  the same fonts under one more name drops the glyph atlas, galleys and the
+  last frame, egui's memory is put back as it was, and freed textures leave
+  the GPU.
+
 - macOS Dock and links: safe `set_dock_handler`, `set_dock_menu`,
   `clear_dock_handler` and `set_url_handler`. winit's application delegate declares neither
   `applicationDockMenu:` nor `applicationShouldHandleReopen:hasVisibleWindows:`,

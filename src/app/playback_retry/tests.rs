@@ -165,3 +165,24 @@ fn a_retry_that_played_on_allows_another_one() {
     app.poll_playback(&ctx);
     assert!(app.playback_retry.retry_due());
 }
+
+/// In the tray the app may see nothing between the retry and the next break.
+#[test]
+fn a_retry_that_played_on_unseen_allows_another_one() {
+    let ctx = egui::Context::default();
+    let (mut app, _) = queued(&ctx, false);
+    fail(&mut app);
+    app.playback_pending = None;
+    app.resume_position = None;
+    app.playback_error = None;
+    app.player = Player::test_failed(200, 95.0).0;
+    app.poll_playback(&ctx);
+    retry_now(&mut app);
+    app.poll_playback(&ctx);
+    assert!(app.playback_retry.retried);
+    app.playback_pending = None;
+    app.resume_position = None;
+    app.player = Player::test_failed(200, 160.0).0;
+    app.poll_playback(&ctx);
+    assert!(app.playback_retry.retry_due());
+}

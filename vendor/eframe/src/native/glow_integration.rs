@@ -701,7 +701,8 @@ impl GlowWinitRunning<'_> {
                 let _ = startup.release_now();
             }
 
-            let is_visible = viewport.info.visible().unwrap_or(true);
+            let hidden = viewport_id == ViewportId::ROOT && self.integration.is_hidden(window);
+            let is_visible = viewport.info.visible().unwrap_or(true) && !hidden;
             #[cfg(target_os = "windows")]
             let is_visible = is_visible || viewport.startup.is_some();
 
@@ -713,7 +714,9 @@ impl GlowWinitRunning<'_> {
 
             let show_ui = !logic_only
                 && (is_visible
-                    || is_viewport_or_descendant_visible(&glutin.viewports, viewport_id));
+                    || (!hidden
+                        && is_viewport_or_descendant_visible(&glutin.viewports, viewport_id))
+                    || (hidden && is_descendant_visible(&glutin.viewports, viewport_id)));
 
             self.integration.pre_update();
 
@@ -749,7 +752,6 @@ impl GlowWinitRunning<'_> {
             // Nothing will be shown, so we run no egui pass at all.
             // That way all ui state is left untouched, and is still there
             // when this viewport becomes visible again.
-            #[cfg(target_os = "windows")]
             let mut reveal_window = None;
             let is_root_viewport = viewport_ui_cb.is_none();
             if is_root_viewport {
@@ -781,7 +783,19 @@ impl GlowWinitRunning<'_> {
                             .startup
                             .as_ref()
                             .is_some_and(super::windows_startup::WindowStartup::is_cloaked);
+                        let was_hidden = id == ViewportId::ROOT
+                            && viewport
+                                .window
+                                .as_ref()
+                                .is_some_and(|window| self.integration.is_hidden(window));
                         viewport.process_commands(&self.integration.egui_ctx, commands);
+                        // Shown again: no frame was painted while it was hidden.
+                        if was_hidden
+                            && let Some(window) = viewport.window.as_ref()
+                            && !self.integration.is_hidden(window)
+                        {
+                            reveal_window = Some(window.id());
+                        }
                         #[cfg(target_os = "windows")]
                         if !had_cloak
                             && viewport
@@ -801,9 +815,11 @@ impl GlowWinitRunning<'_> {
             if self.integration.should_close() {
                 return Ok(EventResult::CloseRequested);
             }
-            #[cfg(target_os = "windows")]
             if let Some(reveal_id) = reveal_window {
                 return Ok(EventResult::RepaintNext(reveal_id));
+            }
+            if is_root_viewport {
+                self.release_hidden_ui(viewport_id);
             }
 
             sleep_if_invisible_or_minimized(
@@ -1850,6 +1866,52 @@ fn initialize_or_update_viewport(
     }
 }
 
+impl GlowWinitRunning<'_> {
+    /// Gives back what the hidden window needs only to be drawn, if the app
+    /// asked for that (`Frame::release_hidden_ui`): in egui, on the GPU and in
+    /// the heap.
+    fn release_hidden_ui(&mut self, viewport_id: ViewportId) {
+        use glow::HasContext as _;
+
+        let mut glutin = self.glutin.borrow_mut();
+        let GlutinWindowContext {
+            viewports,
+            current_gl_context,
+            not_current_gl_context,
+            ..
+        } = &mut *glutin;
+        let Some(viewport) = viewports.get(&viewport_id) else {
+            return;
+        };
+        let (Some(window), Some(gl_surface)) = (&viewport.window, &viewport.gl_surface) else {
+            return;
+        };
+        if !self.integration.is_hidden(window) {
+            return;
+        }
+        let Some(textures_delta) = self.integration.release_hidden_ui() else {
+            return;
+        };
+        self.pending_deltas.append(textures_delta);
+        change_gl_context(current_gl_context, not_current_gl_context, gl_surface);
+        let mut painter = self.painter.borrow_mut();
+        painter.paint_and_update_textures(
+            window.inner_size().into(),
+            1.0,
+            &[],
+            &mut self.pending_deltas,
+        );
+        // SAFETY: the context was made current right above, on the UI thread.
+        // Without a flush the driver keeps the freed textures until the next
+        // frame, which a hidden window does not paint.
+        #[expect(unsafe_code)]
+        unsafe {
+            painter.gl().flush();
+        }
+        crate::heap::trim_free_memory();
+    }
+}
+
 /// Is this viewport, or any of its (transitive) descendant viewports, visible?
 ///
 /// Immediate viewports are rendered inline while their parent's UI runs, so even
@@ -1865,6 +1927,13 @@ fn is_viewport_or_descendant_visible(
     if viewport.info.visible().unwrap_or(true) {
         return true;
     }
+    is_descendant_visible(viewports, viewport_id)
+}
+
+fn is_descendant_visible(
+    viewports: &OrderedViewportIdMap<Viewport>,
+    viewport_id: ViewportId,
+) -> bool {
     viewports.values().any(|child| {
         child.ids.parent == viewport_id
             && child.ids.this != viewport_id // ROOT is its own parent; avoid self-recursion.

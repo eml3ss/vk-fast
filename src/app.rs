@@ -2756,8 +2756,22 @@ impl MusicApp {
         self.window_reopen
     }
 
-    pub(crate) fn background_context(&self) -> egui::Context {
-        self.ui_context.clone()
+    /// A bare context for the time without a window. The closed window's own
+    /// one goes with its glyphs, laid out text and last frame; what it
+    /// remembers moves over, and on to the next window.
+    pub(crate) fn background_context(&mut self) -> egui::Context {
+        let ctx = egui::Context::default();
+        // One empty pass before anything is remembered in it: fonts and frame
+        // numbers exist only after the first.
+        let input = egui::RawInput {
+            focused: false,
+            ..Default::default()
+        };
+        ctx.run_ui(input, |_| {}).drop_without_applying_deltas();
+        self.prepare_reopened_window(&ctx);
+        // Nothing here draws the pictures; the next window gets its own.
+        ctx.tex_manager().write().take_delta().clear();
+        ctx
     }
 
     pub(crate) fn attach_instance(
@@ -3584,6 +3598,7 @@ impl MusicApp {
             }
             self.sweep_audio_cache(ctx);
             self.poll_volume_keys();
+            self.release_hidden_window(ctx, frame);
             self.poll_system_tray(ctx, frame);
             self.poll_system_media(ctx, frame);
         }
@@ -3594,7 +3609,7 @@ impl MusicApp {
         self.poll_link_track(ctx);
         self.poll_link_handler();
         self.cover_lookup.poll(self.deezer_covers);
-        if self.deezer_covers && self.cover_lookup.prefetch_due() {
+        if self.deezer_covers && !self.in_tray() && self.cover_lookup.prefetch_due() {
             crate::covers::cover_lookup::prefetch(self.view_tracks());
         }
         self.preload_fullscreen_cover(ctx);
@@ -3757,8 +3772,11 @@ impl MusicApp {
         if self.restoring {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
+        let in_tray = self.in_tray();
         let snapshot = self.player.snapshot();
+        self.player.set_watched(!in_tray);
         let paused_buffering = snapshot.state == PlaybackState::Paused
+            && !in_tray
             && self.playing.is_some()
             && !self.playing_offline
             && self.resume_position.is_none()
@@ -3767,7 +3785,13 @@ impl MusicApp {
             || snapshot.state == PlaybackState::Loading
             || paused_buffering
         {
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            // What is found wakes the app itself; in the tray only the start
+            // of the sound is left to notice.
+            ctx.request_repaint_after(std::time::Duration::from_millis(if in_tray {
+                500
+            } else {
+                100
+            }));
         } else if snapshot.state == PlaybackState::Playing {
             // Only when something visibly changes or the track ends: paused
             // music needs no wakes at all.
@@ -3775,15 +3799,25 @@ impl MusicApp {
                 .playing
                 .as_ref()
                 .map_or(0.0, |track| f64::from(track.duration));
-            let mut wake = playing_wake(snapshot.position, duration, self.seek_pixels);
+            let mut wake = if in_tray {
+                unseen_wake(snapshot.position, duration)
+            } else {
+                playing_wake(snapshot.position, duration, self.seek_pixels)
+            };
             // Wake for the crossfade's start too, even with no window shown.
-            let crossfade_in = duration - f64::from(self.crossfade_seconds) - snapshot.position;
-            let skipped = self.crossfade_skipped.is_some()
+            let fade = if self.crossfade {
+                f64::from(self.crossfade_seconds)
+            } else {
+                0.0
+            };
+            let next_in = duration - fade - snapshot.position;
+            let skipped = self.crossfade
+                && self.crossfade_skipped.is_some()
                 && self.crossfade_skipped == self.playing.as_ref().map(Track::key);
-            if self.crossfade && !self.finished_handled && !skipped {
-                // The preload and the crossfade itself, whichever comes next.
-                let preload_in = crossfade_in - PRELOAD_SECONDS;
-                for at in [preload_in, crossfade_in] {
+            if duration > 0.0 && !self.finished_handled && !skipped {
+                // The next track's preload and its start, whichever comes next.
+                let preload_in = next_in - PRELOAD_SECONDS;
+                for at in [preload_in, next_in] {
                     if at > 0.0 {
                         wake = wake.min(Duration::from_secs_f64(at + 0.005));
                         break;
@@ -3832,6 +3866,22 @@ impl MusicApp {
     }
 }
 
+/// The longest sleep while music plays in the tray. Windows shows the position
+/// it was last given and asks for a new one about every five seconds; the
+/// others count it on by themselves, and it is only checked now and then (the
+/// sound may have waited for the network).
+const UNSEEN_WAKE: f64 = if cfg!(windows) { 5.0 } else { 10.0 };
+
+/// The next wake while music plays and no window shows it: the track's end
+/// (the player wakes the app then too), or `UNSEEN_WAKE`.
+fn unseen_wake(position: f64, duration: f64) -> std::time::Duration {
+    let mut wait = UNSEEN_WAKE;
+    if duration > 0.0 {
+        wait = wait.min((duration - position).max(0.0) + 0.02);
+    }
+    std::time::Duration::from_secs_f64(wait.max(0.05))
+}
+
 /// The next wake while music plays: when the elapsed time ticks to the next
 /// second, the seek bar moves by a physical pixel (at most twice a second),
 /// or the track ends (the player wakes the window then too:
@@ -3867,6 +3917,7 @@ fn read_only_worker(name: Option<&str>) -> bool {
                 | "vk-explore"
                 | "vk-search"
                 | "vk-artist-album"
+                | "vk-list-tail"
                 | "vk-track-metadata"
                 | "vk-track-prefetch"
                 | "vk-resolve-audio"

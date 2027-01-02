@@ -16,6 +16,12 @@ pub(super) struct State {
     native_hidden: bool,
     quitting: bool,
     wayland: bool,
+    /// The window closes for the tray instead of hiding: nothing of it stays
+    /// in memory. Linux only: on Windows the media keys and the tray icon
+    /// belong to the window, on macOS the Dock does.
+    parks: bool,
+    /// The hidden window's memory was given back.
+    released: bool,
     /// The window was active, shown and not minimized, on the last frame.
     active: bool,
     /// When it last stopped being active.
@@ -213,7 +219,30 @@ impl MusicApp {
 
     fn hide_native_window(&mut self, ctx: &egui::Context) {
         self.tray.hidden = true;
+        self.tray.released = false;
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        // Once more when it is hidden, for `release_hidden_window`: with the
+        // music paused nothing else wakes the app.
+        ctx.request_repaint();
+    }
+
+    /// A window that stays, hidden, gives back what it needs only to be drawn:
+    /// covers, glyphs, the last frame. Covers come from the disk again when
+    /// it is shown.
+    pub(super) fn release_hidden_window(
+        &mut self,
+        ctx: &egui::Context,
+        frame: Option<&eframe::Frame>,
+    ) {
+        if !self.in_tray() || self.tray.native_hidden || self.tray.released {
+            return;
+        }
+        let Some(frame) = frame else { return };
+        self.tray.released = true;
+        self.covers.rebind_context(ctx);
+        self.mix_icons.rebind_context(ctx);
+        frame.release_hidden_ui();
+        crate::diagnostics::event("tray", "hidden: memory released");
     }
 
     fn intercept_tray_close(&mut self, ctx: &egui::Context, available: bool) {
@@ -223,7 +252,7 @@ impl MusicApp {
             && !self.window_reopen
             && ctx.input(|input| input.viewport().close_requested())
         {
-            if self.tray.wayland {
+            if self.tray.parks {
                 self.tray.hidden = true;
                 self.tray.native_hidden = true;
                 crate::diagnostics::event("tray", "close: park_resident_app");
@@ -250,6 +279,7 @@ impl MusicApp {
                     .window_handle()
                     .ok()
                     .is_some_and(|handle| matches!(handle.as_raw(), RawWindowHandle::Wayland(_)));
+                self.tray.parks = true;
             }
         }
         #[cfg(not(target_os = "linux"))]
@@ -313,6 +343,12 @@ impl MusicApp {
         if let Some(tray) = &mut self.tray.service {
             tray.set_state(self.language, playing);
         }
+    }
+
+    /// The window is hidden in the tray: nothing is drawn, so nothing is
+    /// prepared for the eyes either.
+    pub(super) fn in_tray(&self) -> bool {
+        self.tray.hidden && !self.tray.quitting
     }
 
     pub(crate) fn tray_background_requested(&self) -> bool {
@@ -533,11 +569,11 @@ mod tests {
     }
 
     #[test]
-    fn wayland_tray_close_releases_the_surface_and_restore_does_not_close_twice() {
+    fn linux_tray_close_releases_the_surface_and_restore_does_not_close_twice() {
         let ctx = egui::Context::default();
         let mut app = search_test_app(&ctx);
         app.minimize_to_tray = true;
-        app.tray.wayland = true;
+        app.tray.parks = true;
         app.resume_position = Some(42.0);
         let output = close(&mut app, true);
         assert!(app.tray_background_requested());
@@ -565,6 +601,117 @@ mod tests {
                 .is_none_or(|commands| !commands.contains(&egui::ViewportCommand::Close))
         );
         assert_eq!(app.resume_position, Some(42.0));
+    }
+
+    #[test]
+    fn in_the_tray_the_closed_windows_context_goes_and_its_memory_stays() {
+        let ctx = egui::Context::default();
+        let mut app = search_test_app(&ctx);
+        // Lives exactly as long as the window's context does.
+        let alive = Arc::new(());
+        let window = Arc::downgrade(&alive);
+        ctx.set_request_repaint_callback(move |_| {
+            let _ = &alive;
+        });
+        let remembered = egui::Id::new("remembered");
+        ctx.data_mut(|data| data.insert_temp(remembered, 7_u8));
+        app.tray.hidden = true;
+        app.tray.native_hidden = true;
+        ctx.tex_manager().write().take_delta().clear();
+        drop(ctx);
+        assert!(window.upgrade().is_some());
+        let background = app.background_context();
+        assert!(window.upgrade().is_none());
+        assert_eq!(
+            background.data(|data| data.get_temp(remembered)),
+            Some(7_u8)
+        );
+        // A second launch or a click restores the window only once the
+        // context has had a frame: this one has.
+        assert!(background.cumulative_frame_nr() > 0);
+        assert!(!background.input(|input| input.focused));
+        let _ = background.run_logic(
+            &egui::RawInput {
+                focused: false,
+                ..Default::default()
+            },
+            |ctx| {
+                app.background_tick(ctx, None);
+                app.handle_tray_command(ctx, Command::Show);
+            },
+        );
+        assert!(app.window_reopen && !app.tray_background_requested());
+        let window = egui::Context::default();
+        app.prepare_reopened_window(&window);
+        assert_eq!(window.data(|data| data.get_temp(remembered)), Some(7_u8));
+        window.tex_manager().write().take_delta().clear();
+    }
+
+    #[test]
+    fn a_hidden_window_gives_its_memory_back_once_each_time_it_hides() {
+        let ctx = egui::Context::default();
+        let mut app = search_test_app(&ctx);
+        let frame = eframe::Frame::_new_kittest();
+        let tick = |app: &mut MusicApp| {
+            let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| {
+                app.release_hidden_window(ctx, Some(&frame));
+            });
+            app.tray.released
+        };
+        assert!(!tick(&mut app), "a shown window keeps everything");
+        for _ in 0..2 {
+            app.hide_native_window(&ctx);
+            assert!(!app.tray.released);
+            assert!(tick(&mut app));
+            app.tray.hidden = false;
+        }
+        // Closed altogether, there is no window to take it from.
+        app.hide_native_window(&ctx);
+        app.tray.native_hidden = true;
+        assert!(!tick(&mut app));
+        ctx.tex_manager().write().take_delta().clear();
+    }
+
+    /// The shortest wait the app asks for while it plays at `position`.
+    fn wait_while_playing(app: &mut MusicApp, position: f64) -> Duration {
+        let ctx = egui::Context::default();
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let waits = asked.clone();
+        ctx.set_request_repaint_callback(move |info| waits.lock().unwrap().push(info.delay));
+        let (player, commands) = Player::test_playing(200, position);
+        app.player = player;
+        for _ in 0..3 {
+            asked.lock().unwrap().clear();
+            let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| {
+                app.background_tick(ctx, None)
+            });
+        }
+        drop(commands);
+        asked.lock().unwrap().iter().min().copied().unwrap()
+    }
+
+    #[test]
+    fn in_the_tray_music_wakes_the_app_only_for_what_happens_next() {
+        let ctx = egui::Context::default();
+        let mut app = search_test_app(&ctx);
+        let mut track = page(1, &[8]).items.remove(0);
+        track.duration = 200;
+        app.playing = Some(track);
+        app.crossfade = false;
+        assert!(wait_while_playing(&mut app, 50.0) <= Duration::from_secs(1));
+        app.tray.hidden = true;
+        // egui takes a frame's time off every wait.
+        let near = |wait: Duration, expected: f64| (wait.as_secs_f64() - expected).abs() < 0.03;
+        let wait = wait_while_playing(&mut app, 50.0);
+        assert!(near(wait, crate::app::UNSEEN_WAKE), "{wait:?}");
+        // Ten seconds before the end the next track is prepared, in time.
+        let wait = wait_while_playing(&mut app, 189.5);
+        assert!(near(wait, 0.505), "{wait:?}");
+        // The crossfade comes that much earlier, and so does its preload.
+        app.crossfade = true;
+        app.crossfade_seconds = 5;
+        let wait = wait_while_playing(&mut app, 184.5);
+        assert!(near(wait, 0.505), "{wait:?}");
     }
 
     #[test]

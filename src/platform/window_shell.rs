@@ -78,7 +78,7 @@ pub trait ResidentApp: eframe::App {
     fn background_quit_requested(&self) -> bool {
         false
     }
-    fn background_context(&self) -> egui::Context {
+    fn background_context(&mut self) -> egui::Context {
         egui::Context::default()
     }
     fn background_logic(&mut self, _ctx: &egui::Context) {}
@@ -118,7 +118,7 @@ impl ResidentApp for MusicApp {
     fn background_quit_requested(&self) -> bool {
         self.tray_quit_requested()
     }
-    fn background_context(&self) -> egui::Context {
+    fn background_context(&mut self) -> egui::Context {
         MusicApp::background_context(self)
     }
     fn background_logic(&mut self, ctx: &egui::Context) {
@@ -587,6 +587,8 @@ impl BackgroundWake {
 
 fn run_background<A: ResidentApp>(mut app: A) -> Option<A> {
     let ctx = app.background_context();
+    // The closed window's textures, glyphs and lists are free by now.
+    eframe::trim_free_memory();
     let wake = Arc::new(BackgroundWake::default());
     let requested = wake.clone();
     ctx.set_request_repaint_callback(move |info| requested.request(info.delay));
@@ -757,7 +759,7 @@ mod tests {
         fn background_quit_requested(&self) -> bool {
             self.ticks >= 3 && self.quit
         }
-        fn background_context(&self) -> egui::Context {
+        fn background_context(&mut self) -> egui::Context {
             self.ctx.clone()
         }
         fn background_logic(&mut self, ctx: &egui::Context) {

@@ -667,6 +667,9 @@ impl core::str::FromStr for Renderer {
 /// It provides methods to inspect the surroundings (are we on the web?),
 /// access to persistent storage, and access to the rendering backend.
 pub struct Frame {
+    /// See [`Self::release_hidden_ui`].
+    pub(crate) release_hidden_ui: core::cell::Cell<bool>,
+
     /// Information about the integration.
     pub(crate) info: IntegrationInfo,
 
@@ -741,7 +744,17 @@ impl Frame {
             storage: None,
             #[cfg(feature = "wgpu_no_default_features")]
             wgpu_render_state: None,
+            release_hidden_ui: Default::default(),
         }
+    }
+
+    /// Asks for the memory the UI needs only to be drawn: glyphs, laid out
+    /// text, the last frame and textures no longer used. It is given back the
+    /// next time [`App::logic`] has run with the window hidden; until the
+    /// window is shown again nothing of it is needed. Scroll positions and
+    /// everything else egui remembers stay. Glow only.
+    pub fn release_hidden_ui(&self) {
+        self.release_hidden_ui.set(true);
     }
 
     /// True if you are in a web environment.

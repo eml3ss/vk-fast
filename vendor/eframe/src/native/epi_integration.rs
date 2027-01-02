@@ -238,6 +238,7 @@ impl EpiIntegration {
             window: Some(Arc::clone(window)),
             raw_display_handle: window.display_handle().map(|h| h.as_raw()),
             raw_window_handle: window.window_handle().map(|h| h.as_raw()),
+            release_hidden_ui: Default::default(),
         };
 
         let icon = native_options
@@ -447,6 +448,48 @@ impl EpiIntegration {
         logic_output
     }
 
+    /// Whether the window was hidden after its first frame: it needs no UI.
+    /// egui itself only knows minimized and covered windows; on Windows one
+    /// hidden in the tray was drawn in full at every wake.
+    pub fn is_hidden(&self, window: &winit::window::Window) -> bool {
+        self.first_frame.hidden_since(window.is_visible())
+    }
+
+    /// Lets go of what [`epi::Frame::release_hidden_ui`] names, if asked to,
+    /// and returns the textures to free. Only between passes, for a window
+    /// that shows nothing.
+    pub fn release_hidden_ui(&mut self) -> Option<egui::TexturesDelta> {
+        if !self.frame.release_hidden_ui.take() {
+            return None;
+        }
+        // An empty pass leaves no glyphs, shapes or widgets behind, but also
+        // closes menus and takes focus away: what egui remembers is put back.
+        let memory = self.egui_ctx.memory(Clone::clone);
+        // Only other fonts replace the glyphs at once. These are the same
+        // ones under one more name, so text can be drawn at any moment.
+        let mut fonts = self.egui_ctx.fonts(|fonts| fonts.definitions().clone());
+        let spare = egui::FontFamily::Name("eframe-released".into());
+        if fonts.families.remove(&spare).is_none() {
+            let names = fonts.families[&egui::FontFamily::Proportional].clone();
+            fonts.families.insert(spare, names);
+        }
+        self.egui_ctx.set_fonts(fonts);
+        let mut viewports = self.pending_raw_input.viewports.clone();
+        for viewport in viewports.values_mut() {
+            viewport.events.clear();
+        }
+        let input = egui::RawInput {
+            viewports,
+            focused: false,
+            // The next real pass says the true one and starts the glyphs anew.
+            max_texture_side: Some(2048),
+            ..Default::default()
+        };
+        let mut output = self.egui_ctx.run_ui(input, |_| {});
+        self.egui_ctx.memory_mut(|current| *current = memory);
+        Some(core::mem::take(&mut output.textures_delta))
+    }
+
     /// Prepend any input we couldn't give to egui earlier, set the time, and run the app hook.
     fn prepare_raw_input(
         &mut self,
@@ -638,6 +681,71 @@ mod background_event_tests {
                 None,
             ),
         }
+    }
+
+    #[test]
+    fn a_hidden_window_lets_go_of_its_glyphs_and_textures_but_not_of_what_it_remembers() {
+        let mut integration = integration();
+        let ctx = integration.egui_ctx.clone();
+        let menu = egui::Id::new("menu");
+        let name = egui::FontFamily::Name("app-font".into());
+        let mut fonts = egui::FontDefinitions::default();
+        let names = fonts.families[&egui::FontFamily::Proportional].clone();
+        fonts.families.insert(name.clone(), names);
+        ctx.set_fonts(fonts);
+        let draw = |ctx: &egui::Context| {
+            let input = egui::RawInput {
+                max_texture_side: Some(16 * 1024),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                for size in 10..60 {
+                    let font = egui::FontId::new(size as f32, name.clone());
+                    ui.label(egui::RichText::new("Some text of this size").font(font));
+                }
+            });
+            output.textures_delta.clear();
+        };
+        draw(&ctx);
+        draw(&ctx);
+        let pixels = |ctx: &egui::Context| {
+            let [width, height] = ctx.fonts(|fonts| fonts.font_image_size());
+            width * height
+        };
+        let drawn = pixels(&ctx);
+        let picture = ctx.load_texture(
+            "picture",
+            egui::ColorImage::filled([8, 8], egui::Color32::RED),
+            Default::default(),
+        );
+        ctx.data_mut(|data| data.insert_temp(menu, 7_u8));
+        ctx.memory_mut(|memory| memory.request_focus(menu));
+        let freed = picture.id();
+
+        // Not asked for: nothing happens.
+        assert!(integration.release_hidden_ui().is_none());
+        for _ in 0..2 {
+            integration.frame.release_hidden_ui();
+            let mut delta = integration.release_hidden_ui().expect("asked for");
+            assert!(delta.set.contains_key(&egui::TextureId::default()));
+            delta.clear();
+            assert!(pixels(&ctx) * 4 < drawn, "{} of {drawn}", pixels(&ctx));
+            assert!(
+                integration.release_hidden_ui().is_none(),
+                "once per request"
+            );
+            assert_eq!(ctx.data(|data| data.get_temp::<u8>(menu)), Some(7));
+            assert!(ctx.memory(|memory| memory.has_focus(menu)));
+            // Shown again it draws with the app's own fonts at once.
+            draw(&ctx);
+            assert_eq!(pixels(&ctx), drawn);
+            ctx.memory_mut(|memory| memory.request_focus(menu));
+        }
+        drop(picture);
+        integration.frame.release_hidden_ui();
+        let mut delta = integration.release_hidden_ui().expect("asked for");
+        assert!(delta.free.contains(&freed));
+        delta.clear();
     }
 
     #[test]

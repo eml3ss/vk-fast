@@ -276,9 +276,7 @@ impl MusicApp {
         while let Some(event) = self.lyrics.service.as_ref().and_then(Service::poll) {
             self.receive_lyrics_event(ctx, event);
         }
-        if self.tray_background_requested()
-            || ctx.input(|input| input.viewport().minimized == Some(true))
-        {
+        if self.in_tray() || ctx.input(|input| input.viewport().minimized == Some(true)) {
             if self.lyrics.pending.is_some() {
                 self.lyrics.cancel_pending();
             }
