@@ -5,8 +5,9 @@ use crate::{
     i18n::Language,
     lyrics::{Error, Lyrics, Source},
     model::{ArtistRef, Track},
+    ui::flow::Rewrap,
     ui::icons::{self, Icon},
-    ui::soft_text::Picture,
+    ui::soft_text::{Look, Picture, Places},
     ui::theme,
 };
 use eframe::egui::{self, Align, Color32, FontId, Rect, Sense, emath::GuiRounding as _};
@@ -64,10 +65,14 @@ pub struct View<'a> {
     pub source: Option<Source>,
 }
 struct Row {
+    /// Laid out in the size of [`laid_out`], not in the one on the screen.
     galley: Arc<egui::Galley>,
     /// What is drawn of it, made once the line comes into view and dropped
-    /// far out of it.
-    picture: Option<Picture>,
+    /// far out of it, and where its letters stand.
+    picture: Option<(Picture, Places)>,
+    /// Its words go to other rows, for the lines got narrower or wider.
+    rewrap: Option<Rewrap>,
+    /// Where it is on the screen now, on its way too.
     top: f32,
     height: f32,
     gap: bool,
@@ -75,9 +80,12 @@ struct Row {
 pub struct State {
     scroll_epoch: u64,
     scroll_ids: [Option<egui::Id>; 2],
-    /// The lyrics, the width and size they are laid out for, the pixels per
-    /// point and whether the theme is light.
-    stamp: Option<(usize, u32, u32, u32, bool)>,
+    /// The lyrics, the size they are laid out in and whether the theme is
+    /// light: with others, nothing stays.
+    stamp: Option<(usize, u32, bool)>,
+    /// The width the lines are wrapped to, in that size, and the pixels per
+    /// point.
+    wrapped: (f32, f32),
     rows: Vec<Row>,
     height: f32,
     follow: bool,
@@ -103,6 +111,9 @@ pub struct State {
     highlight: Highlight,
     /// The view moves to the current line.
     glide: Option<Glide>,
+    /// Where the view was last frame, exactly, if not where its area had it:
+    /// the area takes that up with the next one.
+    view: Option<f32>,
     /// The view's `entrance` this frame.
     entrance: Option<f32>,
     /// Fullscreen, the first frames stand at the current line without
@@ -115,10 +126,6 @@ pub struct State {
     jump_line: Option<Option<usize>>,
     /// No other line has come since.
     standing: bool,
-    /// Fullscreen, the size of the lines' area last frame: a window that
-    /// only grows taller (wide windows cap the lines' width) lays nothing
-    /// out again, yet moves the middle the current line stands at.
-    viewport: Option<egui::Vec2>,
     /// The panel's lines are sliding in ([`View::moving`]).
     moving: bool,
     /// The fullscreen cover on its way to the middle (no lines to show) or
@@ -393,6 +400,7 @@ impl Default for State {
             scroll_epoch: 0,
             scroll_ids: [None; 2],
             stamp: None,
+            wrapped: (0.0, 0.0),
             rows: Vec::new(),
             height: 0.0,
             follow: true,
@@ -410,7 +418,7 @@ impl Default for State {
             jump: JUMP_FRAMES,
             jump_line: None,
             standing: true,
-            viewport: None,
+            view: None,
             moving: false,
             centring: None,
         }
@@ -464,6 +472,10 @@ impl GapClock {
 
 /// How much the current lyric line grows.
 const ACTIVE_SCALE: f32 = 1.06;
+/// The smallest and the largest text of fullscreen lyrics, and the one between
+/// them they are laid out in.
+const FULLSCREEN_SIZES: (f32, f32) = (24.0, 34.0);
+const FULLSCREEN_TEXT: f32 = 28.0;
 /// So many lines on each side of those in view have their pictures made
 /// together with theirs, and so many keep them.
 const PICTURES_AHEAD: usize = 4;
@@ -868,7 +880,7 @@ pub fn show(
             );
         } else {
             let size = if view.fullscreen {
-                (content.width() * 0.06).clamp(24.0, 34.0)
+                (content.width() * 0.06).clamp(FULLSCREEN_SIZES.0, FULLSCREEN_SIZES.1)
             } else {
                 18.0
             };
@@ -1264,7 +1276,8 @@ fn lines(
     state.glide = state.glide.filter(|_| state.follow);
     let offset = state
         .glide
-        .map(|glide| glide.moving(now).unwrap_or(glide.target));
+        .map(|glide| glide.moving(now).unwrap_or(glide.target))
+        .or(state.view);
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
         ui.set_clip_rect(ui.clip_rect().intersect(rect));
         fade_bar(ui, rect);
@@ -1274,7 +1287,8 @@ fn lines(
         if let Some(offset) = offset {
             area = area.vertical_scroll_offset(offset);
         }
-        let shown = theme::scroll_viewport(
+        let mut moved = 0.0;
+        let mut shown = theme::scroll_viewport(
             ui,
             // Dragging the lines selects their text; the wheel and the bar
             // scroll them.
@@ -1286,42 +1300,53 @@ fn lines(
                 .auto_shrink([false, false]),
             |ui, viewport| {
                 let width = ui.available_width().max(1.0);
+                let text = laid_out(size, fullscreen);
+                let zoom = size / text;
                 let stamp = (
                     data as *const Lyrics as usize,
-                    width.to_bits(),
-                    size.to_bits(),
-                    ui.ctx().pixels_per_point().to_bits(),
+                    text.to_bits(),
                     theme::is_light(),
                 );
                 let changed = state.stamp != Some(stamp);
                 if changed {
                     state.selection = Selection::default();
                     state.rows.clear();
-                    state.height = 12.0;
-                    let format = theme::soft_text(size, ui.ctx().pixels_per_point());
-                    for line in &data.lines {
-                        let gap = gap_marker(&line.text);
-                        let text = if gap { "•••" } else { line.text.as_str() };
-                        let mut job =
-                            egui::text::LayoutJob::single_section(text.to_owned(), format.clone());
-                        // Narrower by the active line's growth, so it keeps
-                        // the same line breaks when it grows.
-                        job.wrap.max_width = ((width - 8.0) / ACTIVE_SCALE).max(1.0);
-                        let galley = ui.painter().layout_job(job);
-                        let height = galley.size().y + if fullscreen { 24.0 } else { 16.0 };
-                        state.rows.push(Row {
-                            galley,
-                            picture: None,
-                            top: state.height,
-                            height,
-                            gap,
-                        });
-                        state.height += height;
-                    }
-                    // Room after the last line.
-                    state.height += rect.height() * 0.16;
                     state.stamp = Some(stamp);
                 }
+                // Where the view is, and what stands still in it if it does
+                // not follow the current line: the one in its middle.
+                let stood = state
+                    .view
+                    .filter(|view| (view - viewport.top()).abs() < 1.0)
+                    .unwrap_or(viewport.top());
+                let middle = (!changed && !state.rows.is_empty()).then(|| {
+                    let middle = stood + rect.height() * 0.5;
+                    let index = state
+                        .rows
+                        .partition_point(|row| row.top + row.height < middle);
+                    let index = index.min(state.rows.len() - 1);
+                    (
+                        index,
+                        state.rows[index].top + state.rows[index].height * 0.5,
+                    )
+                });
+                // Opening, the lines stand in their rows at once.
+                let still = changed || state.moving || state.entrance.is_some();
+                wrap_lines(ui, state, data, text, (width - 8.0) / zoom, (now, still));
+                // `taller` is how much of the way to their last places is left
+                // above the current line's middle.
+                let (moving, taller) = place_lines(
+                    state,
+                    (zoom, if fullscreen { 24.0 } else { 16.0 }),
+                    ui.ctx().pixels_per_point(),
+                    now,
+                    active,
+                );
+                if moving {
+                    ui.ctx().request_repaint();
+                }
+                // Room after the last line.
+                state.height += rect.height() * 0.16;
                 // Other lyrics light their current line at once; within the
                 // same lyrics it fades in as the last one fades out.
                 let lit = active.filter(|_| data.synced);
@@ -1338,14 +1363,8 @@ fn lines(
                     egui::vec2(width, state.height.max(rect.height())),
                     Sense::hover(),
                 );
-                select_text(ui, state, data, rect, whole);
-                // While the lines rise in, the window may still be turning
-                // fullscreen: they keep standing at the line, frame by frame.
-                let resized = state
-                    .viewport
-                    .replace(rect.size())
-                    .is_some_and(|size| size != rect.size())
-                    && (fullscreen || state.moving);
+                // Opened fullscreen, the lines rise in while the window may
+                // still be turning fullscreen: they keep standing at theirs.
                 if state.jump_line.is_some_and(|line| line != active) {
                     state.standing = false;
                 }
@@ -1359,69 +1378,79 @@ fn lines(
                 if jump {
                     state.jump_line = Some(active);
                 }
-                // The middle moved under the line: it stays there at once,
-                // and so it does in a panel still sliding in.
-                let resized = (resized || (changed && state.moving)) && state.follow;
-                if should_follow || (changed && state.follow) || jump || resized {
-                    let target = match active {
-                        Some(index) => state
-                            .rows
-                            .get(index)
-                            .map(|row| row.top + (row.height - viewport.height()) * 0.5),
-                        // Before the first timed line, such as after seeking
-                        // back to the start: the top of the lyrics.
-                        None => data.synced.then_some(0.0),
-                    };
-                    if let Some(target) = target {
-                        let most = (whole.height() - viewport.height()).max(0.0);
-                        // Where the lines stand on whole pixels: they are not
-                        // shifted to them once they have arrived.
-                        let pixel = 1.0 / ui.ctx().pixels_per_point();
-                        let top =
-                            (rect.top() - target.clamp(0.0, most)).round_to_pixels(1.0 / pixel);
-                        let target = rect.top() - top;
-                        let target = if target > most {
-                            target - pixel
-                        } else {
-                            target
-                        }
-                        .max(0.0);
-                        state.followed = Some(active);
-                        if jump || resized {
-                            state.glide = None;
-                            ui.scroll_to_rect_animation(
-                                Rect::from_min_size(
-                                    whole.min + egui::vec2(0.0, target),
-                                    egui::vec2(width, viewport.height()),
-                                ),
-                                Some(Align::Center),
-                                egui::style::ScrollAnimation::none(),
-                            );
-                        } else {
-                            let from = viewport.top();
-                            state.glide = Some(Glide::to(target, from, state.glide, now));
-                        }
-                    }
-                }
-                if let Some(glide) = state.glide {
-                    if glide.moving(now).is_none() {
-                        state.glide = None;
-                    } else {
-                        ui.ctx().request_repaint();
-                    }
-                }
-                // The view itself stands on whole pixels; on its way the lines
-                // are drawn where it really is, or its last steps would show.
-                let drift = offset.map_or(0.0, |_| {
-                    (rect.top() - viewport.top() - whole.top()).clamp(-1.0, 1.0)
+                let target = match active {
+                    Some(index) => state
+                        .rows
+                        .get(index)
+                        .map(|row| row.top + (row.height - rect.height()) * 0.5),
+                    // Before the first timed line, such as after seeking back
+                    // to the start: the top of the lyrics.
+                    None => data.synced.then_some(0.0),
+                };
+                let target = target.filter(|_| state.follow).map(|target| {
+                    let most = (whole.height() - rect.height()).max(0.0);
+                    // Where the lines stand on whole pixels: they are not
+                    // shifted to them once they have arrived.
+                    let pixel = 1.0 / ui.ctx().pixels_per_point();
+                    let top = (rect.top() - (target - taller).clamp(0.0, most))
+                        .round_to_pixels(1.0 / pixel);
+                    let last = rect.top() - top;
+                    let last = if last > most { last - pixel } else { last };
+                    (last + taller).max(0.0)
                 });
+                let view = match target {
+                    Some(target) => {
+                        let starts = should_follow || changed;
+                        state.followed = Some(active);
+                        if jump || state.moving {
+                            state.glide = None;
+                        } else if starts {
+                            state.glide = Some(Glide::to(target, stood, state.glide, now));
+                        } else if let Some(glide) = &mut state.glide {
+                            // The line itself moved: what is left of the way
+                            // to it stays the same.
+                            glide.target = target;
+                        }
+                        // Standing at the line, it stays there, whatever
+                        // becomes of the lines above it or of the window.
+                        let on_way = state.glide.and_then(|glide| glide.moving(now));
+                        if on_way.is_some() {
+                            ui.ctx().request_repaint();
+                        } else {
+                            state.glide = None;
+                        }
+                        on_way.unwrap_or(target)
+                    }
+                    None => {
+                        // Scrolled by hand: the offset follows what the lines
+                        // above have grown by.
+                        moved = middle.map_or(0.0, |(index, was)| {
+                            let row = &state.rows[index];
+                            row.top + row.height * 0.5 - was
+                        });
+                        rect.top() - whole.top() + moved
+                    }
+                };
+                // The area still has the view where it was last frame, and
+                // only ever on whole pixels; the lines are drawn where it
+                // really is.
+                let drift = rect.top() - view - whole.top();
+                let drift = if drift.abs() < 0.01 { 0.0 } else { drift };
+                let shown = (target.is_some() && drift != 0.0).then_some(view);
+                if shown.is_some() && shown != state.view {
+                    ui.ctx().request_repaint();
+                }
+                state.view = shown;
+                let whole = whole.translate(egui::vec2(0.0, drift));
+                let viewport = Rect::from_min_size(egui::pos2(0.0, view), rect.size());
+                select_text(ui, state, data, rect, whole, zoom);
                 let start = state
                     .rows
                     .partition_point(|row| row.top + row.height < viewport.top());
                 let end = state
                     .rows
                     .partition_point(|row| row.top < viewport.bottom());
-                draw_pictures(ui.ctx(), &mut state.rows, start..end, size);
+                draw_pictures(ui.ctx(), &mut state.rows, start..end, text, fullscreen);
                 for index in start..end {
                     let row = &state.rows[index];
                     let line = Rect::from_min_size(
@@ -1446,9 +1475,8 @@ fn lines(
                         theme::tone(Color32::from_gray(124))
                     };
                     let color = resting.lerp_to_gamma(theme::accent(), current);
-                    let line = line.translate(egui::vec2(0.0, drift));
                     let scale = 1.0 + (ACTIVE_SCALE - 1.0) * current;
-                    paint_selection(ui, state, index, line, scale);
+                    paint_selection(ui, state, index, line, scale, zoom);
                     // Opening fullscreen: still rising into place.
                     let rise = state
                         .entrance
@@ -1466,7 +1494,7 @@ fn lines(
                         let center = line.min
                             + egui::vec2(
                                 4.0 + size * scale * 0.18,
-                                row.galley.size().y * 0.5 + 2.0,
+                                row.galley.size().y * zoom * 0.5 + 2.0,
                             );
                         for dot in 0..3 {
                             painter.circle_filled(
@@ -1478,18 +1506,32 @@ fn lines(
                         if animated && playing {
                             ui.ctx().request_repaint();
                         }
-                    } else if let Some(picture) = &row.picture {
-                        let lower = drift + ENTRANCE_RISE * (1.0 - rise);
-                        let origin = line.min + egui::vec2(4.0, 2.0 - lower);
-                        let origin = origin.round_to_pixels(painter.pixels_per_point());
-                        picture.paint(&painter, origin, (current, ACTIVE_SCALE), lower, color);
+                    } else if let Some((picture, places)) = &row.picture {
+                        let origin = line.min + egui::vec2(4.0, 2.0);
+                        // The part of a pixel it stands off goes apart: the
+                        // rows are put on whole ones from there.
+                        let whole_pixel = origin.round_to_pixels(painter.pixels_per_point());
+                        let look = Look {
+                            origin: whole_pixel,
+                            zoom,
+                            level: current,
+                            largest: ACTIVE_SCALE,
+                            drift: origin.y - whole_pixel.y,
+                            color,
+                        };
+                        picture.paint(&painter, places, &look, |letter| {
+                            row.rewrap
+                                .as_ref()
+                                .map_or(egui::Vec2::ZERO, |rewrap| rewrap.shift(letter, now))
+                        });
                     } else {
                         // A line too large for a texture.
-                        painter.galley_with_override_text_color(
-                            line.min + egui::vec2(4.0, 2.0),
-                            row.galley.clone(),
-                            color,
-                        );
+                        let at = line.min + egui::vec2(4.0, 2.0);
+                        let mut words = egui::epaint::TextShape::new(at, row.galley.clone(), color)
+                            .with_override_text_color(color);
+                        words.transform(egui::emath::TSTransform::from_scaling(zoom));
+                        words.pos = at;
+                        painter.add(words);
                     }
                     if data.synced {
                         let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1504,6 +1546,12 @@ fn lines(
                 }
             },
         );
+        if moved != 0.0 {
+            // Beside what the wheel did in this frame.
+            shown.state.offset.y = (shown.state.offset.y + moved).max(0.0);
+            shown.state.store(ui.ctx(), shown.id);
+            ui.ctx().request_repaint();
+        }
         if let Some(previous) = state.scroll_ids[usize::from(fullscreen)].replace(shown.id)
             && previous != shown.id
         {
@@ -1517,7 +1565,14 @@ fn lines(
 /// Follows a drag over the lines: the press marks where the selection
 /// starts, moving past a few points selects up to the pointer, and letting
 /// go copies the selected text, which then fades away.
-fn select_text(ui: &egui::Ui, state: &mut State, data: &Lyrics, rect: Rect, whole: Rect) {
+fn select_text(
+    ui: &egui::Ui,
+    state: &mut State,
+    data: &Lyrics,
+    rect: Rect,
+    whole: Rect,
+    zoom: f32,
+) {
     let (pressed, down, released, origin, pointer, now) = ui.input(|input| {
         (
             input.pointer.primary_pressed(),
@@ -1542,7 +1597,7 @@ fn select_text(ui: &egui::Ui, state: &mut State, data: &Lyrics, rect: Rect, whol
             return (index, 0);
         }
         let local = point - (whole.min + egui::vec2(4.0, row.top + 2.0));
-        (index, row.galley.cursor_from_pos(local).index.0)
+        (index, row.galley.cursor_from_pos(local / zoom).index.0)
     };
     // The bar on the right edge scrolls; it does not select.
     let zone = rect.with_min_x(rect.left() - state.select_reach);
@@ -1608,20 +1663,135 @@ fn select_text(ui: &egui::Ui, state: &mut State, data: &Lyrics, rect: Rect, whol
     }
 }
 
+/// The size the lines are laid out in to be drawn in `size`. Fullscreen it
+/// follows the window, and the text is only zoomed: laid out in every size on
+/// the way, its letters would all be drawn anew for each, and hop.
+fn laid_out(size: f32, fullscreen: bool) -> f32 {
+    if fullscreen { FULLSCREEN_TEXT } else { size }
+}
+
+/// Wraps the lines to `width`, in the size they are laid out in. Words that
+/// find themselves in another row go there from where they are, unless they are
+/// to stand `still`.
+fn wrap_lines(
+    ui: &egui::Ui,
+    state: &mut State,
+    data: &Lyrics,
+    size: f32,
+    width: f32,
+    (now, still): (f64, bool),
+) {
+    // Narrower by the active line's growth, so it keeps the same line breaks
+    // when it grows.
+    let width = (width / ACTIVE_SCALE).max(1.0);
+    let pixels = ui.ctx().pixels_per_point();
+    if state.rows.len() == data.lines.len() && state.wrapped == (width, pixels) {
+        return;
+    }
+    let redraw = state.wrapped.1 != pixels;
+    state.wrapped = (width, pixels);
+    let format = theme::soft_text(size, pixels);
+    let lay_out = |line: &crate::lyrics::Line| {
+        let text = if gap_marker(&line.text) {
+            "•••"
+        } else {
+            line.text.as_str()
+        };
+        let mut job = egui::text::LayoutJob::single_section(text.to_owned(), format.clone());
+        job.wrap.max_width = width;
+        ui.painter().layout_job(job)
+    };
+    if state.rows.len() != data.lines.len() {
+        state.rows = data
+            .lines
+            .iter()
+            .map(|line| Row {
+                galley: lay_out(line),
+                picture: None,
+                rewrap: None,
+                top: 0.0,
+                height: 0.0,
+                gap: gap_marker(&line.text),
+            })
+            .collect();
+        return;
+    }
+    for (row, line) in state.rows.iter_mut().zip(&data.lines) {
+        // One row that still has its room.
+        if !redraw && row.galley.rows.len() == 1 && row.galley.size().x < width {
+            continue;
+        }
+        let galley = lay_out(line);
+        if let Some((picture, places)) = &mut row.picture
+            && (redraw || !places.same_rows(&galley))
+        {
+            match picture.places(&galley) {
+                Some(new) => {
+                    row.rewrap = (!still && !redraw).then(|| {
+                        let had = (places.at.as_slice(), places.height);
+                        let has = (new.at.as_slice(), new.height);
+                        Rewrap::new(had, has, row.rewrap.as_ref(), now)
+                    });
+                    *places = new;
+                }
+                None => row.picture = None,
+            }
+        }
+        row.galley = galley;
+    }
+}
+
+/// Puts the lines one under another, `zoom` times as large as they are laid
+/// out, with `room` between them. Says whether any is still on its way to other
+/// rows, and how much of that is left above the middle of the `active` one.
+fn place_lines(
+    state: &mut State,
+    (zoom, room): (f32, f32),
+    pixels: f32,
+    now: f64,
+    active: Option<usize>,
+) -> (bool, f32) {
+    let (mut moving, mut above, mut taller) = (false, 0.0, 0.0);
+    state.height = 12.0;
+    for (index, row) in state.rows.iter_mut().enumerate() {
+        row.rewrap = row.rewrap.take().filter(|rewrap| rewrap.moving(now));
+        let more = row.rewrap.as_ref().map_or(0.0, |rewrap| {
+            moving = true;
+            rewrap.taller(now) * zoom
+        });
+        if active == Some(index) {
+            taller = above + more * 0.5;
+        }
+        above += more;
+        row.top = state.height;
+        // In the end they stand on whole pixels.
+        row.height = (row.galley.size().y * zoom + room).round_to_pixels(pixels) + more;
+        state.height += row.height;
+    }
+    (moving, taller)
+}
+
 /// Draws the pictures of the lines in view that have none, and of some around
 /// them: the font's atlas is read once for all of those.
-fn draw_pictures(ctx: &egui::Context, rows: &mut [Row], seen: std::ops::Range<usize>, size: f32) {
+fn draw_pictures(
+    ctx: &egui::Context,
+    rows: &mut [Row],
+    seen: std::ops::Range<usize>,
+    size: f32,
+    fullscreen: bool,
+) {
     let pixels = ctx.pixels_per_point();
     let missing = |row: &Row| {
         !row.gap
             && row
                 .picture
                 .as_ref()
-                .is_none_or(|picture| !picture.fits(pixels))
+                .is_none_or(|(picture, _)| !picture.fits(pixels))
     };
     for (index, row) in rows.iter_mut().enumerate() {
         if index + PICTURES_KEPT < seen.start || index > seen.end + PICTURES_KEPT {
             row.picture = None;
+            row.rewrap = None;
         }
     }
     if !rows[seen.clone()].iter().any(missing) {
@@ -1634,15 +1804,23 @@ fn draw_pictures(ctx: &egui::Context, rows: &mut [Row], seen: std::ops::Range<us
         .filter(|row| missing(row))
         .collect();
     let texts: Vec<_> = rows.iter().map(|row| row.galley.clone()).collect();
-    let pictures = Picture::all(ctx, &texts, &theme::soft_text(size, pixels), ACTIVE_SCALE);
+    let largest = if fullscreen {
+        ACTIVE_SCALE * FULLSCREEN_SIZES.1 / FULLSCREEN_TEXT
+    } else {
+        ACTIVE_SCALE
+    };
+    let pictures = Picture::all(ctx, &texts, &theme::soft_text(size, pixels), largest);
     for (row, picture) in rows.into_iter().zip(pictures) {
-        row.picture = picture;
+        row.picture = picture.and_then(|picture| {
+            let places = picture.places(&row.galley)?;
+            Some((picture, places))
+        });
     }
 }
 
 /// The selection's highlight behind line `index`, drawn at `line`, grown by
 /// `scale` like the current line's text.
-fn paint_selection(ui: &egui::Ui, state: &State, index: usize, line: Rect, scale: f32) {
+fn paint_selection(ui: &egui::Ui, state: &State, index: usize, line: Rect, scale: f32, zoom: f32) {
     let Some(((first, from), (last, to))) = state.selection.span() else {
         return;
     };
@@ -1659,7 +1837,7 @@ fn paint_selection(ui: &egui::Ui, state: &State, index: usize, line: Rect, scale
         return;
     }
     let origin = line.min + egui::vec2(4.0, 2.0);
-    let anchor = origin + egui::vec2(0.0, row.galley.size().y * 0.5);
+    let anchor = origin + egui::vec2(0.0, row.galley.size().y * zoom * 0.5);
     let grow = |point: egui::Pos2| anchor + (point - anchor) * scale;
     let color = theme::accent().gamma_multiply(0.38 * strength);
     let mut start = 0;
@@ -1669,10 +1847,10 @@ fn paint_selection(ui: &egui::Ui, state: &State, index: usize, line: Rect, scale
         if low < high {
             let first = &placed.glyphs[low - start];
             let last = &placed.glyphs[high - 1 - start];
-            let left = origin.x + placed.pos.x + first.pos.x;
-            let right = origin.x + placed.pos.x + last.pos.x + last.advance_width;
-            let top = origin.y + placed.min_y();
-            let bottom = origin.y + placed.max_y();
+            let left = origin.x + (placed.pos.x + first.pos.x) * zoom;
+            let right = origin.x + (placed.pos.x + last.pos.x + last.advance_width) * zoom;
+            let top = origin.y + placed.min_y() * zoom;
+            let bottom = origin.y + placed.max_y() * zoom;
             let area =
                 Rect::from_min_max(grow(egui::pos2(left, top)), grow(egui::pos2(right, bottom)));
             // A little room on each side, so letters do not touch its edges.
@@ -2812,7 +2990,7 @@ mod tests {
                     })
                     .collect();
                 let of = |line: usize| {
-                    let picture = state.rows[line].picture.as_ref()?;
+                    let (picture, _) = state.rows[line].picture.as_ref()?;
                     shapes.get(&picture.texture_id()).cloned()
                 };
                 [15, 16, 18].map(of)
@@ -2847,6 +3025,186 @@ mod tests {
                 assert!(steps[50..].iter().all(|step| *step < 0.1), "{steps:?}");
                 assert_eq!(steps[149], 0.0);
             }
+        }
+    }
+
+    /// Made narrower, the lines broke into other rows at once: words hopped,
+    /// the lines under them too, and the view ran after the current one.
+    #[test]
+    fn in_a_window_made_narrower_words_go_to_their_rows_and_the_line_stands() {
+        for (fullscreen, from, to) in [(false, 420.0, 220.0), (true, 560.0, 300.0)] {
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let mut data = crate::lyrics::test_data(40, true);
+            for line in &mut data.lines {
+                line.text += " with words enough for a second row of them";
+            }
+            let mut state = State::default();
+            let mut frame = |width: f32, height: f32, seconds: f64| {
+                let size = if fullscreen {
+                    (width * 0.06).clamp(FULLSCREEN_SIZES.0, FULLSCREEN_SIZES.1)
+                } else {
+                    18.0
+                };
+                let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height));
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        time: Some(seconds),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        lines(ui, &mut state, screen, &data, 155.0, size, fullscreen, true);
+                    },
+                );
+                output.textures_delta.clear();
+                // The words by their pictures, and the current line's middle.
+                let picture = state.rows[15].picture.as_ref();
+                let picture = picture.map(|(picture, _)| picture.texture_id());
+                let (mut words, mut middle) = (std::collections::HashMap::new(), None);
+                let mut current = false;
+                for clipped in &output.shapes {
+                    match &clipped.shape {
+                        egui::Shape::Mesh(mesh) => {
+                            current = Some(mesh.texture_id) == picture;
+                            for (word, corners) in mesh.vertices.chunks(4).enumerate() {
+                                words.insert((mesh.texture_id, word), corners[0].pos);
+                            }
+                        }
+                        egui::Shape::Text(text) if current => {
+                            middle = Some(text.pos.y + text.galley.size().y * 0.5);
+                            current = false;
+                        }
+                        _ => {}
+                    }
+                }
+                let taller = state.rows[15]
+                    .rewrap
+                    .as_ref()
+                    .map_or(0.0, |rewrap| rewrap.taller(seconds));
+                (
+                    words,
+                    middle,
+                    taller,
+                    picture,
+                    state.rows[15].galley.rows.len(),
+                )
+            };
+            let mut seconds = 0.0;
+            let mut before = frame(from, 430.0, seconds);
+            for _ in 0..150 {
+                seconds += 1.0 / 60.0;
+                before = frame(from, 430.0, seconds);
+            }
+            let (rows, picture) = (before.4, before.3);
+            let mut moved: f32 = 0.0;
+            for tick in 1..=120 {
+                seconds += 1.0 / 60.0;
+                // A second of dragging, lower too, and then it stands.
+                let share = (tick as f32 / 60.0).min(1.0);
+                let next = frame(
+                    egui::lerp(from..=to, share).round(),
+                    egui::lerp(430.0..=330.0, share).round(),
+                    seconds,
+                );
+                assert_eq!(next.3, picture, "its words are not drawn anew");
+                for (word, at) in &next.0 {
+                    if let Some(was) = before.0.get(word) {
+                        let step = (*at - *was).length();
+                        assert!(step < from * 0.2, "{word:?} hops by {step}");
+                        moved = moved.max(step);
+                    }
+                }
+                // The text stands in the upper part of its line's room, whose
+                // middle is the view's. Its height is on the way too.
+                let height = egui::lerp(430.0..=330.0, share).round();
+                let lower = if fullscreen { 10.0 } else { 6.0 };
+                let middle = next.1.unwrap() + lower - height * 0.5;
+                assert!(middle.abs() <= next.2.abs() * 0.7 + 1.1, "{middle}");
+                before = next;
+            }
+            if !fullscreen {
+                assert!(before.4 > rows, "it takes more rows");
+                assert!(moved > 4.0);
+            }
+            assert_eq!(before.0, frame(to, 330.0, seconds + 1.0).0, "it stands");
+        }
+    }
+
+    #[test]
+    fn lines_scrolled_by_hand_stay_in_a_resized_window_and_the_wheel_moves_them() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut data = crate::lyrics::test_data(40, true);
+        for line in &mut data.lines {
+            line.text += " with words enough for a second row of them";
+        }
+        let mut state = State::default();
+        let mut tick = 0;
+        let mut frame = |state: &mut State, width: f32, wheel: f32| {
+            tick += 1;
+            let screen = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(width, 400.0));
+            let mut events = vec![egui::Event::PointerMoved(egui::pos2(60.0, 200.0))];
+            if wheel != 0.0 {
+                events.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, wheel),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(f64::from(tick) / 60.0),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let rect = screen.translate(egui::vec2(0.0, 0.3));
+                    lines(ui, state, rect, &data, 155.0, 18.0, false, true);
+                },
+            );
+            output.textures_delta.clear();
+            texts(&output)
+                .into_iter()
+                .map(|(text, rect, ..)| (text, rect.center().y))
+                .collect::<Vec<_>>()
+        };
+        for _ in 0..150 {
+            frame(&mut state, 420.0, 0.0);
+        }
+        frame(&mut state, 420.0, -7.3);
+        assert!(!state.follow);
+        let mut before = frame(&mut state, 420.0, 0.0);
+        for _ in 0..40 {
+            before = frame(&mut state, 420.0, 0.0);
+        }
+        let find = |shown: &[(String, f32)], line: &str| {
+            shown.iter().find(|(text, _)| text == line).map(|(_, y)| *y)
+        };
+        let middle = |shown: &[(String, f32)]| {
+            let near = |y: f32| (y - 200.0).abs();
+            let line = shown.iter().min_by(|a, b| near(a.1).total_cmp(&near(b.1)));
+            line.unwrap().clone()
+        };
+        // The wheel, turn after turn.
+        let (line, was) = middle(&before);
+        for _ in 0..6 {
+            frame(&mut state, 420.0, -10.0);
+        }
+        for _ in 0..40 {
+            before = frame(&mut state, 420.0, 0.0);
+        }
+        let now = find(&before, &line).unwrap();
+        assert!((was - now - 60.0).abs() < 2.0, "{was} {now}");
+        // Narrower: the line in the middle stays there.
+        let (line, was) = middle(&before);
+        for step in 1..=90 {
+            let width = (420.0 - 4.0 * step as f32).max(220.0);
+            let shown = frame(&mut state, width, 0.0);
+            let now = find(&shown, &line).unwrap();
+            assert!((now - was).abs() < 16.0, "{was} {now}");
         }
     }
 

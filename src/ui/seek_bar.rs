@@ -520,7 +520,9 @@ pub(crate) fn painted_capsule(shape: &egui::Shape) -> Option<(egui::Rect, Color3
     let egui::Shape::Mesh(mesh) = shape else {
         return None;
     };
-    if mesh.vertices.len() < 8 || mesh.vertices.len() % 4 != 0 {
+    // The words of lyrics have textures of their own.
+    let plain = mesh.texture_id == egui::TextureId::default();
+    if !plain || mesh.vertices.len() < 8 || mesh.vertices.len() % 4 != 0 {
         return None;
     }
     let bounds = |inner: bool| {

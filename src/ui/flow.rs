@@ -328,6 +328,64 @@ pub fn opening_grid(
     }
 }
 
+/// The letters of a text on their way to the rows a new width gives them, and
+/// its height with them. Wrapped anew mid-way, they head there from where they
+/// are.
+pub struct Rewrap {
+    /// How far each of them was from its new place, and the height from the
+    /// new one.
+    from: Vec<egui::Vec2>,
+    taller: f32,
+    since: f64,
+}
+
+impl Rewrap {
+    /// From the places and the height a text `had` to those it `has` now.
+    /// `earlier` is the move it was still on.
+    pub fn new(
+        had: (&[egui::Pos2], f32),
+        has: (&[egui::Pos2], f32),
+        earlier: Option<&Self>,
+        now: f64,
+    ) -> Self {
+        let shift = |index| earlier.map_or(egui::Vec2::ZERO, |earlier| earlier.shift(index, now));
+        let taller = earlier.map_or(0.0, |earlier| earlier.taller(now));
+        Self {
+            from: had
+                .0
+                .iter()
+                .zip(has.0)
+                .enumerate()
+                .map(|(index, (had, has))| *had + shift(index) - *has)
+                .collect(),
+            taller: had.1 + taller - has.1,
+            since: now,
+        }
+    }
+
+    /// How much of the way is left, from 1 to 0.
+    fn left(&self, now: f64) -> f32 {
+        let gone = (now - self.since).max(0.0) as f32 / SECONDS;
+        1.0 - easing::cubic_out(gone.min(1.0))
+    }
+
+    pub fn moving(&self, now: f64) -> bool {
+        now - self.since < f64::from(SECONDS)
+    }
+
+    /// How far the letter is from its place.
+    pub fn shift(&self, letter: usize, now: f64) -> egui::Vec2 {
+        self.from
+            .get(letter)
+            .map_or(egui::Vec2::ZERO, |from| *from * self.left(now))
+    }
+
+    /// How much taller than in the end the text is.
+    pub fn taller(&self, now: f64) -> f32 {
+        self.taller * self.left(now)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -421,5 +479,21 @@ mod tests {
             assert!(slide(ui.ctx()).is_none());
         });
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn letters_sent_to_another_row_mid_way_go_there_from_where_they_are() {
+        let place = |x: f32, y: f32| [egui::pos2(x, y)];
+        let (one, two, three) = (place(90.0, 10.0), place(0.0, 30.0), place(40.0, 30.0));
+        let first = Rewrap::new((&one, 20.0), (&two, 40.0), None, 1.0);
+        let at = |rewrap: &Rewrap, place: [egui::Pos2; 1], now| place[0] + rewrap.shift(0, now);
+        assert_eq!(at(&first, two, 1.0), one[0]);
+        assert_eq!(40.0 + first.taller(1.0), 20.0);
+        let second = Rewrap::new((&two, 40.0), (&three, 40.0), Some(&first), 1.1);
+        assert!((at(&first, two, 1.1) - at(&second, three, 1.1)).length() < 0.001);
+        assert!((first.taller(1.1) - second.taller(1.1)).abs() < 0.001);
+        assert!(second.moving(1.4) && !second.moving(1.5));
+        assert_eq!(at(&second, three, 1.5), three[0]);
+        assert_eq!(second.taller(1.5), 0.0);
     }
 }
