@@ -3995,12 +3995,15 @@ fn exit_leaves_pending_reads_behind_but_waits_for_saves() {
     let mut app = search_test_app(&ctx);
     let saved = Arc::new(AtomicBool::new(false));
     let done = saved.clone();
-    app.workers.push(
-        thread::Builder::new()
-            .name("vk-search".into())
-            .spawn(|| thread::sleep(Duration::from_secs(5)))
-            .unwrap(),
-    );
+    // The library check reads the whole of My music at a background pace.
+    for name in ["vk-search", "vk-library-check"] {
+        app.workers.push(
+            thread::Builder::new()
+                .name(name.into())
+                .spawn(|| thread::sleep(Duration::from_secs(5)))
+                .unwrap(),
+        );
+    }
     app.workers.push(
         thread::Builder::new()
             .name("vk-recent-cache".into())

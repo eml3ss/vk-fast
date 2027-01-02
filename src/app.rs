@@ -3936,6 +3936,7 @@ fn read_only_worker(name: Option<&str>) -> bool {
                 | "vk-listening"
                 | "vk-screen-cache"
                 | "vk-library-tail"
+                | "vk-library-check"
                 | "vk-album-titles"
                 | "vk-album-names"
                 | "vk-artist-popular"
@@ -3966,6 +3967,8 @@ impl Drop for MusicApp {
         self.detail_behind = None;
         self.playlist_request = None;
         self.metadata_request = None;
+        // It reads the whole of My music at a background pace: many seconds.
+        self.library_check = library_check::State::default();
         // Dropping one of these cancels it: what was pressed is still sent,
         // by the workers awaited below.
         std::mem::forget(self.like_request.take());
