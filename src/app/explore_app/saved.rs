@@ -62,7 +62,7 @@ fn saved_target(target: &ExploreTarget) -> SavedTarget {
     }
 }
 
-fn saved_block(block: &ExploreBlock) -> SavedBlock {
+pub(in crate::app) fn saved_block(block: &ExploreBlock) -> SavedBlock {
     let items = match &block.items {
         ExploreItems::Tracks(tracks) => {
             SavedItems::Tracks(tracks.iter().map(saved_track).collect())
@@ -107,7 +107,7 @@ fn saved_block(block: &ExploreBlock) -> SavedBlock {
     }
 }
 
-fn shown_block((index, block): (usize, SavedBlock)) -> ExploreBlock {
+pub(in crate::app) fn shown_block((index, block): (usize, SavedBlock)) -> ExploreBlock {
     let title = block.title;
     let target = |card: &str, target: SavedTarget| match target {
         SavedTarget::Album(album) => ExploreTarget::Album(reference(album)),

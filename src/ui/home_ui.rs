@@ -69,6 +69,8 @@ pub enum Action {
     OpenFriends,
     /// Everything of VK's own picks.
     OpenEditorial,
+    /// More tracks like the one played lately.
+    OpenSimilar,
     SignIn,
     /// Read Home again after the error it shows.
     Retry,
@@ -84,9 +86,38 @@ pub enum Action {
 /// gap between that heading and its content (plus egui's item spacing).
 pub(crate) const SECTION_GAP: f32 = 10.0;
 
-/// Track rows drawn this frame that take the app's track context menu: each
-/// row's response and its track.
-pub type TrackRows = Vec<(Response, Track)>;
+/// Track rows of this frame.
+#[derive(Default)]
+pub struct TrackRows {
+    /// Drawn, and take the app's track context menu: each row's response and
+    /// its track.
+    pub menus: Vec<(Response, Track)>,
+    /// The place kept for the tracks like one played lately: full rows, as in
+    /// every list, which the app itself draws.
+    pub similar: Option<egui::Ui>,
+}
+
+/// Rows of them one under another; the rest is slid to.
+pub const SIMILAR_ROWS: usize = 3;
+pub const SIMILAR_ROW: f32 = 54.0;
+pub const SIMILAR_ROW_GAP: f32 = 4.0;
+
+/// How high this many of them stand.
+pub fn similar_height(tracks: usize) -> f32 {
+    let rows = tracks.min(SIMILAR_ROWS) as f32;
+    (rows * (SIMILAR_ROW + SIMILAR_ROW_GAP) - SIMILAR_ROW_GAP).max(0.0)
+}
+
+/// Where their columns stand in a row this wide.
+pub fn similar_columns(ui: &egui::Ui, tracks: usize) -> Vec<(f32, f32)> {
+    let width = flow::columns(ui, "home-similar", |room| match room {
+        1180.0.. => 3,
+        620.0.. => 2,
+        _ => 1,
+    })
+    .value(|columns, room| cell_width(room, columns));
+    fixed_spans(tracks.div_ceil(SIMILAR_ROWS), width)
+}
 
 pub fn show(
     ui: &mut egui::Ui,
@@ -205,7 +236,8 @@ pub fn show(
             || !catalog.moods.is_empty()
             || !catalog.friends.is_empty()
             || !catalog.artist_mixes.is_empty()
-            || catalog.editorial.is_some();
+            || catalog.editorial.is_some()
+            || catalog.similar.is_some();
         crate::ui::appear::contents(ui, "home-catalog", ready);
         action = catalog_sections(ui, covers, &view, rows).or(action.take());
         ui.add_space(8.0);
@@ -286,6 +318,20 @@ fn catalog_sections(
                     }
                 });
             }
+        });
+    }
+
+    if let Some(block) = &view.catalog.similar
+        && !block.items.is_empty()
+    {
+        ui.add_space(SECTION_GAP);
+        ui.push_id("home-similar", |ui| {
+            if explore_ui::heading(ui, language, block) {
+                action = Some(Action::OpenSimilar);
+            }
+            let size = egui::vec2(ui.available_width(), similar_height(block.items.len()));
+            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+            rows.similar = Some(ui.new_child(egui::UiBuilder::new().max_rect(rect)));
         });
     }
 
@@ -739,7 +785,7 @@ fn friend_card(
         });
         hit.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &track.title));
         // A right click opens the same track menu as any track list.
-        track_rows.push((hit.clone(), track.clone()));
+        track_rows.menus.push((hit.clone(), track.clone()));
         if hit
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked()
@@ -2768,7 +2814,7 @@ mod tests {
                         error: None,
                     },
                     None,
-                    &mut Vec::new(),
+                    &mut TrackRows::default(),
                 );
             },
         );
@@ -2821,7 +2867,7 @@ mod tests {
                         error: None,
                     },
                     None,
-                    &mut Vec::new(),
+                    &mut TrackRows::default(),
                 );
             },
         );
@@ -2904,12 +2950,12 @@ mod tests {
                         playback: Playback::default(),
                         error: None,
                     };
-                    let mut rows = Vec::new();
+                    let mut rows = TrackRows::default();
                     friend_card(ui, &mut covers, &friend, 300.0, 12.0, &view, &mut rows);
                     // Its track row goes to the app for the track menu.
-                    assert_eq!(rows.len(), 1);
-                    assert_eq!(rows[0].1.key(), track.key());
-                    assert!(rows[0].0.sense.senses_click());
+                    assert_eq!(rows.menus.len(), 1);
+                    assert_eq!(rows.menus[0].1.key(), track.key());
+                    assert!(rows.menus[0].0.sense.senses_click());
                 },
             );
             output.textures_delta.clear();
@@ -3119,6 +3165,7 @@ mod tests {
         };
         let catalog = HomeCatalog {
             editorial: None,
+            similar: None,
             genres: vec![crate::vk::api::MixTile {
                 id: "pop_genre".into(),
                 title: "Поп".into(),
@@ -3349,7 +3396,7 @@ mod tests {
                         error: None,
                     },
                     None,
-                    &mut Vec::new(),
+                    &mut TrackRows::default(),
                 );
             },
         );
@@ -3448,7 +3495,7 @@ mod tests {
                             error: None,
                         },
                         None,
-                        &mut Vec::new(),
+                        &mut TrackRows::default(),
                     );
                 },
             );
@@ -3675,7 +3722,7 @@ mod tests {
                             error: None,
                         },
                         None,
-                        &mut Vec::new(),
+                        &mut TrackRows::default(),
                     );
                 },
             );

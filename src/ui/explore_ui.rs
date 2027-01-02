@@ -58,6 +58,8 @@ impl View<'_> {
 /// Between the blocks, and between a heading and its cards, as on Home.
 pub const BLOCK_GAP: f32 = home_ui::SECTION_GAP;
 pub const HEADING_GAP: f32 = home_ui::SECTION_GAP;
+/// Between a heading and the line that explains it.
+const NOTE_GAP: f32 = 3.0;
 
 /// A block's name with "Show all" beside it. Returns whether that was clicked.
 pub fn heading(ui: &mut egui::Ui, language: Language, block: &ExploreBlock) -> bool {
@@ -68,8 +70,13 @@ pub fn heading(ui: &mut egui::Ui, language: Language, block: &ExploreBlock) -> b
         .all
         .is_some()
         .then(|| language.text("Показать все", "Show all"));
-    let clicked = crate::ui::detail_ui::heading_with_link(ui, "explore-heading", &block.title, all);
+    let (title, clicked) =
+        crate::ui::detail_ui::heading_row(ui, "explore-heading", &block.title, all);
     if !block.subtitle.is_empty() {
+        // Close under the title's words, as a note to it. By whole points, so
+        // that what follows stays on the pixels it was on.
+        let apart = ui.next_widget_position().y - title.bottom() - NOTE_GAP;
+        ui.add_space(-apart.max(0.0).floor());
         theme::inset_heading(ui, |ui| {
             ui.add(
                 egui::Label::new(RichText::new(&block.subtitle).small().color(theme::muted()))

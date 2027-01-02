@@ -3,7 +3,7 @@
 //! fails leaves the rest of the application as it is. The shortcuts of VK's
 //! «Моя музыка» come from the same catalog and stand on My music.
 mod curators;
-mod saved;
+pub(super) mod saved;
 
 use super::*;
 use crate::{
@@ -932,6 +932,16 @@ impl MusicApp {
         let Some(block) = page.blocks.get(block) else {
             return;
         };
+        self.play_block(ctx, block, key);
+    }
+
+    /// Plays this row of tracks from the one with this key.
+    pub(super) fn play_block(
+        &mut self,
+        ctx: &egui::Context,
+        block: &crate::vk::api::ExploreBlock,
+        key: (i64, i64),
+    ) {
         let ExploreItems::Tracks(tracks) = &block.items else {
             return;
         };

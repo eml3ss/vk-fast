@@ -1123,7 +1123,7 @@ pub fn heading_with_link(
 }
 
 /// The same, and where the heading's words stand.
-fn heading_row(
+pub fn heading_row(
     ui: &mut egui::Ui,
     id_salt: &'static str,
     title: &str,

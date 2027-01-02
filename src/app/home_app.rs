@@ -161,6 +161,58 @@ impl MusicApp {
     }
 
     /// Optional blocks: a failed catalog keeps the legacy Home as it is.
+    /// «Похоже на прослушанное» in the place Home keeps for it.
+    fn similar_rows(&mut self, ui: &mut egui::Ui) {
+        use crate::vk::api::ExploreItems;
+        // Lent for the frame and put back below.
+        let Some(block) = self.home_catalog.similar.take() else {
+            return;
+        };
+        let mut action = None;
+        if let ExploreItems::Tracks(tracks) = &block.items {
+            let active = self.shows_pause();
+            let language = self.language;
+            self.row_number_count = tracks.len();
+            crate::ui::carousel::carousel_with_arrow_y(
+                ui,
+                "home-similar",
+                &home_ui::similar_columns(ui, tracks.len()),
+                home_ui::similar_height(tracks.len()),
+                // Between two rows, clear of the buttons at their ends.
+                home_ui::SIMILAR_ROW + home_ui::SIMILAR_ROW_GAP / 2.0,
+                language,
+                |ui, column| {
+                    ui.spacing_mut().item_spacing.y = home_ui::SIMILAR_ROW_GAP;
+                    let first = column * home_ui::SIMILAR_ROWS;
+                    let rows = tracks.iter().enumerate().skip(first);
+                    for (index, track) in rows.take(home_ui::SIMILAR_ROWS) {
+                        let extra = track_sort::Extra::default();
+                        if let Some(intent) = self.track_row(ui, track, index, active, extra) {
+                            action = Some(intent);
+                        }
+                    }
+                },
+            );
+            self.row_number_count = 0;
+        }
+        let ctx = ui.ctx().clone();
+        let again = match &action {
+            Some(TrackAction::Play(key)) => {
+                self.playing.as_ref().is_some_and(|own| own.key() == *key)
+            }
+            _ => false,
+        };
+        match &action {
+            Some(TrackAction::Play(_)) if again => self.toggle_playback(&ctx),
+            Some(TrackAction::Play(key)) => self.play_block(&ctx, &block, *key),
+            _ => {}
+        }
+        self.home_catalog.similar = Some(block);
+        if let Some(action) = action.filter(|action| !matches!(action, TrackAction::Play(_))) {
+            self.handle_track_action(&ctx, action);
+        }
+    }
+
     pub(super) fn poll_home_catalog(&mut self) {
         let Some(request) = &self.catalog_request else {
             return;
@@ -362,7 +414,7 @@ impl MusicApp {
             mix_tracks.extend(self.next_tracks(2));
         }
         let catalog_mix = self.catalog_mix.as_ref();
-        let mut track_rows = Vec::new();
+        let mut track_rows = home_ui::TrackRows::default();
         let shows_pause = self.shows_pause();
         let action = home_ui::show(
             ui,
@@ -411,13 +463,16 @@ impl MusicApp {
         );
         // Friends' playlist tracks take the same context menu as track lists.
         let mut track_action = None;
-        for (response, track) in &track_rows {
+        for (response, track) in &track_rows.menus {
             if let Some(intent) = self.track_popup(ui, response, response.rect, track, None) {
                 track_action = Some(intent);
             }
         }
         if let Some(intent) = track_action {
             self.handle_track_action(&ui.ctx().clone(), intent);
+        }
+        if let Some(mut place) = track_rows.similar {
+            self.similar_rows(&mut place);
         }
         let ctx = ui.ctx().clone();
         match action {
@@ -495,6 +550,12 @@ impl MusicApp {
             }
             Some(home_ui::Action::OpenEditorial) => {
                 let all = self.home_catalog.editorial.as_ref();
+                if let Some(link) = all.and_then(|block| block.all.clone()) {
+                    self.navigate_music(&ctx, MusicPage::Explore(Some(link)));
+                }
+            }
+            Some(home_ui::Action::OpenSimilar) => {
+                let all = self.home_catalog.similar.as_ref();
                 if let Some(link) = all.and_then(|block| block.all.clone()) {
                     self.navigate_music(&ctx, MusicPage::Explore(Some(link)));
                 }

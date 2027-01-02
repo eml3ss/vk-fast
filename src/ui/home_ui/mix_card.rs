@@ -436,7 +436,7 @@ mod tests {
                         error: None,
                     };
                     tune(&mut view);
-                    action = show(ui, &mut self.covers, view, None, &mut Vec::new());
+                    action = show(ui, &mut self.covers, view, None, &mut TrackRows::default());
                 },
             );
             output.textures_delta.clear();

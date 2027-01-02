@@ -17,6 +17,7 @@ const MAX_ITEMS: usize = 1000;
 const MAX_TILES: usize = 24;
 /// The same for the row saved on disk and for VK's answer that replaces it.
 pub const EDITORIAL_ID: &str = "home-editorial";
+pub const SIMILAR_ID: &str = "home-similar";
 const MAX_IDLE: usize = 3;
 /// Rows asked for per page of a block's own continuation.
 const BLOCK_PAGE: usize = 100;
@@ -1145,6 +1146,36 @@ pub(super) fn editorial(value: &Value, section: &Value) -> Option<ExploreBlock> 
         .iter()
         .any(|card| matches!(card.target, ExploreTarget::Playlist(_)));
     (playlists && !block.title.is_empty()).then_some(block)
+}
+
+/// «Похоже на прослушанное» of VK's Home. VK gives the row no name of its own:
+/// it is told by the track it is like, which stands under its heading.
+pub(super) fn similar(value: &Value, section: &Value) -> Option<ExploreBlock> {
+    let blocks = section["blocks"].as_array()?;
+    let pair = blocks.windows(2).find(|pair| {
+        pair[1]["data_type"] == "music_audios"
+            && pair[0]["layout"]["name"]
+                .as_str()
+                .is_some_and(|name| name.starts_with("header"))
+            && pair[0]["layout"]["subtitle"]
+                .as_str()
+                .is_some_and(|text| !text.trim().is_empty())
+    })?;
+    let mut block = parse_blocks(value, pair.iter()).0.pop()?;
+    block.id = SIMILAR_ID.into();
+    let tracks = matches!(block.items, ExploreItems::Tracks(_));
+    (tracks && !block.title.is_empty()).then_some(block)
+}
+
+/// The tracks of the page of what was listened to last: its list, and not a
+/// row of something else beside it.
+fn recent_block(page: &ExplorePage) -> Option<&ExploreBlock> {
+    let tracks = |block: &&ExploreBlock| matches!(block.items, ExploreItems::Tracks(_));
+    let mut blocks = page.blocks.iter().filter(tracks);
+    blocks
+        .clone()
+        .find(|block| block.list)
+        .or_else(|| blocks.next())
 }
 
 /// The section a page opened by its address came as; `asked` is the `section`

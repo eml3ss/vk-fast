@@ -86,6 +86,8 @@ pub struct HomeCatalog {
     pub recent: Option<AlbumRef>,
     /// «Собрано редакцией», drawn as on Explore.
     pub editorial: Option<ExploreBlock>,
+    /// «Похоже на прослушанное»: tracks like one of those played lately.
+    pub similar: Option<ExploreBlock>,
 }
 
 #[cfg(any(test, feature = "testing"))]
@@ -97,6 +99,7 @@ impl HomeCatalog {
             && self.artist_mixes.is_empty()
             && self.recent.is_none()
             && self.editorial.is_none()
+            && self.similar.is_none()
     }
 }
 
@@ -419,6 +422,7 @@ pub(super) fn parse_home_catalog(value: &Value) -> Result<(HomeCatalog, StreamMa
     }
     let mut catalog = HomeCatalog {
         editorial: explore::editorial(value, section),
+        similar: explore::similar(value, section),
         ..Default::default()
     };
     let blocks = section.get("blocks").and_then(Value::as_array);

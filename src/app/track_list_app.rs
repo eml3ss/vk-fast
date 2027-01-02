@@ -1499,9 +1499,14 @@ impl MusicApp {
                 theme::background()
             },
         );
+        // Home has no one list: a row of it counts its own tracks.
+        let length = match self.page {
+            MusicPage::Home => 0,
+            _ => self.view_length(),
+        };
         let index_width = track_index_width(
             ui,
-            self.view_length().max(index + 1).max(self.row_number_count) + self.row_number_offset,
+            length.max(index + 1).max(self.row_number_count) + self.row_number_offset,
         );
         let unavailable = self.unplayable(track);
         // A local track and VK's have different buttons. The space stays

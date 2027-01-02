@@ -52,7 +52,7 @@ use self::{catalog::*, mix::*, parse::*, search::*, streams::*};
 pub use artist_follow::{ArtistPicks, FollowedArtist};
 pub use explore::{
     Curator, EDITORIAL_ID, ExploreBlock, ExploreCard, ExploreItems, ExploreLink, ExploreLook,
-    ExplorePage, ExploreSource, ExploreTabs, ExploreTarget, LibraryList, tile_title,
+    ExplorePage, ExploreSource, ExploreTabs, ExploreTarget, LibraryList, SIMILAR_ID, tile_title,
 };
 pub use hold::*;
 pub use home_catalog::MixTile;

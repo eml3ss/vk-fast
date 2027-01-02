@@ -263,6 +263,7 @@ impl MusicApp {
                 && catalog.artist_mixes.is_empty()
                 && catalog.recent.is_none()
                 && catalog.editorial.is_none()
+                && catalog.similar.is_none()
             {
                 catalog.recent = home.recent.map(|playlist| AlbumRef {
                     id: playlist.playlist_id,
@@ -272,6 +273,10 @@ impl MusicApp {
                     cover_url: playlist.cover_url,
                 });
                 catalog.editorial = home.editorial.map(editorial_block);
+                catalog.similar = home.similar.map(|block| ExploreBlock {
+                    id: crate::vk::api::SIMILAR_ID.into(),
+                    ..explore_app::saved::shown_block((0, block))
+                });
                 catalog.genres = home.genres.into_iter().map(mix_tile).collect();
                 catalog.moods = home.moods.into_iter().map(mix_tile).collect();
                 catalog.artist_mixes = home
@@ -454,6 +459,10 @@ impl MusicApp {
         let catalog = &self.home_catalog;
         let home = screen_cache::Home {
             editorial: catalog.editorial.as_ref().and_then(editorial_row),
+            similar: catalog
+                .similar
+                .as_ref()
+                .map(explore_app::saved::saved_block),
             recent: catalog
                 .recent
                 .as_ref()

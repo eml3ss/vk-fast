@@ -297,6 +297,40 @@ fn followed_curators_are_the_row_of_nothing_but_curators() {
 }
 
 #[test]
+fn tracks_like_one_played_lately_are_told_by_the_track_under_their_heading() {
+    let row = |id: &str, track: &str| {
+        json!({"id": id, "data_type": "music_audios",
+               "layout": {"name": "triple_stacked_slider"}, "audios_ids": [track],
+               "meta": {"show_all_info": {"section_id": "whole"}}})
+    };
+    let like = {
+        let mut head = header("Similar", None);
+        head["layout"]["subtitle"] = json!("Song (Band)");
+        head
+    };
+    let of = |blocks: Value| {
+        let answer = section(blocks, None);
+        similar(&answer, &answer["section"])
+    };
+    let other = [header("Popular", None), row("other", "-7_2")];
+    let found = of(json!([other[0], other[1], like, row("own", "-7_1")])).unwrap();
+    assert_eq!(
+        (
+            found.id.as_str(),
+            found.title.as_str(),
+            found.subtitle.as_str()
+        ),
+        (SIMILAR_ID, "Similar", "Song (Band)")
+    );
+    assert_eq!(keys(&found), [1]);
+    let whole = ExploreSource::Section("whole".into());
+    assert!(found.all.is_some_and(|all| all.source == whole));
+    assert!(of(json!(other)).is_none());
+    // Tracks VK did not send leave nothing to show.
+    assert!(of(json!([like, row("own", "-7_99")])).is_none());
+}
+
+#[test]
 fn vks_own_picks_are_told_from_new_releases_beside_them() {
     let row = |id: &str, url: Option<&str>, playlist: &str| {
         json!({"id": id, "data_type": "music_playlists", "layout": {"name": "large_slider"},

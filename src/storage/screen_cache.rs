@@ -94,6 +94,9 @@ pub struct Home {
     /// VK's own picks of playlists; an older snapshot has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub editorial: Option<Row>,
+    /// Tracks like one played lately; an older snapshot has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub similar: Option<SavedBlock>,
 }
 
 /// A named row of playlists.

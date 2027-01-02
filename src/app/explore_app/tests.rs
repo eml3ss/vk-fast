@@ -733,6 +733,60 @@ fn home_shows_vks_own_picks_last_and_opens_them() {
 }
 
 #[test]
+fn home_slides_tracks_like_one_played_lately_above_listen_with_friends() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    app.session.as_mut().unwrap().music = None;
+    app.page = MusicPage::Home;
+    let all = tab("Everything");
+    let mut similar = block("home-similar", tracks(&[1, 2, 3, 4, 5, 6, 7]));
+    similar.title = "Similar".into();
+    similar.subtitle = "Song (Band)".into();
+    similar.all = Some(all.clone());
+    // What is saved of it comes back the same, but for VK's section.
+    let saved = saved::shown_block((0, saved::saved_block(&similar)));
+    assert_eq!((saved.title, saved.items.len()), ("Similar".into(), 7));
+    assert!(saved.all.is_none());
+    app.home_catalog.similar = Some(similar);
+    app.home_catalog.friends = vec![crate::vk::api::FriendPlaylist {
+        playlist: album(1),
+        owner_name: "Friend".into(),
+        owner_photo: None,
+        match_percent: Some(90),
+        color: None,
+        tracks: Vec::new(),
+    }];
+    let size = egui::vec2(1100.0, 1600.0);
+    let mut frame = 0;
+    let output = settled(&ctx, &mut app, size, &mut frame);
+    let at = |label| account_ui_text_rect(&output, label).unwrap_or_else(|| panic!("{label}"));
+    // The line under the heading is a note to it, not a row of its own.
+    let apart = at("Song (Band)").top() - at("Similar").bottom();
+    assert!((8.0..10.0).contains(&apart), "{apart}");
+    assert!(at("Song (Band)").bottom() < at("Song 1").top());
+    // Three under one another, and the next three beside them.
+    assert!((at("Song 3").top() - at("Song 1").top() - 2.0 * 58.0).abs() < 0.5);
+    assert!((at("Song 4").top() - at("Song 1").top()).abs() < 0.5);
+    assert!(at("Song 4").left() > at("Song 1").right());
+    assert!(at("Song 3").bottom() < at("Listen with friends").top());
+    let all_at = at("Show all").center();
+
+    // The cover of a track plays the row from it on (a demo sends nothing).
+    app.demo = true;
+    let cover = at("Song 2").left_bottom() - egui::vec2(28.0, 0.0);
+    account_ui_click(&ctx, &mut app, size, &mut frame, cover);
+    assert_eq!(app.home_catalog.similar.as_ref().unwrap().items.len(), 7);
+    let queue: Vec<_> = app.play_queue.iter().flatten().map(|own| own.id).collect();
+    assert_eq!(queue, [1, 2, 3, 4, 5, 6, 7]);
+    let place = app.queue_place.as_ref().expect("named");
+    assert!(app.queue_origin.as_deref().unwrap().starts_with("explore:"));
+    assert_eq!(place.name, "Similar");
+
+    account_ui_click(&ctx, &mut app, size, &mut frame, all_at);
+    assert!(app.page == MusicPage::Explore(Some(all)));
+}
+
+#[test]
 fn listen_with_friends_opens_the_page_vk_has_for_all_of_them() {
     let ctx = egui::Context::default();
     let mut app = app(&ctx);
