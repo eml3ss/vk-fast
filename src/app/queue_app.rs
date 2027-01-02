@@ -467,7 +467,13 @@ impl MusicApp {
         if here.is_some() && !self.settings_open && self.page.detail_key() == here {
             return;
         }
-        self.navigate_music(ctx, page);
+        match page {
+            // The mix of a track without an album (`name_track_mix`).
+            MusicPage::TrackAlbum(_, title) if !title.trim().is_empty() => {
+                self.show_search(ctx, &title, false);
+            }
+            page => self.navigate_music(ctx, page),
+        }
     }
 
     /// Adds `track` to the end of the queue (`at_end`, after the source's

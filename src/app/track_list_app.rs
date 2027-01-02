@@ -1341,7 +1341,7 @@ impl MusicApp {
             }
             track_menu::Action::Album => {
                 let action = track.album.as_ref().map_or_else(
-                    || TrackAction::TrackAlbum(track.key(), track.display_title().into_owned()),
+                    || TrackAction::FindTitle(track.display_title().into_owned()),
                     |album| TrackAction::Album(album.clone()),
                 );
                 self.handle_track_action(ctx, action);
@@ -1736,7 +1736,7 @@ impl MusicApp {
         if self.lyrics.fullscreen
             && matches!(
                 &action,
-                TrackAction::Artist(_) | TrackAction::Album(_) | TrackAction::TrackAlbum(..)
+                TrackAction::Artist(_) | TrackAction::Album(_) | TrackAction::FindTitle(_)
             )
         {
             self.set_lyrics_fullscreen(ctx, false);
@@ -1747,9 +1747,7 @@ impl MusicApp {
             TrackAction::ToggleLike(track) => self.toggle_like(ctx, track),
             TrackAction::Artist(artist) => self.navigate_music(ctx, MusicPage::Artist(artist)),
             TrackAction::Album(album) => self.navigate_music(ctx, MusicPage::Album(album)),
-            TrackAction::TrackAlbum(key, title) => {
-                self.navigate_music(ctx, MusicPage::TrackAlbum(key, title))
-            }
+            TrackAction::FindTitle(title) => self.show_search(ctx, &title, false),
             TrackAction::Shuffle => self.shuffle_view(ctx),
             TrackAction::Play(key) => {
                 if self.demo {

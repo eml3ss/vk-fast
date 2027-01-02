@@ -241,7 +241,7 @@ impl MusicApp {
                 let action = *action;
                 if matches!(
                     action,
-                    TrackAction::Artist(_) | TrackAction::Album(_) | TrackAction::TrackAlbum(..)
+                    TrackAction::Artist(_) | TrackAction::Album(_) | TrackAction::FindTitle(_)
                 ) || matches!(
                     &action,
                     TrackAction::Menu(

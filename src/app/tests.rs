@@ -7812,7 +7812,7 @@ fn each_artist_in_track_rows_and_player_opens_its_own_page_without_playing() {
 }
 
 #[test]
-fn player_title_opens_the_exact_release_and_old_cached_titles_resolve_by_track_identity() {
+fn player_title_opens_the_exact_release_or_at_once_the_search_without_one() {
     for known_album in [false, true] {
         let ctx = egui::Context::default();
         let mut app = account_ui_app(&ctx, Language::English);
@@ -7842,7 +7842,10 @@ fn player_title_opens_the_exact_release_and_old_cached_titles_resolve_by_track_i
         if known_album {
             assert!(matches!(&app.page, MusicPage::Album(value) if *value == album));
         } else {
-            assert!(matches!(&app.page, MusicPage::TrackAlbum(key, _) if *key == track.key()));
+            assert!(matches!(&app.page, MusicPage::Search(query) if *query == track.title));
+            assert!(app.detail_request.is_none());
+            let back = app.back_history.last().unwrap();
+            assert!(!matches!(back.page, MusicPage::TrackAlbum(..)));
         }
         assert_eq!(app.playing.as_ref().unwrap().key(), track.key());
         assert_eq!(app.play_queue.as_ref().unwrap()[0].key(), track.key());

@@ -840,7 +840,7 @@ impl MusicApp {
                         self.set_lyrics_fullscreen(ctx, false);
                     }
                     let action = track.album.as_ref().map_or_else(
-                        || TrackAction::TrackAlbum(track.key(), track.display_title().into_owned()),
+                        || TrackAction::FindTitle(track.display_title().into_owned()),
                         |album| TrackAction::Album(album.clone()),
                     );
                     self.handle_track_action(ctx, action);

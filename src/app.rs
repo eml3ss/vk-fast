@@ -715,7 +715,8 @@ enum TrackAction {
     Shuffle,
     Artist(ArtistRef),
     Album(AlbumRef),
-    TrackAlbum((i64, i64), String),
+    /// The title of a track VK has no album for: searched for at once.
+    FindTitle(String),
 }
 
 enum LibraryChange {

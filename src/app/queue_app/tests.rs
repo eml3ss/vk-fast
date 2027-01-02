@@ -1483,6 +1483,15 @@ fn mixes_are_named_by_what_they_are_made_from_and_keep_it_after_a_restart() {
                 Some(MusicPage::Album(playlist("Disc")))
             )
     );
+    // Without an album, its name is searched for, with no page in between.
+    track.album = None;
+    app.name_track_mix((99, 700), &track);
+    let (.., page) = start(&mut app, MixSeed::Track((99, 700)));
+    let before = app.page.clone();
+    app.open_playing_place(&ctx, page.unwrap());
+    assert!(matches!(&app.page, MusicPage::Search(query) if query == "Queued entry"));
+    app.go_back(&ctx);
+    assert!(app.page == before);
     // The mix after the queue is named by the last track by itself.
     let last = app.library.tracks[2].clone();
     let named = start(&mut app, MixSeed::Track(last.key()));

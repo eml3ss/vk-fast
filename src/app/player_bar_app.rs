@@ -329,7 +329,7 @@ impl MusicApp {
                                         });
                                     }
                                 }
-                                if let Some(key) = track_key
+                                if track_key.is_some()
                                     && title_response
                                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                                         .on_hover_text(t(
@@ -339,7 +339,7 @@ impl MusicApp {
                                         .clicked()
                                 {
                                     metadata_action = Some(album.as_ref().map_or_else(
-                                        || TrackAction::TrackAlbum(key, title.clone()),
+                                        || TrackAction::FindTitle(title.clone()),
                                         |album| TrackAction::Album(album.clone()),
                                     ));
                                 }
