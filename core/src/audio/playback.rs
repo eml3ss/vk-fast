@@ -55,11 +55,26 @@ const MAX_PCM_BYTES: usize = 16 * 1024 * 1024;
 pub enum PlaybackError {
     Worker,
     Device,
+    /// VK's server did not give the track, or the connection to it broke.
+    Load,
     Decoder,
     InvalidUrl,
     CacheMiss,
 }
 impl PlaybackError {
+    /// The track itself failed, and another try may help.
+    pub fn may_pass(&self) -> bool {
+        matches!(self, Self::Load | Self::Decoder)
+    }
+
+    fn reading(error: &std::io::Error) -> Self {
+        if crate::audio::media_decoder::not_delivered(error) {
+            Self::Load
+        } else {
+            Self::Decoder
+        }
+    }
+
     pub fn localized(&self, language: Language) -> String {
         let message = match self {
             Self::Worker => language.text(
@@ -89,6 +104,10 @@ impl PlaybackError {
                     )
                 }
             }
+            Self::Load => language.text(
+                "Не удалось загрузить трек с сервера VK. Попробуйте позже или выберите другой.",
+                "Could not load this track from VK's server. Try later or choose another track.",
+            ),
             Self::Decoder => language.text(
                 "Не удалось декодировать этот трек. Попробуйте ещё раз или выберите другой.",
                 "Could not decode this track. Try again or choose another track.",
@@ -1423,7 +1442,7 @@ fn pump_mode(
         }
         .map_err(|error| {
             log_decoder_io_error("open_failed", &error);
-            PlaybackError::Decoder
+            PlaybackError::reading(&error)
         })?;
         control.decoder_starts.fetch_add(1, Ordering::Relaxed);
         if let Some(key) = source.key {
@@ -1451,7 +1470,7 @@ fn pump_mode(
                     log_stream("stream_read_failed_at", frame, source.duration);
                     log_decoder_io_error("stream_read_failed", &error);
                     let _ = finish_decoder(decoder_slot, canceled, true);
-                    return Err(PlaybackError::Decoder);
+                    return Err(PlaybackError::reading(&error));
                 }
             };
             let available = carry + n;
@@ -4114,6 +4133,48 @@ mod tests {
         assert!(completed_duration_plausible(frame_at(23.0), 24));
         assert!(completed_duration_plausible(frame_at(1.0), 0));
         assert!(!completed_duration_plausible(0, 0));
+    }
+
+    #[test]
+    fn a_track_the_server_does_not_give_is_not_called_undecodable() {
+        fn fails(kind: std::io::ErrorKind) -> std::io::Result<crate::audio::media_decoder::Stream> {
+            Err(std::io::Error::new(kind, "synthetic"))
+        }
+        type Open = fn(&str, f64) -> std::io::Result<crate::audio::media_decoder::Stream>;
+        let cases: [(Open, PlaybackError); 3] = [
+            (
+                |_, _| fails(std::io::ErrorKind::ConnectionRefused),
+                PlaybackError::Load,
+            ),
+            (
+                |_, _| fails(std::io::ErrorKind::ConnectionAborted),
+                PlaybackError::Load,
+            ),
+            (
+                |_, _| fails(std::io::ErrorKind::InvalidData),
+                PlaybackError::Decoder,
+            ),
+        ];
+        let directory = CacheDirectory::new();
+        let (source, _, control) = preload_fixture(&directory);
+        for (open, expected) in cases {
+            let pcm = pcm(2);
+            let status = pump_mode(
+                &source,
+                None,
+                0,
+                Some(&pcm),
+                &AtomicBool::new(false),
+                &Arc::new(Mutex::new(None)),
+                &control,
+                None,
+                None,
+                None,
+                open,
+            );
+            assert!(expected.may_pass(), "it is tried once more");
+            assert_eq!(status, Err(expected));
+        }
     }
 
     fn short_plain_file_decoder(

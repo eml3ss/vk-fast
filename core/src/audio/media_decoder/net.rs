@@ -63,7 +63,19 @@ fn request_failed(what: &str, error: &reqwest::Error, started: Instant) -> io::E
             started.elapsed().as_millis()
         ),
     );
-    io::Error::other(format!("media request failed: {what} {cause}"))
+    io::Error::new(
+        io::ErrorKind::ConnectionAborted,
+        format!("media request failed: {what} {cause}"),
+    )
+}
+/// Whether the media never came, rather than came and could not be decoded:
+/// the server refused it, or the connection broke. These kinds are given to
+/// nothing else here, and the decoder passes them on.
+pub(in crate::audio) fn not_delivered(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::ConnectionRefused | io::ErrorKind::ConnectionAborted
+    )
 }
 fn refused(what: &str, status: u16, started: Instant) -> io::Error {
     crate::diagnostics::event(
@@ -74,7 +86,7 @@ fn refused(what: &str, status: u16, started: Instant) -> io::Error {
         ),
     );
     io::Error::new(
-        io::ErrorKind::InvalidData,
+        io::ErrorKind::ConnectionRefused,
         format!("media request refused: {what} status {status}"),
     )
 }

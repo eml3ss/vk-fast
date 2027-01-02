@@ -411,6 +411,7 @@ fn a_missing_hls_segment_is_logged_with_where_and_why_but_no_address() {
     });
     let error = pcm.unwrap_err();
     assert!(error.to_string().contains("segment status 404"), "{error}");
+    assert!(super::not_delivered(&error), "{error}");
     for expected in [
         "source kind=hls segments=7",
         "format ",

@@ -26,6 +26,7 @@ pub(in crate::audio) mod mp4;
 mod net;
 mod source;
 mod transport;
+pub(super) use net::not_delivered;
 use net::{canceled, invalid};
 
 #[derive(Clone, Default)]

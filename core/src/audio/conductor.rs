@@ -25,7 +25,7 @@ use crate::{
         find::{self, Wanted},
         local_music,
         play_order::{PlaybackOrder, RepeatMode, TrackKey},
-        playback::{Link, PlaybackError, PlaybackState, Player},
+        playback::{Link, PlaybackState, Player},
         quality::{self, Format},
     },
     model::Track,
@@ -924,7 +924,7 @@ impl Inner {
         }
         let (position, may_pass) = match (&self.error, &snapshot.state) {
             (Some(error), _) => (self.from.unwrap_or(0.0), transient(error)),
-            (None, PlaybackState::Failed(PlaybackError::Decoder)) => (snapshot.position, true),
+            (None, PlaybackState::Failed(error)) if error.may_pass() => (snapshot.position, true),
             _ => return,
         };
         // Signed out, no other track would play either.

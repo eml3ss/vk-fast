@@ -117,7 +117,7 @@ impl MusicApp {
             return;
         };
         let position = match (&snapshot.state, &self.playback_error) {
-            (PlaybackState::Failed(PlaybackError::Decoder), _) => snapshot.position,
+            (PlaybackState::Failed(error), _) if error.may_pass() => snapshot.position,
             (_, Some(error)) if transient(error) => self.resume_position.unwrap_or(0.0),
             _ => return,
         };

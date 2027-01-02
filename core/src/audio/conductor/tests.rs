@@ -1,4 +1,5 @@
 use super::*;
+use crate::audio::playback::PlaybackError;
 use crate::audio::playback::TestCommands;
 use std::sync::atomic::AtomicUsize;
 
