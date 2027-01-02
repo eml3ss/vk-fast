@@ -882,7 +882,7 @@ fn kind_name(value: &Value) -> String {
 
 /// The blocks of `holder` (a section, or an answer's single `block`) that the
 /// app can show, each with the heading VK puts before it.
-fn parse_blocks<'a>(
+pub(super) fn parse_blocks<'a>(
     value: &Value,
     blocks: impl Iterator<Item = &'a Value>,
 ) -> (Vec<ExploreBlock>, StreamMap) {

@@ -393,6 +393,7 @@ impl MusicApp {
             .chain(self.library.tracks.iter())
             .chain(self.local.tracks.iter())
             .chain(self.recent.iter())
+            .chain(self.library_search.tracks())
             .chain(self.queued_tracks.get(&key))
             .chain(self.playing.iter())
             .find(|track| track.key() == key)

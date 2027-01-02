@@ -40,9 +40,9 @@ impl MusicApp {
                 .detail_key()
                 .and_then(|key| self.details.get(&key))
                 .map_or(&[], |page| page.tracks()),
-            MusicPage::Library if self.library_tail_mode() => &self.library_tail,
-            // Saved local files stand above VK's tracks.
-            MusicPage::Library => self.local_library_view().unwrap_or(&self.library.tracks),
+            MusicPage::Library => self
+                .library_search_view()
+                .unwrap_or_else(|| self.library_base()),
             MusicPage::Home => &self.library.tracks,
         }
     }
@@ -83,8 +83,27 @@ impl MusicApp {
         self.unavailable_playback.clear();
         self.leave_mix();
         self.prepare_view_queue();
+        self.lead_library_queue(key);
         self.play_order.select_source(key);
         self.play_track(ctx, key);
+    }
+
+    /// A track only VK's search has found yet: it plays first, and My music
+    /// after it. Where it stands there is not known until it is read.
+    fn lead_library_queue(&mut self, key: (i64, i64)) {
+        if self.page != MusicPage::Library {
+            return;
+        }
+        let queue = self.play_queue.as_deref().unwrap_or(&self.library.tracks);
+        if queue.iter().any(|track| track.key() == key) {
+            return;
+        }
+        let found = self.library_search.tracks();
+        let Some(track) = found.iter().find(|track| track.key() == key) else {
+            return;
+        };
+        let queue = std::iter::once(track).chain(queue).cloned().collect();
+        self.replace_play_queue_from(Some(queue), "library".into());
     }
 
     /// Plays the open list in a fresh random order, whatever track plays
@@ -128,7 +147,11 @@ impl MusicApp {
                     | MusicPage::ArtistPopular(_)
                     | MusicPage::LocalFiles
             ) {
-            Some(self.view_tracks().to_vec())
+            Some(if local_library {
+                self.library_base().to_vec()
+            } else {
+                self.view_tracks().to_vec()
+            })
         } else {
             None
         };
@@ -834,6 +857,7 @@ impl MusicApp {
             .library
             .tracks
             .iter_mut()
+            .chain(self.library_search.tracks_mut())
             .chain(self.recent.iter_mut())
             .chain(self.play_queue.iter_mut().flatten())
             .chain(self.queued_tracks.values_mut())
@@ -1403,6 +1427,7 @@ impl MusicApp {
         for track in self
             .recent
             .iter_mut()
+            .chain(self.library_search.tracks_mut())
             .chain(self.play_queue.iter_mut().flatten())
             .chain(self.queued_tracks.values_mut())
             .chain(self.playing.iter_mut())

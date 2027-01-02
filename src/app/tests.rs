@@ -344,6 +344,7 @@ pub(super) fn account_ui_app(ctx: &egui::Context, language: Language) -> MusicAp
         page_age: Default::default(),
         recent: Vec::new(),
         recents: recent_app::State::default(),
+        library_search: library_search::State::default(),
         recent_save_pending: None,
         recent_save_current: None,
         recent_save_queue: HashMap::new(),
@@ -766,9 +767,14 @@ pub(super) fn account_ui_frame(
         cache_save.is_none(),
         "UI armed an unintended cache preference write"
     );
+    let started: Vec<_> = app
+        .workers
+        .iter()
+        .filter_map(|worker| worker.thread().name())
+        .collect();
     assert!(
-        app.workers.is_empty(),
-        "UI started a worker without a login click"
+        started.is_empty(),
+        "UI started a worker without a login click: {started:?}"
     );
     assert!(app.qr_pending.is_none());
     assert!(app.qr_control.is_none());

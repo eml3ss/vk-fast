@@ -79,7 +79,7 @@ pub(super) struct CoverEditor {
 
 /// What My music's view with local files was made from.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct LibraryStamp {
+pub(super) struct LibraryStamp {
     library: (usize, usize),
     revision: u64,
     likes: u64,
@@ -572,7 +572,7 @@ impl MusicApp {
         }
     }
 
-    fn library_stamp(&self) -> LibraryStamp {
+    pub(super) fn library_stamp(&self) -> LibraryStamp {
         LibraryStamp {
             library: (
                 self.library.tracks.as_ptr() as usize,

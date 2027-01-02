@@ -39,6 +39,7 @@ struct Membership {
 struct Filter {
     source: Option<Source>,
     query: String,
+    found_from: usize,
     indices: Arc<[usize]>,
     #[cfg(test)]
     builds: usize,
@@ -95,22 +96,34 @@ impl TrackViewCache {
     }
 
     pub(super) fn visible(&self, tracks: &[Track], query: &str) -> VisibleRows {
+        self.visible_found(tracks, query, usize::MAX)
+    }
+
+    /// The same where the tracks from `found_from` are found already.
+    pub(super) fn visible_found(
+        &self,
+        tracks: &[Track],
+        query: &str,
+        found_from: usize,
+    ) -> VisibleRows {
         let query = query.trim();
         if query.is_empty() {
             return VisibleRows::All(tracks.len());
         }
         let source = Source::new(tracks, self.revision.get());
         let mut cached = self.filter.borrow_mut();
-        if cached.source != Some(source) || cached.query != query {
+        if cached.source != Some(source) || cached.query != query || cached.found_from != found_from
+        {
             let normalized = query.to_lowercase();
             cached.indices = tracks
                 .iter()
                 .enumerate()
-                .filter(|(_, track)| track.matches(&normalized))
+                .filter(|(index, track)| *index >= found_from || track.matches(&normalized))
                 .map(|(index, _)| index)
                 .collect();
             cached.query.clear();
             cached.query.push_str(query);
+            cached.found_from = found_from;
             cached.source = Some(source);
             #[cfg(test)]
             {

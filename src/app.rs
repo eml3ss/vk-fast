@@ -45,6 +45,7 @@ mod library_app;
 mod library_check;
 #[cfg(test)]
 mod library_membership_tests;
+mod library_search;
 mod links_app;
 #[cfg(test)]
 mod list_search_tests;
@@ -1660,6 +1661,7 @@ pub struct MusicApp {
     page_age: page_age::PageAge,
     recent: Vec<Track>,
     recents: recent_app::State,
+    library_search: library_search::State,
     recent_save_pending: Option<Receiver<bool>>,
     recent_save_current: Option<(i64, Arc<Vec<Track>>)>,
     recent_save_queue: HashMap<i64, Arc<Vec<Track>>>,
@@ -2431,6 +2433,7 @@ impl MusicApp {
             page_age: page_age::PageAge::default(),
             recent: Vec::new(),
             recents: recent_app::State::default(),
+            library_search: library_search::State::default(),
             recent_save_pending: None,
             recent_save_current: None,
             recent_save_queue: HashMap::new(),
@@ -3655,6 +3658,7 @@ impl MusicApp {
         self.drive_explore(ctx);
         self.poll_recent(ctx);
         self.drive_recent(ctx);
+        self.poll_library_search(ctx);
         self.poll_playlists(ctx);
         self.poll_library_artists(ctx);
         if !self.playlists_requested && self.playlist_ready() {
@@ -4006,6 +4010,7 @@ impl Drop for MusicApp {
         self.home_request = None;
         self.explore = explore_app::State::default();
         self.recents = recent_app::State::default();
+        self.library_search = library_search::State::default();
         self.detail_request = None;
         self.detail_behind = None;
         self.list_tail = list_tail::State::default();

@@ -953,9 +953,15 @@ impl MusicApp {
             return;
         }
         let filtering = !self.filter.trim().is_empty();
-        let visible = self
-            .track_view_cache
-            .visible(self.view_tracks(), &self.filter);
+        if is_library {
+            self.drive_library_search(&ctx);
+        }
+        let by_vk = is_library && self.vk_searches_library();
+        let visible = self.track_view_cache.visible_found(
+            self.view_tracks(),
+            &self.filter,
+            self.library_matches_from(),
+        );
         let show_date = track_sort::Extra {
             album: true,
             date: self.show_date_column(),
@@ -999,7 +1005,9 @@ impl MusicApp {
             let more_to_load = filtering
                 && is_library
                 && self.audio_error.is_none()
-                && if tail_mode {
+                && if by_vk {
+                    self.library_search_busy()
+                } else if tail_mode {
                     self.library_tail_start != Some(0)
                 } else {
                     !self.library.exhausted
@@ -1154,9 +1162,15 @@ impl MusicApp {
         // Early enough for the end not to be seen before its next rows come.
         let near_bottom =
             scroll.state.offset.y + scroll.inner_rect.height() + AHEAD >= scroll.content_size.y;
-        // A search in My music looks through all of it: the rest loads page
-        // after page while it is typed, as scrolling to the end would.
-        let wants_more = near_bottom || (filtering && is_library);
+        // VK looks through all of My music itself. Where it does not, the rest
+        // loads page after page during a search, as scrolling to the end would.
+        if filtering && by_vk && near_bottom {
+            self.continue_library_search(&ctx);
+        }
+        let wants_more = match filtering && is_library {
+            true => !by_vk,
+            false => near_bottom,
+        };
         if !wants_more {
             ctx.data_mut(|data| data.remove::<(i64, usize, usize)>(pagination_id));
         }
@@ -1550,7 +1564,7 @@ impl MusicApp {
                             theme::strong()
                         },
                     );
-                } else {
+                } else if self.library_found_from().is_none_or(|from| index < from) {
                     ui.painter().text(
                         index_rect.center(),
                         egui::Align2::CENTER_CENTER,
