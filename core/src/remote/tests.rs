@@ -336,6 +336,33 @@ fn paired_devices_find_each_other_again_until_one_forgets() {
     });
 }
 
+/// It waited ever longer, up to five minutes: an opened phone saw it only once
+/// the list of devices was opened here too.
+#[test]
+fn a_computer_calls_a_paired_device_every_second_however_long_it_is_away() {
+    let (computer, phone) = (side("Desk", Kind::Computer), side("Phone", Kind::Phone));
+    meet(&computer, &phone);
+    pair(&computer, &phone);
+    for (caller, other, steady) in [(&computer, &phone, true), (&phone, &computer, false)] {
+        let (inner, address) = (&caller.remote.inner, at(other));
+        let wait_after = |call, times| {
+            for _ in 0..times {
+                inner.dialed(address, call);
+            }
+            let next = inner.state().places[&address].next;
+            next.saturating_duration_since(Instant::now())
+        };
+        if steady {
+            assert!(wait_after(Call::Nobody, 30) <= CALL);
+            assert!(wait_after(Call::Linked, 1) <= CALL);
+            // It is there, and does not talk.
+            assert!(wait_after(Call::Refused, 30) > AGAIN);
+        } else {
+            assert!(wait_after(Call::Nobody, 30) > AGAIN * 10);
+        }
+    }
+}
+
 #[test]
 fn calling_each_other_at_once_leaves_one_link() {
     let (a, b) = (side("A", Kind::Computer), side("B", Kind::Phone));

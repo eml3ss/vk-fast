@@ -25,6 +25,9 @@ const HANDSHAKE: Duration = Duration::from_secs(5);
 /// Silence for this long ends the link; `PING` breaks it.
 const SILENCE: Duration = Duration::from_secs(40);
 pub(super) const PING: Duration = Duration::from_secs(15);
+/// From a computer: a phone that slept has lost the link without a word, and
+/// is called again only once that is noticed.
+pub(super) const PING_OFTEN: Duration = Duration::from_secs(3);
 
 fn bad(_: impl Sized) -> io::Error {
     io::ErrorKind::InvalidData.into()

@@ -43,6 +43,10 @@ const DIAL: Duration = Duration::from_secs(3);
 /// more seldom.
 const AGAIN: Duration = Duration::from_secs(5);
 const AGAIN_MOST: Duration = Duration::from_secs(300);
+/// A computer calls its paired devices that often, however long they are
+/// away: a phone that is opened is to be there at once, and its own calls may
+/// not get through the computer's firewall. A phone spares its battery.
+const CALL: Duration = Duration::from_secs(1);
 /// A device not paired is given up after so many tries.
 const STRANGER_TRIES: u32 = 3;
 const MAX_LINKS: usize = 16;
@@ -158,6 +162,16 @@ impl Live {
             self.put(Out::State);
         }
     }
+}
+
+/// How a call ended.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Call {
+    Nobody,
+    /// Somebody is there, but there was no link.
+    Refused,
+    /// There was one; it has ended by now.
+    Linked,
 }
 
 /// An address where a device is, or may be.
@@ -790,10 +804,15 @@ impl Inner {
             let dialing = thread::Builder::new()
                 .name("vk-remote-link".into())
                 .spawn(move || {
-                    let linked = TcpStream::connect_timeout(&SocketAddr::V4(address), DIAL)
-                        .and_then(|stream| inner.link(stream, address, true))
-                        .is_ok();
-                    inner.dialed(address, linked);
+                    let answer = TcpStream::connect_timeout(&SocketAddr::V4(address), DIAL);
+                    let call = match answer {
+                        Ok(stream) => match inner.link(stream, address, true) {
+                            Ok(()) => Call::Linked,
+                            Err(_) => Call::Refused,
+                        },
+                        Err(_) => Call::Nobody,
+                    };
+                    inner.dialed(address, call);
                 });
             if dialing.is_err() {
                 place.busy = false;
@@ -805,7 +824,7 @@ impl Inner {
 
     /// A call to `address` is over: with a link that has ended by now, or
     /// without one.
-    fn dialed(&self, address: SocketAddrV4, linked: bool) {
+    fn dialed(&self, address: SocketAddrV4, call: Call) {
         let mut state = self.state();
         let paired = state
             .places
@@ -817,13 +836,19 @@ impl Inner {
             });
         if let Some(place) = state.places.get_mut(&address) {
             place.busy = false;
-            if linked {
+            if call == Call::Linked {
                 (place.wait, place.failed) = (AGAIN, 0);
             } else {
                 place.failed += 1;
             }
-            place.next = Instant::now() + place.wait;
-            place.wait = (place.wait * 2).min(AGAIN_MOST);
+            // One that answers and does not link, say of another version, is
+            // not asked every second.
+            if paired && self.kind == Kind::Computer && call != Call::Refused {
+                place.next = Instant::now() + CALL;
+            } else {
+                place.next = Instant::now() + place.wait;
+                place.wait = (place.wait * 2).min(AGAIN_MOST);
+            }
             if !paired && place.failed >= STRANGER_TRIES {
                 state.places.remove(&address);
             }
@@ -909,7 +934,7 @@ impl Inner {
                 stream,
                 now: None,
                 stage: None,
-                key,
+                key: key.clone(),
             };
             live.say(Message::Hello {
                 name: state.name.clone(),
@@ -944,9 +969,15 @@ impl Inner {
         {
             let _ = live.stream.shutdown(Shutdown::Both);
             // Paired or not, it is looked for a little where it was.
+            let known = state.device(key.as_slice()).is_some();
+            let again = if known && self.kind == Kind::Computer {
+                CALL
+            } else {
+                AGAIN
+            };
             for place in state.places.values_mut() {
                 if place.id.as_ref() == Some(&id) {
-                    (place.next, place.wait) = (Instant::now() + AGAIN, AGAIN);
+                    (place.next, place.wait) = (Instant::now() + again, AGAIN);
                 }
             }
             self.note_linked(&state);
@@ -977,8 +1008,12 @@ impl Inner {
         outgoing: &mpsc::Receiver<Out>,
         state_due: &AtomicBool,
     ) {
+        let ping = match self.kind {
+            Kind::Computer => link::PING_OFTEN,
+            _ => link::PING,
+        };
         loop {
-            let message = match outgoing.recv_timeout(link::PING) {
+            let message = match outgoing.recv_timeout(ping) {
                 Ok(Out::Say(message)) => message,
                 Ok(Out::State) => {
                     state_due.store(false, Ordering::Release);
