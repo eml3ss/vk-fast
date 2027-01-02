@@ -9,7 +9,7 @@ use crate::ui::icons::{self, Icon};
 use crate::ui::theme;
 use eframe::egui::{self, Align, Color32, Layout, Rect, Sense};
 
-const HEIGHT: f32 = 32.0;
+pub const HEIGHT: f32 = 32.0;
 /// The widest it gets over a list of tracks.
 const WIDTH: f32 = 280.0;
 /// The least room between the heading's text and the field.
@@ -45,8 +45,6 @@ pub struct Place {
     pub rest: Color32,
     /// Behind the hovered button, and its icon.
     pub hovered: (Color32, Color32),
-    /// Around the hovered button.
-    pub outline: egui::Stroke,
     /// What it widens into, and how far from its ends the middle of the
     /// magnifier, the text and the middle of the cross are.
     pub field: Rect,
@@ -70,7 +68,6 @@ impl Place {
             radius: 8.0,
             rest: theme::muted(),
             hovered: (theme::surface(), theme::strong()),
-            outline: egui::Stroke::NONE,
             field: Rect::from_x_y_ranges(left..=page.right(), button.y_range()),
             insets: (20.0, 36.0, 18.0),
             fill: theme::surface(),
@@ -81,7 +78,6 @@ impl Place {
     /// (`icons::title_button`).
     /// It opens to the left, no further than `left`, and they give way.
     pub fn beside_title(ui: &egui::Ui, language: Language, button: Rect, left: f32) -> Self {
-        let widgets = &ui.visuals().widgets;
         let right = button.right();
         let left = (right - WIDTH)
             .max(left.min(right - LEAST))
@@ -91,9 +87,8 @@ impl Place {
             button,
             icon: 20.0,
             radius: 8.0,
-            rest: widgets.inactive.fg_stroke.color,
-            hovered: (widgets.hovered.bg_fill, widgets.hovered.fg_stroke.color),
-            outline: widgets.hovered.bg_stroke,
+            rest: ui.visuals().widgets.inactive.fg_stroke.color,
+            hovered: (theme::surface(), theme::strong()),
             field: Rect::from_x_y_ranges(
                 left..=right,
                 egui::Rangef::point(button.center().y).expand(HEIGHT * 0.5),
@@ -113,7 +108,6 @@ impl Place {
             radius: 6.0,
             rest: theme::muted(),
             hovered: (theme::selected(), theme::muted()),
-            outline: egui::Stroke::NONE,
             field: Rect::from_x_y_ranges(
                 row.x_range(),
                 egui::Rangef::point(button.center().y).expand(HEIGHT * 0.5),
@@ -221,12 +215,9 @@ impl SearchField {
         };
         if fill != Color32::TRANSPARENT {
             let radius = egui::lerp(place.radius..=8.0, at);
-            let mut outline = place.outline;
-            outline.color = outline
-                .color
-                .gamma_multiply(if hovered { 1.0 - at } else { 0.0 });
-            let inside = egui::StrokeKind::Inside;
-            ui.painter().rect(rect, radius, fill, outline, inside);
+            // A larger button has the same square behind it.
+            let beyond = ((place.button.height() - HEIGHT) * 0.5).max(0.0) * (1.0 - at);
+            ui.painter().rect_filled(rect.shrink(beyond), radius, fill);
         }
         let icon = egui::pos2(
             rect.left() + egui::lerp(place.button.width() * 0.5..=magnifier, at),

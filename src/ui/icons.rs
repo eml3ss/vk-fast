@@ -1261,7 +1261,8 @@ fn paint_thumb_swing(ui: &egui::Ui, rect: Rect, swing: ThumbSwing, color: Color3
 }
 
 /// A button beside the title of My music: under the pointer it has the square
-/// of the buttons in a playlist's header, and nothing behind it otherwise.
+/// of the magnifier over a list of tracks (`search_field`), and nothing behind
+/// it otherwise.
 /// `paint_icon` gets the icon's place and colour.
 pub fn title_button(
     ui: &mut egui::Ui,
@@ -1274,17 +1275,17 @@ pub fn title_button(
         let size = egui::vec2(TITLE_BUTTON, TITLE_BUTTON + 2.0);
         let (slot, response) = ui.allocate_exact_size(size, Sense::click());
         let rect = Rect::from_center_size(slot.center(), Vec2::splat(TITLE_BUTTON));
-        let visuals = ui.style().interact(&response);
-        if response.hovered() || response.has_focus() || response.is_pointer_button_down_on() {
-            ui.painter().rect(
-                rect,
-                8.0,
-                visuals.bg_fill,
-                visuals.bg_stroke,
-                egui::StrokeKind::Inside,
-            );
-        }
-        let color = visuals.fg_stroke.color;
+        let lit =
+            response.hovered() || response.has_focus() || response.is_pointer_button_down_on();
+        let color = if lit {
+            let square =
+                Rect::from_center_size(rect.center(), Vec2::splat(super::search_field::HEIGHT));
+            ui.painter()
+                .rect_filled(square, 8.0, crate::ui::theme::surface());
+            crate::ui::theme::strong()
+        } else {
+            ui.style().interact(&response).fg_stroke.color
+        };
         paint_icon(ui.painter(), &response, rect.shrink(8.0), color);
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)

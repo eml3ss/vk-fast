@@ -1832,8 +1832,8 @@ fn the_search_of_my_music_pushes_the_buttons_beside_it() {
         // apart.
         let magnifier = egui::pos2(size.x - 8.0 - 18.0, title.center().y);
         let middle = magnifier.x - 80.0;
-        // Under the pointer each has the square of a playlist's buttons; the
-        // plus is off without a session.
+        // Under the pointer each has the square of the magnifier over a
+        // playlist's tracks, with no frame; the plus is off without a session.
         for x in [middle, magnifier.x] {
             let at = egui::pos2(x, title.center().y);
             let hover = vec![egui::Event::PointerMoved(at)];
@@ -1843,8 +1843,9 @@ fn the_search_of_my_music_pushes_the_buttons_beside_it() {
                 .into_iter()
                 .filter_map(|shape| match shape {
                     egui::Shape::Rect(square)
-                        if square.rect.size() == egui::Vec2::splat(36.0)
-                            && square.stroke.width > 0.0
+                        if (square.rect.size() - egui::Vec2::splat(32.0)).length() < 0.01
+                            && square.fill == theme::surface()
+                            && square.stroke.is_empty()
                             && square.corner_radius.nw == 8 =>
                     {
                         Some(square.rect.center().x)
